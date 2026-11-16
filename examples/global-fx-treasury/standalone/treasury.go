@@ -191,6 +191,12 @@ type TreasuryBook struct {
 	// HSM Transit Vault + Symbolic Cedar ABAC Diff + RFC 9162 Transparency Log + WebAuthn PRF/RAR-DPoP/CAEP/Merkle,
 	// and Mechanical-Sympathy DiamondPipeline + TL2 STM + Systematic Raptor Fountain Replication.
 	V180Unification *V180TreasuryUnificationReport `json:"v180_unification"`
+
+	// Increment 14 (v1.12.0): SQLite v0.16.0 (AQE Broadcast/Skew-Split + Z-Bag IVM + SQL PIVOT/UNPIVOT),
+	// FST v0.2.0 + SA-IS v0.2.0 ESA + CSA v0.2.0 Self-Index, Magnanti–Wong Benders Collateral + Basel III CRE30–36 IRB +
+	// LEV30/LEX10–40 + ISO 20022 sese.023/sese.025 DvP + pacs.010, and Auth v0.15.0 (VOPRF PrivacyPass + DBSC +
+	// PQ RFC 9421) + ACME v0.2.0 + WAF v0.2.0 + Provenance v0.2.0 + Compliance v0.2.0 + Sharding/2PC/NetCalc PBOO.
+	V1120Unification *V1120TreasuryUnificationReport `json:"v1120_unification"`
 }
 
 // BuildDeterministicTreasuryBook constructs the canonical 4-currency (USD, EUR, GBP, JPY) Nostro book,
@@ -1475,6 +1481,10 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 	if err != nil {
 		return nil, err
 	}
+	v1120Rep, err := ExecuteV1120TreasuryUnification(ctx, sqlitePath, "standalone", V1120TreasuryUnificationRequest{})
+	if err != nil {
+		return nil, err
+	}
 
 	return &TreasuryBook{
 		Desk:                        desk,
@@ -1568,6 +1578,7 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		PSIMatchedUETRs:               psiMatchedUETRs,
 		V170Unification:               v170Rep,
 		V180Unification:               v180Rep,
+		V1120Unification:              v1120Rep,
 	}, nil
 }
 
@@ -2595,6 +2606,26 @@ func SummaryPayload(book *TreasuryBook) map[string]any {
 		"raptor_50pct_erasure_recovered_ok": book.V180Unification.MechanicalSympathyAndRaptor.RaptorExactBlockRecovered,
 		"v180_all_invariants_verified":      book.V180Unification.AllInvariantsVerified,
 		"v180_audit_digest_sha256":          book.V180Unification.AuditDigestSHA256,
+		"sqlite_aqe_broadcast_ok":           book.V1120Unification.SQLiteAQEIVMAndPivot.AQEBroadcastJoin.ConvertedToBroadcast && book.V1120Unification.SQLiteAQEIVMAndPivot.AQEBroadcastJoin.SQLParityVerified,
+		"sqlite_aqe_skew_split_ok":          book.V1120Unification.SQLiteAQEIVMAndPivot.AQESkewSplitJoin.SkewDetected && book.V1120Unification.SQLiteAQEIVMAndPivot.AQESkewSplitJoin.SQLParityVerified,
+		"sqlite_ivm_parity_ok":              book.V1120Unification.SQLiteAQEIVMAndPivot.IVMSQLParityVerified,
+		"sqlite_pivot_unpivot_ok":           book.V1120Unification.SQLiteAQEIVMAndPivot.PivotUnpivotRoundTripExact,
+		"fst_fuzzy_bic_ok":                  book.V1120Unification.LexiconESAAndSelfIndexCSA.FSTExactLookupOK && len(book.V1120Unification.LexiconESAAndSelfIndexCSA.FSTFuzzyLevenshteinHits) >= 1 && len(book.V1120Unification.LexiconESAAndSelfIndexCSA.FSTFuzzyDamerauHits) >= 1,
+		"sais_esa_lce_motifs_ok":            book.V1120Unification.LexiconESAAndSelfIndexCSA.ESALCEExactVerified && book.V1120Unification.LexiconESAAndSelfIndexCSA.ESASupermaximalMotifCount > 0,
+		"csa_self_index_extract_ok":         book.V1120Unification.LexiconESAAndSelfIndexCSA.CSAExtractExactVerified,
+		"benders_magnanti_wong_verified":    book.V1120Unification.BendersBaselIRBDvP.CollateralPlan.BendersResult.MagnantiWongEnabled && book.V1120Unification.BendersBaselIRBDvP.CollateralPlan.BendersResult.ExtensiveFormVerified,
+		"irb_total_credit_rwa_minor":        book.V1120Unification.BendersBaselIRBDvP.IRBCreditShortfallReport.TotalCreditRWAMinor,
+		"lev30_ratio_bps":                   book.V1120Unification.BendersBaselIRBDvP.LeverageAndLargeExposures.LeverageRatioBps,
+		"lex_all_compliant":                 book.V1120Unification.BendersBaselIRBDvP.LeverageAndLargeExposures.AllLargeExposuresCompliant,
+		"sese023_dvp_and_pacs010_ok":        book.V1120Unification.BendersBaselIRBDvP.SecuritiesDvPAndPacs010.CashTrialBalanceOK && book.V1120Unification.BendersBaselIRBDvP.SecuritiesDvPAndPacs010.ShortfallDvPRolledBackZeroLeak && book.V1120Unification.BendersBaselIRBDvP.SecuritiesDvPAndPacs010.Pacs010RoundTripVerified,
+		"auth_voprf_dbsc_pqhttpsig_ok":      book.V1120Unification.ZeroTrustGovernanceAnd2PC.PrivacyPassRedeemOK && book.V1120Unification.ZeroTrustGovernanceAnd2PC.PrivacyPassDoubleSpendBlocked && book.V1120Unification.ZeroTrustGovernanceAnd2PC.DBSCRefreshedCookieVerifiedOK && book.V1120Unification.ZeroTrustGovernanceAnd2PC.PQHTTPSigVerifiedOK,
+		"acme_alpn_ip_ari_ok":               book.V1120Unification.ZeroTrustGovernanceAnd2PC.ACMETLSALPN01VerifiedOK && book.V1120Unification.ZeroTrustGovernanceAnd2PC.ACMERFC8738IPCertValidOK && book.V1120Unification.ZeroTrustGovernanceAnd2PC.ACMEARICertIDParsedOK,
+		"waf_sqli_xss_blocked_ok":           book.V1120Unification.ZeroTrustGovernanceAnd2PC.WAFBlockedSQLiStatus == http.StatusForbidden && book.V1120Unification.ZeroTrustGovernanceAnd2PC.WAFBlockedXSSStatus == http.StatusForbidden && book.V1120Unification.ZeroTrustGovernanceAnd2PC.WAFAllowedCleanTreasuryStatus == http.StatusOK,
+		"slsa_v11_pq_hermetic_l3_ok":        book.V1120Unification.ZeroTrustGovernanceAnd2PC.SLSAHermeticChainAllowed && book.V1120Unification.ZeroTrustGovernanceAnd2PC.SLSAAchievedLevel == 3,
+		"oscal_4fw_bundle_verified_ok":      book.V1120Unification.ZeroTrustGovernanceAnd2PC.OSCALFullyCompliant && book.V1120Unification.ZeroTrustGovernanceAnd2PC.OSCALBundleVerifiedOK,
+		"maglev_2pc_pboo_sla_ok":            book.V1120Unification.ZeroTrustGovernanceAnd2PC.ShardSplitCutover.ParityVerified && book.V1120Unification.ZeroTrustGovernanceAnd2PC.TwoPCCommittedMultiShard.ForcedWALWrites == 1 && book.V1120Unification.ZeroTrustGovernanceAnd2PC.NetCalcStrictlyTighter && book.V1120Unification.ZeroTrustGovernanceAnd2PC.NetCalcWithinWireSLABound,
+		"v1120_all_invariants_verified":     book.V1120Unification.AllInvariantsVerified,
+		"v1120_audit_digest_sha256":         book.V1120Unification.AuditDigestSHA256,
 	}
 }
 
@@ -2838,6 +2869,9 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 	rt.Post("/api/treasury/v180-unification", HandleV180UnificationHTTP(book, "standalone"))
 	rt.Get("/api/treasury/v180-unification", HandleV180UnificationHTTP(book, "standalone"))
 	rt.Get("/treasury/v180-unification", HandleV180UnificationHTTP(book, "standalone"))
+	rt.Post("/api/treasury/v1120-unification", HandleV1120UnificationHTTP(book, "standalone"))
+	rt.Get("/api/treasury/v1120-unification", HandleV1120UnificationHTTP(book, "standalone"))
+	rt.Get("/treasury/v1120-unification", HandleV1120UnificationHTTP(book, "standalone"))
 	rt.Get("/ws/treasury", srv.WSServer().ServeHTTP)
 	rt.Get("/treasury/search", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
@@ -2904,8 +2938,69 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 		}
 		return c.Reply(200, rep)
 	})
+	srv.WS().On("treasury.v1120_unification", func(c *unified.WSContext) error {
+		rep, wErr := ResolveV1120WSRequest(c.Context(), book, "standalone", c.Envelope().Payload)
+		if wErr != nil {
+			return c.Reply(400, map[string]any{"error": wErr.Error()})
+		}
+		return c.Reply(200, rep)
+	})
 
-	if err := srv.RegisterTCPService(unified.TCPService{
+	if err := srv.RegisterTCPService(BuildFXTKTCPService(book)); err != nil {
+		return nil, fmt.Errorf("RegisterTCPService: %w", err)
+	}
+
+	if err := srv.RegisterUDPService(unified.UDPService{
+		Name:                   "fxudp-wire",
+		Prefix:                 []byte("FXUDP:"),
+		MaxAmplificationFactor: 16,
+		Handler: func(_ context.Context, pc net.PacketConn, remoteAddr net.Addr, packet []byte) error {
+			cmd := strings.TrimSpace(string(packet[len("FXUDP:"):]))
+			reply := fmt.Sprintf("FXUDP:OK cmd=%s port=%d balanced=%t herstatt=0", cmd, srv.Port(), book.Snapshot.AllTrialBalancesOK)
+			_, wErr := pc.WriteTo([]byte(reply), remoteAddr)
+			return wErr
+		},
+	}); err != nil {
+		return nil, fmt.Errorf("RegisterUDPService: %w", err)
+	}
+
+	return &TreasuryServer{
+		Book:    book,
+		Views:   viewEng,
+		Limiter: limiter,
+		Server:  srv,
+	}, nil
+}
+
+// Start binds and starts the single-port HTTP + WS + "FXTK " TCP + "FXUDP:" UDP server.
+func (s *TreasuryServer) Start(ctx context.Context) error {
+	return s.Server.Start(ctx)
+}
+
+// Addr returns the bound host:port address shared by TCP and UDP.
+func (s *TreasuryServer) Addr() string {
+	return s.Server.Addr()
+}
+
+// Port returns the bound numeric port shared by TCP and UDP.
+func (s *TreasuryServer) Port() int {
+	return s.Server.Port()
+}
+
+// Service returns a standalone TreasuryService bound to the server's deterministic TreasuryBook.
+func (s *TreasuryServer) Service() *TreasuryService {
+	return NewTreasuryService(s.Book, "standalone")
+}
+
+// Shutdown cleanly drains and stops all listeners.
+func (s *TreasuryServer) Shutdown(ctx context.Context) error {
+	return s.Server.Shutdown(ctx)
+}
+
+// BuildFXTKTCPService constructs the canonical "FXTK " wire-protocol TCP service shared identically
+// by standalone TreasuryServer and mvc.App.UnifiedServer (QUOTES, NETTING, UMR, CAPITAL, FRTB, PIL1, V170, V180, V1120).
+func BuildFXTKTCPService(book *TreasuryBook) unified.TCPService {
+	return unified.TCPService{
 		Name:        "fxtk-wire",
 		Prefix:      []byte("FXTK "),
 		IdleTimeout: 5 * time.Second,
@@ -2996,6 +3091,8 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 					resp = V170TCPPayload(book)
 				case "FXTK V180":
 					resp = V180TCPPayload(book)
+				case "FXTK V1120":
+					resp = V1120TCPPayload(book)
 				default:
 					resp = map[string]any{"error": "unknown_command", "line": line}
 				}
@@ -3007,53 +3104,5 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 			}
 			return scanner.Err()
 		},
-	}); err != nil {
-		return nil, fmt.Errorf("RegisterTCPService: %w", err)
 	}
-
-	if err := srv.RegisterUDPService(unified.UDPService{
-		Name:                   "fxudp-wire",
-		Prefix:                 []byte("FXUDP:"),
-		MaxAmplificationFactor: 16,
-		Handler: func(_ context.Context, pc net.PacketConn, remoteAddr net.Addr, packet []byte) error {
-			cmd := strings.TrimSpace(string(packet[len("FXUDP:"):]))
-			reply := fmt.Sprintf("FXUDP:OK cmd=%s port=%d balanced=%t herstatt=0", cmd, srv.Port(), book.Snapshot.AllTrialBalancesOK)
-			_, wErr := pc.WriteTo([]byte(reply), remoteAddr)
-			return wErr
-		},
-	}); err != nil {
-		return nil, fmt.Errorf("RegisterUDPService: %w", err)
-	}
-
-	return &TreasuryServer{
-		Book:    book,
-		Views:   viewEng,
-		Limiter: limiter,
-		Server:  srv,
-	}, nil
-}
-
-// Start binds and starts the single-port HTTP + WS + "FXTK " TCP + "FXUDP:" UDP server.
-func (s *TreasuryServer) Start(ctx context.Context) error {
-	return s.Server.Start(ctx)
-}
-
-// Addr returns the bound host:port address shared by TCP and UDP.
-func (s *TreasuryServer) Addr() string {
-	return s.Server.Addr()
-}
-
-// Port returns the bound numeric port shared by TCP and UDP.
-func (s *TreasuryServer) Port() int {
-	return s.Server.Port()
-}
-
-// Service returns a standalone TreasuryService bound to the server's deterministic TreasuryBook.
-func (s *TreasuryServer) Service() *TreasuryService {
-	return NewTreasuryService(s.Book, "standalone")
-}
-
-// Shutdown cleanly drains and stops all listeners.
-func (s *TreasuryServer) Shutdown(ctx context.Context) error {
-	return s.Server.Shutdown(ctx)
 }

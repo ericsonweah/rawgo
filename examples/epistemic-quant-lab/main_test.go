@@ -658,8 +658,94 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 		t.Fatalf("standalone <-> MVC v1.8.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", s180Rep, m180Rep)
 	}
 
+	// 5g. Execute v1.12.0 Frontier Wave IX & Grand Unification V Suite (Freudenthal Suspension & Cup-Product Ring +
+	//     Knuth-Bendix Group/Abelian Completion + Inductive Miner & A* Alignment + Primal-Dual SDP/Corr/SOS +
+	//     Knight-Ruiz-Ucar rPDHG >1000x Speedup + 2D MUSCL-HLLC Euler & Audusse SWE + Stochastic Benders + Basel III IRB/DvP):
+	//     verify GET snapshot, CSRF-exempt POST without X-Requested-With on mvc.App, and bit-exact standalone <-> MVC parity!
+	for _, tc := range []struct {
+		mode string
+		url  string
+	}{
+		{"standalone", standURL},
+		{"mvc", mvcURL},
+	} {
+		gResp, err := http.Get(tc.url + "/api/lab/frontier-v1120")
+		if err != nil {
+			t.Fatalf("%s GET /api/lab/frontier-v1120: %v", tc.mode, err)
+		}
+		gBody, _ := io.ReadAll(gResp.Body)
+		gResp.Body.Close()
+		if gResp.StatusCode != http.StatusOK {
+			t.Fatalf("%s GET /api/lab/frontier-v1120 status=%d: %s", tc.mode, gResp.StatusCode, string(gBody))
+		}
+	}
+
+	exempt1120Req, err := http.NewRequest(http.MethodPost, mvcURL+"/api/lab/frontier-v1120", strings.NewReader(`{"run_id":"v1120-csrf-exempt","currency":"USD","portfolio_notional_minor":5000000,"fvm_grid_n":24,"sdp_direction":"NT"}`))
+	if err != nil {
+		t.Fatalf("NewRequest exempt v1120: %v", err)
+	}
+	exempt1120Req.Header.Set("Content-Type", "application/json")
+	exempt1120Resp, err := http.DefaultClient.Do(exempt1120Req)
+	if err != nil {
+		t.Fatalf("MVC CSRF-exempt POST /api/lab/frontier-v1120: %v", err)
+	}
+	exempt1120Body, _ := io.ReadAll(exempt1120Resp.Body)
+	exempt1120Resp.Body.Close()
+	if exempt1120Resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on CSRF-exempt MVC POST /api/lab/frontier-v1120, got %d (%s)", exempt1120Resp.StatusCode, string(exempt1120Body))
+	}
+
+	v1120Payload := standalone.FrontierV1120Request{
+		RunID:                  "v1120-parity-1200",
+		Currency:               "USD",
+		PortfolioNotionalMinor: 5_000_000,
+		FVMGridN:               32,
+		SDPDirection:           "NT",
+	}
+	s1120Resp, s1120Body := postJSON(t, standURL, "/api/lab/frontier-v1120", v1120Payload)
+	m1120Resp, m1120Body := postJSON(t, mvcURL, "/api/lab/frontier-v1120", v1120Payload)
+	if s1120Resp.StatusCode != http.StatusOK || m1120Resp.StatusCode != http.StatusOK {
+		t.Fatalf("frontier-v1120 HTTP failed: standalone=%d (%s) mvc=%d (%s)",
+			s1120Resp.StatusCode, string(s1120Body), m1120Resp.StatusCode, string(m1120Body))
+	}
+	var s1120Rep, m1120Rep standalone.FrontierV1120Report
+	if err := json.Unmarshal(s1120Body, &s1120Rep); err != nil {
+		t.Fatalf("unmarshal standalone v1120: %v", err)
+	}
+	if err := json.Unmarshal(m1120Body, &m1120Rep); err != nil {
+		t.Fatalf("unmarshal mvc v1120: %v", err)
+	}
+	if !s1120Rep.AllTracksCertifiedOK ||
+		!s1120Rep.FreudenthalCupRingSuiteOK ||
+		!s1120Rep.CP2VsWedgeS2S4SeparatedOK ||
+		s1120Rep.CP2CupSquareCoeff != 1 ||
+		s1120Rep.WedgeS2S4CupSquareCoeff != 0 ||
+		!s1120Rep.KnuthBendixCertifiedOK ||
+		s1120Rep.KBGroupRuleCount != 10 ||
+		!s1120Rep.ProcessMiningCertifiedOK ||
+		s1120Rep.PrimarySLABottleneck != "LiquidityLock" ||
+		!s1120Rep.SDPCertifiedOK ||
+		!s1120Rep.RPDHGCertifiedOK ||
+		!(s1120Rep.RPDHGLPKKTSpeedup > 1000.0) ||
+		!s1120Rep.FVM2DCertifiedOK ||
+		!(s1120Rep.Euler2DMassDefect < 1e-12) ||
+		!(s1120Rep.Euler2DD4SymmetryDefect < 1e-12) ||
+		!(s1120Rep.SWELakeAtRestResidual < 1e-14) ||
+		!s1120Rep.BendersExtensiveVerifiedOK ||
+		!s1120Rep.DvPAtomicPrincipalSafeOK ||
+		s1120Rep.TotalV1120CapitalHoldMinor <= 0 ||
+		s1120Rep.SeedCashMinor-s1120Rep.TotalV1120CapitalHoldMinor != s1120Rep.PostHoldCashMinor ||
+		!s1120Rep.LedgerConservationVerifiedOK {
+		t.Fatalf("v1.12.0 frontier check failed: %+v", s1120Rep)
+	}
+	s1120Rep.Mode = ""
+	m1120Rep.Mode = ""
+	if !reflect.DeepEqual(s1120Rep, m1120Rep) {
+		t.Fatalf("standalone <-> MVC v1.12.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", s1120Rep, m1120Rep)
+	}
+
 	// 6. Verify Interactive Visual Observatory (/lab/observatory & /api/lab/observatory-snapshot)
-	//    on BOTH standalone and MVC (all 9 panels + 8 workbench tabs) plus 100/100 WCAG 2.2 AA live.AuditComponentHTML score!
+	//    on BOTH standalone and MVC (all 10 panels + 9 workbench tabs) plus 100/100 WCAG 2.2 AA live.AuditComponentHTML score!
 	for _, tc := range []struct {
 		mode string
 		url  string
@@ -683,9 +769,10 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 		if !snap.FrontierV130.AllTracksCertifiedOK || !snap.FrontierV140.AllTracksCertifiedOK ||
 			!snap.FrontierV150.AllTracksCertifiedOK || !snap.FrontierV160.AllTracksCertifiedOK ||
 			!snap.FrontierV170.AllTracksCertifiedOK || !snap.FrontierV180.AllTracksCertifiedOK ||
+			!snap.FrontierV1120.AllTracksCertifiedOK ||
 			len(snap.FXEdges) != 6 || len(snap.IsaacsGrid) == 0 || len(snap.MFGXGrid) == 0 {
-			t.Fatalf("%s incomplete ObservatorySnapshot: v130=%+v v140=%+v v150=%+v v160=%+v v170=%+v v180=%+v",
-				tc.mode, snap.FrontierV130, snap.FrontierV140, snap.FrontierV150, snap.FrontierV160, snap.FrontierV170, snap.FrontierV180)
+			t.Fatalf("%s incomplete ObservatorySnapshot: v180=%+v v1120=%+v",
+				tc.mode, snap.FrontierV180, snap.FrontierV1120)
 		}
 
 		obsResp, err := http.Get(tc.url + "/lab/observatory")
@@ -699,13 +786,14 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 			t.Fatalf("%s /lab/observatory status=%d", tc.mode, obsResp.StatusCode)
 		}
 		for _, marker := range []string{
-			"RawGo v1.8.0 — Philosophical, Topological &amp; Quantitative Visual Observatory",
+			"RawGo v1.12.0 — Philosophical, Topological &amp; Quantitative Visual Observatory",
 			"obs-isaacs-contour-svg",
 			"obs-hodge-sankey",
 			"obs-proof-popover",
 			"wave6-directed-dg-pint-fhe",
 			"wave7-torus-timed-tt-pqc-irrbb",
 			"wave8-hopf-petri-amg-wenoz-sacva",
+			"wave9-freudenthal-cupring-sdp-rpdhg-fvm2d",
 			"svg-string-univalence",
 			"svg-tda-hodge",
 			`id="canvas-mfg-sos"`,
@@ -738,6 +826,18 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 			"obs-v180-bigint-conservation",
 			"BigInt(data.total_v180_capital_hold_minor_str)",
 			"/api/lab/frontier-v180",
+			`id="panel-wave9-freudenthal-cupring-sdp-fvm2d"`,
+			"panel-wave9-heading",
+			"svg-freudenthal-cupring-kb",
+			`id="canvas-sdp-rpdhg-fvm2d"`,
+			"select-wave9-grid",
+			"select-wave9-sdp-dir",
+			"select-wave9-notional",
+			"select-wave9-mode",
+			"btn-v1120-resolve",
+			"obs-v1120-bigint-conservation",
+			"BigInt(data.total_v1120_capital_hold_minor_str)",
+			"/api/lab/frontier-v1120",
 			"BigInt(rep.seed_cash_minor_str) - BigInt(rep.required_margin_minor_str) === BigInt(rep.post_hold_cash_minor_str)",
 			"BigInt(consEl.dataset.seed)",
 		} {
@@ -746,12 +846,17 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 			}
 		}
 
+		pageA11y := live.AuditComponentHTML("obs-page-audit-"+tc.mode, "observatory-10-panel-page", obsHTML)
+		if !pageA11y.Passed || pageA11y.Score != 100 {
+			t.Fatalf("%s full /lab/observatory page failed WCAG 2.2 AA audit: %+v", tc.mode, pageA11y)
+		}
+
 		comp := &standalone.ObservatoryLiveComponent{Mode: tc.mode, Snapshot: snap}
 		if err := comp.Mount(ctx, nil); err != nil {
 			t.Fatalf("%s ObservatoryLiveComponent.Mount: %v", tc.mode, err)
 		}
-		if err := comp.SelectTab(ctx, live.Params{"tab": "wave8-hopf-petri-amg-wenoz-sacva"}); err != nil {
-			t.Fatalf("%s ObservatoryLiveComponent.SelectTab wave8: %v", tc.mode, err)
+		if err := comp.SelectTab(ctx, live.Params{"tab": "wave9-freudenthal-cupring-sdp-rpdhg-fvm2d"}); err != nil {
+			t.Fatalf("%s ObservatoryLiveComponent.SelectTab wave9: %v", tc.mode, err)
 		}
 		if err := comp.StepDiagram(ctx); err != nil {
 			t.Fatalf("%s ObservatoryLiveComponent.StepDiagram: %v", tc.mode, err)

@@ -364,7 +364,7 @@ func cmdSelfCheck(args []string, stdout, stderr io.Writer) int {
 	repArch, aErr := sqlite.InspectFile(archivePath)
 	integrityOK := mErr == nil && aErr == nil && repMain.IntegrityOK && repArch.IntegrityOK
 
-	if stats.ActivePrimitives != 72 || wafCode != http.StatusForbidden || traceParent == "" || !integrityOK {
+	if stats.ActivePrimitives != 79 || wafCode != http.StatusForbidden || traceParent == "" || !integrityOK {
 		fmt.Fprintf(stderr, "selfcheck invariant failed: primitives=%d waf=%d traceparent=%q integrityOK=%v (mainErr=%v archErr=%v)\n",
 			stats.ActivePrimitives, wafCode, traceParent, integrityOK, mErr, aErr)
 		return 1

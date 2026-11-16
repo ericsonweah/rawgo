@@ -3,10 +3,10 @@ module github.com/ericsonweah/rawgo/examples/sovereign-blossom-matching
 go 1.27.3
 
 require (
-	github.com/ericsonweah/rawgo/primitives/blossom v0.0.0
-	github.com/ericsonweah/rawgo/primitives/karger v0.0.0
+	github.com/ericsonweah/rawgo/primitives/blossom v0.1.0
+	github.com/ericsonweah/rawgo/primitives/karger v0.1.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
-	github.com/ericsonweah/rawgo/primitives/matching v0.0.0
+	github.com/ericsonweah/rawgo/primitives/matching v0.1.0
 	github.com/ericsonweah/rawgo/primitives/mincostflow v0.2.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0

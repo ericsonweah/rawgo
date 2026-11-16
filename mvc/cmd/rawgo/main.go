@@ -181,6 +181,14 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdDisruptorFountainCDCLInspect(args[1:], stdout, stderr)
 	case "hopf-amg-weno-inspect":
 		return cmdHopfAMGWENOInspect(args[1:], stdout, stderr)
+	case "fst-sais-csa-inspect":
+		return cmdFSTSAISCSAInspect(args[1:], stdout, stderr)
+	case "acme-waf-provenance-inspect":
+		return cmdACMEWAFProvenanceInspect(args[1:], stdout, stderr)
+	case "twopc-netcalc-lr1-inspect":
+		return cmdTwoPCNetCalcLR1Inspect(args[1:], stdout, stderr)
+	case "freudenthal-sdp-fvm-inspect":
+		return cmdFreudenthalSDPFVMInspect(args[1:], stdout, stderr)
 	case "lsp":
 		return cmdLSP(args[1:], stdout, stderr)
 	case "typegen":
@@ -286,6 +294,10 @@ Commands:
   vault-policy-sbom-inspect Run v1.8.0 Vault Transit/Rekey/LeaseTree + Cedar ROBDD Diff + ZDD/CTL BDD + PQ SBOM/VEX + Petri + Auth v0.14.0 self-test (--self-test | --json)
   disruptor-fountain-cdcl-inspect Run v1.8.0 Systematic Raptor FEC + Disruptor Diamond/WorkPool + TL2 STM + CDCL DRAT + LSP Rope/Rename + SA-CVA/SMA/Netting/camt.053.001.10 self-test (--self-test | --json)
   hopf-amg-weno-inspect Run v1.8.0 Gentzen v0.9.0 Hopf/James/Serre Spectral + Faugere F4 Gröbner + Ruge-Stuben AMG/FMG + WENO-Z 1D Euler Sod self-test (--self-test | --json)
+  fst-sais-csa-inspect Run v1.12.0 SQLite v0.16.0 AQE/IVM/PIVOT + FST + SA-IS/ESA + Elias-Fano CSA + Jump/Maglev/ShardSplit self-test (--self-test | --json)
+  acme-waf-provenance-inspect Run v1.12.0 ACME v0.2.0 + WAF v0.2.0 + SLSA Provenance + OSCAL Compliance + Auth v0.15.0 PrivacyPass/DBSC/PQ9421 self-test (--self-test | --json)
+  twopc-netcalc-lr1-inspect Run v1.12.0 Durable 2PC/3PC/Wound-Wait + Min-Plus NetCalc PBOO + WebRTC DataChannel + LALR(1)/Incremental LR(1) + ProcessMine self-test (--self-test | --json)
+  freudenthal-sdp-fvm-inspect Run v1.12.0 Gentzen v0.10.0 Freudenthal/CupRing + Knuth-Bendix + SDP/SOS + rPDHG + 2D FVM Euler/SWE + Benders/IRB/DvP self-test (--self-test | --json)
   lsp             Start LSP 3.17 language server over stdio, check workspace templates/.env, or self-test (--stdio | --check <dir> | --self-test)
   typegen         Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts (--dir <path> | --self-test)
   dev             Run native OS file watcher (kqueue/stat), incremental builder, and SSE/CSS live reload server (--dir <path> | --self-test)
@@ -368,6 +380,10 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"vault-policy-sbom-inspect", "Run v1.8.0 Vault Transit/Rekey/LeaseTree + Cedar ROBDD Diff + ZDD/CTL BDD + PQ SBOM/VEX + Petri + Auth v0.14.0 self-test"},
 		{"disruptor-fountain-cdcl-inspect", "Run v1.8.0 Systematic Raptor FEC + Disruptor Diamond/WorkPool + TL2 STM + CDCL DRAT + LSP Rope/Rename + SA-CVA/SMA/Netting/camt.053.001.10 self-test"},
 		{"hopf-amg-weno-inspect", "Run v1.8.0 Gentzen v0.9.0 Hopf/James/Serre Spectral + Faugere F4 Gröbner + Ruge-Stuben AMG/FMG + WENO-Z 1D Euler Sod self-test"},
+		{"fst-sais-csa-inspect", "Run v1.12.0 SQLite v0.16.0 AQE/IVM/PIVOT + FST + SA-IS/ESA + Elias-Fano CSA + Jump/Maglev/ShardSplit self-test"},
+		{"acme-waf-provenance-inspect", "Run v1.12.0 ACME v0.2.0 + WAF v0.2.0 + SLSA Provenance + OSCAL Compliance + Auth v0.15.0 PrivacyPass/DBSC/PQ9421 self-test"},
+		{"twopc-netcalc-lr1-inspect", "Run v1.12.0 Durable 2PC/3PC/Wound-Wait + Min-Plus NetCalc PBOO + WebRTC DataChannel + LALR(1)/Incremental LR(1) + ProcessMine self-test"},
+		{"freudenthal-sdp-fvm-inspect", "Run v1.12.0 Gentzen v0.10.0 Freudenthal/CupRing + Knuth-Bendix + SDP/SOS + rPDHG + 2D FVM Euler/SWE + Benders/IRB/DvP self-test"},
 		{"lsp", "Start LSP 3.17 language server over stdio or run workspace template/.env diagnostics"},
 		{"typegen", "Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts"},
 		{"dev", "Run native OS watcher, incremental builder, and SSE/CSS live reload server"},

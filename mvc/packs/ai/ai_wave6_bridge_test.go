@@ -16,8 +16,8 @@ func TestVerifyDirectedHoTTOctagonBuchiAndRAG(t *testing.T) {
 	ctx := context.Background()
 
 	pack := aipack.New()
-	if got := len(pack.Primitives()); got != 16 {
-		t.Fatalf("len(ai.Primitives()) = %d, want 16", got)
+	if got := len(pack.Primitives()); got != 18 {
+		t.Fatalf("len(ai.Primitives()) = %d, want 18", got)
 	}
 
 	rep, err := aipack.VerifyDirectedHoTTOctagonBuchiAndRAG(ctx)

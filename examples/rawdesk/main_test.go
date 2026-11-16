@@ -124,9 +124,9 @@ func loginSession(t *testing.T, baseURL string, cli *http.Client, email, passwor
 func TestRawDeskCoreArchitectureModernWebAndRBAC(t *testing.T) {
 	desk := newTestDesk(t, false)
 
-	// 1. Verify lean mvc/core + 3 domain packs = 54 active primitives (20 core + 11 data + 16 ai + 7 protocol).
-	if got := len(desk.Core.ActivePrimitives()); got != 54 {
-		t.Fatalf("ActivePrimitives count = %d, want 54", got)
+	// 1. Verify lean mvc/core + 3 domain packs = 62 active primitives (20 core + 15 data + 18 ai + 9 protocol).
+	if got := len(desk.Core.ActivePrimitives()); got != 62 {
+		t.Fatalf("ActivePrimitives count = %d, want 62", got)
 	}
 	if got := strings.Join(desk.Core.ExtensionNames(), ","); got != "data,ai,protocol" {
 		t.Fatalf("ExtensionNames = %q, want %q", got, "data,ai,protocol")
@@ -431,7 +431,7 @@ func TestRawDeskMCPHTTP3WebTransportAndSQLiteCLIInterop(t *testing.T) {
 	}
 	h3Body, _ := io.ReadAll(h3Resp.Body)
 	_ = h3Resp.Body.Close()
-	if h3Resp.Proto != "HTTP/3.0" || !strings.Contains(string(h3Body), `"active_primitives":54`) {
+	if h3Resp.Proto != "HTTP/3.0" || !strings.Contains(string(h3Body), `"active_primitives":62`) {
 		t.Fatalf("unexpected HTTP/3 response: proto=%s body=%s", h3Resp.Proto, string(h3Body))
 	}
 

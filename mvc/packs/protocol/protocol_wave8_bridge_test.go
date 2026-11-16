@@ -16,8 +16,8 @@ func TestProtocolPackWave8RaptorDisruptorAndSTM(t *testing.T) {
 	ctx := context.Background()
 
 	pack := protocolpack.New()
-	if got := len(pack.Primitives()); got != 7 {
-		t.Fatalf("len(protocol.Primitives()) = %d, want 7", got)
+	if got := len(pack.Primitives()); got != 9 {
+		t.Fatalf("len(protocol.Primitives()) = %d, want 9", got)
 	}
 
 	cfg := config.New()

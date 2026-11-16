@@ -4,12 +4,12 @@ go 1.27
 
 require (
 	github.com/ericsonweah/rawgo/primitives/gossip v0.2.0
-	github.com/ericsonweah/rawgo/primitives/netcalc v0.1.0
-	github.com/ericsonweah/rawgo/primitives/phone v0.1.0
-	github.com/ericsonweah/rawgo/primitives/quic v0.1.0
+	github.com/ericsonweah/rawgo/primitives/netcalc v0.2.0
+	github.com/ericsonweah/rawgo/primitives/phone v0.2.0
+	github.com/ericsonweah/rawgo/primitives/quic v0.3.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/servicemesh v0.2.0
-	github.com/ericsonweah/rawgo/primitives/sharding v0.1.0
+	github.com/ericsonweah/rawgo/primitives/sharding v0.2.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 

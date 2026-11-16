@@ -958,8 +958,8 @@ func NewLabServer(listenAddr string) (*LabServer, error) {
 
 	srvCfg := unified.DefaultServerConfig()
 	srvCfg.Addr = listenAddr
-	srvCfg.HTTPConfig.ReadTimeout = 2 * time.Minute
-	srvCfg.HTTPConfig.WriteTimeout = 2 * time.Minute
+	srvCfg.HTTPConfig.ReadTimeout = 10 * time.Minute
+	srvCfg.HTTPConfig.WriteTimeout = 10 * time.Minute
 	srvCfg.ShutdownTimeout = 5 * time.Second
 	srv, err := unified.NewServer(srvCfg)
 	if err != nil {
@@ -1252,6 +1252,45 @@ func NewLabServer(listenAddr string) (*LabServer, error) {
 		}
 		ls.mu.Unlock()
 		rep, err := RunFrontierV180Evaluation("standalone", ls.Ledger, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	})
+
+	rt.Get("/api/lab/frontier-v1120", func(w http.ResponseWriter, _ *http.Request) {
+		rep, err := RunFrontierV1120Evaluation("standalone", ls.Ledger, FrontierV1120Request{
+			RunID:                  "v1120-default-snapshot",
+			Currency:               "USD",
+			PortfolioNotionalMinor: 5_000_000,
+			FVMGridN:               32,
+			SDPDirection:           "NT",
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	})
+
+	rt.Post("/api/lab/frontier-v1120", func(w http.ResponseWriter, r *http.Request) {
+		var req FrontierV1120Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ls.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ls.seq++
+			req.RunID = fmt.Sprintf("v1120-api-%d", ls.seq)
+		}
+		ls.mu.Unlock()
+		rep, err := RunFrontierV1120Evaluation("standalone", ls.Ledger, req)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 			return

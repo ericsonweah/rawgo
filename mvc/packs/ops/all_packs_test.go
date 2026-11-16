@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ericsonweah/rawgo/mvc/core"
+	adminpack "github.com/ericsonweah/rawgo/mvc/packs/admin"
 	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
 	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
 	datapack "github.com/ericsonweah/rawgo/mvc/packs/data"
@@ -63,17 +64,17 @@ func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
 		t.Fatalf("core.New with 6 packs: %v", err)
 	}
 
-	// 20 core + 11 data + 16 ai + 7 protocol + 21 ops (mehrotra shared with commerce) + 3 observability + 22 commerce = 99 active primitives
-	if got := len(app.ActivePrimitives()); got != 99 {
-		t.Fatalf("expected 99 active primitives across core + 6 domain packs, got %d", got)
+	// 20 core + 15 data + 18 ai + 9 protocol + 25 ops (mehrotra shared with commerce) + 3 observability + 23 commerce = 112 active primitives
+	if got := len(app.ActivePrimitives()); got != 112 {
+		t.Fatalf("expected 112 active primitives across core + 6 domain packs, got %d", got)
 	}
-	// Attach 7th domain pack (scicomp): +13 unique primitives (tensor, sim, symplectic, ode, infogeo, eikonal, dg, parareal, fmm, etdrk4, tucker, multigrid, weno; sde, fem, tda, sinkhorn, control & unified shared) = 112
+	// Attach 7th domain pack (scicomp): +16 unique primitives (tensor, sim, symplectic, ode, infogeo, eikonal, dg, parareal, fmm, etdrk4, tucker, multigrid, weno, sdp, pdhg, fvm; sde, fem, tda, sinkhorn, control & unified shared) = 128
 	sp := scicomppack.New()
 	if err := app.Use(sp); err != nil {
 		t.Fatalf("app.Use(scicomp): %v", err)
 	}
-	if got := len(app.ActivePrimitives()); got != 112 {
-		t.Fatalf("expected 112 active primitives across core + all 7 domain packs, got %d", got)
+	if got := len(app.ActivePrimitives()); got != 128 {
+		t.Fatalf("expected 128 active primitives across core + all 7 domain packs, got %d", got)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -260,5 +261,31 @@ func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
 	opsWave8Resp.Body.Close()
 	if opsWave8Resp.StatusCode != http.StatusOK || opsWave8["all_certified"] != true {
 		t.Fatalf("unexpected /api/ops/vault-cedar-bdd-sbom-petri response: status=%d body=%v", opsWave8Resp.StatusCode, opsWave8)
+	}
+
+	// 7. Wave 9 domain-pack endpoint verification (Ops ACME v0.2.0 + Provenance + Compliance + 2PC/3PC + ProcessMine)
+	opsWave9Req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/ops/acme-provenance-compliance-twopc-processmine", nil)
+	if err != nil {
+		t.Fatalf("NewRequest /api/ops/acme-provenance-compliance-twopc-processmine: %v", err)
+	}
+	opsWave9Req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	opsWave9Resp, err := http.DefaultClient.Do(opsWave9Req)
+	if err != nil {
+		t.Fatalf("POST /api/ops/acme-provenance-compliance-twopc-processmine: %v", err)
+	}
+	var opsWave9 map[string]any
+	_ = json.NewDecoder(opsWave9Resp.Body).Decode(&opsWave9)
+	opsWave9Resp.Body.Close()
+	if opsWave9Resp.StatusCode != http.StatusOK || opsWave9["all_certified"] != true {
+		t.Fatalf("unexpected /api/ops/acme-provenance-compliance-twopc-processmine response: status=%d body=%v", opsWave9Resp.StatusCode, opsWave9)
+	}
+
+	// 8. Verify 8th domain pack (admin): +4 unique primitives (admin, search, editor, image) -> 132 active primitives across core + all 8 packs.
+	admp := adminpack.New(adminpack.Options{AllowUnauthenticated: true})
+	if err := app.Use(admp); err != nil {
+		t.Fatalf("app.Use(admin): %v", err)
+	}
+	if got := len(app.ActivePrimitives()); got != 132 {
+		t.Fatalf("expected 132 active primitives across core + all 8 domain packs, got %d", got)
 	}
 }

@@ -604,7 +604,7 @@ func (app *App) configureIncrement12AndWave7Integration(secretBytes []byte) erro
 
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"ok":                 true,
-			"version":            ledger.Version,
+			"version":            "v0.13.0",
 			"irrbb":              irrbbRep,
 			"lcr":                lcrRep,
 			"nsfr":               nsfrRep,

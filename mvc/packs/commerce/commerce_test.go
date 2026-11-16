@@ -217,8 +217,8 @@ func TestRegimeWassersteinBarycenterMarginHoldAndDebiasedDivergence(t *testing.T
 	if _, err := core.New(core.Options{Config: cfg, Extensions: []core.Extension{pack}}); err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
-	if len(pack.Primitives()) != 22 {
-		t.Fatalf("expected 22 primitives in commerce pack, got %d", len(pack.Primitives()))
+	if len(pack.Primitives()) != 23 {
+		t.Fatalf("expected 23 primitives in commerce pack, got %d", len(pack.Primitives()))
 	}
 	if _, err := pack.Ledger.Mint("mint-bary-cash", "acct_bary_cash", 8_000_000); err != nil {
 		t.Fatalf("Mint cash: %v", err)

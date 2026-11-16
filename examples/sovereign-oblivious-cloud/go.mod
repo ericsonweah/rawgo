@@ -3,14 +3,14 @@ module github.com/ericsonweah/rawgo/examples/sovereign-oblivious-cloud
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/absinterp v0.1.0
-	github.com/ericsonweah/rawgo/primitives/dkg v0.1.0
+	github.com/ericsonweah/rawgo/primitives/absinterp v0.2.0
+	github.com/ericsonweah/rawgo/primitives/dkg v0.2.0
 	github.com/ericsonweah/rawgo/primitives/entropy v0.1.0
 	github.com/ericsonweah/rawgo/primitives/fountain v0.2.0
-	github.com/ericsonweah/rawgo/primitives/netcalc v0.1.0
+	github.com/ericsonweah/rawgo/primitives/netcalc v0.2.0
 	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
-	github.com/ericsonweah/rawgo/primitives/oram v0.1.0
-	github.com/ericsonweah/rawgo/primitives/sessiontype v0.1.0
+	github.com/ericsonweah/rawgo/primitives/oram v0.2.0
+	github.com/ericsonweah/rawgo/primitives/sessiontype v0.2.0
 	github.com/ericsonweah/rawgo/primitives/succinct v0.2.0
 )
 

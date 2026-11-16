@@ -47,7 +47,7 @@ func (p *Pack) Name() string { return "data" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.15.0"},
+		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.16.0"},
 		{Name: "sql", ModulePath: "github.com/ericsonweah/rawgo/primitives/sql", Version: "v0.4.0"},
 		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.1.0"},
 		{Name: "cdc", ModulePath: "github.com/ericsonweah/rawgo/primitives/cdc", Version: "v0.2.0"},
@@ -58,6 +58,10 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "olap", ModulePath: "github.com/ericsonweah/rawgo/primitives/olap", Version: "v0.2.0"},
 		{Name: "fmindex", ModulePath: "github.com/ericsonweah/rawgo/primitives/fmindex", Version: "v0.2.0"},
 		{Name: "succinct", ModulePath: "github.com/ericsonweah/rawgo/primitives/succinct", Version: "v0.2.0"},
+		{Name: "fst", ModulePath: "github.com/ericsonweah/rawgo/primitives/fst", Version: "v0.2.0"},
+		{Name: "sais", ModulePath: "github.com/ericsonweah/rawgo/primitives/sais", Version: "v0.2.0"},
+		{Name: "csa", ModulePath: "github.com/ericsonweah/rawgo/primitives/csa", Version: "v0.2.0"},
+		{Name: "sharding", ModulePath: "github.com/ericsonweah/rawgo/primitives/sharding", Version: "v0.2.0"},
 	}
 }
 
@@ -115,6 +119,9 @@ func (p *Pack) Attach(app *core.App) error {
 			"pg_pipeline_mode_supported":        true,
 			"pgoutput_codec_supported":          true,
 			"causal_replica_router_supported":   true,
+			"aqe_adaptive_join_supported":       true,
+			"ivm_incremental_views_supported":   true,
+			"pivot_unpivot_supported":           true,
 		})
 	}))
 
@@ -160,6 +167,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/data/sqlite-v015-olap-fmindex-succinct", wave8Handler)
 	app.Router.Handle(http.MethodPost, "/api/data/sqlite-v015-olap-fmindex-succinct", wave8Handler)
+
+	app.RegisterOperation("data.wave9.sqlite_fst_sais_csa_sharding", func(ctx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return ProbeSQLiteV016FSTSAISCSAAndSharding(ctx, nil)
+	})
+	wave9Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := ProbeSQLiteV016FSTSAISCSAAndSharding(r.Context(), nil)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/data/sqlite-v016-fst-sais-csa-sharding", wave9Handler)
+	app.Router.Handle(http.MethodPost, "/api/data/sqlite-v016-fst-sais-csa-sharding", wave9Handler)
 	return nil
 }
 

@@ -112,7 +112,7 @@ if [ "${RAWGO_SKIP_NODE:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
     node tools/check-exports.js
   )
 
-  echo "--> [Supplemental Node Runtime Check] @rawgo/frontend export, Passkey, AI stream, i18n, feature, Nexos, WebAuthn PRF/RAR, and OPFS WAL contracts"
+  echo "--> [Supplemental Node Runtime Check] @rawgo/frontend export, Passkey, AI stream, i18n, feature, Nexos, WebAuthn PRF/RAR, OPFS WAL, and PrivacyPass/DBSC/PQ-HTTPSig contracts"
   (
     cd "$ISO_FRONTEND/frontend"
     node tools/check-zero-deps.js
@@ -124,6 +124,7 @@ if [ "${RAWGO_SKIP_NODE:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
     node tools/test-nexos.mjs
     node tools/test-admin.mjs
     node tools/test-prf-stepup-and-opfs-wal.mjs
+    node tools/test-privacy-pass-dbsc-httpsig.mjs
   )
 fi
 

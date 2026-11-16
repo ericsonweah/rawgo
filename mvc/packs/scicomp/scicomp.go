@@ -79,6 +79,9 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "tucker", ModulePath: "github.com/ericsonweah/rawgo/primitives/tucker", Version: "v0.2.0"},
 		{Name: "multigrid", ModulePath: "github.com/ericsonweah/rawgo/primitives/multigrid", Version: "v0.2.0"},
 		{Name: "weno", ModulePath: "github.com/ericsonweah/rawgo/primitives/weno", Version: "v0.2.0"},
+		{Name: "sdp", ModulePath: "github.com/ericsonweah/rawgo/primitives/sdp", Version: "v0.2.0"},
+		{Name: "pdhg", ModulePath: "github.com/ericsonweah/rawgo/primitives/pdhg", Version: "v0.2.0"},
+		{Name: "fvm", ModulePath: "github.com/ericsonweah/rawgo/primitives/fvm", Version: "v0.2.0"},
 		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.12.0"},
 	}
 }
@@ -794,6 +797,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Post("/_packs/scicomp/amg-fmg-wenoz-euler", wave8Handler)
 	app.Router.Post("/api/scicomp/amg-fmg-wenoz-euler", wave8Handler)
+
+	app.RegisterOperation("scicomp.wave9.sdp_pdhg_fvm2d", func(ctx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return p.RunSDPPDHGAndFVM2DPipeline(ctx)
+	})
+	wave9Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := p.RunSDPPDHGAndFVM2DPipeline(r.Context())
+		if err != nil {
+			writePackCPUError(w, err)
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Post("/_packs/scicomp/sdp-pdhg-fvm2d", wave9Handler)
+	app.Router.Post("/api/scicomp/sdp-pdhg-fvm2d", wave9Handler)
 
 	return nil
 }

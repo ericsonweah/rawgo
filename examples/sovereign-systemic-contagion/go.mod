@@ -3,12 +3,12 @@ module github.com/ericsonweah/rawgo/examples/sovereign-systemic-contagion
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/copula v0.0.0
-	github.com/ericsonweah/rawgo/primitives/evt v0.0.0
-	github.com/ericsonweah/rawgo/primitives/monitor v0.0.0
-	github.com/ericsonweah/rawgo/primitives/pgm v0.0.0
+	github.com/ericsonweah/rawgo/primitives/copula v0.2.0
+	github.com/ericsonweah/rawgo/primitives/evt v0.2.0
+	github.com/ericsonweah/rawgo/primitives/monitor v0.2.0
+	github.com/ericsonweah/rawgo/primitives/pgm v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/treewidth v0.0.0
+	github.com/ericsonweah/rawgo/primitives/treewidth v0.1.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 

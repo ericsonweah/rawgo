@@ -57,6 +57,8 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "fountain", ModulePath: "github.com/ericsonweah/rawgo/primitives/fountain", Version: "v0.2.0"},
 		{Name: "disruptor", ModulePath: "github.com/ericsonweah/rawgo/primitives/disruptor", Version: "v0.2.0"},
 		{Name: "stm", ModulePath: "github.com/ericsonweah/rawgo/primitives/stm", Version: "v0.2.0"},
+		{Name: "netcalc", ModulePath: "github.com/ericsonweah/rawgo/primitives/netcalc", Version: "v0.2.0"},
+		{Name: "webrtc", ModulePath: "github.com/ericsonweah/rawgo/primitives/webrtc", Version: "v0.2.0"},
 	}
 }
 
@@ -90,6 +92,8 @@ func (p *Pack) Attach(app *core.App) error {
 			"stm_tl2_opacity_supported":      true,
 			"codel_lifo_admission_supported": true,
 			"cost_weighted_limiter_supported": true,
+			"netcalc_pboo_supported":         true,
+			"webrtc_dcep_stun_supported":     true,
 			"http3_addr":                     p.HTTP3Addr(),
 			"rpc_mount":                      "/_rpc",
 		})
@@ -108,6 +112,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/protocol/raptor-disruptor-stm", wave8Handler)
 	app.Router.Handle(http.MethodPost, "/api/protocol/raptor-disruptor-stm", wave8Handler)
+
+	app.RegisterOperation("protocol.wave9.netcalc_webrtc", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return ProbeNetCalcPBOOAndWebRTCDataChannelSuite(opCtx)
+	})
+	wave9Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w9Err := ProbeNetCalcPBOOAndWebRTCDataChannelSuite(r.Context())
+		if w9Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w9Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/protocol/netcalc-webrtc", wave9Handler)
+	app.Router.Handle(http.MethodPost, "/api/protocol/netcalc-webrtc", wave9Handler)
 	return nil
 }
 

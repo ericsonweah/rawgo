@@ -58,4 +58,25 @@ func TestObservabilityPackStandaloneWithCore(t *testing.T) {
 	if otlpRec.Code != http.StatusOK || !strings.Contains(otlpRec.Body.String(), "resourceSpans") {
 		t.Fatalf("unexpected OTLP export: code=%d body=%s", otlpRec.Code, otlpRec.Body.String())
 	}
+
+	// 4. WAF v0.2.0 lexical SQLi/XSS + path traversal + AnomalyMiddleware bridge
+	if got := pack.Primitives()[2].Version; got != "v0.2.0" {
+		t.Fatalf("expected waf v0.2.0 in observability.Primitives(), got %q", got)
+	}
+	wafRepRaw, err := app.ExecuteOperation(ctx, "observability.wave9.waf_lexical_anomaly", nil)
+	if err != nil {
+		t.Fatalf("ExecuteOperation(observability.wave9.waf_lexical_anomaly): %v", err)
+	}
+	wafRep, ok := wafRepRaw.(*obspack.WAFLexicalAnomalyReport)
+	if !ok || !wafRep.AllCertified || wafRep.WAFVersion != "v0.2.0" {
+		t.Fatalf("unexpected WAF v0.2.0 report: %#v", wafRepRaw)
+	}
+	anomWrapped := pack.AnomalyMiddleware(app.Handler())
+	sqliRec := httptest.NewRecorder()
+	sqliReq := httptest.NewRequest(http.MethodGet, "/_packs/observability/status?q=1%27%20UNION%20SELECT%201,2--", nil)
+	sqliReq.RemoteAddr = "127.0.0.1:54399"
+	anomWrapped.ServeHTTP(sqliRec, sqliReq)
+	if sqliRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden from AnomalyMiddleware on lexical SQLi, got %d", sqliRec.Code)
+	}
 }

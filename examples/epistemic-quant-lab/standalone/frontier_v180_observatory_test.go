@@ -244,7 +244,7 @@ func TestRunFrontierV180EvaluationBitExactDeterminismAndObservatory9Panels(t *te
 		t.Fatalf("RenderObservatoryPageHTML contains fmt.Sprintf formatting defect: %%!")
 	}
 	for _, want := range []string{
-		"RawGo v1.8.0 — Philosophical, Topological &amp; Quantitative Visual Observatory",
+		"RawGo v1.12.0 — Philosophical, Topological &amp; Quantitative Visual Observatory",
 		"wave8-hopf-petri-amg-wenoz-sacva",
 		`id="panel-wave8-heading"`,
 		`id="svg-hopf-spectral-petri"`,

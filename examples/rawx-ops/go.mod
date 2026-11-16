@@ -3,13 +3,13 @@ module github.com/ericsonweah/rawgo/examples/rawx-ops
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/access v0.2.0
+	github.com/ericsonweah/rawgo/primitives/access v0.3.0
 	github.com/ericsonweah/rawgo/primitives/concurrency v0.1.0
 	github.com/ericsonweah/rawgo/primitives/console v0.1.0
 	github.com/ericsonweah/rawgo/primitives/journal v0.1.0
 	github.com/ericsonweah/rawgo/primitives/observe v0.2.0
 	github.com/ericsonweah/rawgo/primitives/pm v0.1.0
-	github.com/ericsonweah/rawgo/primitives/queue v0.2.0
+	github.com/ericsonweah/rawgo/primitives/queue v0.3.0
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0
 	github.com/ericsonweah/rawgo/primitives/vault v0.2.0
 )

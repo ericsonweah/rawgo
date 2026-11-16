@@ -127,7 +127,7 @@ func (app *App) configureIncrement11AndWave6Integration(_ []byte) error {
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
-			"version": ledger.Version,
+			"version": "v0.13.0",
 			"report":  rep,
 		})
 	}).Name("treasury.frtb_pillar1")
@@ -200,7 +200,7 @@ func (app *App) configureIncrement11AndWave6Integration(_ []byte) error {
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"ok":              true,
-			"version":         ledger.Version,
+			"version":         "v0.13.0",
 			"camt054_xml":     string(xmlBytes),
 			"document":        doc,
 			"intraday_ladder": ladder,

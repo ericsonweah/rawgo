@@ -3,11 +3,11 @@ module github.com/ericsonweah/rawgo/examples/sovereign-mehrotra-ipm
 go 1.27.3
 
 require (
-	github.com/ericsonweah/rawgo/primitives/frankwolfe v0.0.0
-	github.com/ericsonweah/rawgo/primitives/lbfgs v0.0.0
+	github.com/ericsonweah/rawgo/primitives/frankwolfe v0.1.0
+	github.com/ericsonweah/rawgo/primitives/lbfgs v0.1.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
-	github.com/ericsonweah/rawgo/primitives/mehrotra v0.0.0
-	github.com/ericsonweah/rawgo/primitives/opt v0.0.0
+	github.com/ericsonweah/rawgo/primitives/mehrotra v0.4.0
+	github.com/ericsonweah/rawgo/primitives/opt v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )

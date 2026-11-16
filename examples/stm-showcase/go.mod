@@ -2,6 +2,6 @@ module github.com/ericsonweah/rawgo/examples/stm-showcase
 
 go 1.24.0
 
-require github.com/ericsonweah/rawgo/primitives/stm v0.0.0
+require github.com/ericsonweah/rawgo/primitives/stm v0.2.0
 
 replace github.com/ericsonweah/rawgo/primitives/stm => ../../primitives/stm

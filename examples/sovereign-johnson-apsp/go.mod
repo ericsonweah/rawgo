@@ -3,12 +3,12 @@ module github.com/ericsonweah/rawgo/examples/sovereign-johnson-apsp
 go 1.27.3
 
 require (
-	github.com/ericsonweah/rawgo/primitives/dinic v0.0.0
-	github.com/ericsonweah/rawgo/primitives/graph v0.0.0
-	github.com/ericsonweah/rawgo/primitives/johnson v0.0.0
+	github.com/ericsonweah/rawgo/primitives/dinic v0.1.0
+	github.com/ericsonweah/rawgo/primitives/graph v0.1.0
+	github.com/ericsonweah/rawgo/primitives/johnson v0.1.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/tarjan v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tarjan v0.1.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 

@@ -1262,6 +1262,140 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
+	// Verify v0.16.0 Adaptive Query Execution (AQE Broadcast & Skew-Split), Algebraic Z-Bag IVM, and SQL PIVOT / UNPIVOT
+	v0160Path := filepath.Join(tmpDir, "v0160_aqe_ivm_pivot.sqlite")
+	v0160Eng, err := sqlite.OpenEngine(v0160Path)
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.16.0 OpenEngine FAILED: %v\n", err)
+		return 1
+	}
+	v0160Eng.SetVectorizedExecutionEnabled(true)
+	v0160Eng.SetAdaptiveExecutionEnabled(true)
+	var v0160Bootstrap strings.Builder
+	v0160Bootstrap.WriteString(`
+		CREATE TABLE v0160_desks (desk_id TEXT PRIMARY KEY, region TEXT NOT NULL, active INTEGER NOT NULL) STRICT;
+		INSERT INTO v0160_desks VALUES ('FX_HOT', 'NYC', 1), ('RATES_A', 'LDN', 1), ('RATES_B', 'SGP', 1), ('OLD', 'ZUR', 0);
+		CREATE TABLE v0160_trades (trade_id INTEGER PRIMARY KEY, desk_id TEXT NOT NULL, notional INTEGER NOT NULL, quarter TEXT NOT NULL) STRICT;
+		INSERT INTO v0160_trades VALUES `)
+	for i := 1; i <= 120; i++ {
+		if i > 1 {
+			v0160Bootstrap.WriteByte(',')
+		}
+		desk := "FX_HOT"
+		qtr := "Q1"
+		if i > 100 {
+			if i%2 == 0 {
+				desk = "RATES_A"
+				qtr = "Q2"
+			} else {
+				desk = "RATES_B"
+			}
+		} else if i%3 == 0 {
+			qtr = "Q2"
+		}
+		fmt.Fprintf(&v0160Bootstrap, "(%d, '%s', %d, '%s')", i, desk, int64(i)*100, qtr)
+	}
+	v0160Bootstrap.WriteString(`;
+		CREATE TABLE v0160_orders (id INTEGER PRIMARY KEY, acct TEXT NOT NULL, amount INTEGER NOT NULL) STRICT;
+		INSERT INTO v0160_orders VALUES (1, 'A1', 200), (2, 'A1', 900), (3, 'A2', 450);
+		CREATE TABLE v0160_rev (desk TEXT NOT NULL, quarter TEXT NOT NULL, rev INTEGER NOT NULL) STRICT;
+		INSERT INTO v0160_rev VALUES ('FX', 'Q1', 1200), ('FX', 'Q2', 1500), ('RATES', 'Q1', 800), ('RATES', 'Q2', 950);
+	`)
+	if _, err := v0160Eng.Exec(ctx, v0160Bootstrap.String()); err != nil {
+		_ = v0160Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.16.0 DDL/seed FAILED: %v\n", err)
+		return 1
+	}
+	_, aqeBcast, err := sqlite.ExecuteAdaptiveJoinPlan(ctx, v0160Eng, sqlite.AdaptiveJoinConfig{
+		PlannedStrategy:       sqlite.AdaptiveStrategySortMerge,
+		BroadcastRowThreshold: 16,
+		BuildTable:            "v0160_desks",
+		BuildWhere:            "active = 1",
+		BuildKeyColumn:        "desk_id",
+		BuildProjectColumns:   []string{"desk_id", "region"},
+		ProbeTable:            "v0160_trades",
+		ProbeKeyColumn:        "desk_id",
+		ProbeProjectColumns:   []string{"trade_id", "desk_id", "notional"},
+	})
+	if err != nil || !aqeBcast.ConvertedToBroadcast || aqeBcast.OutputRows != 120 {
+		_ = v0160Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.16.0 AQE broadcast FAILED: stats=%+v err=%v\n", aqeBcast, err)
+		return 1
+	}
+	_, aqeSkew, err := sqlite.ExecuteAdaptiveJoinPlan(ctx, v0160Eng, sqlite.AdaptiveJoinConfig{
+		PlannedStrategy:        sqlite.AdaptiveStrategyPartitionedHash,
+		BroadcastRowThreshold:  1,
+		SkewSplitFactor:        4,
+		SkewRatioThreshold:     2.0,
+		SkewMinHeavyHitterRows: 40,
+		NumPartitions:          8,
+		Workers:                4,
+		BuildTable:             "v0160_desks",
+		BuildWhere:             "active = 1",
+		BuildKeyColumn:         "desk_id",
+		BuildProjectColumns:    []string{"desk_id", "region"},
+		ProbeTable:             "v0160_trades",
+		ProbeKeyColumn:         "desk_id",
+		ProbeProjectColumns:    []string{"trade_id", "desk_id", "notional"},
+	})
+	if err != nil || !aqeSkew.SkewDetected || aqeSkew.OutputRows != 120 {
+		_ = v0160Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.16.0 AQE skew-split FAILED: stats=%+v err=%v\n", aqeSkew, err)
+		return 1
+	}
+	if _, err := sqlite.CreateIncrementalView(ctx, v0160Eng, "v0160_ivm_acct",
+		`SELECT acct, COUNT(*) AS cnt, SUM(amount) AS total_amt, MAX(amount) AS max_amt FROM v0160_orders GROUP BY acct`); err != nil {
+		_ = v0160Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.16.0 CreateIncrementalView FAILED: %v\n", err)
+		return 1
+	}
+	ivmDeltaStats, err := sqlite.ApplyIVMDelta(ctx, v0160Eng, "v0160_ivm_acct", []sqlite.IVMDeltaRow{
+		{Table: "v0160_orders", Values: []sqlite.Value{sqlite.IntValue(2), sqlite.TextValue("A1"), sqlite.IntValue(900)}, Weight: -1},
+		{Table: "v0160_orders", Values: []sqlite.Value{sqlite.IntValue(4), sqlite.TextValue("A1"), sqlite.IntValue(350)}, Weight: +1},
+	})
+	if err != nil || ivmDeltaStats.ExtremumFallbacks < 1 {
+		_ = v0160Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.16.0 ApplyIVMDelta FAILED: stats=%+v err=%v\n", ivmDeltaStats, err)
+		return 1
+	}
+	ivmRowQR, err := v0160Eng.Query(ctx, `SELECT cnt, total_amt, max_amt FROM v0160_ivm_acct WHERE acct = 'A1'`)
+	if err != nil || len(ivmRowQR.Rows) != 1 || ivmRowQR.Rows[0][1].Int64() != 550 || ivmRowQR.Rows[0][2].Int64() != 350 {
+		_ = v0160Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.16.0 IVM query FAILED: res=%+v err=%v\n", ivmRowQR, err)
+		return 1
+	}
+	unpivotQR, err := v0160Eng.Query(ctx, `
+		SELECT desk, quarter, rev
+		FROM (
+			SELECT desk, q1_rev, q2_rev
+			FROM v0160_rev
+			PIVOT (SUM(rev) FOR quarter IN ('Q1' AS q1_rev, 'Q2' AS q2_rev)) AS p
+		) AS wide
+		UNPIVOT (rev FOR quarter IN (q1_rev AS 'Q1', q2_rev AS 'Q2')) AS u
+		ORDER BY desk ASC, quarter ASC
+	`)
+	_ = v0160Eng.Close()
+	if err != nil || len(unpivotQR.Rows) != 4 || unpivotQR.Rows[0][2].Int64() != 1200 || unpivotQR.Rows[3][2].Int64() != 950 {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.16.0 PIVOT/UNPIVOT FAILED: res=%+v err=%v\n", unpivotQR, err)
+		return 1
+	}
+	// Also verify SQL DDL `CREATE INCREMENTAL VIEW` syntax on in-memory engine.
+	memIVM, err := sqlite.OpenEngine(":memory:")
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.16.0 OpenEngine(:memory:) FAILED: %v\n", err)
+		return 1
+	}
+	_, ivmDDLErr := memIVM.Exec(ctx, `
+		CREATE TABLE t_ivm (id INTEGER PRIMARY KEY, k TEXT NOT NULL, v INTEGER NOT NULL) STRICT;
+		INSERT INTO t_ivm VALUES (1, 'X', 10);
+		CREATE INCREMENTAL VIEW mv_t AS SELECT k, SUM(v) AS s FROM t_ivm GROUP BY k;
+	`)
+	_ = memIVM.Close()
+	if ivmDDLErr != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.16.0 CREATE INCREMENTAL VIEW FAILED: %v\n", ivmDDLErr)
+		return 1
+	}
+
 	rep, err := sqlite.InspectFile(dbPath)
 	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 || len(rep.Stat1Entries) == 0 || len(rep.Stat4Entries) == 0 {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test InspectFile FAILED: %+v err=%v\n", rep, err)
@@ -1275,7 +1409,7 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 
 	cliIntegrity := "skipped"
 	if bin, berr := exec.LookPath("sqlite3"); berr == nil {
-		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath, walRepPath, v0130Path, v0140Path, v0150Path} {
+		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath, walRepPath, v0130Path, v0140Path, v0150Path, v0160Path} {
 			out, cerr := exec.Command(bin, p, "PRAGMA integrity_check;").CombinedOutput()
 			if cerr != nil || strings.TrimSpace(string(out)) != "ok" {
 				fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 integrity_check (%s) FAILED: %v (%s)\n", p, cerr, string(out))
@@ -1310,21 +1444,25 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 			"system_sqlite3":                 cliIntegrity,
 			"v0120_strict_expr_percentile":   "PASS",
 			"v0130_vectorized_window_rowval": "PASS",
-			"v0140_dpccp_bloom_asof":         "PASS",
-			"v0150_merge_morsel_pgq":         "PASS",
-			"vectorized_batches":             v0130Batches,
-			"window_exclude_verified":        true,
-			"row_value_seek_indexed":         true,
-			"dpccp_10rel_subgraphs":          dpPlan.ConnectedSubgraphsEvaluated,
-			"bloom_hash_join_filtered_rows":  bloomStats.BloomFilteredRows,
-			"asof_join_verified":             true,
-			"merge_into_verified":            true,
-			"morsel_parallel_agg_verified":   morselAgg.ParityVerified,
-			"sql_pgq_paths_matched":          len(pgqRep.Matches),
+			"v0140_dpccp_bloom_asof":          "PASS",
+			"v0150_merge_morsel_pgq":          "PASS",
+			"v0160_aqe_ivm_pivot":             "PASS",
+			"vectorized_batches":              v0130Batches,
+			"window_exclude_verified":         true,
+			"row_value_seek_indexed":          true,
+			"dpccp_10rel_subgraphs":           dpPlan.ConnectedSubgraphsEvaluated,
+			"bloom_hash_join_filtered_rows":   bloomStats.BloomFilteredRows,
+			"asof_join_verified":              true,
+			"merge_into_verified":             true,
+			"morsel_parallel_agg_verified":    morselAgg.ParityVerified,
+			"sql_pgq_paths_matched":           len(pgqRep.Matches),
+			"aqe_broadcast_and_skew_verified": aqeBcast.ConvertedToBroadcast && aqeSkew.SkewDetected,
+			"ivm_delta_maintenance_verified":  true,
+			"sql_pivot_unpivot_verified":      true,
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d v0130=PASS v0140=PASS v0150=PASS integrity=%v system_sqlite3=%s\n",
+	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d v0130=PASS v0140=PASS v0150=PASS v0160=PASS integrity=%v system_sqlite3=%s\n",
 		sqlite.DriverName, sqlite.Version, rep.JournalMode, rep.PageCount, len(rep.Tables), len(rep.Indexes), len(rep.Triggers), len(rep.Views), len(rep.VirtualTables), rep.IntegrityOK, cliIntegrity)
 	return 0
 }

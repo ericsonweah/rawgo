@@ -125,8 +125,8 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 
 	srvCfg := unified.DefaultServerConfig()
 	srvCfg.Addr = listenAddr
-	srvCfg.HTTPConfig.ReadTimeout = 2 * time.Minute
-	srvCfg.HTTPConfig.WriteTimeout = 2 * time.Minute
+	srvCfg.HTTPConfig.ReadTimeout = 10 * time.Minute
+	srvCfg.HTTPConfig.WriteTimeout = 10 * time.Minute
 	srvCfg.ShutdownTimeout = 5 * time.Second
 	srv, err := unified.NewServer(srvCfg)
 	if err != nil {
@@ -428,6 +428,45 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 		_ = json.NewEncoder(w).Encode(rep)
 	}))
 
+	app.Router.Get("/api/lab/frontier-v1120", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rep, err := standalone.RunFrontierV1120Evaluation("mvc", app.Ledger.Engine, standalone.FrontierV1120Request{
+			RunID:                  "v1120-default-snapshot",
+			Currency:               "USD",
+			PortfolioNotionalMinor: 5_000_000,
+			FVMGridN:               32,
+			SDPDirection:           "NT",
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	}))
+
+	app.Router.Post("/api/lab/frontier-v1120", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req standalone.FrontierV1120Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ms.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ms.seq++
+			req.RunID = fmt.Sprintf("mvc-v1120-%d", ms.seq)
+		}
+		ms.mu.Unlock()
+		rep, err := standalone.RunFrontierV1120Evaluation("mvc", app.Ledger.Engine, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	}))
+
 	app.Router.Get("/api/lab/observatory-snapshot", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		snap, err := standalone.BuildObservatorySnapshot("mvc", app.Ledger.Engine)
 		if err != nil {
@@ -459,11 +498,12 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 	}))
 
 	mvcHTTPHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/lab/frontier-v180" &&
+		if r.Method == http.MethodPost &&
+			(r.URL.Path == "/api/lab/frontier-v180" || r.URL.Path == "/api/lab/frontier-v1120") &&
 			!strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") &&
 			strings.TrimSpace(r.Header.Get("X-Requested-With")) == "" {
 			rClone := r.Clone(r.Context())
-			rClone.Header.Set("X-Requested-With", "RawGo-Frontier-V180-JSON")
+			rClone.Header.Set("X-Requested-With", "RawGo-Frontier-JSON")
 			app.ServeHTTP(w, rClone)
 			return
 		}
@@ -678,6 +718,23 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return errors.New("standalone <-> mvc v1.8.0 frontier parity diverged")
 	}
 
+	v1120Stand, err := standalone.RunFrontierV1120Evaluation("standalone", standSrv.Ledger, standalone.FrontierV1120Request{RunID: "demo-v1120"})
+	if err != nil {
+		return err
+	}
+	v1120MVC, err := standalone.RunFrontierV1120Evaluation("mvc", mvcSrv.App.Ledger.Engine, standalone.FrontierV1120Request{RunID: "demo-v1120"})
+	if err != nil {
+		return err
+	}
+	normV1120Stand := v1120Stand
+	normV1120MVC := v1120MVC
+	normV1120Stand.Mode = ""
+	normV1120MVC.Mode = ""
+	if !v1120Stand.AllTracksCertifiedOK || !v1120MVC.AllTracksCertifiedOK ||
+		!reflect.DeepEqual(normV1120Stand, normV1120MVC) {
+		return errors.New("standalone <-> mvc v1.12.0 frontier parity diverged")
+	}
+
 	fmt.Fprintf(out, "Epistemic & Regulated Quantitative Lab Demo: PASS\n")
 	fmt.Fprintf(out, "  Pillar 1 (AGM-8 / Rung-3 / CEGAR) : AGM=%t | Rung3=%.0f bps | CEGARBlock=%t\n",
 		standRep.AGM8PostulatesVerified, standRep.Rung3CounterfactualLossBps, standRep.CEGARViolatingBlocked)
@@ -720,6 +777,11 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		v180Stand.AMGIterations, v180Stand.AMGRelativeResidual,
 		v180Stand.SodL1Rho, v180Stand.DRATVerified,
 		v180Stand.TotalV180CapitalHoldMinor)
+	fmt.Fprintf(out, "  Frontier v1.12.0 (CupRing/SDP/FVM): pi4(S3)=%s CP2=%d!=%d | KB=%d | IM-Fit=%.3f (%s) | rPDHG=%.0fx | Euler2D=%.1e | Hold=%d minor\n",
+		v1120Stand.Pi4S3ZMod2Label, v1120Stand.CP2CupSquareCoeff, v1120Stand.WedgeS2S4CupSquareCoeff,
+		v1120Stand.KBGroupRuleCount, v1120Stand.ConformanceFitness, v1120Stand.PrimarySLABottleneck,
+		v1120Stand.RPDHGLPKKTSpeedup, v1120Stand.Euler2DMassDefect,
+		v1120Stand.TotalV1120CapitalHoldMinor)
 	fmt.Fprintf(out, "  Standalone <-> MVC Exact Parity   : BIT-EXACT VERIFIED\n")
 	return nil
 }

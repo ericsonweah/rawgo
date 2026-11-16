@@ -25,13 +25,13 @@ func TestMVCACMEAutoTLSFastCGIRelayAndHitlessExport(t *testing.T) {
 	}
 	foundACME := false
 	for _, p := range prims {
-		if p.Name == "acme" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/acme" && p.Version == "v0.1.0" {
+		if p.Name == "acme" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/acme" && p.Version == "v0.2.0" {
 			foundACME = true
 			break
 		}
 	}
 	if !foundACME {
-		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/acme v0.1.0 in mvc.IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/acme v0.2.0 in mvc.IntegratedPrimitives()")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

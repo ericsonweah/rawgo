@@ -24,23 +24,23 @@ func TestIncrement13AndWave8MVCEndToEnd(t *testing.T) {
 	// 1. Verify IntegratedPrimitives() reports all 21 Grand Unification IV upgraded primitives
 	//    and exact 119 primitives past v0.1.0 out of 300 total integrated primitives.
 	wantVersions := map[string]string{
-		"sqlite":      "v0.15.0",
+		"sqlite":      "v0.16.0",
 		"olap":        "v0.2.0",
 		"fmindex":     "v0.2.0",
 		"succinct":    "v0.2.0",
 		"mincostflow": "v0.2.0",
-		"ledger":      "v0.12.0",
+		"ledger":      "v0.13.0",
 		"vault":       "v0.2.0",
 		"policy":      "v0.2.0",
 		"bdd":         "v0.2.0",
 		"sbom":        "v0.2.0",
-		"auth":        "v0.14.0",
+		"auth":        "v0.15.0",
 		"disruptor":   "v0.2.0",
 		"stm":         "v0.2.0",
 		"fountain":    "v0.2.0",
 		"cdcl":        "v0.2.0",
 		"lsp":         "v0.2.0",
-		"gentzen":     "v0.9.0",
+		"gentzen":     "v0.10.0",
 		"petri":       "v0.2.0",
 		"multigrid":   "v0.2.0",
 		"weno":        "v0.2.0",
@@ -65,8 +65,8 @@ func TestIncrement13AndWave8MVCEndToEnd(t *testing.T) {
 			t.Fatalf("IntegratedPrimitives()[%q] = %q, want %q", name, got, want)
 		}
 	}
-	if pastV010 != 121 {
-		t.Fatalf("expected 121 primitives past v0.1.0 in IntegratedPrimitives(), got %d", pastV010)
+	if pastV010 != 139 {
+		t.Fatalf("expected 139 primitives past v0.1.0 in IntegratedPrimitives(), got %d", pastV010)
 	}
 
 	// 2. Warm cached sync.OnceValues dev keys and prove configureIncrement13AndWave8Integration
@@ -126,7 +126,7 @@ func TestIncrement13AndWave8MVCEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(prfRec.Body.Bytes(), &prfOut); err != nil {
 		t.Fatalf("decode prf-rar-stepup: %v", err)
 	}
-	if prfOut["all_certified"] != true || prfOut["auth_version"] != "v0.14.0" ||
+	if prfOut["all_certified"] != true || prfOut["auth_version"] != "v0.15.0" ||
 		prfOut["prf_dek_roundtrip_ok"] != true || prfOut["rar_tamper_rejected"] != true ||
 		prfOut["verified_subject"] != "usr_wave8_fx_chief" {
 		t.Fatalf("unexpected prf-rar-stepup payload: %+v", prfOut)
@@ -159,7 +159,7 @@ func TestIncrement13AndWave8MVCEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(tsyRec.Body.Bytes(), &tsyOut); err != nil {
 		t.Fatalf("decode treasury sacva-sma-camt053: %v", err)
 	}
-	if tsyOut["all_certified"] != true || tsyOut["version"] != "v0.12.0" || tsyOut["mincostflow_version"] != "v0.2.0" {
+	if tsyOut["all_certified"] != true || tsyOut["version"] != "v0.13.0" || tsyOut["mincostflow_version"] != "v0.2.0" {
 		t.Fatalf("unexpected treasury sacva-sma-camt053 payload: %+v", tsyOut)
 	}
 

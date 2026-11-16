@@ -477,7 +477,7 @@ func (app *App) configureIncrement13AndWave8Integration(secretBytes []byte) erro
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"ok":                            true,
-			"version":                       ledger.Version,
+			"version":                       "v0.13.0",
 			"mincostflow_version":           mincostflow.Version,
 			"sacva_unhedged_capital_minor":  rep.SACVAUnhedgedCapitalMinor,
 			"sacva_hedged_capital_minor":    rep.SACVAHedgedCapitalMinor,

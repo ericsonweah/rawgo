@@ -6,11 +6,11 @@ require (
 	github.com/ericsonweah/rawgo/primitives/gp v0.1.0
 	github.com/ericsonweah/rawgo/primitives/opt v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/tensor v0.2.0
-	github.com/ericsonweah/rawgo/primitives/timedauto v0.1.0
-	github.com/ericsonweah/rawgo/primitives/tucker v0.1.0
+	github.com/ericsonweah/rawgo/primitives/tensor v0.3.0
+	github.com/ericsonweah/rawgo/primitives/timedauto v0.2.0
+	github.com/ericsonweah/rawgo/primitives/tucker v0.2.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
-	github.com/ericsonweah/rawgo/primitives/workflow v0.1.0
+	github.com/ericsonweah/rawgo/primitives/workflow v0.2.0
 )
 
 replace (

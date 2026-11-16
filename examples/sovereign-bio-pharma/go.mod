@@ -6,9 +6,9 @@ require (
 	github.com/ericsonweah/rawgo/primitives/cas v0.1.0
 	github.com/ericsonweah/rawgo/primitives/fmindex v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ode v0.1.0
-	github.com/ericsonweah/rawgo/primitives/ot v0.1.0
-	github.com/ericsonweah/rawgo/primitives/privacy v0.1.0
-	github.com/ericsonweah/rawgo/primitives/roaring v0.1.0
+	github.com/ericsonweah/rawgo/primitives/ot v0.2.0
+	github.com/ericsonweah/rawgo/primitives/privacy v0.2.0
+	github.com/ericsonweah/rawgo/primitives/roaring v0.2.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )

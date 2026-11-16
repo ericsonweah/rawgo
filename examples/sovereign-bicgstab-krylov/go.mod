@@ -3,12 +3,12 @@ module github.com/ericsonweah/rawgo/examples/sovereign-bicgstab-krylov
 go 1.27.3
 
 require (
-	github.com/ericsonweah/rawgo/primitives/arnoldi v0.0.0
-	github.com/ericsonweah/rawgo/primitives/bicgstab v0.0.0
-	github.com/ericsonweah/rawgo/primitives/lanczos v0.0.0
+	github.com/ericsonweah/rawgo/primitives/arnoldi v0.1.0
+	github.com/ericsonweah/rawgo/primitives/bicgstab v0.1.0
+	github.com/ericsonweah/rawgo/primitives/lanczos v0.1.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/solver v0.0.0
+	github.com/ericsonweah/rawgo/primitives/solver v0.1.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 

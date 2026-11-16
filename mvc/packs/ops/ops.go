@@ -63,7 +63,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "deploy", ModulePath: "github.com/ericsonweah/rawgo/primitives/deploy", Version: "v0.7.0"},
 		{Name: "pm", ModulePath: "github.com/ericsonweah/rawgo/primitives/pm", Version: "v0.2.0"},
 		{Name: "vault", ModulePath: "github.com/ericsonweah/rawgo/primitives/vault", Version: "v0.2.0"},
-		{Name: "acme", ModulePath: "github.com/ericsonweah/rawgo/primitives/acme", Version: "v0.1.0"},
+		{Name: "acme", ModulePath: "github.com/ericsonweah/rawgo/primitives/acme", Version: "v0.2.0"},
 		{Name: "sessiontype", ModulePath: "github.com/ericsonweah/rawgo/primitives/sessiontype", Version: "v0.2.0"},
 		{Name: "workflow", ModulePath: "github.com/ericsonweah/rawgo/primitives/workflow", Version: "v0.2.0"},
 		{Name: "mtl", ModulePath: "github.com/ericsonweah/rawgo/primitives/mtl", Version: "v0.2.0"},
@@ -81,6 +81,10 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "bdd", ModulePath: "github.com/ericsonweah/rawgo/primitives/bdd", Version: "v0.2.0"},
 		{Name: "sbom", ModulePath: "github.com/ericsonweah/rawgo/primitives/sbom", Version: "v0.2.0"},
 		{Name: "petri", ModulePath: "github.com/ericsonweah/rawgo/primitives/petri", Version: "v0.2.0"},
+		{Name: "provenance", ModulePath: "github.com/ericsonweah/rawgo/primitives/provenance", Version: "v0.2.0"},
+		{Name: "compliance", ModulePath: "github.com/ericsonweah/rawgo/primitives/compliance", Version: "v0.2.0"},
+		{Name: "twopc", ModulePath: "github.com/ericsonweah/rawgo/primitives/twopc", Version: "v0.2.0"},
+		{Name: "processmine", ModulePath: "github.com/ericsonweah/rawgo/primitives/processmine", Version: "v0.2.0"},
 	}
 }
 
@@ -405,6 +409,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/ops/vault-cedar-bdd-sbom-petri", wave8Handler)
 	app.Router.Handle(http.MethodPost, "/api/ops/vault-cedar-bdd-sbom-petri", wave8Handler)
+
+	app.RegisterOperation("ops.wave9.acme_provenance_compliance_twopc_processmine", func(ctx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return VerifyACMEProvenanceComplianceTwoPCAndProcessMine(ctx)
+	})
+	wave9Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w9Err := VerifyACMEProvenanceComplianceTwoPCAndProcessMine(r.Context())
+		if w9Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w9Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ops/acme-provenance-compliance-twopc-processmine", wave9Handler)
+	app.Router.Handle(http.MethodPost, "/api/ops/acme-provenance-compliance-twopc-processmine", wave9Handler)
 	return nil
 }
 

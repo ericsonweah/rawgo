@@ -4,14 +4,14 @@ go 1.27
 
 require (
 	github.com/ericsonweah/rawgo/primitives/anomaly v0.1.0
-	github.com/ericsonweah/rawgo/primitives/datalog v0.1.0
-	github.com/ericsonweah/rawgo/primitives/erasure v0.1.0
+	github.com/ericsonweah/rawgo/primitives/datalog v0.2.0
+	github.com/ericsonweah/rawgo/primitives/erasure v0.2.0
 	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
 	github.com/ericsonweah/rawgo/primitives/olap v0.2.0
-	github.com/ericsonweah/rawgo/primitives/parquet v0.1.0
-	github.com/ericsonweah/rawgo/primitives/sim v0.2.0
+	github.com/ericsonweah/rawgo/primitives/parquet v0.2.0
+	github.com/ericsonweah/rawgo/primitives/sim v0.3.0
 	github.com/ericsonweah/rawgo/primitives/tsdb v0.2.0
-	github.com/ericsonweah/rawgo/primitives/twopc v0.1.0
+	github.com/ericsonweah/rawgo/primitives/twopc v0.2.0
 )
 
 replace (

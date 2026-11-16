@@ -16,8 +16,8 @@ func TestEvaluateSACVASMAMinCostFlowAndCamt053Suite(t *testing.T) {
 	ctx := context.Background()
 
 	pack := commercepack.New()
-	if got := len(pack.Primitives()); got != 22 {
-		t.Fatalf("len(commerce.Primitives()) = %d, want 22", got)
+	if got := len(pack.Primitives()); got != 23 {
+		t.Fatalf("len(commerce.Primitives()) = %d, want 23", got)
 	}
 
 	cfg := config.New()
@@ -54,7 +54,7 @@ func TestEvaluateSACVASMAMinCostFlowAndCamt053Suite(t *testing.T) {
 		t.Fatalf("unmarshal response: %v", err)
 	}
 	if !rep.AllCertified ||
-		rep.LedgerVersion != "v0.12.0" ||
+		rep.LedgerVersion != "v0.13.0" ||
 		rep.MinCostFlowVersion != "v0.2.0" ||
 		!rep.SACVAHedgeReliefVerified ||
 		rep.SACVAUnhedgedCapitalMinor <= rep.SACVAHedgedCapitalMinor ||

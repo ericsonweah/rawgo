@@ -68,7 +68,7 @@ func (p *Pack) Name() string { return "commerce" }
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
 		{Name: "payment", ModulePath: "github.com/ericsonweah/rawgo/primitives/payment", Version: "v0.1.0"},
-		{Name: "ledger", ModulePath: "github.com/ericsonweah/rawgo/primitives/ledger", Version: "v0.12.0"},
+		{Name: "ledger", ModulePath: "github.com/ericsonweah/rawgo/primitives/ledger", Version: "v0.13.0"},
 		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.4.0"},
 		{Name: "mehrotra", ModulePath: "github.com/ericsonweah/rawgo/primitives/mehrotra", Version: "v0.4.0"},
 		{Name: "fem", ModulePath: "github.com/ericsonweah/rawgo/primitives/fem", Version: "v0.3.0"},
@@ -89,6 +89,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "auction", ModulePath: "github.com/ericsonweah/rawgo/primitives/auction", Version: "v0.2.0"},
 		{Name: "privacy", ModulePath: "github.com/ericsonweah/rawgo/primitives/privacy", Version: "v0.2.0"},
 		{Name: "mincostflow", ModulePath: "github.com/ericsonweah/rawgo/primitives/mincostflow", Version: "v0.2.0"},
+		{Name: "benders", ModulePath: "github.com/ericsonweah/rawgo/primitives/benders", Version: "v0.2.0"},
 	}
 }
 
@@ -441,6 +442,37 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/commerce/quant/sacva-sma-mincostflow-camt053", wave8Handler)
 	app.Router.Handle(http.MethodPost, "/api/quant/sacva-sma-mincostflow-camt053", wave8Handler)
+
+	app.RegisterOperation("commerce.wave9.irb_lev_lex_dvp_benders", func(opCtx context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req IRBLEVLEXDvPBendersRequest
+		if len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+		}
+		return EvaluateIRBLEVLEXDvPAndBendersSuite(opCtx, req)
+	})
+	wave9Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req IRBLEVLEXDvPBendersRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		res, w9Err := EvaluateIRBLEVLEXDvPAndBendersSuite(r.Context(), req)
+		if w9Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w9Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/commerce/quant/irb-lev-lex-dvp-benders", wave9Handler)
+	app.Router.Handle(http.MethodPost, "/api/quant/irb-lev-lex-dvp-benders", wave9Handler)
 
 	return nil
 }

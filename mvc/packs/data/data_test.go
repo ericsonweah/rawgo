@@ -31,7 +31,7 @@ func TestDataPackSQLiteV0120StrictExpressionIndexAndPercentiles(t *testing.T) {
 	if err := eng.Close(); err != nil {
 		t.Fatalf("eng.Close: %v", err)
 	}
-	if probe.Version != "v0.15.0" || !probe.StrictTypeEnforced || probe.CoveringExprIndexTableLookups != 0 ||
+	if probe.Version != "v0.16.0" || !probe.StrictTypeEnforced || probe.CoveringExprIndexTableLookups != 0 ||
 		probe.PercentileContP50 != 25.0 || probe.MedianValue != 25.0 || probe.ModeStatus != "ok" {
 		t.Fatalf("unexpected ProbeSQLiteV0120Capabilities result: %+v", probe)
 	}
@@ -49,11 +49,11 @@ func TestDataPackSQLiteV0120StrictExpressionIndexAndPercentiles(t *testing.T) {
 	}
 	defer func() { _ = app.Shutdown(ctx) }()
 
-	if got := pack.Primitives()[0].Version; got != "v0.15.0" {
-		t.Fatalf("pack.Primitives()[0].Version = %q, want v0.15.0", got)
+	if got := pack.Primitives()[0].Version; got != "v0.16.0" {
+		t.Fatalf("pack.Primitives()[0].Version = %q, want v0.16.0", got)
 	}
-	if got := len(pack.Primitives()); got != 11 {
-		t.Fatalf("len(pack.Primitives()) = %d, want 11", got)
+	if got := len(pack.Primitives()); got != 15 {
+		t.Fatalf("len(pack.Primitives()) = %d, want 15", got)
 	}
 
 	rec := httptest.NewRecorder()
@@ -65,7 +65,7 @@ func TestDataPackSQLiteV0120StrictExpressionIndexAndPercentiles(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	if status["sqlite_version"] != "v0.15.0" ||
+	if status["sqlite_version"] != "v0.16.0" ||
 		status["expression_indexes_supported"] != true ||
 		status["strict_tables_supported"] != true ||
 		status["ordered_set_percentiles_supported"] != true ||

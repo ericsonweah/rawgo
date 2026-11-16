@@ -65,7 +65,7 @@ func CorePrimitives() []PrimitiveRef {
 		{"hash", "v0.1.0"},
 		{"jwt", "v0.1.0"},
 		{"security", "v0.2.0"},
-		{"auth", "v0.3.0"},
+		{"auth", "v0.15.0"},
 		{"access", "v0.3.0"},
 		{"session", "v0.1.0"},
 		{"validation", "v0.2.0"},

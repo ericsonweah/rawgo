@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/ericsonweah/rawgo/primitives/arithcode v0.1.0
-	github.com/ericsonweah/rawgo/primitives/erasure v0.1.0
+	github.com/ericsonweah/rawgo/primitives/erasure v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ldpc v0.1.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/polar v0.1.0

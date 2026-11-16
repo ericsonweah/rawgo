@@ -3,12 +3,12 @@ module github.com/ericsonweah/rawgo/examples/sovereign-vcg-spectrum
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/auction v0.0.0
+	github.com/ericsonweah/rawgo/primitives/auction v0.2.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
-	github.com/ericsonweah/rawgo/primitives/matching v0.0.0
-	github.com/ericsonweah/rawgo/primitives/orderbook v0.0.0
+	github.com/ericsonweah/rawgo/primitives/matching v0.1.0
+	github.com/ericsonweah/rawgo/primitives/orderbook v0.2.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/shapley v0.0.0
+	github.com/ericsonweah/rawgo/primitives/shapley v0.1.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 

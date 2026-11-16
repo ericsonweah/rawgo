@@ -3,10 +3,10 @@ module github.com/ericsonweah/rawgo/examples/sovereign-dempster-fusion
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/ai v0.0.0
-	github.com/ericsonweah/rawgo/primitives/belief v0.0.0
-	github.com/ericsonweah/rawgo/primitives/hypergraph v0.0.0
-	github.com/ericsonweah/rawgo/primitives/kalmansmooth v0.0.0
+	github.com/ericsonweah/rawgo/primitives/ai v0.1.0
+	github.com/ericsonweah/rawgo/primitives/belief v0.2.0
+	github.com/ericsonweah/rawgo/primitives/hypergraph v0.1.0
+	github.com/ericsonweah/rawgo/primitives/kalmansmooth v0.1.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0

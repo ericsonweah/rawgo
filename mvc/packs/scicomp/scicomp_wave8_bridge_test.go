@@ -19,8 +19,8 @@ func TestSciCompPackWave8AMGFMGAndWENOZEuler(t *testing.T) {
 	cfg := config.New()
 	cfg.Set("APP_SECRET", "scicomp-wave8-pack-secret-0123456789")
 	pack := scicomppack.New()
-	if got := len(pack.Primitives()); got != 19 {
-		t.Fatalf("len(scicomp.Primitives()) = %d, want 19", got)
+	if got := len(pack.Primitives()); got != 22 {
+		t.Fatalf("len(scicomp.Primitives()) = %d, want 22", got)
 	}
 
 	app, err := core.New(core.Options{

@@ -1,19 +1,19 @@
-# Part IV — Pure-Go SQLite `v0.15.0`, Columnar `OLAP` / `FM-Index` / `Succinct` `v0.2.0`, Lakehouse `Parquet`/`Roaring`/`Erasure` `v0.2.0`, Lock-Free `Disruptor` / `TL2` `STM` / `Raptor` `Fountain`, Dynamic Joint-Consensus Raft `v0.3.0` & Wasm/WASI Sandboxes
+# Part IV — Pure-Go SQLite `v0.16.0`, Minimal `FST` / `SA-IS` / `CSA` `v0.2.0`, Columnar `OLAP`/`Succinct`, Presumed-Abort `2PC`/`3PC`, `Maglev`/`Jump` `Sharding`, `(min,+)` `NetCalc`, `WebRTC`, Lock-Free `Disruptor` / `TL2` `STM` / `Raptor` `Fountain`, Raft `v0.3.0` & Wasm/WASI Sandboxes
 
 [← Part III: Isomorphic Blade, Live & Vanilla ESM](PART_III_ISOMORPHIC_BLADE_LIVE_AND_VANILLA_ESM.md) | [Portal (`INDEX.md`)](INDEX.md) | [Next: Part V — Zero-Trust Identity, Threshold Custody, Treasury & RawX Ops →](PART_V_ZERO_TRUST_IDENTITY_TREASURY_AND_RAWX_OPS.md)
 
-RawGo treats persistence, columnar OLAP & succinct indexing, lakehouse storage, rateless fountain & erasure-coded durability, lock-free/transactional-memory concurrency, change-data-capture, consensus, local-first collaboration, and multi-tenant execution sandboxing with uncompromising rigor: **zero CGo**, **zero third-party drivers**, **single-writer `LOCK` fencing**, **Castagnoli CRC32C / AEAD bitrot detection**, **deterministic fuel/quota enforcement**, and **explicit separation between linearizable quorum replication and eventual epidemic/CRDT convergence**.
+RawGo treats persistence, adaptive query execution & incremental view maintenance, compressed suffix/transducer text indexing, columnar OLAP & lakehouse storage, distributed `2PC`/`3PC` & zero-alloc sharding, deterministic network calculus & WebRTC data channels, lock-free/transactional-memory concurrency, consensus, local-first collaboration, and multi-tenant execution sandboxing with uncompromising rigor: **zero CGo**, **zero third-party drivers**, **single-writer `LOCK` fencing**, **Castagnoli CRC32C / AEAD bitrot detection**, **deterministic fuel/quota enforcement**, and **explicit separation between linearizable quorum replication, cross-shard 2PC/3PC, and eventual epidemic/CRDT convergence**.
 
 ---
 
-## 4.1 Pure-Go `primitives/sqlite` (`v0.15.0`) Storage Architecture
+## 4.1 Pure-Go `primitives/sqlite` (`v0.16.0`) Storage Architecture
 
-`github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.15.0`) is a 100% pure-Go (`CGO_ENABLED=0`, zero CGo, zero `unsafe` C transpilation) implementation of the **SQLite 3 file format** (`SQLite format 3\x00`, `readVersion=1/2`, `writeVersion=1/2`) and `<db>-wal` Write-Ahead Log engine, usable both via Go's standard `database/sql` (`"rawgo-sqlite"` / `"rawgo-sqlite3"`) and directly via `*sqlite.Engine`. Unencrypted databases—including `MERGE INTO`-mutated tables, `STRICT` tables, `WITHOUT ROWID, STRICT` tables, Composite & Expression Indexes, and vectorized/ASOF-joined tables—pass `/usr/bin/sqlite3 <db> "PRAGMA integrity_check;"` (`ok`) byte-for-byte.
+`github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.16.0`) is a 100% pure-Go (`CGO_ENABLED=0`, zero CGo, zero `unsafe` C transpilation) implementation of the **SQLite 3 file format** (`SQLite format 3\x00`, `readVersion=1/2`, `writeVersion=1/2`) and `<db>-wal` Write-Ahead Log engine, usable both via Go's standard `database/sql` (`"rawgo-sqlite"` / `"rawgo-sqlite3"`) and directly via `*sqlite.Engine`. Unencrypted databases—including `PIVOT`/`UNPIVOT` queries, `AQE`/`IVM`-backed tables, `MERGE INTO`-mutated tables, `STRICT` tables, `WITHOUT ROWID, STRICT` tables, Composite & Expression Indexes, and vectorized/ASOF-joined tables—pass `/usr/bin/sqlite3 <db> "PRAGMA integrity_check;"` (`ok`) byte-for-byte.
 
 ```mermaid
 flowchart LR
-    SQL["SQL Parser & Cost-Based Planner (MERGE INTO, SQL/PGQ MATCH, Selinger/DPccp Multi-Join, sqlite_stat1/stat4, Row-Value & Expr Pushdown)"]
-    Exec["Execution Engine (Morsel 8-Worker Parallel Scan/Agg 4.29x, Vectorized Bloom HashJoin, Temporal ASOF JOIN, Window EXCLUDE, CUBE)"]
+    SQL["SQL Parser & Cost-Based Planner (PIVOT/UNPIVOT, MERGE INTO, SQL/PGQ MATCH, Selinger/DPccp Multi-Join, sqlite_stat1/stat4, Row-Value & Expr Pushdown)"]
+    Exec["Execution Engine (AQE Broadcast Switch & Skew Split, Z-Bag IVM 25.87 us/op, Morsel 8-Worker Scan/Agg 4.29x, Vectorized Bloom HashJoin, ASOF JOIN, Window EXCLUDE)"]
     Indexes["Structures: STRICT & WITHOUT ROWID | Composite & Expression Indexes | R*-Tree +aux/k-NN | FTS5 | JSONB"]
     Repl["Replication: RGW1 Physical WAL Stream & RGC1/RGP1 Session Changesets/Patchsets"]
     Pager["Pager & WAL (<db>-wal, BackupTo, VACUUM INTO, PRAGMA incremental_vacuum)"]
@@ -26,8 +26,9 @@ flowchart LR
     Pager --> Cipher
 ```
 
-### Core Storage, Schema & Index Structures (`v0.1.0` – `v0.15.0`)
-- **Native SQL:2016 `MERGE INTO` + `RETURNING`, Adaptive Morsel-Driven Parallel Scan/Aggregates & SQL/PGQ Graph-Path `MATCH` (`v0.15.0`)**: Detailed in Section 4.2 below—adds transactional `MERGE INTO target USING source ON ... WHEN MATCHED / WHEN NOT MATCHED ... RETURNING` (`PRAGMA integrity_check == "ok"`), work-stealing morsel-driven parallel scan/aggregation (`ExecuteMorselParallelScanAgg`, **`4.29x` 8-worker speedup**), and bounded property-graph path queries (`ExecuteGraphPathMatch`).
+### Core Storage, Schema & Index Structures (`v0.1.0` – `v0.16.0`)
+- **Runtime Adaptive Query Execution (`AQE`), DBSP $\mathbb{Z}$-Bag `IncrementalMaterializedView` & Native SQL `PIVOT` / `UNPIVOT` (`v0.16.0`)**: Detailed in Section 4.2 below—adds runtime `ExecuteAdaptiveJoinPlan` (`5.57 ms` 64K broadcast switch & `16.36 ms` skewed heavy-hitter partition split), $\mathbb{Z}$-bag `IncrementalMaterializedView` (`ApplyIVMDelta`: **`25.87 µs/op`** on 10K-row join + `GROUP BY`), and native SQL `PIVOT` (`8.46 ms`) & `UNPIVOT` (`9.40 ms`) (`100%` `/usr/bin/sqlite3 PRAGMA integrity_check == "ok"`).
+- **Native SQL:2016 `MERGE INTO` + `RETURNING`, Adaptive Morsel-Driven Parallel Scan/Aggregates & SQL/PGQ Graph-Path `MATCH` (`v0.15.0`)**: Transactional `MERGE INTO target USING source ON ... WHEN MATCHED / WHEN NOT MATCHED ... RETURNING` (`PRAGMA integrity_check == "ok"`), work-stealing morsel-driven parallel scan/aggregation (`ExecuteMorselParallelScanAgg`, **`4.29x` 8-worker speedup**), and bounded property-graph path queries (`ExecuteGraphPathMatch`).
 - **Selinger / `DPccp` Bitmask Multi-Join Optimizer, Runtime Bloom Hash-Join Pushdown & Temporal `ASOF JOIN` (`v0.14.0`)**: Connected-subgraph bitmask join enumeration (`PlanJoinOrderDP` / `OptimizeJoinOrderDP`), 64-byte cache-line Split-Block Bloom-filter probe pruning (`ExecuteVectorizedBloomHashJoin`), and temporal `ASOF JOIN` / `LEFT ASOF JOIN` (`ExecuteVectorizedAsofJoin`, **`35.7x` faster** than row-wise SQL).
 - **Multi-Column Row-Value `(a, b) > (x, y)` & `(a, b) IN (...)` Composite B-Tree Seeks (`v0.13.0`)**: Evaluates SQL-92 lexicographic row-value tuple comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN ((x1, y1), ...)`, including exact SQL 3VL `NULL` semantics) and pushes multi-column predicates directly into composite Index and `WITHOUT ROWID` B-Trees for $O(\log N + K)$ keyset cursor pagination (**`51.5x` faster** and **`46.3x` less RAM** on 12,000 rows: `999,689 ns/op`, `700,342 B/op` vs. `51,508,660 ns/op`, `32,423,880 B/op` full scan).
 - **SQLite 3.37+ `STRICT` & `WITHOUT ROWID, STRICT` Tables (`v0.12.0`)**: Enforces strict DDL column domains (`INT`, `INTEGER`, `REAL`, `TEXT`, `BLOB`, `ANY`) and exact SQLite 3.37+ runtime `INSERT`/`UPDATE` type checking—permitting lossless numeric coercions while rejecting invalid types with `ErrConstraint` (`datatype mismatch`), and preserving exact storage classes in `ANY` columns.
@@ -37,21 +38,25 @@ flowchart LR
 
 ---
 
-## 4.2 SQL:2016 `MERGE INTO`, Morsel-Driven Parallel Scans (`4.29x`), SQL/PGQ Graph `MATCH`, `DPccp` Join Optimizer & Temporal `ASOF JOIN` (`v0.5.0` – `v0.15.0`)
+## 4.2 Adaptive Query Execution (`AQE`), $\mathbb{Z}$-Bag `IVM` (`25.87 µs/op`), Native `PIVOT`/`UNPIVOT`, SQL:2016 `MERGE INTO`, Morsel Scans (`4.29x`), SQL/PGQ `MATCH`, `DPccp` & `ASOF JOIN` (`v0.5.0` – `v0.16.0`)
 
-`primitives/sqlite` (`v0.15.0`) unites transactional SQL:2016 `MERGE INTO`, Leis-style morsel-driven parallel aggregation, SQL/PGQ bounded graph-path queries, a `DPccp` bitmask join optimizer, cache-line Bloom-pruned vectorized joins, and temporal `ASOF JOIN` (inspectable via `EXPLAIN QUERY PLAN` and `rawgo sqlite-inspect --self-test`):
-1. **Native SQL:2016 `MERGE INTO` + `RETURNING`, Morsel-Driven Parallel Scan/Aggregates & SQL/PGQ Graph `MATCH` (`v0.15.0`)**:
+`primitives/sqlite` (`v0.16.0`) unites runtime Adaptive Query Execution (`AQE`), DBSP $\mathbb{Z}$-bag incremental materialized views (`IVM`), native SQL `PIVOT`/`UNPIVOT`, transactional SQL:2016 `MERGE INTO`, Leis-style morsel-driven parallel aggregation, SQL/PGQ bounded graph-path queries, a `DPccp` bitmask join optimizer, cache-line Bloom-pruned vectorized joins, and temporal `ASOF JOIN` (inspectable via `EXPLAIN QUERY PLAN` and `rawgo sqlite-inspect --self-test`):
+1. **Runtime Adaptive Query Execution (`AQE`), $\mathbb{Z}$-Bag `IncrementalMaterializedView` & Native SQL `PIVOT` / `UNPIVOT` (`v0.16.0`)**:
+   - **Adaptive Query Execution (`ExecuteAdaptiveJoinPlan`)**: Collects actual stage row-count and key-cardinality telemetry mid-execution, dynamically converting shuffle/sort-merge joins into zero-shuffle broadcast hash-joins when a filtered build input falls below threshold (**`5.57 ms/op`** on 64K rows) and splitting skewed heavy-hitter partitions into sub-partitions (**`16.36 ms/op`**) so single-key skew never stalls parallel joins.
+   - **DBSP $\mathbb{Z}$-Bag Incremental View Maintenance (`IncrementalMaterializedView`, `ApplyIVMDelta`)**: Represents inserts (`+1`) and deletes (`-1`) as signed $\mathbb{Z}$-set deltas and propagates bilinear join + `GROUP BY` (`COUNT`, `SUM`, `AVG`) deltas incrementally in **`25.87 µs/op`** on a 10,000-row view without rescanning base tables.
+   - **Native SQL `PIVOT` & `UNPIVOT`**: Evaluates relational cross-tab `SELECT ... FROM src PIVOT (SUM(val) FOR col IN (...))` (**`8.46 ms/op`**) and `UNPIVOT (val FOR col IN (...))` (**`9.40 ms/op`**) directly inside the SQL engine while maintaining `100%` `/usr/bin/sqlite3 PRAGMA integrity_check == "ok"`.
+2. **Native SQL:2016 `MERGE INTO` + `RETURNING`, Morsel-Driven Parallel Scan/Aggregates & SQL/PGQ Graph `MATCH` (`v0.15.0`)**:
    - **SQL:2016 `MERGE INTO`**: Evaluates `MERGE INTO target USING source ON join_pred WHEN MATCHED [AND cond] THEN UPDATE SET ... | DELETE WHEN NOT MATCHED [AND cond] THEN INSERT (...) VALUES (...) [RETURNING ...]` atomically inside WAL/SAVEPOINT transactions while maintaining all secondary, partial, `WITHOUT ROWID`, and Expression B-Tree indexes (`PRAGMA integrity_check == "ok"`).
    - **Adaptive Morsel-Driven Parallel Execution (`ExecuteMorselParallelScanAgg`)**: Partitions columnar table scans into fixed-size morsels dispatched dynamically across bounded worker goroutines with thread-local hash-aggregation tables merged deterministically, achieving a **`4.29x` 8-worker speedup** over single-threaded execution.
    - **SQL/PGQ Bounded Property-Graph `MATCH` (`ExecuteGraphPathMatch`)**: Evaluates multi-hop `MATCH (a)-[e]->{1,k}(b)` reachability, cycle-safe shortest paths, and filtered edge predicates directly over relational vertex/edge tables without external graph databases.
-2. **Selinger / Moerkotte–Neumann `DPccp` Bitmask Multi-Join Optimizer (`v0.14.0` — `435.5 µs/op` across 10 snowflake relations)**:
+3. **Selinger / Moerkotte–Neumann `DPccp` Bitmask Multi-Join Optimizer (`v0.14.0` — `435.5 µs/op` across 10 snowflake relations)**:
    - `PlanJoinOrderDP` and `Engine.OptimizeJoinOrderDP` enumerate connected subgraph complement pairs (`DPccp`) across $k \in [2, 10]$ relations without exploring disconnected Cartesian products unless unavoidable, modeling Hash-Join, Index Nested-Loop, and Sort-Merge costs from `sqlite_stat1`/`sqlite_stat4` cardinalities, while automatically reordering SQL multi-way `INNER JOIN` chains (with `JOIN ORDER FIXED` / `PRAGMA join_order_fixed` escape hatches).
-3. **Runtime Split-Block Bloom-Filter Pushdown & Temporal `ASOF JOIN` (`v0.14.0`)**:
+4. **Runtime Split-Block Bloom-Filter Pushdown & Temporal `ASOF JOIN` (`v0.14.0`)**:
    - `ExecuteVectorizedBloomHashJoin` constructs a 64-byte cache-line 8-lane Split-Block Bloom filter over build-side keys and prunes non-matching probe rows before hash-table lookup (**`3.92 ms/op`**, `1.84 MB/op`, **`22 allocs/op`** on `16K × 64K` selective joins, pruning **`~98.7%`** of probes; inspectable via `LastBloomJoinStats()`).
    - Native SQL `ASOF JOIN` and `LEFT ASOF JOIN` (`ON l.sym = r.sym AND l.ts >= r.ts` across `>=, >, <=, <`) plus columnar `ExecuteVectorizedAsofJoin` align tick/quote time series in **`656.5 µs/op`** (`840.9 KB/op`, `385 allocs/op`) vs. `23.46 ms/op` row-wise SQL (**`35.7x` faster**, **`18.7x` less RAM**, **`241x` fewer allocs**).
-4. **Vectorized Columnar Batch Aggregation & Hash Joins (`v0.13.0`)**:
+5. **Vectorized Columnar Batch Aggregation & Hash Joins (`v0.13.0`)**:
    - Column-major `VectorizedBatch` / `VectorColumn` (`int64`, `float64`, `string`, `[]byte` arrays + 64-bit `NullWords` validity bitmasks) scanned via `Engine.ScanTableVectorized` / `ScanTableVectorizedStream` and processed in tight type-specialized loops via `ExecuteVectorizedAggregate`, `ExecuteVectorizedGroupBy` (**`309,391 ns/op`**, `30,528 B/op`, **`38 allocs/op`** across 12,000 rows), and `ExecuteVectorizedHashJoin` (**`621,769 ns/op`**, `606,008 B/op`, **`148 allocs/op`** across 12,000 fact × 1,000 dim rows), plus automatic SQL vectorized pushdown (`SetVectorizedExecutionEnabled(true)`, `VectorizedBatchesLastQuery()`).
-5. **SQL:2011 Window Frame `EXCLUDE` Clauses (`v0.13.0`), Ordered-Set Quantiles (`v0.12.0`), Single-Scan `CUBE` (`v0.11.0`), `sqlite_stat4`, `MERGE JOIN`, Bloom Semi/Anti-Joins & `UPDATE ... FROM`**:
+6. **SQL:2011 Window Frame `EXCLUDE` Clauses (`v0.13.0`), Ordered-Set Quantiles (`v0.12.0`), Single-Scan `CUBE` (`v0.11.0`), `sqlite_stat4`, `MERGE JOIN`, Bloom Semi/Anti-Joins & `UPDATE ... FROM`**:
    - Supports `ROWS | RANGE | GROUPS BETWEEN ... EXCLUDE CURRENT ROW | EXCLUDE GROUP | EXCLUDE TIES | EXCLUDE NO OTHERS`, SQL:2003 `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY expr)` / `MEDIAN` / `MODE`, $2^k$ `GROUPING SETS`/`ROLLUP`/`CUBE` (**`2.94x` faster**), `sqlite_stat4` skew histograms (**`40.66x` speedup**), 64-bit split-block Bloom semi/anti-joins (**`275.6x` speedup**), and single-pass `UPDATE ... FROM ... RETURNING` (**`36.19x` speedup**).
 
 ```go
@@ -116,8 +121,12 @@ _, _, _ = markouts, page, grouped
 
 ---
 
-## 4.4 Columnar `OLAP` (`v0.2.0`), Compressed `FM-Index` (`v0.2.0`), $O(1)$ `Succinct` (`v0.2.0`), Lakehouse `Parquet`/`Roaring`, Watermark `CDC`, Wire SQL & `HybridOutboxManager`
+## 4.4 Minimal `FST`, Induced-Sorting `SA-IS` & Compressed `CSA` (`v0.2.0`), Columnar `OLAP`, `FM-Index`/`Succinct`, Lakehouse `Parquet`/`Roaring`, Watermark `CDC` & `HybridOutboxManager`
 
+- **`primitives/fst` (`v0.2.0`), `primitives/sais` (`v0.2.0`) & `primitives/csa` (`v0.2.0`, `rawgo fst-sais-csa-inspect --self-test`)**:
+  - **Minimal Acyclic Finite-State Transducer (`fst v0.2.0`)**: Compiles sorted `(key, uint64)` streams via Daciuk–Mihov state deduplication into a flat byte-packed automaton (`CompiledFST.Get`: **`88.12 ns/op`, `0 B/op`, `0 allocs/op`**) paired with Schulz–Mihov `LevenshteinAutomaton` fuzzy dictionary intersection ($k=1$ **`3.37 µs/op`**, $k=2$ **`58.78 µs/op`**).
+  - **Linear-Time Suffix Array & Enhanced Suffix Array (`sais v0.2.0`)**: Nong–Zhang–Chan $O(n)$ induced-sorting `BuildSAIS` (64KB **`3.03 ms`**, `21.64 MB/s`), Kärkkäinen–Manzini–Puglisi $\Phi$-algorithm `BuildLCPPhi` (**`0.71 ms`**, **`91.78 MB/s`**), and RMQ-backed `EnhancedSuffixArray.LCE` $O(1)$ Longest Common Extension (**`70.72 ns/op`, `0 allocs/op`**).
+  - **Compressed Suffix Array Self-Index (`csa v0.2.0`)**: Grossi–Vitter Elias–Fano monotone $\Psi$-function `CompressedSuffixArray` storing **zero original text** (`Count`: **`4.46 µs/op`, `0 allocs/op`**, arbitrary 64B substring `Extract`: **`4.24 µs/op`**).
 - **`primitives/olap` (`v0.2.0`, `rawgo olap-succinct-inspect --self-test`)**: Pure-Go columnar analytical engine implementing multi-dimensional `DataCube` (`GROUPING SETS` / `ROLLUP` / `CUBE` with Iceberg top-$k$ bound pruning), mergeable zero-allocation `HLLSketch` (**`6.55 ns/op`, `0 B/op`, `0 allocs/op`**) and relative-error `DDSketch` quantiles (**`30.9 ns/op`, `0 B/op`, `0 allocs/op`**), plus late-materialized `SelectionVector` filtering (**`5.09x` faster** and **`10.45x` less memory** than eager tuple materialization).
 - **`primitives/fmindex` (`v0.2.0`) & `primitives/succinct` (`v0.2.0`)**: Burrows–Wheeler Wavelet-Tree `WaveletFMIndex` (`Count`, `Locate`, `Extract` substring reconstruction) and `BidirectionalFMIndex` (backward/forward $k$-mismatch search & `FindMaximalExactMatches`), paired with inventory-accelerated $O(1)$ `CompactRankSelect` (**`35 ns/op`, `0 B/op`, `0 allocs/op`**), $2n$-bit Cartesian-tree `SuccinctRMQ`, and pointer-free `LOUDSNavigator` (`Parent`, `FirstChild`, `NextSibling`, `SubtreeSize`, `LCA`).
 - **`primitives/parquet` (`v0.2.0`)**: Pure-Go Lakehouse columnar storage engine implementing Apache Parquet Hybrid RLE/Bit-Packing (`EncodeRLEBitPackedHybrid` / `DecodeRLEBitPackedHybrid`), `DELTA_BINARY_PACKED` zig-zag frame-of-reference integer encoding (`EncodeDeltaBinaryPackedInt64`: **`66.8 µs/op`**, `36,848 B/op`, `8 allocs/op`), `BYTE_STREAM_SPLIT` floating-point lane transposition (`EncodeByteStreamSplitFloat64`: **`36.6 µs/op`**, `65,536 B/op`, `2 allocs/op`), 32-byte SIMD-friendly `SplitBlockBloomFilter` row-group pruning, and `ColumnarTableWriter` / `ColumnarTableScanner` projection pushdown + min/max zone-map skipping (**`23.9 µs/op`**).
@@ -128,7 +137,7 @@ _, _, _ = markouts, page, grouped
 
 ---
 
-## 4.5 Dynamic Joint-Consensus `raft` (`v0.3.0`), Lock-Free `Disruptor` / `TL2` `STM` / Raptor `Fountain` (`v0.2.0`), Erasure-Coded Durability & Distributed Storage Engines
+## 4.5 Dynamic Joint-Consensus `raft` (`v0.3.0`), Presumed-Abort `2PC`/`3PC`, `0`-Alloc `Maglev`/`Jump` `Sharding`, `(min,+)` `NetCalc`, `WebRTC`, Lock-Free `Disruptor`/`STM`/`Fountain` & Distributed Storage Engines
 
 ### `primitives/raft` (`v0.3.0`): Ongaro §6 Joint Consensus & §6.4 Lease-Free Coalesced `ReadIndex`
 `primitives/raft` (`v0.3.0`, inspectable via `rawgo raft-inspect --self-test`) upgrades Pre-Vote `"RWFTWAL1"` Raft with online reconfiguration and ultra-low-latency linearizable reads:
@@ -151,15 +160,20 @@ val, ok, err := leader.LinearizableGetReadIndex(ctx, "treasury/epoch") // 2.23 �
 _, _ = val, ok
 ```
 
-### Companion Distributed & Lock-Free Concurrency Primitives (`v0.2.0` – `v0.3.0`)
+### Companion Distributed, Sharding, Networking & Lock-Free Concurrency Primitives (`v0.2.0` – `v0.3.0`)
 
 | Primitive | On-Disk Format & Fencing | Wire Protocol & Core Capabilities |
 | :--- | :--- | :--- |
 | **`primitives/raft` (`v0.3.0`)** | `"RWFTWAL1"` CRC32C WAL + `snapshot.json` + `LOCK` | Pre-Vote Raft, §6 Joint Consensus ($C_{\text{old,new}} \to C_{\text{new}}$ + `Learners`), §6.4 lease-free coalesced `ReadIndex`, `"RFT1"` TCP & HTTP HMAC-SHA256, session dedup. |
+| **`primitives/twopc` (`v0.2.0`)** | Binary CRC32 Presumed-Abort WAL | Mohan–Lindsay Presumed-Abort `2PC` (**`854.8 ns/op`, `6 allocs/op`**, `0` coordinator WAL writes on abort), Skeen non-blocking `3PC`, deadlock-free timestamp `WoundWaitLockManager` (`1,347 ns/op`, `rawgo twopc-netcalc-lr1-inspect`). |
+| **`primitives/sharding` (`v0.2.0`)** | Epoch-versioned routing & split manifests | Google `MaglevTable` `65537`-slot $O(1)$ lookup (**`20.67 ns/op`, `0 B/op`, `0 allocs/op`**), Lamping–Veach `JumpConsistentHashBuckets` (**`43.61 ns/op`, `0 B/op`, `0 allocs/op`**) & live dual-write `ShardSplitOrchestrator` (`341.6 ns/op`). |
+| **`primitives/netcalc` (`v0.2.0`)** | Piecewise-linear arrival/service curves | Le Boudec–Thiran `(min, +)` `MinPlusConvolve` (**`6.64 µs/op`**) & 5-hop Pay-Burst-Only-Once `AnalyzeTandemNetworkPBOO` (**`31.93 µs/op`**) proving strictly tighter end-to-end delay bounds than hop-by-hop summation. |
+| **`primitives/webrtc` (`v0.2.0`)** | Ephemeral ICE ufrag/pwd & consent state | RFC 8489 STUN `MESSAGE-INTEGRITY` + CRC32 `FINGERPRINT` (**`3.44 µs/op`**), ICE-Lite + RFC 7675 consent freshness, RFC 8832 `DCEP` (**`79.65 ns/op`**) & live loopback UDP `UDPDataChannelEndpoint`. |
 | **`primitives/disruptor` (`v0.2.0`)** | Pre-allocated cache-line-padded ring buffers | Zero-alloc `PublishBatch` (**`72 ns/op`, `0 B/op`, `0 allocs/op`**), LMAX-style `DiamondPipeline` (**`177 ns/op`, `0 B/op`, `0 allocs/op`**) & lock-free `WorkPool[T]` (`rawgo disruptor-fountain-cdcl-inspect`). |
 | **`primitives/stm` (`v0.2.0`)** | In-memory `TL2` versioned `TVar` slots | Dice–Shavit `TL2` global version-clock opacity validation, TVar wait-queue blocking `Retry()` / `OrElse`, `AlwaysInvariant`, bounded composable `TChan[T]` & 64-way striped `TMap[K,V]`. |
 | **`primitives/fountain` (`v0.2.0`)** | Rateless encoded symbol packets | `SystematicRaptorCodec` (LDPC + HDPC pre-code + belief-propagation peeling + permanent-inactivation $\text{GF}(256)$ Gaussian elimination recovering $K$ source symbols from any $K+2$ packets). |
 | **`primitives/erasure` (`v0.2.0`)** | Castagnoli CRC32C + SHA-256 shard manifests | Systematic `CauchyRSCodec` over $\text{GF}(2^8)$ (**`935 MB/s`, `0 B/op`, `0 allocs/op`**), Azure `LRCCodec(k, l, g)` ($k/l$ local-group single-shard repair, `1 alloc/op`), and `ScrubAndLocateCorruptedShard` blind syndrome bit-rot repair. |
+| **`primitives/fst`, `sais` & `csa` (`v0.2.0`)** | Byte-packed minimal FST + Elias–Fano $\Psi$ | `0`-alloc `CompiledFST.Get` (`88.12 ns/op`) & `LevenshteinAutomaton`, $O(n)$ `BuildSAIS` + `BuildLCPPhi` (`91.78 MB/s`) + `0`-alloc `LCE` (`70.72 ns/op`), Elias–Fano `CompressedSuffixArray` (`4.46 µs/op` `0`-alloc `Count`). |
 | **`primitives/olap`, `fmindex` & `succinct` (`v0.2.0`)** | Columnar `DataCube` + Wavelet BWT + $2n$-bit LOUDS | Iceberg top-$k$ `DataCube`, `0`-alloc `HLLSketch` (`6.55 ns/op`) & `DDSketch` (`30.9 ns/op`), `SelectionVector` (`5.09x`), `WaveletFMIndex` / `BidirectionalFMIndex`, $O(1)$ `CompactRankSelect` (`35 ns/op`, `0` allocs), `SuccinctRMQ` & `LOUDSNavigator`. |
 | **`primitives/parquet` (`v0.2.0`) & `roaring` (`v0.2.0`)** | Columnar row-groups + `RGRB64\x02\x00` bitmaps | Hybrid RLE/Bit-Packing, `DELTA_BINARY_PACKED`, `BYTE_STREAM_SPLIT`, `SplitBlockBloomFilter`, projection pushdown & `0`-alloc 64-bit `Roaring64Bitmap` set cardinalities. |
 | **`primitives/stream` (`v0.2.0`)** | `"RWSMWAL1"` CRC32C WAL + `snapshot.json` + `LOCK` | Partitioned commit-log broker, crash-aborted `TxStatusInFlight` (`IsolationReadCommitted`), sparse offset index, `PollContext`, `HTTPHandler`. |

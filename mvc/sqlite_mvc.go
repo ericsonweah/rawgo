@@ -753,6 +753,9 @@ func (m *SQLiteManager) registerRoutes() {
 			"merge_into_supported":                 true,
 			"morsel_parallel_agg_supported":        true,
 			"sql_pgq_graph_path_supported":         true,
+			"aqe_adaptive_join_supported":          true,
+			"ivm_incremental_views_supported":      true,
+			"pivot_unpivot_supported":              true,
 		})
 	}
 	m.app.Router.Get("/_rawgo/sqlite/status", sqliteStatusHandler)

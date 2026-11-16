@@ -4,12 +4,12 @@ go 1.27
 
 require (
 	github.com/ericsonweah/rawgo/primitives/cas v0.1.0
-	github.com/ericsonweah/rawgo/primitives/egraph v0.1.0
+	github.com/ericsonweah/rawgo/primitives/egraph v0.3.0
 	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ode v0.1.0
-	github.com/ericsonweah/rawgo/primitives/ot v0.1.0
+	github.com/ericsonweah/rawgo/primitives/ot v0.2.0
 	github.com/ericsonweah/rawgo/primitives/quantum v0.1.0
-	github.com/ericsonweah/rawgo/primitives/tda v0.1.0
+	github.com/ericsonweah/rawgo/primitives/tda v0.3.0
 )
 
 replace (

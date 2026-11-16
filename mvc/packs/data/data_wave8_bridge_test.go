@@ -20,8 +20,8 @@ func TestDataPackWave8SQLiteV015OLAPFMIndexAndSuccinct(t *testing.T) {
 	cfg := config.New()
 	cfg.Set("APP_SECRET", "data-wave8-pack-secret-0123456789")
 	pack := datapack.New(datapack.Options{DatabaseFile: filepath.Join(tmpDir, "wave8.sqlite")})
-	if got := len(pack.Primitives()); got != 11 {
-		t.Fatalf("len(data.Primitives()) = %d, want 11", got)
+	if got := len(pack.Primitives()); got != 15 {
+		t.Fatalf("len(data.Primitives()) = %d, want 15", got)
 	}
 
 	app, err := core.New(core.Options{
@@ -56,7 +56,7 @@ func TestDataPackWave8SQLiteV015OLAPFMIndexAndSuccinct(t *testing.T) {
 		t.Fatalf("decode response: %v", err)
 	}
 	if !rep.AllCertified ||
-		rep.SQLiteVersion != "v0.15.0" ||
+		rep.SQLiteVersion != "v0.16.0" ||
 		rep.OLAPVersion != "v0.2.0" ||
 		rep.FMIndexVersion != "v0.2.0" ||
 		rep.SuccinctVersion != "v0.2.0" ||
