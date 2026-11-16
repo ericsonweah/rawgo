@@ -36,6 +36,25 @@ export function isSafeAdminURL(rawUrl) {
   );
 }
 
+export function computeBlockReadingStats(blocks = []) {
+  let words = 0;
+  const count = (s) =>
+    String(s ?? '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean).length;
+  for (const blk of Array.isArray(blocks) ? blocks : []) {
+    words += count(blk?.text) + count(blk?.caption);
+    if (Array.isArray(blk?.items)) {
+      for (const it of blk.items) words += count(it);
+    }
+  }
+  return {
+    words,
+    readingMinutes: words > 0 ? Math.max(1, Math.ceil(words / 200)) : 0,
+  };
+}
+
 export class AdminBlockComposerState {
   #blocks = [];
   #seq = 0;
@@ -79,11 +98,26 @@ export class AdminBlockComposerState {
       alt: spec.alt ? String(spec.alt) : undefined,
       caption: spec.caption ? String(spec.caption) : undefined,
       tone: spec.tone ? String(spec.tone) : undefined,
+      ordered: type === 'list' ? Boolean(spec.ordered) : undefined,
       items: Array.isArray(spec.items) ? spec.items.map(String) : undefined,
     };
     const clamped = Math.max(0, Math.min(this.#blocks.length, Number(index)));
     this.#blocks.splice(clamped, 0, block);
     return { ...block };
+  }
+
+  duplicateBlock(id) {
+    const idx = this.#blocks.findIndex((b) => b.id === id);
+    if (idx < 0) return null;
+    const src = this.#blocks[idx];
+    return this.insertBlock(
+      {
+        ...src,
+        id: undefined,
+        items: Array.isArray(src.items) ? [...src.items] : undefined,
+      },
+      idx + 1,
+    );
   }
 
   updateBlock(id, patch = {}) {

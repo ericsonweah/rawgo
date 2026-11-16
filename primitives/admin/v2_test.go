@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -201,6 +202,73 @@ func TestV2WorkflowsSavedViewsCustomBlocksSignedThemePreviewCollabAndReplication
 	replicatedPost, _, err := follower.GetContent("t_v2", "post", "post_v2_draft")
 	if err != nil || replicatedPost.Title != "Unpublished Confidential Architecture Draft" {
 		t.Fatalf("follower failed to read replicated CMS post: err=%v post=%+v", err, replicatedPost)
+	}
+
+	// 6. V2.1 Refinements: Ordered list blocks, Word/Reading stats, Visual Revision Diff Inspector,
+	//    DeleteTerm child-cycle guard, Audit CSV export, and DeleteContent!
+	v2Save, err := leader.SaveContent(ctx, op, "post", "post_v2_draft", admin.ContentInput{
+		Title:   "Updated Architecture Playbook",
+		Excerpt: "Refined summary.",
+		Blocks: []admin.ContentBlock{
+			{ID: "b_h1", Type: "heading", Level: 2, Text: "Zero-Dep Architecture"},
+			{ID: "b_ol", Type: "list", Ordered: true, Items: []string{"SQLite WAL", "Raft ReadIndex", "WASI Quotas"}},
+		},
+		Fields:     map[string]any{"seo_title": "Refined SEO"},
+		ChangeNote: "Added ordered list",
+	})
+	if err != nil {
+		t.Fatalf("SaveContent v2: %v", err)
+	}
+	if !strings.Contains(v2Save.RenderedHTML, "<ol><li>SQLite WAL</li>") {
+		t.Fatalf("expected <ol> list rendering, got: %s", v2Save.RenderedHTML)
+	}
+	words, mins := admin.CountContentWords(v2Save.Blocks)
+	if words < 6 || mins != 1 {
+		t.Fatalf("unexpected word stats: words=%d mins=%d", words, mins)
+	}
+
+	diffHTMLRec := httptest.NewRecorder()
+	diffHTMLReq := httptest.NewRequest(http.MethodGet, "/admin/cms/post/post_v2_draft?diff_from=1&diff_to=2", nil)
+	diffHTMLReq.Header.Set("X-Op", "yes")
+	leader.ServeHTTP(diffHTMLRec, diffHTMLReq)
+	if diffHTMLRec.Code != http.StatusOK || !strings.Contains(diffHTMLRec.Body.String(), "Revision Diff (v1 &rarr; v2)") {
+		t.Fatalf("expected HTML Revision Diff Inspector, got %d: %s", diffHTMLRec.Code, diffHTMLRec.Body.String())
+	}
+
+	// Term child guard: cannot delete parent category while child category references it
+	parentTerm, err := leader.CreateTerm(ctx, op, "category", "Infrastructure", "infra", "", "")
+	if err != nil {
+		t.Fatalf("CreateTerm parent: %v", err)
+	}
+	childTerm, err := leader.CreateTerm(ctx, op, "category", "Consensus", "consensus", parentTerm.ID, "")
+	if err != nil {
+		t.Fatalf("CreateTerm child: %v", err)
+	}
+	if err := leader.DeleteTerm(ctx, op, parentTerm.ID); !errors.Is(err, admin.ErrConflict) {
+		t.Fatalf("expected ErrConflict deleting parent term with child, got %v", err)
+	}
+	if err := leader.DeleteTerm(ctx, op, childTerm.ID); err != nil {
+		t.Fatalf("DeleteTerm child: %v", err)
+	}
+	if err := leader.DeleteTerm(ctx, op, parentTerm.ID); err != nil {
+		t.Fatalf("DeleteTerm parent after child deleted: %v", err)
+	}
+
+	// Formula-safe Audit CSV export
+	auditCSVRec := httptest.NewRecorder()
+	auditCSVReq := httptest.NewRequest(http.MethodGet, "/admin/api/audit/export.csv?resource=cms:post", nil)
+	auditCSVReq.Header.Set("X-Op", "yes")
+	leader.ServeHTTP(auditCSVRec, auditCSVReq)
+	if auditCSVRec.Code != http.StatusOK || !strings.Contains(auditCSVRec.Body.String(), "cms.updated") {
+		t.Fatalf("expected audit CSV export 200, got %d: %s", auditCSVRec.Code, auditCSVRec.Body.String())
+	}
+
+	// DeleteContent requires confirmation
+	if err := leader.DeleteContent(ctx, op, "post", "post_v2_draft", false); !errors.Is(err, admin.ErrConfirmationRequired) {
+		t.Fatalf("expected ErrConfirmationRequired on DeleteContent(false), got %v", err)
+	}
+	if err := leader.DeleteContent(ctx, op, "post", "post_v2_draft", true); err != nil {
+		t.Fatalf("DeleteContent(true): %v", err)
 	}
 }
 

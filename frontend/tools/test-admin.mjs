@@ -7,6 +7,7 @@ import {
   AdminBulkSelectionModel,
   AdminCollaborativeStudioSession,
   AdminCommandPaletteController,
+  computeBlockReadingStats,
   isSafeAdminURL,
   mountRawGoAdminEnhancements,
 } from '../admin/index.js';
@@ -33,6 +34,21 @@ const studioBlocks = composer.toStudioBlocks();
 const roundTripped = AdminBlockComposerState.fromStudioBlocks(studioBlocks);
 assert.equal(roundTripped.snapshot()[0].text, 'fmt.Println("RawGo")');
 assert.equal(roundTripped.snapshot()[1].level, 2);
+
+const listBlk = composer.insertBlock({
+  id: 'b_list',
+  type: 'list',
+  ordered: true,
+  items: ['Zero dependencies', 'Strict CSP', 'Linearizable Raft'],
+});
+assert.equal(listBlk.ordered, true);
+const dupBlk = composer.duplicateBlock('b_list');
+assert.ok(dupBlk && dupBlk.id !== 'b_list');
+assert.deepEqual(dupBlk.items, ['Zero dependencies', 'Strict CSP', 'Linearizable Raft']);
+
+const stats = computeBlockReadingStats(composer.snapshot());
+assert.equal(stats.words, 14);
+assert.equal(stats.readingMinutes, 1);
 
 // 2. Bulk Selection & destructive confirmation guard
 const sel = new AdminBulkSelectionModel();

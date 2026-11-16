@@ -134,12 +134,28 @@ type ContentBlock struct {
 	Level    int               `json:"level,omitempty"`
 	Text     string            `json:"text,omitempty"`
 	Items    []string          `json:"items,omitempty"`
+	Ordered  bool              `json:"ordered,omitempty"`
 	Language string            `json:"language,omitempty"`
 	URL      string            `json:"url,omitempty"`
 	Alt      string            `json:"alt,omitempty"`
 	Caption  string            `json:"caption,omitempty"`
 	Tone     string            `json:"tone,omitempty"`
 	Attrs    map[string]string `json:"attrs,omitempty"`
+}
+
+// CountContentWords computes total word count and estimated reading minutes (~200 wpm) across blocks.
+func CountContentWords(blocks []ContentBlock) (words int, readingMinutes int) {
+	for _, blk := range blocks {
+		words += len(strings.Fields(blk.Text))
+		words += len(strings.Fields(blk.Caption))
+		for _, it := range blk.Items {
+			words += len(strings.Fields(it))
+		}
+	}
+	if words > 0 {
+		readingMinutes = max(1, (words+199)/200)
+	}
+	return words, readingMinutes
 }
 
 // NormalizeAndValidateBlocks sanitizes block types, assigns deterministic/random IDs where missing,
@@ -244,7 +260,11 @@ func RenderBlocksHTMLWithCustom(ctx context.Context, blocks []ContentBlock, cust
 				fmt.Fprintf(&b, "<pre><code>%s</code></pre>\n", html.EscapeString(blk.Text))
 			}
 		case "list":
-			b.WriteString("<ul>")
+			tag := "ul"
+			if blk.Ordered {
+				tag = "ol"
+			}
+			b.WriteString("<" + tag + ">")
 			for _, item := range blk.Items {
 				if strings.TrimSpace(item) == "" {
 					continue
@@ -253,7 +273,7 @@ func RenderBlocksHTMLWithCustom(ctx context.Context, blocks []ContentBlock, cust
 				b.WriteString(html.EscapeString(item))
 				b.WriteString("</li>")
 			}
-			b.WriteString("</ul>\n")
+			b.WriteString("</" + tag + ">\n")
 		case "callout":
 			tone := Slugify(blk.Tone)
 			if tone == "" {
@@ -321,16 +341,37 @@ type ContentRevision struct {
 
 // RevisionDiff summarizes structural differences between two ContentRevisions.
 type RevisionDiff struct {
-	ContentID     string   `json:"content_id"`
-	FromRevision  int      `json:"from_revision"`
-	ToRevision    int      `json:"to_revision"`
-	TitleChanged  bool     `json:"title_changed"`
-	SlugChanged   bool     `json:"slug_changed"`
-	StatusChanged bool     `json:"status_changed"`
-	BlocksAdded   int      `json:"blocks_added"`
-	BlocksRemoved int      `json:"blocks_removed"`
-	BlocksEdited  int      `json:"blocks_edited"`
-	SummaryLines  []string `json:"summary_lines"`
+	ContentID      string   `json:"content_id"`
+	FromRevision   int      `json:"from_revision"`
+	ToRevision     int      `json:"to_revision"`
+	TitleChanged   bool     `json:"title_changed"`
+	SlugChanged    bool     `json:"slug_changed"`
+	ExcerptChanged bool     `json:"excerpt_changed"`
+	StatusChanged  bool     `json:"status_changed"`
+	FieldsChanged  int      `json:"fields_changed"`
+	BlocksAdded    int      `json:"blocks_added"`
+	BlocksRemoved  int      `json:"blocks_removed"`
+	BlocksEdited   int      `json:"blocks_edited"`
+	SummaryLines   []string `json:"summary_lines"`
+}
+
+func blocksDiffer(a, b ContentBlock) bool {
+	if a.Type != b.Type || a.Text != b.Text || a.Level != b.Level || a.Ordered != b.Ordered ||
+		a.Language != b.Language || a.URL != b.URL || a.Alt != b.Alt || a.Caption != b.Caption || a.Tone != b.Tone {
+		return true
+	}
+	if !slices.Equal(a.Items, b.Items) {
+		return true
+	}
+	if len(a.Attrs) != len(b.Attrs) {
+		return true
+	}
+	for k, v := range a.Attrs {
+		if b.Attrs[k] != v {
+			return true
+		}
+	}
+	return false
 }
 
 // CompareRevisions computes a structured diff between revA and revB.
@@ -348,10 +389,35 @@ func CompareRevisions(a, b ContentRevision) RevisionDiff {
 		diff.SlugChanged = true
 		diff.SummaryLines = append(diff.SummaryLines, fmt.Sprintf("Slug: %q -> %q", a.Slug, b.Slug))
 	}
+	if a.Excerpt != b.Excerpt {
+		diff.ExcerptChanged = true
+		diff.SummaryLines = append(diff.SummaryLines, "Excerpt updated")
+	}
 	if a.Status != b.Status {
 		diff.StatusChanged = true
 		diff.SummaryLines = append(diff.SummaryLines, fmt.Sprintf("Status: %s -> %s", a.Status, b.Status))
 	}
+	seenFields := make(map[string]bool)
+	for k := range a.Fields {
+		seenFields[k] = true
+	}
+	for k := range b.Fields {
+		seenFields[k] = true
+	}
+	fieldKeys := make([]string, 0, len(seenFields))
+	for k := range seenFields {
+		fieldKeys = append(fieldKeys, k)
+	}
+	slices.Sort(fieldKeys)
+	for _, k := range fieldKeys {
+		va := fmt.Sprint(a.Fields[k])
+		vb := fmt.Sprint(b.Fields[k])
+		if va != vb {
+			diff.FieldsChanged++
+			diff.SummaryLines = append(diff.SummaryLines, fmt.Sprintf("Field %s: %q -> %q", k, va, vb))
+		}
+	}
+
 	aByID := make(map[string]ContentBlock, len(a.Blocks))
 	for _, blk := range a.Blocks {
 		aByID[blk.ID] = blk
@@ -363,7 +429,7 @@ func CompareRevisions(a, b ContentRevision) RevisionDiff {
 		if !existed {
 			diff.BlocksAdded++
 			diff.SummaryLines = append(diff.SummaryLines, fmt.Sprintf("+ Added %s block (%s)", blk.Type, blk.ID))
-		} else if prev.Text != blk.Text || prev.Type != blk.Type || prev.Level != blk.Level || prev.URL != blk.URL {
+		} else if blocksDiffer(prev, blk) {
 			diff.BlocksEdited++
 			diff.SummaryLines = append(diff.SummaryLines, fmt.Sprintf("~ Updated %s block (%s)", blk.Type, blk.ID))
 		}

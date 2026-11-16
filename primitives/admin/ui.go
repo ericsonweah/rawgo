@@ -258,6 +258,76 @@ func renderAuditTableHTML(audits []AuditEntry) string {
 	return b.String()
 }
 
+func renderAuditPageBody(prefix string, audits []AuditEntry, resourceFilter, actorFilter string) string {
+	var b strings.Builder
+	escPrefix := html.EscapeString(prefix)
+	exportQ := url.Values{}
+	if resourceFilter != "" {
+		exportQ.Set("resource", resourceFilter)
+	}
+	if actorFilter != "" {
+		exportQ.Set("actor", actorFilter)
+	}
+	exportHref := escPrefix + "/api/audit/export.csv"
+	if enc := exportQ.Encode(); enc != "" {
+		exportHref += "?" + html.EscapeString(enc)
+	}
+
+	b.WriteString("<div class=\"rg-page-header\"><div><h1 class=\"rg-page-title\">Immutable Audit Trail</h1><p class=\"rg-subtitle\">Fail-closed mandatory administrative &amp; editorial event log with CRC32 frame verification.</p></div>")
+	fmt.Fprintf(&b, "<div class=\"rg-inline-form\"><a class=\"rg-btn\" href=\"%s\">Export Audit CSV</a></div></div>\n", exportHref)
+
+	fmt.Fprintf(&b, "<form class=\"rg-toolbar\" method=\"get\" action=\"%s/audit\"><div class=\"rg-inline-form\">", escPrefix)
+	fmt.Fprintf(&b, "<input class=\"rg-input\" type=\"search\" name=\"resource\" value=\"%s\" placeholder=\"Filter resource (e.g. cms:post)...\" aria-label=\"Filter by resource\">", html.EscapeString(resourceFilter))
+	fmt.Fprintf(&b, "<input class=\"rg-input\" type=\"search\" name=\"actor\" value=\"%s\" placeholder=\"Filter actor ID...\" aria-label=\"Filter by actor\">", html.EscapeString(actorFilter))
+	b.WriteString("<button class=\"rg-btn\" type=\"submit\">Filter</button>")
+	if resourceFilter != "" || actorFilter != "" {
+		fmt.Fprintf(&b, "<a class=\"rg-btn\" href=\"%s/audit\">Reset</a>", escPrefix)
+	}
+	fmt.Fprintf(&b, "</div><span class=\"rg-help\">%d matching audit entries</span></form>\n", len(audits))
+	b.WriteString(renderAuditTableHTML(audits))
+	return b.String()
+}
+
+func buildResourceQueryURL(base string, q ListQuery, activeView string, overrides map[string]string) string {
+	vals := url.Values{}
+	if activeView != "" {
+		vals.Set("view", activeView)
+	}
+	if q.Search != "" {
+		vals.Set("q", q.Search)
+	}
+	if q.SortField != "" {
+		vals.Set("sort", q.SortField)
+		if q.SortDesc {
+			vals.Set("dir", "desc")
+		} else {
+			vals.Set("dir", "asc")
+		}
+	}
+	filterKeys := make([]string, 0, len(q.Filters))
+	for k := range q.Filters {
+		filterKeys = append(filterKeys, k)
+	}
+	slices.Sort(filterKeys)
+	for _, k := range filterKeys {
+		if v := q.Filters[k]; v != "" {
+			vals.Set("filter_"+k, v)
+		}
+	}
+	for k, v := range overrides {
+		if v == "" {
+			vals.Del(k)
+		} else {
+			vals.Set(k, v)
+		}
+	}
+	enc := vals.Encode()
+	if enc == "" {
+		return base
+	}
+	return base + "?" + enc
+}
+
 func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q ListQuery, activeView, csrfToken string) string {
 	var b strings.Builder
 	escPrefix := html.EscapeString(prefix)
@@ -270,8 +340,10 @@ func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q
 		fmt.Fprintf(&b, "<p class=\"rg-subtitle\">%s</p>", html.EscapeString(spec.Description))
 	}
 	b.WriteString("</div><div class=\"rg-inline-form\">")
-	fmt.Fprintf(&b, "<a class=\"rg-btn\" href=\"%s/export.csv\">Export CSV</a>", apiBase)
-	fmt.Fprintf(&b, "<a class=\"rg-btn\" href=\"%s/export.json\">Export JSON</a>", apiBase)
+	csvHref := buildResourceQueryURL(apiBase+"/export.csv", q, activeView, nil)
+	jsonHref := buildResourceQueryURL(apiBase+"/export.json", q, activeView, nil)
+	fmt.Fprintf(&b, "<a class=\"rg-btn\" href=\"%s\">Export CSV</a>", html.EscapeString(csvHref))
+	fmt.Fprintf(&b, "<a class=\"rg-btn\" href=\"%s\">Export JSON</a>", html.EscapeString(jsonHref))
 	if !spec.DisableCreate {
 		fmt.Fprintf(&b, "<a class=\"rg-btn rg-btn-primary\" href=\"%s/new\">+ New %s</a>", resBase, html.EscapeString(singularName(spec.SingularTitle, spec.Title)))
 	}
@@ -296,6 +368,9 @@ func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q
 
 	// Search & Filter bar
 	fmt.Fprintf(&b, "<form class=\"rg-toolbar\" method=\"get\" action=\"%s\">\n", resBase)
+	if activeView != "" {
+		fmt.Fprintf(&b, "  <input type=\"hidden\" name=\"view\" value=\"%s\">\n", html.EscapeString(activeView))
+	}
 	b.WriteString("  <div class=\"rg-inline-form\">\n")
 	fmt.Fprintf(&b, "    <input class=\"rg-input\" type=\"search\" name=\"q\" value=\"%s\" placeholder=\"Search %s...\" aria-label=\"Search %s\">\n",
 		html.EscapeString(q.Search), html.EscapeString(spec.Title), html.EscapeString(spec.Title))
@@ -313,6 +388,9 @@ func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q
 		b.WriteString("    </select>\n")
 	}
 	b.WriteString("    <button class=\"rg-btn\" type=\"submit\">Apply</button>\n")
+	if q.Search != "" || len(q.Filters) > 0 || activeView != "" {
+		fmt.Fprintf(&b, "    <a class=\"rg-btn\" href=\"%s\">Reset</a>\n", resBase)
+	}
 	b.WriteString("  </div>\n")
 	fmt.Fprintf(&b, "  <span class=\"rg-help\">Showing %d of %d records (Page %d/%d)</span>\n", len(res.Items), res.Total, res.Page, res.TotalPages)
 	b.WriteString("</form>\n")
@@ -368,7 +446,11 @@ func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q
 			}
 		}
 		if f.Sortable {
-			sortHref := fmt.Sprintf("%s?sort=%s&dir=%s&q=%s", resBase, url.QueryEscape(f.Name), nextDir, url.QueryEscape(q.Search))
+			sortHref := buildResourceQueryURL(resBase, q, activeView, map[string]string{
+				"sort": f.Name,
+				"dir":  nextDir,
+				"page": "",
+			})
 			fmt.Fprintf(&b, "<th scope=\"col\" aria-sort=\"%s\"><a href=\"%s\">%s</a></th>", ariaSort, html.EscapeString(sortHref), html.EscapeString(fieldLabel(f)))
 		} else {
 			fmt.Fprintf(&b, "<th scope=\"col\">%s</th>", html.EscapeString(fieldLabel(f)))
@@ -408,10 +490,12 @@ func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q
 	if res.TotalPages > 1 {
 		b.WriteString("<nav class=\"rg-toolbar\" aria-label=\"Pagination\"><div class=\"rg-inline-form\">")
 		if res.Page > 1 {
-			fmt.Fprintf(&b, "<a class=\"rg-btn rg-btn-sm\" href=\"%s?page=%d&q=%s\">Previous</a>", resBase, res.Page-1, url.QueryEscape(q.Search))
+			prevHref := buildResourceQueryURL(resBase, q, activeView, map[string]string{"page": strconv.Itoa(res.Page - 1)})
+			fmt.Fprintf(&b, "<a class=\"rg-btn rg-btn-sm\" href=\"%s\">Previous</a>", html.EscapeString(prevHref))
 		}
 		if res.Page < res.TotalPages {
-			fmt.Fprintf(&b, "<a class=\"rg-btn rg-btn-sm\" href=\"%s?page=%d&q=%s\">Next</a>", resBase, res.Page+1, url.QueryEscape(q.Search))
+			nextHref := buildResourceQueryURL(resBase, q, activeView, map[string]string{"page": strconv.Itoa(res.Page + 1)})
+			fmt.Fprintf(&b, "<a class=\"rg-btn rg-btn-sm\" href=\"%s\">Next</a>", html.EscapeString(nextHref))
 		}
 		b.WriteString("</div></nav>\n")
 	}
@@ -704,6 +788,7 @@ func renderCMSIndexBody(prefix string, ct ContentTypeSpec, items []ContentItem, 
 type cmsEditorViewExtras struct {
 	CustomBlockTypes []string
 	PreviewLinks     map[string]string // themeTitle -> signed /admin/preview?token=...
+	ActiveDiff       *RevisionDiff
 }
 
 func renderCMSEditorBody(
@@ -764,11 +849,32 @@ func renderCMSEditorBody(
 	if ct.SupportsBlocks {
 		if !isCreate && item.ID != "" {
 			collabURL := fmt.Sprintf("%s/api/cms/%s/%s/collab", escPrefix, html.EscapeString(ct.Slug), html.EscapeString(url.PathEscape(item.ID)))
-			fmt.Fprintf(&b, "  <div class=\"rg-collab-bar\" data-rg-collab-endpoint=\"%s\"><span data-rg-collab-peers=\"true\">Collaborative CRDT Session Active</span><span class=\"rg-badge\">Peritext + MoveTree Ready</span></div>\n", collabURL)
+			fmt.Fprintf(&b, "  <div class=\"rg-collab-bar\" data-rg-collab-endpoint=\"%s\" data-rg-csrf=\"%s\"><span data-rg-collab-peers=\"true\">Collaborative CRDT Session Active</span><span class=\"rg-badge\">Peritext + MoveTree Ready</span></div>\n", collabURL, html.EscapeString(csrfToken))
 		}
+		words, readMins := CountContentWords(item.Blocks)
+		type mediaOpt struct {
+			URL   string `json:"url"`
+			Alt   string `json:"alt"`
+			Label string `json:"label"`
+		}
+		var imgOpts []mediaOpt
+		for _, m := range mediaItems {
+			if strings.HasPrefix(m.MIMEType, "image/") {
+				imgOpts = append(imgOpts, mediaOpt{
+					URL:   m.URL,
+					Alt:   m.AltText,
+					Label: m.Filename,
+				})
+			}
+		}
+		mediaJSONBytes, _ := json.Marshal(imgOpts)
+
 		b.WriteString("  <div class=\"rg-field\">\n")
-		b.WriteString("    <label class=\"rg-label\" for=\"field-blocks-json\">Structured Block Studio</label>\n")
-		fmt.Fprintf(&b, "    <div data-rg-block-composer=\"true\" data-rg-custom-blocks=\"%s\"></div>\n", html.EscapeString(strings.Join(ext.CustomBlockTypes, ",")))
+		fmt.Fprintf(&b, "    <div class=\"rg-toolbar\"><label class=\"rg-label\" for=\"field-blocks-json\">Structured Block Studio</label><span class=\"rg-badge\" data-rg-word-stats=\"true\">%d words · ~%d min read</span></div>\n", words, readMins)
+		fmt.Fprintf(&b, "    <div data-rg-block-composer=\"true\" data-rg-custom-blocks=\"%s\" data-rg-media-options=\"%s\"></div>\n",
+			html.EscapeString(strings.Join(ext.CustomBlockTypes, ",")),
+			html.EscapeString(string(mediaJSONBytes)),
+		)
 		b.WriteString("    <p class=\"rg-help\">Canonical structured JSON blocks (works directly without JavaScript or via visual Block Studio controls above):</p>\n")
 		fmt.Fprintf(&b, "    <textarea id=\"field-blocks-json\" class=\"rg-textarea rg-textarea-mono\" name=\"blocks_json\" rows=\"8\">%s</textarea>\n", html.EscapeString(blocksJSON))
 		if len(blockErrs) > 0 {
@@ -822,8 +928,21 @@ func renderCMSEditorBody(
 	}
 	b.WriteString("</div>\n")
 
-	// Right column: Editorial Workflow + Theme Preview + Outline + Revisions
+	// Right column: Revision Diff + Document Outline + Theme Preview + Editorial Workflow + Revisions + Delete
 	b.WriteString("<div>\n")
+	if ext.ActiveDiff != nil {
+		d := ext.ActiveDiff
+		b.WriteString("<section class=\"rg-card\" aria-label=\"Revision diff inspector\">")
+		fmt.Fprintf(&b, "<div class=\"rg-toolbar\"><h2 class=\"rg-card-title\">Revision Diff (v%d &rarr; v%d)</h2><a class=\"rg-btn rg-btn-sm\" href=\"%s\">Close Diff</a></div>",
+			d.FromRevision, d.ToRevision, actionURL)
+		fmt.Fprintf(&b, "<div class=\"rg-inline-form\"><span class=\"rg-badge rg-badge-success\">+%d added</span><span class=\"rg-badge rg-badge-warning\">~%d edited</span><span class=\"rg-badge rg-badge-danger\">-%d removed</span></div>",
+			d.BlocksAdded, d.BlocksEdited, d.BlocksRemoved)
+		b.WriteString("<ul class=\"rg-diff-list\">")
+		for _, ln := range d.SummaryLines {
+			fmt.Fprintf(&b, "<li><code>%s</code></li>", html.EscapeString(ln))
+		}
+		b.WriteString("</ul></section>\n")
+	}
 	if ct.SupportsBlocks {
 		b.WriteString("<section class=\"rg-card\" aria-label=\"Document outline\"><h2 class=\"rg-card-title\">Document Outline</h2><ul class=\"rg-nav-list\" data-rg-block-outline=\"true\">")
 		hasHeading := false
@@ -891,14 +1010,22 @@ func renderCMSEditorBody(
 				}
 				b.WriteString("</small></div>")
 				if rv.Revision != item.CurrentRevision {
+					b.WriteString("<div class=\"rg-inline-form\">")
+					fmt.Fprintf(&b, "<a class=\"rg-btn rg-btn-sm\" href=\"%s?diff_from=%d&amp;diff_to=%d\">Diff vs v%d</a>",
+						actionURL, rv.Revision, item.CurrentRevision, item.CurrentRevision)
 					fmt.Fprintf(&b, "<form method=\"post\" action=\"%s/rollback\" data-rg-confirm=\"Rollback to v%d?\"><input type=\"hidden\" name=\"_csrf\" value=\"%s\"><input type=\"hidden\" name=\"revision\" value=\"%d\"><button class=\"rg-btn rg-btn-sm\" type=\"submit\">Restore v%d</button></form>",
 						actionURL, rv.Revision, html.EscapeString(csrfToken), rv.Revision, rv.Revision)
+					b.WriteString("</div>")
 				}
 				b.WriteString("</li>\n")
 			}
 			b.WriteString("</ul>\n")
 		}
 		b.WriteString("</section>\n")
+
+		b.WriteString("<section class=\"rg-card\" aria-label=\"Delete entry\"><h2 class=\"rg-card-title\">Danger Zone</h2>")
+		fmt.Fprintf(&b, "<form class=\"rg-inline-form\" method=\"post\" action=\"%s/delete\" data-rg-confirm=\"Permanently delete %s?\"><input type=\"hidden\" name=\"_csrf\" value=\"%s\"><label class=\"rg-inline-form\"><input type=\"checkbox\" name=\"confirm\" value=\"true\" required> Confirm delete</label><button class=\"rg-btn rg-btn-sm rg-btn-danger\" type=\"submit\">Delete Entry</button></form></section>\n",
+			actionURL, html.EscapeString(item.Title), html.EscapeString(csrfToken))
 	}
 	b.WriteString("</div>\n</div>\n")
 	return b.String()
@@ -941,6 +1068,17 @@ func renderMediaLibraryBody(prefix string, items []MediaItem, search, csrfToken 
 func renderTaxonomiesBody(prefix string, specs []TaxonomySpec, terms []Term, csrfToken string) string {
 	var b strings.Builder
 	escPrefix := html.EscapeString(prefix)
+	hierSet := make(map[string]bool, len(specs))
+	for _, sp := range specs {
+		if sp.Hierarchical {
+			hierSet[sp.Slug] = true
+		}
+	}
+	termNames := make(map[string]string, len(terms))
+	for _, tm := range terms {
+		termNames[tm.ID] = tm.Name
+	}
+
 	b.WriteString("<div class=\"rg-page-header\"><div><h1 class=\"rg-page-title\">Taxonomies &amp; Terms</h1><p class=\"rg-subtitle\">Hierarchical categories (cycle-guarded) and flat content tags.</p></div></div>\n")
 
 	fmt.Fprintf(&b, "<section class=\"rg-card\"><h2 class=\"rg-card-title\">Create Term</h2><form method=\"post\" action=\"%s/taxonomies\">\n", escPrefix)
@@ -951,13 +1089,36 @@ func renderTaxonomiesBody(prefix string, specs []TaxonomySpec, terms []Term, csr
 	}
 	b.WriteString("</select></div>\n")
 	b.WriteString("  <div class=\"rg-field\"><label class=\"rg-label\" for=\"tax-name\">Name *</label><input id=\"tax-name\" class=\"rg-input\" type=\"text\" name=\"name\" required></div>\n")
-	b.WriteString("  <div class=\"rg-field\"><label class=\"rg-label\" for=\"tax-parent\">Parent Term ID (optional)</label><input id=\"tax-parent\" class=\"rg-input\" type=\"text\" name=\"parent_id\"></div>\n")
+	b.WriteString("  <div class=\"rg-field\"><label class=\"rg-label\" for=\"tax-parent\">Parent Term (optional, hierarchical taxonomies)</label><select id=\"tax-parent\" class=\"rg-select\" name=\"parent_id\"><option value=\"\">— Top-Level (No Parent) —</option>")
+	for _, tm := range terms {
+		if hierSet[tm.Taxonomy] {
+			fmt.Fprintf(&b, "<option value=\"%s\">%s (%s · %s)</option>",
+				html.EscapeString(tm.ID), html.EscapeString(tm.Name), html.EscapeString(tm.Taxonomy), html.EscapeString(tm.ID))
+		}
+	}
+	b.WriteString("</select></div>\n")
 	b.WriteString("  <button class=\"rg-btn rg-btn-primary\" type=\"submit\">Add Term</button>\n</form></section>\n")
 
-	b.WriteString("<div class=\"rg-table-wrap\"><table class=\"rg-table\"><thead><tr><th scope=\"col\">ID</th><th scope=\"col\">Taxonomy</th><th scope=\"col\">Name</th><th scope=\"col\">Slug</th><th scope=\"col\">Parent</th></tr></thead><tbody>\n")
+	b.WriteString("<div class=\"rg-table-wrap\"><table class=\"rg-table\"><thead><tr><th scope=\"col\">ID</th><th scope=\"col\">Taxonomy</th><th scope=\"col\">Name</th><th scope=\"col\">Slug</th><th scope=\"col\">Parent</th><th scope=\"col\">Actions</th></tr></thead><tbody>\n")
+	if len(terms) == 0 {
+		b.WriteString("<tr><td colspan=\"6\" class=\"rg-help\">No terms created yet.</td></tr>\n")
+	}
 	for _, tm := range terms {
-		fmt.Fprintf(&b, "<tr><td><code>%s</code></td><td><span class=\"rg-badge\">%s</span></td><td>%s</td><td><code>%s</code></td><td>%s</td></tr>\n",
-			html.EscapeString(tm.ID), html.EscapeString(tm.Taxonomy), html.EscapeString(tm.Name), html.EscapeString(tm.Slug), html.EscapeString(tm.ParentID))
+		parentDisp := tm.ParentID
+		if pName := termNames[tm.ParentID]; pName != "" {
+			parentDisp = fmt.Sprintf("%s (%s)", pName, tm.ParentID)
+		}
+		fmt.Fprintf(&b, "<tr><td><code>%s</code></td><td><span class=\"rg-badge\">%s</span></td><td>%s</td><td><code>%s</code></td><td>%s</td><td><form method=\"post\" action=\"%s/taxonomies/%s/delete\" data-rg-confirm=\"Delete term %s?\"><input type=\"hidden\" name=\"_csrf\" value=\"%s\"><button class=\"rg-btn rg-btn-sm rg-btn-danger\" type=\"submit\">Delete</button></form></td></tr>\n",
+			html.EscapeString(tm.ID),
+			html.EscapeString(tm.Taxonomy),
+			html.EscapeString(tm.Name),
+			html.EscapeString(tm.Slug),
+			html.EscapeString(parentDisp),
+			escPrefix,
+			html.EscapeString(url.PathEscape(tm.ID)),
+			html.EscapeString(tm.Name),
+			html.EscapeString(csrfToken),
+		)
 	}
 	b.WriteString("</tbody></table></div>\n")
 	return b.String()
@@ -966,19 +1127,25 @@ func renderTaxonomiesBody(prefix string, specs []TaxonomySpec, terms []Term, csr
 func renderMenusBody(prefix string, menus []NavigationMenu, csrfToken string) string {
 	var b strings.Builder
 	escPrefix := html.EscapeString(prefix)
-	b.WriteString("<div class=\"rg-page-header\"><div><h1 class=\"rg-page-title\">Navigation Menus</h1><p class=\"rg-subtitle\">Manage primary, footer, and custom site navigation hierarchies.</p></div></div>\n")
+	b.WriteString("<div class=\"rg-page-header\"><div><h1 class=\"rg-page-title\">Navigation Menus</h1><p class=\"rg-subtitle\">Manage primary, footer, and custom site navigation hierarchies via visual builder or JSON.</p></div></div>\n")
 
 	fmt.Fprintf(&b, "<section class=\"rg-card\"><h2 class=\"rg-card-title\">Save Navigation Menu</h2><form method=\"post\" action=\"%s/menus\">\n", escPrefix)
 	fmt.Fprintf(&b, "  <input type=\"hidden\" name=\"_csrf\" value=\"%s\">\n", html.EscapeString(csrfToken))
 	b.WriteString("  <div class=\"rg-field\"><label class=\"rg-label\" for=\"menu-loc\">Location *</label><input id=\"menu-loc\" class=\"rg-input\" type=\"text\" name=\"location\" value=\"primary\" required></div>\n")
 	b.WriteString("  <div class=\"rg-field\"><label class=\"rg-label\" for=\"menu-title\">Menu Title *</label><input id=\"menu-title\" class=\"rg-input\" type=\"text\" name=\"title\" value=\"Primary Navigation\" required></div>\n")
-	b.WriteString("  <div class=\"rg-field\"><label class=\"rg-label\" for=\"menu-items\">Items JSON</label><textarea id=\"menu-items\" class=\"rg-textarea rg-textarea-mono\" name=\"items_json\" rows=\"5\">[{\"label\": \"Home\", \"url\": \"/\"}]</textarea></div>\n")
+	b.WriteString("  <div class=\"rg-field\"><label class=\"rg-label\" for=\"menu-items\">Menu Links</label><div data-rg-menu-builder=\"true\"></div><p class=\"rg-help\">Canonical JSON menu items (synced automatically with visual builder above):</p><textarea id=\"menu-items\" class=\"rg-textarea rg-textarea-mono\" name=\"items_json\" rows=\"5\">[{\"label\": \"Home\", \"url\": \"/\"}]</textarea></div>\n")
 	b.WriteString("  <button class=\"rg-btn rg-btn-primary\" type=\"submit\">Save Menu</button>\n</form></section>\n")
 
 	for _, mn := range menus {
 		raw, _ := json.MarshalIndent(mn.Items, "", "  ")
-		fmt.Fprintf(&b, "<section class=\"rg-card\"><h2 class=\"rg-card-title\">%s (<code>%s</code>)</h2><pre><code>%s</code></pre></section>\n",
-			html.EscapeString(mn.Title), html.EscapeString(mn.Location), html.EscapeString(string(raw)))
+		fmt.Fprintf(&b, "<section class=\"rg-card\"><div class=\"rg-toolbar\"><h2 class=\"rg-card-title\">%s (<code>%s</code>)</h2><button type=\"button\" class=\"rg-btn rg-btn-sm\" data-rg-load-menu=\"%s\" data-rg-menu-location=\"%s\" data-rg-menu-title=\"%s\">Load into Visual Builder</button></div><pre><code>%s</code></pre></section>\n",
+			html.EscapeString(mn.Title),
+			html.EscapeString(mn.Location),
+			html.EscapeString(string(raw)),
+			html.EscapeString(mn.Location),
+			html.EscapeString(mn.Title),
+			html.EscapeString(string(raw)),
+		)
 	}
 	return b.String()
 }

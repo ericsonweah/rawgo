@@ -1272,6 +1272,97 @@ func (p *Panel) GetContent(tenantID, contentType, id string) (ContentItem, []Con
 	return it, slices.Clone(p.cms.Revisions[id]), nil
 }
 
+// DeleteContent deletes a CMS ContentItem and its revision history after confirmation and mandatory audit.
+func (p *Panel) DeleteContent(ctx context.Context, pr *Principal, contentType, id string, confirmed bool) error {
+	cType := Slugify(contentType)
+	if err := p.checkAuthz(ctx, pr, "cms.delete", "cms:"+cType, "", nil); err != nil {
+		return err
+	}
+	if !confirmed {
+		return ErrConfirmationRequired
+	}
+	tid := effectiveTenantID(pr, true)
+
+	p.cms.mu.Lock()
+	existing, ok := p.cms.Content[id]
+	if !ok || (cType != "" && existing.Type != cType) || (tid != "" && existing.TenantID != "" && existing.TenantID != tid) {
+		p.cms.mu.Unlock()
+		return ErrNotFound
+	}
+	oldRevs := p.cms.Revisions[id]
+	delete(p.cms.Content, id)
+	delete(p.cms.Revisions, id)
+	if err := p.cms.persistLocked(); err != nil {
+		p.cms.Content[id] = existing
+		p.cms.Revisions[id] = oldRevs
+		p.cms.mu.Unlock()
+		return err
+	}
+	p.cms.mu.Unlock()
+
+	return p.recordAudit(ctx, pr, "cms.deleted", "cms:"+existing.Type, id, fmt.Sprintf("Deleted %s %q", existing.Type, existing.Title), nil)
+}
+
+// DeleteTerm deletes a Taxonomy Term (rejecting deletion with ErrConflict if child terms depend on it)
+// and cleans up any TermIDs references across ContentItems.
+func (p *Panel) DeleteTerm(ctx context.Context, pr *Principal, termID string) error {
+	tid := effectiveTenantID(pr, true)
+	p.cms.mu.Lock()
+	tm, ok := p.cms.Terms[termID]
+	if !ok || (tid != "" && tm.TenantID != "" && tm.TenantID != tid) {
+		p.cms.mu.Unlock()
+		return ErrNotFound
+	}
+	p.cms.mu.Unlock()
+
+	if err := p.checkAuthz(ctx, pr, "taxonomy.delete", "taxonomy:"+tm.Taxonomy, "", nil); err != nil {
+		return err
+	}
+
+	p.cms.mu.Lock()
+	for _, other := range p.cms.Terms {
+		if other.ParentID == termID {
+			p.cms.mu.Unlock()
+			return fmt.Errorf("%w: cannot delete term %q while child term %q references it", ErrConflict, tm.Name, other.Name)
+		}
+	}
+	delete(p.cms.Terms, termID)
+	for cid, ci := range p.cms.Content {
+		if slices.Contains(ci.TermIDs, termID) {
+			ci.TermIDs = slices.DeleteFunc(slices.Clone(ci.TermIDs), func(s string) bool { return s == termID })
+			p.cms.Content[cid] = ci
+		}
+	}
+	if err := p.cms.persistLocked(); err != nil {
+		p.cms.Terms[termID] = tm
+		p.cms.mu.Unlock()
+		return err
+	}
+	p.cms.mu.Unlock()
+
+	return p.recordAudit(ctx, pr, "taxonomy.term.deleted", "taxonomy:"+tm.Taxonomy, termID, fmt.Sprintf("Deleted %s term %q", tm.Taxonomy, tm.Name), nil)
+}
+
+// ListTerms returns all taxonomy terms for tenantID (optionally filtered by taxonomy slug).
+func (p *Panel) ListTerms(tenantID, taxonomy string) []Term {
+	return p.listTerms(tenantID, taxonomy)
+}
+
+// GetMenu retrieves a persisted NavigationMenu by tenantID and location slug.
+func (p *Panel) GetMenu(tenantID, location string) (NavigationMenu, bool) {
+	return p.getMenu(tenantID, location)
+}
+
+// ListMenus returns all persisted NavigationMenus for tenantID.
+func (p *Panel) ListMenus(tenantID string) []NavigationMenu {
+	return p.listMenus(tenantID)
+}
+
+// GetSettingsValues returns resolved settings values (with defaults applied) for tenantID.
+func (p *Panel) GetSettingsValues(tenantID string) map[string]Record {
+	return p.getSettingsValues(tenantID)
+}
+
 // CreateTerm adds a validated hierarchical or flat Taxonomy Term.
 func (p *Panel) CreateTerm(ctx context.Context, pr *Principal, taxonomy, name, slug, parentID, desc string) (Term, error) {
 	p.mu.RLock()
@@ -1421,6 +1512,7 @@ func (p *Panel) SearchGlobal(ctx context.Context, pr *Principal, query string) (
 			SearchHit{Kind: "nav", ID: "media", Title: "Media Library", URL: p.prefix + "/media"},
 			SearchHit{Kind: "nav", ID: "taxonomies", Title: "Taxonomies & Terms", URL: p.prefix + "/taxonomies"},
 			SearchHit{Kind: "nav", ID: "menus", Title: "Navigation Menus", URL: p.prefix + "/menus"},
+			SearchHit{Kind: "nav", ID: "themes", Title: "Themes & Preview Switcher", URL: p.prefix + "/themes"},
 		)
 	}
 	for _, ni := range navItems {
@@ -1705,6 +1797,16 @@ func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request, pr *Principal, 
 		}
 	}
 
+	// DELETE /admin/api/taxonomies/{taxonomy}/terms/{id}
+	if len(segs) == 4 && segs[0] == "taxonomies" && segs[2] == "terms" && r.Method == http.MethodDelete && !p.cfg.DisableCMS {
+		if err := p.DeleteTerm(ctx, pr, segs[3]); err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": segs[3]})
+		return
+	}
+
 	// /admin/api/menus/{location}
 	if len(segs) == 2 && segs[0] == "menus" && !p.cfg.DisableCMS {
 		loc := segs[1]
@@ -1761,16 +1863,43 @@ func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request, pr *Principal, 
 		}
 	}
 
-	// GET /admin/api/audit
-	if len(segs) == 1 && segs[0] == "audit" && r.Method == http.MethodGet {
-		limit := parsePageInt(r.URL.Query().Get("limit"), 100)
+	// GET /admin/api/audit and GET /admin/api/audit/export.csv
+	if len(segs) >= 1 && segs[0] == "audit" && r.Method == http.MethodGet {
+		limit := parsePageInt(r.URL.Query().Get("limit"), 200)
 		entries, err := p.audit.List(ctx, effectiveTenantID(pr, true), limit, r.URL.Query().Get("resource"))
 		if err != nil {
 			writeDomainError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
-		return
+		if actor := strings.TrimSpace(r.URL.Query().Get("actor")); actor != "" {
+			entries = slices.DeleteFunc(entries, func(e AuditEntry) bool {
+				return !strings.Contains(strings.ToLower(e.ActorID), strings.ToLower(actor))
+			})
+		}
+		if len(segs) == 2 && segs[1] == "export.csv" {
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="audit-log.csv"`)
+			cw := csv.NewWriter(w)
+			_ = cw.Write([]string{"id", "timestamp_utc", "actor_id", "tenant_id", "event", "resource", "record_id", "summary"})
+			for _, e := range entries {
+				_ = cw.Write([]string{
+					SanitizeCSVCell(e.ID),
+					e.Timestamp.UTC().Format(time.RFC3339),
+					SanitizeCSVCell(e.ActorID),
+					SanitizeCSVCell(e.TenantID),
+					SanitizeCSVCell(e.Event),
+					SanitizeCSVCell(e.Resource),
+					SanitizeCSVCell(e.RecordID),
+					SanitizeCSVCell(e.Summary),
+				})
+			}
+			cw.Flush()
+			return
+		}
+		if len(segs) == 1 {
+			writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+			return
+		}
 	}
 
 	writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "admin API endpoint not found", nil)
@@ -2039,6 +2168,13 @@ func (p *Panel) serveCMSAPI(w http.ResponseWriter, r *http.Request, pr *Principa
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"item": saved})
+		case http.MethodDelete:
+			confirmed := r.URL.Query().Get("confirm") == "true"
+			if err := p.DeleteContent(ctx, pr, cType, id, confirmed); err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
@@ -2364,9 +2500,17 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 		}
 	}
 
-	// Taxonomies HTML routes: /admin/taxonomies
-	if len(segs) == 1 && segs[0] == "taxonomies" && !p.cfg.DisableCMS {
-		if r.Method == http.MethodPost {
+	// Taxonomies HTML routes: /admin/taxonomies and POST /admin/taxonomies/{id}/delete
+	if len(segs) >= 1 && segs[0] == "taxonomies" && !p.cfg.DisableCMS {
+		if len(segs) == 3 && segs[2] == "delete" && r.Method == http.MethodPost {
+			if err := p.DeleteTerm(ctx, pr, segs[1]); err != nil {
+				http.Redirect(w, r, p.prefix+"/taxonomies?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, p.prefix+"/taxonomies?flash="+url.QueryEscape("Term deleted."), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 1 && r.Method == http.MethodPost {
 			_, err := p.CreateTerm(ctx, pr, r.FormValue("taxonomy"), r.FormValue("name"), r.FormValue("slug"), r.FormValue("parent_id"), r.FormValue("description"))
 			if err != nil {
 				http.Redirect(w, r, p.prefix+"/taxonomies?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
@@ -2469,8 +2613,15 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 
 	// Audit Log HTML route: GET /admin/audit
 	if len(segs) == 1 && segs[0] == "audit" && r.Method == http.MethodGet {
-		entries, _ := p.audit.List(ctx, effectiveTenantID(pr, true), 200, r.URL.Query().Get("resource"))
-		body := "<div class=\"rg-page-header\"><div><h1 class=\"rg-page-title\">Immutable Audit Trail</h1><p class=\"rg-subtitle\">Fail-closed mandatory administrative &amp; editorial event log.</p></div></div>\n" + renderAuditTableHTML(entries)
+		resFilter := strings.TrimSpace(r.URL.Query().Get("resource"))
+		actorFilter := strings.TrimSpace(r.URL.Query().Get("actor"))
+		entries, _ := p.audit.List(ctx, effectiveTenantID(pr, true), 250, resFilter)
+		if actorFilter != "" {
+			entries = slices.DeleteFunc(entries, func(e AuditEntry) bool {
+				return !strings.Contains(strings.ToLower(e.ActorID), strings.ToLower(actorFilter))
+			})
+		}
+		body := renderAuditPageBody(p.prefix, entries, resFilter, actorFilter)
 		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("audit", "Audit Trail"), body))
 		return
 	}
@@ -2690,9 +2841,31 @@ func (p *Panel) serveCMSHTML(w http.ResponseWriter, r *http.Request, pr *Princip
 					previewLinks[th.Title] = p.prefix + "/preview?token=" + url.QueryEscape(tok)
 				}
 			}
+			var activeDiff *RevisionDiff
+			if fromStr := strings.TrimSpace(r.URL.Query().Get("diff_from")); fromStr != "" {
+				fromNum, _ := strconv.Atoi(fromStr)
+				toNum, _ := strconv.Atoi(r.URL.Query().Get("diff_to"))
+				if toNum == 0 {
+					toNum = item.CurrentRevision
+				}
+				var ra, rb *ContentRevision
+				for i := range revs {
+					if revs[i].Revision == fromNum {
+						ra = &revs[i]
+					}
+					if revs[i].Revision == toNum {
+						rb = &revs[i]
+					}
+				}
+				if ra != nil && rb != nil {
+					d := CompareRevisions(*ra, *rb)
+					activeDiff = &d
+				}
+			}
 			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("cms:"+ct.Slug, item.Title), renderCMSEditorBody(p.prefix, ct, item, false, revs, terms, media, nil, csrfToken, cmsEditorViewExtras{
 				CustomBlockTypes: p.CustomBlockTypes(),
 				PreviewLinks:     previewLinks,
+				ActiveDiff:       activeDiff,
 			})))
 			return
 		}
@@ -2777,6 +2950,16 @@ func (p *Panel) serveCMSHTML(w http.ResponseWriter, r *http.Request, pr *Princip
 			return
 		}
 		http.Redirect(w, r, fmt.Sprintf("%s/%s?flash=%s", cmsBase, url.PathEscape(id), url.QueryEscape(fmt.Sprintf("Restored v%d as v%d.", revNum, saved.CurrentRevision))), http.StatusSeeOther)
+		return
+	}
+
+	if len(segs) == 3 && segs[2] == "delete" && r.Method == http.MethodPost {
+		confirmed := r.FormValue("confirm") == "true"
+		if err := p.DeleteContent(ctx, pr, ct.Slug, id, confirmed); err != nil {
+			http.Redirect(w, r, fmt.Sprintf("%s/%s?err=%s", cmsBase, url.PathEscape(id), url.QueryEscape(err.Error())), http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, fmt.Sprintf("%s?flash=%s", cmsBase, url.QueryEscape("Deleted content entry.")), http.StatusSeeOther)
 		return
 	}
 

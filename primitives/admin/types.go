@@ -29,7 +29,7 @@ import (
 	"time"
 )
 
-const Version = "v0.2.0"
+const Version = "v0.2.1"
 
 var (
 	ErrUnauthenticated      = errors.New("admin: authentication required")
