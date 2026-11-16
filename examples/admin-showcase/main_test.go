@@ -83,10 +83,53 @@ func TestStandaloneAdminShowcaseEndToEndWithoutMVC(t *testing.T) {
 		Blocks: []admin.ContentBlock{
 			{Type: "heading", Level: 2, Text: "Zero Node Modules"},
 			{Type: "paragraph", Text: "Fast, accessible, and audited."},
+			{Type: "pricing_card", Text: "Enterprise Cluster SLA"},
 		},
 	})
 	if err != nil {
 		t.Fatalf("SaveContent post: %v", err)
+	}
+
+	// Verify V2 shareable signed Theme Preview of draft post before publishing
+	prevTok, err := panel.IssuePreviewToken(superPr, "post", postItem.ID, "warm-paper", 0, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("IssuePreviewToken: %v", err)
+	}
+	prevRec := httptest.NewRecorder()
+	mux.ServeHTTP(prevRec, httptest.NewRequest(http.MethodGet, "/admin/preview?token="+prevTok, nil))
+	if prevRec.Code != http.StatusOK || !strings.Contains(prevRec.Body.String(), "Warm Archival Paper") || !strings.Contains(prevRec.Body.String(), "Enterprise Cluster SLA") {
+		t.Fatalf("expected signed theme preview 200 with custom pricing_card block, got %d: %s", prevRec.Code, prevRec.Body.String())
+	}
+
+	// Verify V2 Resource Workflow state machine on "deployments" (queued -> canary allowed; queued -> promoted rejected)
+	depRec, err := panel.CreateRecord(ctx, superPr, "deployments", map[string]any{
+		"service": "api-router",
+		"version": "v2.0.0",
+		"region":  "us-west-2",
+		"state":   "queued",
+	})
+	if err != nil {
+		t.Fatalf("CreateRecord deployments: %v", err)
+	}
+	depID := depRec["id"].(string)
+	badWfReq := httptest.NewRequest(http.MethodPost, "/admin/api/resources/deployments/"+depID+"/transition", strings.NewReader(`{"state":"promoted"}`))
+	badWfReq.Header.Set("X-Demo-User", "admin")
+	badWfReq.Header.Set("X-CSRF-Token", superCSRF)
+	badWfReq.Header.Set("Content-Type", "application/json")
+	badWfRec := httptest.NewRecorder()
+	mux.ServeHTTP(badWfRec, badWfReq)
+	if badWfRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 rejecting illegal workflow skip queued->promoted, got %d: %s", badWfRec.Code, badWfRec.Body.String())
+	}
+
+	okWfReq := httptest.NewRequest(http.MethodPost, "/admin/api/resources/deployments/"+depID+"/transition", strings.NewReader(`{"state":"canary"}`))
+	okWfReq.Header.Set("X-Demo-User", "admin")
+	okWfReq.Header.Set("X-CSRF-Token", superCSRF)
+	okWfReq.Header.Set("Content-Type", "application/json")
+	okWfRec := httptest.NewRecorder()
+	mux.ServeHTTP(okWfRec, okWfReq)
+	if okWfRec.Code != http.StatusOK || !strings.Contains(okWfRec.Body.String(), `"canary"`) {
+		t.Fatalf("expected 200 transitioning workflow queued->canary, got %d: %s", okWfRec.Code, okWfRec.Body.String())
 	}
 
 	past := time.Now().UTC().Add(-time.Minute)

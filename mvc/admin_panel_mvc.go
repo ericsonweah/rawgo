@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ericsonweah/rawgo/primitives/access"
+	adminpack "github.com/ericsonweah/rawgo/mvc/packs/admin"
 	rawadmin "github.com/ericsonweah/rawgo/primitives/admin"
 	"github.com/ericsonweah/rawgo/primitives/auth"
 	rawimage "github.com/ericsonweah/rawgo/primitives/image"
@@ -59,6 +60,7 @@ func (app *App) configureAdminPanelIntegration(secretBytes []byte) error {
 		LoginURL:   "/login",
 		DataDir:    adminDir,
 		Store:      &mvcStoreDataStore{app: app},
+		Collab:     adminpack.NewCRDTCollabEngine("mvc-admin", 2*time.Minute),
 		Audit:      &mvcPanelAuditSink{app: app, inner: localAudit},
 		CSRFSecret: csrfKey,
 		Authenticator: rawadmin.AuthenticatorFunc(func(r *http.Request) (*rawadmin.Principal, error) {
@@ -192,6 +194,21 @@ func (app *App) configureAdminPanelIntegration(secretBytes []byte) error {
 			}, nil
 		},
 	})
+
+	// Register default WASI-sandboxed custom block renderer ("wasi_metric_card")
+	if wasiRenderer, wErr := adminpack.NewWASISandboxedBlockRenderer(
+		adminpack.BuildVerifiedMetricCardWasmModule(),
+		"compute_score",
+		adminpack.WASICustomBlockQuotas{MaxFuel: 25_000, MaxVFSBytes: 2048, MaxOpenFDs: 8, MaxStdoutBytes: 1024},
+		nil,
+	); wErr == nil {
+		_ = panel.RegisterCustomBlock(rawadmin.CustomBlockSpec{
+			Type:        "wasi_metric_card",
+			Label:       "WASI Sandboxed Metric Card",
+			Description: "Validated Wasm 1.0 + WASI VFS/stdout quota-guarded custom block.",
+			Render:      wasiRenderer,
+		})
+	}
 
 	app.AdminPanel = panel
 

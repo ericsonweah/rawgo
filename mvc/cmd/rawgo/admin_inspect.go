@@ -80,10 +80,22 @@ func cmdAdminInspect(args []string, stdout, stderr io.Writer) int {
 			Title: "Operational Readiness Bulletin",
 			Blocks: []rawadmin.ContentBlock{
 				{Type: "paragraph", Text: "Verified SQLite + CMS Block Studio + Audit Trail."},
+				{Type: "wasi_metric_card", Text: "Sandbox Verified", Attrs: map[string]string{"input": "5"}},
 			},
 		})
 		if err != nil {
 			fmt.Fprintf(stderr, "admin-inspect FAILED SaveContent: %v\n", err)
+			return 1
+		}
+		prevTok, err := pack.Panel.IssuePreviewToken(op, "post", post.ID, "midnight-ops", 0, 10*time.Minute)
+		if err != nil {
+			fmt.Fprintf(stderr, "admin-inspect FAILED IssuePreviewToken: %v\n", err)
+			return 1
+		}
+		prevRec := httptest.NewRecorder()
+		app.ServeHTTP(prevRec, httptest.NewRequest(http.MethodGet, "/admin/preview?token="+prevTok, nil))
+		if prevRec.Code != http.StatusOK {
+			fmt.Fprintf(stderr, "admin-inspect FAILED GET /admin/preview status=%d\n", prevRec.Code)
 			return 1
 		}
 		past := time.Now().UTC().Add(-time.Second)

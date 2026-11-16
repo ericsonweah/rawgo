@@ -22,16 +22,16 @@ import (
 )
 
 func TestMVCAdminPanelUnifiedBackOfficeAndCMSStudioEndToEnd(t *testing.T) {
-	// 1. Verify "admin" v0.1.0 is listed in mvc.IntegratedPrimitives().
+	// 1. Verify "admin" v0.2.0 is listed in mvc.IntegratedPrimitives().
 	foundAdmin := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "admin" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/admin" && p.Version == "v0.1.0" {
+		if p.Name == "admin" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/admin" && p.Version == "v0.2.0" {
 			foundAdmin = true
 			break
 		}
 	}
 	if !foundAdmin {
-		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/admin v0.1.0 in mvc.IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/admin v0.2.0 in mvc.IntegratedPrimitives()")
 	}
 
 	cfg := config.New()
@@ -131,7 +131,8 @@ func TestMVCAdminPanelUnifiedBackOfficeAndCMSStudioEndToEnd(t *testing.T) {
 		"excerpt": "Composed from 301 independent primitives.",
 		"blocks": [
 			{"id": "b1", "type": "heading", "level": 2, "text": "Architecture"},
-			{"id": "b2", "type": "paragraph", "text": "Server-rendered baseline with progressive ESM."}
+			{"id": "b2", "type": "paragraph", "text": "Server-rendered baseline with progressive ESM."},
+			{"id": "b3", "type": "wasi_metric_card", "text": "MVC WASI Verified", "attrs": {"input": "7"}}
 		]
 	}`
 	cmsReq := httptest.NewRequest(http.MethodPost, "/admin/api/cms/post", strings.NewReader(cmsCreate))
@@ -141,6 +142,32 @@ func TestMVCAdminPanelUnifiedBackOfficeAndCMSStudioEndToEnd(t *testing.T) {
 	app.Router.ServeHTTP(cmsRec, cmsReq)
 	if cmsRec.Code != http.StatusCreated {
 		t.Fatalf("POST /admin/api/cms/post failed (%d): %s", cmsRec.Code, cmsRec.Body.String())
+	}
+	if !strings.Contains(cmsRec.Body.String(), "Computed=170") {
+		t.Fatalf("expected WASI-sandboxed custom block Computed=170 in rendered HTML, got: %s", cmsRec.Body.String())
+	}
+
+	// Verify V2 shareable signed Theme Preview token works without requiring an Authorization header
+	chiefPr := &rawadmin.Principal{ID: "u_chief", TenantID: "tenant_mvc", IsSuperAdmin: true}
+	prevTok, err := app.AdminPanel.IssuePreviewToken(chiefPr, "post", "post_mvc_1", "midnight-ops", 0, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("IssuePreviewToken: %v", err)
+	}
+	prevReq := httptest.NewRequest(http.MethodGet, "/admin/preview?token="+prevTok, nil)
+	prevRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(prevRec, prevReq)
+	if prevRec.Code != http.StatusOK || !strings.Contains(prevRec.Body.String(), "Midnight Sovereign Ops") {
+		t.Fatalf("GET /admin/preview failed (%d): %s", prevRec.Code, prevRec.Body.String())
+	}
+
+	// Verify V2 Peritext + MoveTree CRDT collaborative editing endpoint on mvc.App
+	collabReq := httptest.NewRequest(http.MethodPost, "/admin/api/cms/post/post_mvc_1/collab", strings.NewReader(`{"kind":"insert_text","block_id":"b2","index":0,"text":"Live CRDT: "}`))
+	collabReq.Header.Set("Authorization", "Bearer "+tok)
+	collabReq.Header.Set("Content-Type", "application/json")
+	collabRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(collabRec, collabReq)
+	if collabRec.Code != http.StatusOK || !strings.Contains(collabRec.Body.String(), "Live CRDT: ") {
+		t.Fatalf("POST /admin/api/cms/post/post_mvc_1/collab failed (%d): %s", collabRec.Code, collabRec.Body.String())
 	}
 
 	past := time.Now().UTC().Add(-30 * time.Second).Format(time.RFC3339)

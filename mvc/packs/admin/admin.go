@@ -29,6 +29,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/event"
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 	rawimage "github.com/ericsonweah/rawgo/primitives/image"
+	"github.com/ericsonweah/rawgo/primitives/raft"
 	"github.com/ericsonweah/rawgo/primitives/router"
 	"github.com/ericsonweah/rawgo/primitives/search"
 	"github.com/ericsonweah/rawgo/primitives/security"
@@ -47,19 +48,24 @@ type Options struct {
 	DisableCMS           bool
 	MaxUploadBytes       int64
 	ThumbnailMaxDim      int // Defaults to 320px
+	ReplicaID            string
+	RaftNode             *raft.Node
 }
 
-// Pack attaches primitives/admin plus SQLite, Search, Editor, Image, and Storage onto core.App.
+// Pack attaches primitives/admin plus SQLite, Search, Editor, Image, Storage, CRDT, Raft, and Wasm/WASI onto core.App.
 type Pack struct {
-	opts       Options
-	app        *core.App
-	Panel      *rawadmin.Panel
-	SQLitePath string
-	SQLiteDB   *sql.DB
-	SQLStore   *rawadmin.SQLDataStore
-	Search     *search.Engine
-	MediaDisk  *storage.Storage
-	ImageProc  *rawimage.Processor
+	opts          Options
+	app           *core.App
+	Panel         *rawadmin.Panel
+	SQLitePath    string
+	SQLiteDB      *sql.DB
+	SQLStore      *rawadmin.SQLDataStore
+	SQLCMSBackend *rawadmin.SQLCMSBackend
+	CRDTCollab    *CRDTCollabEngine
+	RaftBridge    *RaftAdminReplicator
+	Search        *search.Engine
+	MediaDisk     *storage.Storage
+	ImageProc     *rawimage.Processor
 }
 
 // New creates an opt-in Admin & Publishing Extension pack for core.App.
@@ -75,12 +81,16 @@ func (p *Pack) Name() string { return "admin" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "admin", ModulePath: "github.com/ericsonweah/rawgo/primitives/admin", Version: "v0.1.0"},
+		{Name: "admin", ModulePath: "github.com/ericsonweah/rawgo/primitives/admin", Version: "v0.2.0"},
 		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.14.0"},
 		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.1.0"},
 		{Name: "editor", ModulePath: "github.com/ericsonweah/rawgo/primitives/editor", Version: "v0.1.0"},
 		{Name: "image", ModulePath: "github.com/ericsonweah/rawgo/primitives/image", Version: "v0.1.0"},
 		{Name: "storage", ModulePath: "github.com/ericsonweah/rawgo/primitives/storage", Version: "v0.4.0"},
+		{Name: "crdt", ModulePath: "github.com/ericsonweah/rawgo/primitives/crdt", Version: "v0.3.0"},
+		{Name: "raft", ModulePath: "github.com/ericsonweah/rawgo/primitives/raft", Version: "v0.3.0"},
+		{Name: "wasm", ModulePath: "github.com/ericsonweah/rawgo/primitives/wasm", Version: "v0.2.0"},
+		{Name: "wasi", ModulePath: "github.com/ericsonweah/rawgo/primitives/wasi", Version: "v0.2.0"},
 	}
 }
 
@@ -121,6 +131,18 @@ func (p *Pack) Attach(app *core.App) error {
 	if err != nil {
 		_ = sqDB.Close()
 		return err
+	}
+	sqlCMS, err := rawadmin.NewSQLCMSBackend(context.Background(), sqDB, rawadmin.SQLDialectQuestion)
+	if err != nil {
+		_ = sqDB.Close()
+		return err
+	}
+	crdtCollab := NewCRDTCollabEngine(p.opts.ReplicaID, 2*time.Minute)
+	var clusterRepl rawadmin.ClusterReplicator
+	var raftBridge *RaftAdminReplicator
+	if p.opts.RaftNode != nil {
+		raftBridge = NewRaftAdminReplicator(p.opts.RaftNode)
+		clusterRepl = raftBridge
 	}
 
 	mediaStorage, err := storage.New(storage.Options{
@@ -166,6 +188,9 @@ func (p *Pack) Attach(app *core.App) error {
 		LoginURL:             loginURL,
 		DataDir:              adminDir,
 		Store:                sqlStore,
+		CMSBackend:           sqlCMS,
+		ClusterReplicator:    clusterRepl,
+		Collab:               crdtCollab,
 		Audit:                bridgedAudit,
 		AllowUnauthenticated: p.opts.AllowUnauthenticated,
 		DisableCMS:           p.opts.DisableCMS,
@@ -304,9 +329,27 @@ func (p *Pack) Attach(app *core.App) error {
 	p.SQLitePath = dbFile
 	p.SQLiteDB = sqDB
 	p.SQLStore = sqlStore
+	p.SQLCMSBackend = sqlCMS
+	p.CRDTCollab = crdtCollab
+	p.RaftBridge = raftBridge
 	p.Search = bm25
 	p.MediaDisk = mediaStorage
 	p.ImageProc = imgProc
+
+	// Register default WASI-sandboxed custom block renderer ("wasi_metric_card")
+	if wasiRenderer, wErr := NewWASISandboxedBlockRenderer(
+		BuildVerifiedMetricCardWasmModule(),
+		"compute_score",
+		WASICustomBlockQuotas{MaxFuel: 25_000, MaxVFSBytes: 2048, MaxOpenFDs: 8, MaxStdoutBytes: 1024},
+		nil,
+	); wErr == nil {
+		_ = panel.RegisterCustomBlock(rawadmin.CustomBlockSpec{
+			Type:        "wasi_metric_card",
+			Label:       "WASI Sandboxed Metric Card",
+			Description: "Validated Wasm 1.0 + WASI VFS/stdout quota-guarded custom block.",
+			Render:      wasiRenderer,
+		})
+	}
 
 	// Mount Admin Panel & delegate CSRF under prefix to Panel's principal-bound HMAC-SHA256 manager
 	app.DelegateCSRFForPrefix(prefix)

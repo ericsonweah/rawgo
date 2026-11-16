@@ -128,6 +128,76 @@ func BuildShowcaseMux(dataDir string) (*http.ServeMux, *admin.Panel, error) {
 				},
 			},
 		},
+		SavedViews: []admin.SavedViewSpec{
+			{Slug: "enterprise", Label: "Enterprise Seats", Filters: map[string]string{"plan": "enterprise"}, SortField: "email"},
+			{Slug: "pro", Label: "Pro Members", Filters: map[string]string{"plan": "pro"}, SortField: "email"},
+			{Slug: "unverified", Label: "Unverified", Filters: map[string]string{"verified": "false"}},
+		},
+	}); err != nil {
+		return nil, nil, err
+	}
+
+	// Register a workflow-governed Back-Office Resource ("deployments") with a typed state machine
+	if err := panel.RegisterResource(admin.ResourceSpec{
+		Slug:               "deployments",
+		Title:              "Release Deployments",
+		SingularTitle:      "Deployment",
+		Description:        "Production rollout ledger governed by a typed state-machine workflow.",
+		RequiredPermission: "deployments.manage",
+		TenantScoped:       true,
+		Fields: []admin.FieldSpec{
+			{Name: "service", Label: "Service", Type: admin.FieldText, Required: true, Searchable: true, Sortable: true},
+			{Name: "version", Label: "Version", Type: admin.FieldText, Required: true, Searchable: true},
+			{Name: "region", Label: "Region", Type: admin.FieldText, Required: true, Filterable: true},
+			{
+				Name:       "state",
+				Label:      "Rollout State",
+				Type:       admin.FieldBadge,
+				Filterable: true,
+				Options: []admin.FieldOption{
+					{Value: "queued", Label: "Queued", Tone: "neutral"},
+					{Value: "canary", Label: "Canary 10%", Tone: "warning"},
+					{Value: "promoted", Label: "Promoted 100%", Tone: "success"},
+					{Value: "rolled_back", Label: "Rolled Back", Tone: "danger"},
+				},
+				Default: "queued",
+			},
+		},
+		SavedViews: []admin.SavedViewSpec{
+			{Slug: "canary", Label: "Active Canaries", Filters: map[string]string{"state": "canary"}},
+			{Slug: "promoted", Label: "Promoted", Filters: map[string]string{"state": "promoted"}},
+		},
+		Workflow: &admin.ResourceWorkflowSpec{
+			StateField: "state",
+			Initial:    "queued",
+			States: []admin.FieldOption{
+				{Value: "queued", Label: "Queued", Tone: "neutral"},
+				{Value: "canary", Label: "Canary 10%", Tone: "warning"},
+				{Value: "promoted", Label: "Promoted 100%", Tone: "success"},
+				{Value: "rolled_back", Label: "Rolled Back", Tone: "danger"},
+			},
+			Transitions: map[string][]string{
+				"queued":      {"canary", "rolled_back"},
+				"canary":      {"promoted", "rolled_back"},
+				"promoted":    {"rolled_back"},
+				"rolled_back": {"queued"},
+			},
+		},
+	}); err != nil {
+		return nil, nil, err
+	}
+
+	// Register a CSP-sanitized Custom Block ("pricing_card") into Block Studio
+	if err := panel.RegisterCustomBlock(admin.CustomBlockSpec{
+		Type:        "pricing_card",
+		Label:       "Pricing & SLA Card",
+		Description: "Sanitized semantic pricing/SLA card block for product announcements.",
+		Render: func(_ context.Context, blk admin.ContentBlock) (string, error) {
+			return fmt.Sprintf(
+				`<section class="rg-callout" role="region" aria-label="Pricing Tier"><strong>Pricing &amp; SLA Card</strong><p>%s</p></section>`,
+				html.EscapeString(blk.Text),
+			), nil
+		},
 	}); err != nil {
 		return nil, nil, err
 	}
@@ -259,20 +329,21 @@ func seedShowcaseData(panel *admin.Panel) {
 	tagZero, _ := panel.CreateTerm(ctx, op, "tag", "Zero Dependencies", "zero-deps", "", "")
 
 	p1, err := panel.SaveContent(ctx, op, "post", "", admin.ContentInput{
-		Title:   "Welcome to RawGo Admin V1",
-		Excerpt: "Unified Application Back-Office and Structured Block Publishing in a single zero-dependency Go binary.",
+		Title:   "Welcome to RawGo Admin V2",
+		Excerpt: "Unified Application Back-Office, Resource Workflows, Saved Views, Theme Switcher, and Collaborative Block Studio.",
 		TermIDs: []string{catSys.ID, tagZero.ID},
 		Blocks: []admin.ContentBlock{
 			{Type: "heading", Level: 2, Text: "Back-Office + Publishing in One Binary"},
-			{Type: "paragraph", Text: "Manage typed database resources, compose structured blocks, inspect immutable revision diffs, and audit every mutation with zero node_modules."},
-			{Type: "callout", Tone: "info", Text: "Press Cmd+K (or Ctrl+K) anywhere in /admin to launch the global Command Palette."},
+			{Type: "paragraph", Text: "Manage typed database resources with Saved View tabs and state-machine Workflows, compose structured blocks with live outline & CRDT collaboration, preview across themes with signed tokens, and audit every mutation with zero node_modules."},
+			{Type: "callout", Tone: "info", Text: "Press Cmd+K (or Ctrl+K) anywhere in /admin to launch the global Command Palette, or toggle Light / Dark / Warm workspace themes in the top header."},
+			{Type: "pricing_card", Text: "Enterprise Cluster Edition — SQLite/SQL + Linearizable Raft Replication + WASI Custom Blocks included."},
 			{Type: "code", Language: "go", Text: "panel, _ := admin.New(admin.Config{BrandTitle: \"RawGo Studio\"})\nmux.Handle(\"/admin/\", panel)"},
 		},
 		Fields: map[string]any{
-			"seo_title": "Welcome to RawGo Admin V1",
+			"seo_title": "Welcome to RawGo Admin V2",
 			"featured":  true,
 		},
-		ChangeNote: "Seeded launch post",
+		ChangeNote: "Seeded V2 launch post",
 	})
 	if err == nil {
 		_, _ = panel.TransitionContent(ctx, op, "post", p1.ID, admin.StatusPublished, nil)
@@ -280,20 +351,21 @@ func seedShowcaseData(panel *admin.Panel) {
 
 	_, _ = panel.SaveContent(ctx, op, "post", "", admin.ContentInput{
 		Title:   "Draft: Multi-Region SQLite & Raft Playbook",
-		Excerpt: "Upcoming deep dive into ReadIndex and WAL snapshots.",
+		Excerpt: "Deep dive into SQLCMSBackend, Raft ReadIndex consensus, and Peritext/MoveTree CRDT convergence.",
 		TermIDs: []string{catSys.ID},
 		Blocks: []admin.ContentBlock{
-			{Type: "paragraph", Text: "Currently in editorial draft — open Block Studio to add blocks or transition to Published."},
+			{Type: "heading", Level: 2, Text: "Linearizable Publishing & Signed Previews"},
+			{Type: "paragraph", Text: "Open this draft in Block Studio and click 'Preview in Theme' to mint a stateless HMAC-SHA256 preview link across Editorial, Midnight Ops, or Warm Paper themes."},
 		},
-		ChangeNote: "Initial draft",
+		ChangeNote: "Initial V2 draft",
 	})
 
 	_, _ = panel.SaveContent(ctx, op, "changelog", "", admin.ContentInput{
-		Title:   "primitives/admin v0.1.0 Released",
-		Excerpt: "Initial standalone + MVC pack release.",
-		Fields:  map[string]any{"semver": "v0.1.0"},
+		Title:   "primitives/admin v0.2.0 Released",
+		Excerpt: "V2 SQL/Raft CMS persistence, Peritext/MoveTree CRDT collaboration, Theme Preview Switcher, Resource Workflows, and WASI custom blocks.",
+		Fields:  map[string]any{"semver": "v0.2.0"},
 		Blocks: []admin.ContentBlock{
-			{Type: "paragraph", Text: "Added Resource CRUD, Block Studio, Media Library, Taxonomies, Menus, Settings, and CRC32 Audit Sink."},
+			{Type: "paragraph", Text: "Delivered Saved Views, Resource State-Machine Workflows, Workspace Theme Switcher, Live Studio Outline, Signed Theme Previews, CRDT Collab Engine, SQLCMSBackend, ClusterReplicator, and WASI-sandboxed Custom Blocks."},
 		},
 	})
 
@@ -301,6 +373,7 @@ func seedShowcaseData(panel *admin.Panel) {
 		{Label: "Home", URL: "/"},
 		{Label: "Admin Dashboard", URL: "/admin"},
 		{Label: "Posts Studio", URL: "/admin/cms/post"},
+		{Label: "Themes & Preview", URL: "/admin/themes"},
 	})
 
 	for _, sub := range []map[string]any{
@@ -309,6 +382,14 @@ func seedShowcaseData(panel *admin.Panel) {
 		{"email": "reader@indie.example", "plan": "free", "verified": false},
 	} {
 		_, _ = panel.CreateRecord(ctx, op, "subscribers", sub)
+	}
+
+	for _, dep := range []map[string]any{
+		{"service": "edge-gateway", "version": "v2.4.0", "region": "us-east-1", "state": "canary"},
+		{"service": "billing-ledger", "version": "v1.18.2", "region": "eu-central-1", "state": "promoted"},
+		{"service": "search-indexer", "version": "v2.5.0-rc1", "region": "ap-northeast-1", "state": "queued"},
+	} {
+		_, _ = panel.CreateRecord(ctx, op, "deployments", dep)
 	}
 }
 

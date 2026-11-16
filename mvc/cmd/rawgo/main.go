@@ -784,7 +784,7 @@ type scaffoldBuildOptions struct {
 }
 
 var supportedCorePackPrimitives = map[string][]string{
-	"admin":         {"admin", "sqlite", "search", "editor", "image", "storage"},
+	"admin":         {"admin", "sqlite", "search", "editor", "image", "storage", "crdt", "raft", "wasm", "wasi"},
 	"ai":            {"ai", "vector", "search"},
 	"commerce":      {"payment", "pdf", "i18n", "feature"},
 	"data":          {"sql", "sqlite", "rawmongo", "bson"},

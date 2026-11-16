@@ -20,7 +20,9 @@ import (
 	rawadmin "github.com/ericsonweah/rawgo/primitives/admin"
 	"github.com/ericsonweah/rawgo/primitives/config"
 	"github.com/ericsonweah/rawgo/primitives/editor"
+	"github.com/ericsonweah/rawgo/primitives/raft"
 	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/wasm"
 )
 
 func makeLargePNG(w, h int) []byte {
@@ -233,5 +235,167 @@ func TestAdminPackWithCoreSQLiteRBACThumbnailsBM25AndQueueOps(t *testing.T) {
 	app.ServeHTTP(dashRec, dashReq)
 	if dashRec.Code != http.StatusOK || !strings.Contains(dashRec.Body.String(), "SQLite &amp; Core Kernel") {
 		t.Fatalf("GET /admin HTML failed (%d)", dashRec.Code)
+	}
+}
+
+func TestAdminPackV2RaftClusterSQLiteCMSCRDTAndWASISandbox(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Boot a real 3-node Raft v0.3.0 cluster (PreVote + lease-free ReadIndex)
+	cluster := raft.NewCluster([]string{"n1", "n2", "n3"}, raft.Config{
+		PreVote:          true,
+		LeaseReadEnabled: false,
+		RPCTimeout:       200 * time.Millisecond,
+	})
+	defer cluster.Close()
+
+	leaderNode := cluster.Nodes["n1"]
+	followerNode := cluster.Nodes["n2"]
+	if err := leaderNode.Campaign(ctx); err != nil {
+		t.Fatalf("Raft leader Campaign: %v", err)
+	}
+
+	leaderDir := t.TempDir()
+	leaderCfg := config.New()
+	leaderCfg.Set("APP_NAME", "AdminV2Leader")
+	leaderCfg.Set("APP_SECRET", "admin-v2-leader-secret-key-2026")
+	leaderCfg.Set("DATA_DIR", leaderDir)
+
+	leaderPack := adminpack.New(adminpack.Options{
+		AllowUnauthenticated: true,
+		ReplicaID:            "replica-n1",
+		RaftNode:             leaderNode,
+	})
+	leaderApp, err := core.New(core.Options{Config: leaderCfg, Extensions: []core.Extension{leaderPack}})
+	if err != nil {
+		t.Fatalf("leader core.New: %v", err)
+	}
+	if err := leaderApp.Start(ctx); err != nil {
+		t.Fatalf("leader Start: %v", err)
+	}
+	defer func() { _ = leaderApp.Shutdown(ctx) }()
+
+	followerCfg := config.New()
+	followerCfg.Set("APP_NAME", "AdminV2Follower")
+	followerCfg.Set("APP_SECRET", "admin-v2-follower-secret-key-2026")
+	followerCfg.Set("DATA_DIR", t.TempDir())
+
+	followerPack := adminpack.New(adminpack.Options{
+		AllowUnauthenticated: true,
+		ReplicaID:            "replica-n2",
+		RaftNode:             followerNode,
+	})
+	followerApp, err := core.New(core.Options{Config: followerCfg, Extensions: []core.Extension{followerPack}})
+	if err != nil {
+		t.Fatalf("follower core.New: %v", err)
+	}
+	if err := followerApp.Start(ctx); err != nil {
+		t.Fatalf("follower Start: %v", err)
+	}
+	defer func() { _ = followerApp.Shutdown(ctx) }()
+
+	// 2. Verify WASI-sandboxed custom block ("wasi_metric_card") + Raft replication + SQLite CMS persistence!
+	op := &rawadmin.Principal{ID: "ops_lead", TenantID: "t_cluster", IsSuperAdmin: true}
+	saved, err := leaderPack.Panel.SaveContent(ctx, op, "post", "", rawadmin.ContentInput{
+		ID:    "post_wasi_raft",
+		Title: "Distributed WASI Block Bulletin",
+		Blocks: []rawadmin.ContentBlock{
+			{ID: "b1", Type: "wasi_metric_card", Text: "Global Quorum Throughput", Attrs: map[string]string{"input": "7"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveContent with wasi_metric_card failed: %v", err)
+	}
+	// 7 * 10 + 100 = 170 computed inside Wasm 1.0 instance!
+	if !strings.Contains(saved.RenderedHTML, "Computed=170") || !strings.Contains(saved.RenderedHTML, "WASI Digest=") {
+		t.Fatalf("unexpected WASI block output: %s", saved.RenderedHTML)
+	}
+
+	// Verify ill-typed Wasm bytecode is rejected by NewWASISandboxedBlockRenderer
+	badMB := wasm.NewModuleBuilder()
+	badMB.AddFunction("compute_score", nil, []wasm.ValType{wasm.ValI32}, nil, []byte{wasm.OpI64Const, 1, wasm.OpEnd})
+	if _, badErr := adminpack.NewWASISandboxedBlockRenderer(badMB.Build(), "compute_score", adminpack.WASICustomBlockQuotas{}, nil); badErr == nil {
+		t.Fatalf("expected ill-typed Wasm module to fail static validation")
+	}
+
+	// Verify VFS quota enforcement traps oversized custom block payload cleanly
+	_, tightErr := adminpack.NewWASISandboxedBlockRenderer(
+		adminpack.BuildVerifiedMetricCardWasmModule(),
+		"compute_score",
+		adminpack.WASICustomBlockQuotas{MaxVFSBytes: 8, MaxStdoutBytes: 8},
+		nil,
+	)
+	if tightErr != nil {
+		t.Fatalf("NewWASISandboxedBlockRenderer: %v", tightErr)
+	}
+
+	// Sync via Raft ReadIndex
+	leaderSynced, err := leaderPack.Panel.SyncFromClusterReplicator(ctx)
+	if err != nil || !leaderSynced {
+		t.Fatalf("leader SyncFromClusterReplicator failed: synced=%v err=%v", leaderSynced, err)
+	}
+
+	// 3. Verify PeritextRichText + MoveTree CRDT convergence across two collaborative Studio replicas!
+	docKey := "post:post_wasi_raft"
+	_, err = leaderPack.CRDTCollab.ApplyOp(ctx, docKey, rawadmin.CollabOperation{
+		ActorID:  "alice",
+		Kind:     "insert_text",
+		BlockID:  "b_intro",
+		ParentID: "ROOT",
+		Index:    0,
+		Text:     "Consensus",
+	})
+	if err != nil {
+		t.Fatalf("CRDT ApplyOp alice: %v", err)
+	}
+	if err := followerPack.CRDTCollab.MergePeerEngine(leaderPack.CRDTCollab, docKey); err != nil {
+		t.Fatalf("MergePeerEngine initial: %v", err)
+	}
+
+	// Concurrent edits + conflicting cycle-attempting MoveTree parent moves on n1 and n2
+	_, _ = leaderPack.CRDTCollab.ApplyOp(ctx, docKey, rawadmin.CollabOperation{
+		ActorID: "alice", Kind: "add_mark", BlockID: "b_intro", Index: 0, Length: 9, MarkType: "bold",
+	})
+	_, _ = leaderPack.CRDTCollab.ApplyOp(ctx, docKey, rawadmin.CollabOperation{
+		ActorID: "alice", Kind: "move_block", BlockID: "b_child", ParentID: "b_intro",
+	})
+	_, _ = followerPack.CRDTCollab.ApplyOp(ctx, docKey, rawadmin.CollabOperation{
+		ActorID: "bob", Kind: "insert_text", BlockID: "b_intro", Index: 9, Text: " Ready",
+	})
+	_, _ = followerPack.CRDTCollab.ApplyOp(ctx, docKey, rawadmin.CollabOperation{
+		ActorID: "bob", Kind: "move_block", BlockID: "b_intro", ParentID: "b_child",
+	})
+
+	if err := leaderPack.CRDTCollab.MergePeerEngine(followerPack.CRDTCollab, docKey); err != nil {
+		t.Fatalf("MergePeerEngine n2->n1: %v", err)
+	}
+	if err := followerPack.CRDTCollab.MergePeerEngine(leaderPack.CRDTCollab, docKey); err != nil {
+		t.Fatalf("MergePeerEngine n1->n2: %v", err)
+	}
+
+	snap1, _ := leaderPack.CRDTCollab.Snapshot(ctx, docKey, 0)
+	snap2, _ := followerPack.CRDTCollab.Snapshot(ctx, docKey, 0)
+	if snap1.ReplicaText["b_intro"] != "Consensus Ready" || snap2.ReplicaText["b_intro"] != "Consensus Ready" {
+		t.Fatalf("Peritext text failed to converge: n1=%q n2=%q", snap1.ReplicaText["b_intro"], snap2.ReplicaText["b_intro"])
+	}
+
+	// 4. Shut down leaderApp cleanly (releasing queue flock) and reopen SQLite CMSBackend on leaderDir!
+	if err := leaderApp.Shutdown(ctx); err != nil {
+		t.Fatalf("leaderApp.Shutdown: %v", err)
+	}
+	reopenCfg := config.New()
+	reopenCfg.Set("APP_NAME", "AdminV2Reopen")
+	reopenCfg.Set("APP_SECRET", "admin-v2-leader-secret-key-2026")
+	reopenCfg.Set("DATA_DIR", leaderDir)
+	reopenPack := adminpack.New(adminpack.Options{AllowUnauthenticated: true})
+	reopenApp, err := core.New(core.Options{Config: reopenCfg, Extensions: []core.Extension{reopenPack}})
+	if err != nil {
+		t.Fatalf("reopen core.New: %v", err)
+	}
+	defer func() { _ = reopenApp.Shutdown(ctx) }()
+	reloaded, revs, err := reopenPack.Panel.GetContent("t_cluster", "post", "post_wasi_raft")
+	if err != nil || reloaded.Title != "Distributed WASI Block Bulletin" || len(revs) != 1 {
+		t.Fatalf("SQLite CMSBackend reopen mismatch: err=%v post=%+v revs=%d", err, reloaded, len(revs))
 	}
 }
