@@ -19,8 +19,8 @@ func TestOpsPackWave7PQCORAMAndTimedAuto(t *testing.T) {
 	cfg := config.New()
 	cfg.Set("APP_SECRET", "ops-wave7-pack-secret-0123456789")
 	pack := opspack.New()
-	if got := len(pack.Primitives()); got != 17 {
-		t.Fatalf("len(ops.Primitives()) = %d, want 17", got)
+	if got := len(pack.Primitives()); got != 21 {
+		t.Fatalf("len(ops.Primitives()) = %d, want 21", got)
 	}
 
 	app, err := core.New(core.Options{

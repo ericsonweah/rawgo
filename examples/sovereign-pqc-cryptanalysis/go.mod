@@ -7,7 +7,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/lattice v0.0.0
 	github.com/ericsonweah/rawgo/primitives/pqc v0.0.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/vault v0.0.0
+	github.com/ericsonweah/rawgo/primitives/vault v0.2.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 	github.com/ericsonweah/rawgo/primitives/zkp v0.0.0
 )

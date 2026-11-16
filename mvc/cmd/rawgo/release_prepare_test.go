@@ -123,7 +123,7 @@ replace (
 	if err := json.Unmarshal(rawManifest, &relManifest); err != nil {
 		t.Fatalf("invalid RELEASE_MANIFEST.json: %v", err)
 	}
-	if len(relManifest.FrontendPackages) == 0 || relManifest.FrontendPackages[0] != "@rawgo/frontend@1.12.0" {
-		t.Fatalf("expected @rawgo/frontend@1.12.0 in RELEASE_MANIFEST.json, got %+v", relManifest.FrontendPackages)
+	if len(relManifest.FrontendPackages) == 0 || relManifest.FrontendPackages[0] != "@rawgo/frontend@1.13.0" {
+		t.Fatalf("expected @rawgo/frontend@1.13.0 in RELEASE_MANIFEST.json, got %+v", relManifest.FrontendPackages)
 	}
 }

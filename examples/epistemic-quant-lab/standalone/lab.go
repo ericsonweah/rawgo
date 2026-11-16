@@ -1220,6 +1220,46 @@ func NewLabServer(listenAddr string) (*LabServer, error) {
 		_ = json.NewEncoder(w).Encode(rep)
 	})
 
+	rt.Get("/api/lab/frontier-v180", func(w http.ResponseWriter, _ *http.Request) {
+		rep, err := RunFrontierV180Evaluation("standalone", ls.Ledger, FrontierV180Request{
+			RunID:                  "v180-default-snapshot",
+			Currency:               "USD",
+			PortfolioNotionalMinor: 5_000_000,
+			ConductivityContrast:   1e4,
+			SodNumCells:            160,
+			SodCFL:                 0.45,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	})
+
+	rt.Post("/api/lab/frontier-v180", func(w http.ResponseWriter, r *http.Request) {
+		var req FrontierV180Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ls.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ls.seq++
+			req.RunID = fmt.Sprintf("v180-api-%d", ls.seq)
+		}
+		ls.mu.Unlock()
+		rep, err := RunFrontierV180Evaluation("standalone", ls.Ledger, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	})
+
 	rt.Get("/api/lab/observatory-snapshot", func(w http.ResponseWriter, _ *http.Request) {
 		snap, err := BuildObservatorySnapshot("standalone", ls.Ledger)
 		if err != nil {

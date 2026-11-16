@@ -68,7 +68,7 @@ func (p *Pack) Name() string { return "commerce" }
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
 		{Name: "payment", ModulePath: "github.com/ericsonweah/rawgo/primitives/payment", Version: "v0.1.0"},
-		{Name: "ledger", ModulePath: "github.com/ericsonweah/rawgo/primitives/ledger", Version: "v0.11.0"},
+		{Name: "ledger", ModulePath: "github.com/ericsonweah/rawgo/primitives/ledger", Version: "v0.12.0"},
 		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.4.0"},
 		{Name: "mehrotra", ModulePath: "github.com/ericsonweah/rawgo/primitives/mehrotra", Version: "v0.4.0"},
 		{Name: "fem", ModulePath: "github.com/ericsonweah/rawgo/primitives/fem", Version: "v0.3.0"},
@@ -88,6 +88,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "orderbook", ModulePath: "github.com/ericsonweah/rawgo/primitives/orderbook", Version: "v0.2.0"},
 		{Name: "auction", ModulePath: "github.com/ericsonweah/rawgo/primitives/auction", Version: "v0.2.0"},
 		{Name: "privacy", ModulePath: "github.com/ericsonweah/rawgo/primitives/privacy", Version: "v0.2.0"},
+		{Name: "mincostflow", ModulePath: "github.com/ericsonweah/rawgo/primitives/mincostflow", Version: "v0.2.0"},
 	}
 }
 
@@ -409,6 +410,37 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/commerce/quant/orderbook-fba-irrbb-lcr", orderBookFBAIRRBBHandler)
 	app.Router.Handle(http.MethodPost, "/api/quant/orderbook-fba-irrbb-lcr", orderBookFBAIRRBBHandler)
+
+	app.RegisterOperation("commerce.wave8.sacva_sma_mincostflow_camt053", func(opCtx context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req SACVASMAMinCostFlowCamt053Request
+		if len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+		}
+		return EvaluateSACVASMAMinCostFlowAndCamt053Suite(opCtx, req)
+	})
+	wave8Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req SACVASMAMinCostFlowCamt053Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		res, w8Err := EvaluateSACVASMAMinCostFlowAndCamt053Suite(r.Context(), req)
+		if w8Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w8Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/commerce/quant/sacva-sma-mincostflow-camt053", wave8Handler)
+	app.Router.Handle(http.MethodPost, "/api/quant/sacva-sma-mincostflow-camt053", wave8Handler)
 
 	return nil
 }

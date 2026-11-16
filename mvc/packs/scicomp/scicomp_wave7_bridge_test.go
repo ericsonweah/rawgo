@@ -19,8 +19,8 @@ func TestSciCompPackWave7FMM3DETDRK4AndTTALS(t *testing.T) {
 	cfg := config.New()
 	cfg.Set("APP_SECRET", "scicomp-wave7-pack-secret-0123456789")
 	pack := scicomppack.New()
-	if got := len(pack.Primitives()); got != 17 {
-		t.Fatalf("len(scicomp.Primitives()) = %d, want 17", got)
+	if got := len(pack.Primitives()); got != 19 {
+		t.Fatalf("len(scicomp.Primitives()) = %d, want 19", got)
 	}
 
 	app, err := core.New(core.Options{

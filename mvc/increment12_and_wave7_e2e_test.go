@@ -23,21 +23,21 @@ import (
 func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 	// 1. Verify IntegratedPrimitives() reports exact upgraded versions for all 19 Grand Unification III primitives.
 	wantVersions := map[string]string{
-		"sqlite":    "v0.14.0",
+		"sqlite":    "v0.15.0",
 		"parquet":   "v0.2.0",
 		"roaring":   "v0.2.0",
 		"orderbook": "v0.2.0",
 		"auction":   "v0.2.0",
-		"ledger":    "v0.11.0",
+		"ledger":    "v0.12.0",
 		"pqc":       "v0.2.0",
-		"auth":      "v0.13.0",
+		"auth":      "v0.14.0",
 		"oram":      "v0.2.0",
 		"privacy":   "v0.2.0",
 		"egraph":    "v0.3.0",
 		"datalog":   "v0.2.0",
 		"nexosjs":   "v0.2.0",
 		"erasure":   "v0.2.0",
-		"gentzen":   "v0.8.0",
+		"gentzen":   "v0.9.0",
 		"timedauto": "v0.2.0",
 		"fmm":       "v0.2.0",
 		"etdrk4":    "v0.2.0",
@@ -98,7 +98,7 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(jwksRec.Body.Bytes(), &jwksBody); err != nil {
 		t.Fatalf("decode pq-jwks: %v", err)
 	}
-	if jwksBody["auth_version"] != "v0.13.0" || jwksBody["alg"] != auth.AlgMLDSA65Ed25519 {
+	if jwksBody["auth_version"] != "v0.14.0" || jwksBody["alg"] != auth.AlgMLDSA65Ed25519 {
 		t.Fatalf("unexpected pq-jwks payload: %+v", jwksBody)
 	}
 
@@ -161,7 +161,7 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(tsyRec.Body.Bytes(), &tsyOut); err != nil {
 		t.Fatalf("decode treasury irrbb-lcr-nsfr: %v", err)
 	}
-	if tsyOut["all_certified"] != true || tsyOut["version"] != "v0.11.0" ||
+	if tsyOut["all_certified"] != true || tsyOut["version"] != "v0.12.0" ||
 		!strings.Contains(tsyOut["pacs009_xml"].(string), "pacs.009.001.10") {
 		t.Fatalf("unexpected treasury irrbb-lcr-nsfr output: %+v", tsyOut)
 	}

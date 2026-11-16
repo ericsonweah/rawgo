@@ -8,7 +8,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
 	github.com/ericsonweah/rawgo/primitives/servicemesh v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sketch v0.1.0
-	github.com/ericsonweah/rawgo/primitives/stm v0.1.0
+	github.com/ericsonweah/rawgo/primitives/stm v0.2.0
 	github.com/ericsonweah/rawgo/primitives/wire v0.1.0
 )
 

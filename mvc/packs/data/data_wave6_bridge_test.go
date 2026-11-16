@@ -32,7 +32,7 @@ func TestProbeSQLiteV013VectorizedCDCAndPeritextAndPackEndpoint(t *testing.T) {
 		t.Fatalf("eng.Close: %v", err)
 	}
 
-	if rep.SQLiteVersion != "v0.14.0" || rep.CDCVersion != "v0.2.0" || rep.CRDTVersion != "v0.3.0" {
+	if rep.SQLiteVersion != "v0.15.0" || rep.CDCVersion != "v0.2.0" || rep.CRDTVersion != "v0.3.0" {
 		t.Fatalf("unexpected versions: %+v", rep)
 	}
 	if !rep.AllVerified || rep.VectorizedGroupByBatches < 1 || rep.VectorizedHashJoinMatchedRows != 600 ||

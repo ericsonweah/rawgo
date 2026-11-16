@@ -54,6 +54,9 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "ws", ModulePath: "github.com/ericsonweah/rawgo/primitives/ws", Version: "v0.2.0"},
 		{Name: "rpc", ModulePath: "github.com/ericsonweah/rawgo/primitives/rpc", Version: "v0.2.0"},
 		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.11.0"},
+		{Name: "fountain", ModulePath: "github.com/ericsonweah/rawgo/primitives/fountain", Version: "v0.2.0"},
+		{Name: "disruptor", ModulePath: "github.com/ericsonweah/rawgo/primitives/disruptor", Version: "v0.2.0"},
+		{Name: "stm", ModulePath: "github.com/ericsonweah/rawgo/primitives/stm", Version: "v0.2.0"},
 	}
 }
 
@@ -82,10 +85,27 @@ func (p *Pack) Attach(app *core.App) error {
 			"connection_migration_supported": true,
 			"zero_rtt_anti_replay_supported": true,
 			"datagrams_supported":            true,
+			"raptor_gf256_fec_supported":     true,
+			"disruptor_diamond_supported":    true,
+			"stm_tl2_opacity_supported":      true,
 			"http3_addr":                     p.HTTP3Addr(),
 			"rpc_mount":                      "/_rpc",
 		})
 	}))
+
+	app.RegisterOperation("protocol.wave8.raptor_disruptor_stm", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return ProbeRaptorDisruptorAndSTMSuite(opCtx)
+	})
+	wave8Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w8Err := ProbeRaptorDisruptorAndSTMSuite(r.Context())
+		if w8Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w8Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/protocol/raptor-disruptor-stm", wave8Handler)
+	app.Router.Handle(http.MethodPost, "/api/protocol/raptor-disruptor-stm", wave8Handler)
 	return nil
 }
 

@@ -387,6 +387,55 @@ func (m *SQLiteManager) RegisterRTreeGeometry(nameOrDSN, geomName string, cb sql
 	return eng.RegisterRTreeGeometry(geomName, cb)
 }
 
+// ExecMergeInto executes a SQLite v0.15.0 SQL:2016 `MERGE INTO ... USING ... ON ... WHEN MATCHED ... WHEN NOT MATCHED ... [RETURNING ...]`
+// statement atomically on the managed *sqlite.Engine, returning *sqlite.QueryResult (including Affected and any RETURNING rows).
+func (m *SQLiteManager) ExecMergeInto(ctx context.Context, nameOrDSN, mergeSQL string, args ...any) (*sqlite.QueryResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return nil, err
+	}
+	return eng.Query(ctx, mergeSQL, args...)
+}
+
+// MorselParallelScanAgg executes SQLite v0.15.0 adaptive morsel-driven work-stealing parallel scan & hash aggregation
+// on nameOrDSN, verifying parity against SQL GROUP BY (unless cfg.SkipParityCheck is true).
+func (m *SQLiteManager) MorselParallelScanAgg(
+	ctx context.Context,
+	nameOrDSN string,
+	cfg sqlite.MorselParallelConfig,
+	aggs []sqlite.MorselAggSpec,
+) (*sqlite.MorselAggResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return nil, err
+	}
+	return sqlite.ExecuteMorselParallelScanAgg(ctx, eng, cfg, aggs)
+}
+
+// GraphPathMatch executes a SQLite v0.15.0 SQL/PGQ-inspired bounded-hop `(src)-[e*MinHops..MaxHops]->(dst)`
+// simple-path query over SQLite vertex and directed edge tables on nameOrDSN.
+func (m *SQLiteManager) GraphPathMatch(
+	ctx context.Context,
+	nameOrDSN string,
+	spec sqlite.GraphEdgeSpec,
+	query sqlite.GraphPathQuery,
+) (*sqlite.GraphPathReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return nil, err
+	}
+	return sqlite.ExecuteGraphPathMatch(ctx, eng, spec, query)
+}
+
 func isValidSQLiteAnalyzeTarget(target string) bool {
 	for i := 0; i < len(target); i++ {
 		c := target[i]
@@ -647,35 +696,35 @@ func (m *SQLiteManager) registerRoutes() {
 	if m.app == nil || m.app.Router == nil {
 		return
 	}
-	m.app.Router.Get("/_rawgo/sqlite/status", func(w http.ResponseWriter, _ *http.Request) {
+	sqliteStatusHandler := func(w http.ResponseWriter, _ *http.Request) {
 		m.mu.Lock()
 		openCount := len(m.dbs)
 		m.mu.Unlock()
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"driver":                    sqlite.DriverName,
-			"primitive_version":         sqlite.Version,
-			"format":                    "SQLite format 3",
-			"cgo_enabled":               false,
-			"open_databases":            openCount,
-			"sqlite_version":            sqlite.SQLiteVersionNumber,
-			"wal_supported":             true,
-			"cte_window_supported":      true,
-			"alter_table_supported":     true,
-			"foreign_keys_supported":    true,
-			"triggers_supported":        true,
-			"views_supported":           true,
-			"fts5_supported":            true,
-			"attach_database_supported": true,
-			"without_rowid_supported":     true,
-			"json_tvf_supported":          true,
-			"rtree_supported":             true,
-			"analyze_stat1_supported":            true,
-			"generated_columns_supported":        true,
-			"online_backup_supported":            true,
-			"partial_indexes_supported":          true,
-			"expression_indexes_supported":       true,
-			"covering_index_scans_supported":     true,
-			"window_exclude_cume_dist_supported": true,
+			"driver":                               sqlite.DriverName,
+			"primitive_version":                    sqlite.Version,
+			"format":                               "SQLite format 3",
+			"cgo_enabled":                          false,
+			"open_databases":                       openCount,
+			"sqlite_version":                       sqlite.SQLiteVersionNumber,
+			"wal_supported":                        true,
+			"cte_window_supported":                 true,
+			"alter_table_supported":                true,
+			"foreign_keys_supported":               true,
+			"triggers_supported":                   true,
+			"views_supported":                      true,
+			"fts5_supported":                       true,
+			"attach_database_supported":            true,
+			"without_rowid_supported":              true,
+			"json_tvf_supported":                   true,
+			"rtree_supported":                      true,
+			"analyze_stat1_supported":              true,
+			"generated_columns_supported":          true,
+			"online_backup_supported":              true,
+			"partial_indexes_supported":            true,
+			"expression_indexes_supported":         true,
+			"covering_index_scans_supported":       true,
+			"window_exclude_cume_dist_supported":   true,
 			"cost_based_join_reordering_supported": true,
 			"index_hints_supported":                true,
 			"window_groups_supported":              true,
@@ -701,8 +750,13 @@ func (m *SQLiteManager) registerRoutes() {
 			"dpccp_join_optimizer_supported":       true,
 			"bloom_hash_join_supported":            true,
 			"asof_join_supported":                  true,
+			"merge_into_supported":                 true,
+			"morsel_parallel_agg_supported":        true,
+			"sql_pgq_graph_path_supported":         true,
 		})
-	})
+	}
+	m.app.Router.Get("/_rawgo/sqlite/status", sqliteStatusHandler)
+	m.app.Router.Get("/_sqlite/status", sqliteStatusHandler)
 
 	m.app.Router.Post("/api/sqlite/inspect", func(w http.ResponseWriter, r *http.Request) {
 		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {

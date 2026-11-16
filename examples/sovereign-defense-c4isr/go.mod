@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/ericsonweah/rawgo/primitives/control v0.1.0
 	github.com/ericsonweah/rawgo/primitives/dkg v0.1.0
-	github.com/ericsonweah/rawgo/primitives/fountain v0.1.0
+	github.com/ericsonweah/rawgo/primitives/fountain v0.2.0
 	github.com/ericsonweah/rawgo/primitives/gametheory v0.1.0
 	github.com/ericsonweah/rawgo/primitives/mtl v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0

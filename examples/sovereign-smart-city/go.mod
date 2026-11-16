@@ -8,7 +8,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/processmine v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/sketch v0.1.0
-	github.com/ericsonweah/rawgo/primitives/stm v0.1.0
+	github.com/ericsonweah/rawgo/primitives/stm v0.2.0
 	github.com/ericsonweah/rawgo/primitives/tsdb v0.2.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )

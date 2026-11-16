@@ -3,7 +3,7 @@ module github.com/ericsonweah/rawgo/examples/sovereign-knuthbendix-rewrite
 go 1.27.3
 
 require (
-	github.com/ericsonweah/rawgo/primitives/cdcl v0.0.0
+	github.com/ericsonweah/rawgo/primitives/cdcl v0.2.0
 	github.com/ericsonweah/rawgo/primitives/egraph v0.0.0
 	github.com/ericsonweah/rawgo/primitives/knuthbendix v0.0.0
 	github.com/ericsonweah/rawgo/primitives/kripke v0.0.0

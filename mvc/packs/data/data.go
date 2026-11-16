@@ -47,7 +47,7 @@ func (p *Pack) Name() string { return "data" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.14.0"},
+		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.15.0"},
 		{Name: "sql", ModulePath: "github.com/ericsonweah/rawgo/primitives/sql", Version: "v0.3.0"},
 		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.1.0"},
 		{Name: "cdc", ModulePath: "github.com/ericsonweah/rawgo/primitives/cdc", Version: "v0.2.0"},
@@ -55,6 +55,9 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "parquet", ModulePath: "github.com/ericsonweah/rawgo/primitives/parquet", Version: "v0.2.0"},
 		{Name: "roaring", ModulePath: "github.com/ericsonweah/rawgo/primitives/roaring", Version: "v0.2.0"},
 		{Name: "erasure", ModulePath: "github.com/ericsonweah/rawgo/primitives/erasure", Version: "v0.2.0"},
+		{Name: "olap", ModulePath: "github.com/ericsonweah/rawgo/primitives/olap", Version: "v0.2.0"},
+		{Name: "fmindex", ModulePath: "github.com/ericsonweah/rawgo/primitives/fmindex", Version: "v0.2.0"},
+		{Name: "succinct", ModulePath: "github.com/ericsonweah/rawgo/primitives/succinct", Version: "v0.2.0"},
 	}
 }
 
@@ -106,6 +109,9 @@ func (p *Pack) Attach(app *core.App) error {
 			"dpccp_join_optimizer_supported":    true,
 			"bloom_hash_join_supported":         true,
 			"asof_join_supported":               true,
+			"merge_into_supported":              true,
+			"morsel_parallel_agg_supported":     true,
+			"sql_pgq_graph_path_supported":      true,
 		})
 	}))
 
@@ -137,6 +143,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/data/sqlite-v014-parquet-roaring-lrc", wave7Handler)
 	app.Router.Handle(http.MethodPost, "/api/data/sqlite-v014-parquet-roaring-lrc", wave7Handler)
+
+	app.RegisterOperation("data.wave8.sqlite_olap_fmindex_succinct", func(ctx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return ProbeSQLiteV015OLAPFMIndexAndSuccinct(ctx, nil)
+	})
+	wave8Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := ProbeSQLiteV015OLAPFMIndexAndSuccinct(r.Context(), nil)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/data/sqlite-v015-olap-fmindex-succinct", wave8Handler)
+	app.Router.Handle(http.MethodPost, "/api/data/sqlite-v015-olap-fmindex-succinct", wave8Handler)
 	return nil
 }
 

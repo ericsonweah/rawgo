@@ -59,8 +59,8 @@ func TestIncrement8WorkflowA_SQLiteChangesetEncryptionAndUpdateFrom(t *testing.T
 		integrated[p.Name] = p.Version
 	}
 	if integrated["sqlite"] != sqlite.Version ||
-		integrated["auth"] != "v0.13.0" ||
-		integrated["ledger"] != "v0.11.0" ||
+		integrated["auth"] != "v0.14.0" ||
+		integrated["ledger"] != "v0.12.0" ||
 		integrated["unified"] != "v"+rawunified.Version ||
 		integrated["deploy"] != "v"+deploy.Version {
 		t.Fatalf("unexpected IntegratedPrimitives versions: %+v", integrated)

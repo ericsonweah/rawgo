@@ -3,7 +3,7 @@ module github.com/ericsonweah/rawgo/examples/sovereign-mcts-uct
 go 1.27.3
 
 require (
-	github.com/ericsonweah/rawgo/primitives/cdcl v0.0.0
+	github.com/ericsonweah/rawgo/primitives/cdcl v0.2.0
 	github.com/ericsonweah/rawgo/primitives/gametheory v0.0.0
 	github.com/ericsonweah/rawgo/primitives/kripke v0.0.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0

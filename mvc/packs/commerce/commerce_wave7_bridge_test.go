@@ -16,8 +16,8 @@ func TestEvaluateOrderBookFBAIRRBBAndLCRSuite(t *testing.T) {
 	ctx := context.Background()
 
 	pack := commercepack.New()
-	if got := len(pack.Primitives()); got != 21 {
-		t.Fatalf("len(commerce.Primitives()) = %d, want 21", got)
+	if got := len(pack.Primitives()); got != 22 {
+		t.Fatalf("len(commerce.Primitives()) = %d, want 22", got)
 	}
 
 	cfg := config.New()

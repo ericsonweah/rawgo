@@ -1,14 +1,14 @@
 # RawGo
 
-**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **301 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.12.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 8 opt-in domain packs (`admin`, `ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc` `v1.8.1`) composed directly from those same primitives through their public APIs.
+**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **301 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>` — `120` upgraded past `v0.1.0`, `181` at `v0.1.0`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.13.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 8 opt-in domain packs (`admin`, `ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp` — `99` active primitives across `mvc/core` + 6 core domain packs, `112` across `mvc/core` + 7 packs, and `113` with `admin`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc` `v1.9.0`) composed directly from those same primitives through their public APIs.
 
 ---
 
 ## Durable Engineering Records, Handoff Guides & Documentation
 
 - **[Official 7-Volume RawGo Production Manual (`docs/manual/INDEX.md`)](docs/manual/INDEX.md)** — Complete 7-volume engineering reference covering [Part I: Foundations & Boundaries](docs/manual/PART_I_FOUNDATIONS_AND_BOUNDARIES.md), [Part II: Core MVC & Domain Packs](docs/manual/PART_II_CORE_MVC_AND_DOMAIN_PACKS.md), [Part III: Isomorphic Blade, Live & Vanilla ESM](docs/manual/PART_III_ISOMORPHIC_BLADE_LIVE_AND_VANILLA_ESM.md), [Part IV: SQLite Persistence & Distributed Systems](docs/manual/PART_IV_SQLITE_PERSISTENCE_AND_DISTRIBUTED_SYSTEMS.md), [Part V: Zero-Trust Identity, Treasury & RawX Ops](docs/manual/PART_V_ZERO_TRUST_IDENTITY_TREASURY_AND_RAWX_OPS.md), and [Part VI: Philosophical, Quantitative & SciComp Frontiers](docs/manual/PART_VI_PHILOSOPHICAL_QUANTITATIVE_AND_SCICOMP_FRONTIERS.md).
-- **[System and MVC Upgrade Guide & Benchmark Evidence](docs/SYSTEM_AND_MVC_UPGRADE_GUIDE.md)** — Capability ownership matrix, standalone vs. MVC usage patterns, live server↔browser conformance, quiescent `-count=3` benchmark medians through `mvc/v1.7.0` & `@rawgo/frontend@1.12.0`, and explicit scope disclosures.
-- **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory (**772 Go modules** + **2 ESM packages**), Go-Strengths `v0.2.0` Waves 1–3, System & MVC Increments 1–12 (`sqlite` `v0.14.0`, `parquet` `v0.2.0`, `roaring` `v0.2.0`, `erasure` `v0.2.0`, `orderbook` `v0.2.0`, `auction` `v0.2.0`, `ledger` `v0.11.0`, `pqc` `v0.2.0`, `auth` `v0.13.0`, `oram` `v0.2.0`, `privacy` `v0.2.0`, `egraph` `v0.3.0`, `datalog` `v0.2.0`, `nexosjs` `v0.2.0`, `quic` `v0.3.0`, `cdc` `v0.2.0`, `raft` `v0.3.0`, `unified` `v0.11.0`, `dkg`/`mpc`/`fhe`/`ipa`/`zkp` `v0.2.0`, `mcp` `v0.2.0`, `vector` `v0.2.0`, `crdt` `v0.3.0`, `wasm` & `wasi` `v0.2.0`, `smt` `v0.3.0`), Frontier Waves I–VII (`gentzen` `v0.8.0`, `timedauto` `v0.2.0`, `fmm` `v0.2.0`, `etdrk4` `v0.2.0`, `tucker` `v0.2.0`, `absinterp` `v0.2.0`, `buchi` `v0.2.0`, `dg` `v0.2.0`, `parareal` `v0.2.0`, `kripke` `v0.5.0`, `fem` `v0.3.0`, `sde` `v0.4.0`), matched `-count=3` benchmarks, verification evidence, limitations, and continuation state.
+- **[System and MVC Upgrade Guide & Benchmark Evidence](docs/SYSTEM_AND_MVC_UPGRADE_GUIDE.md)** — Capability ownership matrix, standalone vs. MVC usage patterns, live server↔browser conformance, quiescent `-count=3` benchmark medians through `mvc/v1.8.0` & `@rawgo/frontend@1.13.0`, and explicit scope disclosures.
+- **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory (**772 Go modules** + **2 ESM packages**), Go-Strengths `v0.2.0` Waves 1–3, System & MVC Increments 1–13 (`sqlite` `v0.15.0`, `olap` `v0.2.0`, `fmindex` `v0.2.0`, `succinct` `v0.2.0`, `mincostflow` `v0.2.0`, `ledger` `v0.12.0`, `vault` `v0.2.0`, `policy` `v0.2.0`, `bdd` `v0.2.0`, `sbom` `v0.2.0`, `auth` `v0.14.0`, `disruptor` `v0.2.0`, `stm` `v0.2.0`, `fountain` `v0.2.0`, `cdcl` `v0.2.0`, `lsp` `v0.2.0`, `parquet` `v0.2.0`, `roaring` `v0.2.0`, `erasure` `v0.2.0`, `orderbook` `v0.2.0`, `auction` `v0.2.0`, `pqc` `v0.2.0`, `oram` `v0.2.0`, `privacy` `v0.2.0`, `egraph` `v0.3.0`, `datalog` `v0.2.0`, `nexosjs` `v0.2.0`, `quic` `v0.3.0`, `cdc` `v0.2.0`, `raft` `v0.3.0`, `unified` `v0.11.0`, `dkg`/`mpc`/`fhe`/`ipa`/`zkp` `v0.2.0`, `mcp` `v0.2.0`, `vector` `v0.2.0`, `crdt` `v0.3.0`, `wasm` & `wasi` `v0.2.0`, `smt` `v0.3.0`), Frontier Waves I–VIII (`gentzen` `v0.9.0`, `petri` `v0.2.0`, `multigrid` `v0.2.0`, `weno` `v0.2.0`, `grobner` `v0.2.0`, `timedauto` `v0.2.0`, `fmm` `v0.2.0`, `etdrk4` `v0.2.0`, `tucker` `v0.2.0`, `absinterp` `v0.2.0`, `buchi` `v0.2.0`, `dg` `v0.2.0`, `parareal` `v0.2.0`, `kripke` `v0.5.0`, `fem` `v0.3.0`, `sde` `v0.4.0`), matched `-count=3` benchmarks, verification evidence, limitations, and continuation state.
 - **[Go-Strengths Engineering Handoff Guide (Archived Nov 5 Cover Sheet)](docs/GO_STRENGTHS_HANDOFF_GUIDE.md)** — Verbatim archived `README.md` cover sheet from the 5 November 2026 Go-Strengths handoff (`SHA256SUMS.txt` SHA-256 `6b8bdd3b7029dcc780e3c326d94ae40072ddab73a8982f40c551ad2ab4b7ab58`).
 - **[Architecture & Module Boundaries](docs/ARCHITECTURE.md)** — Specification of standalone primitive independence, native Go contracts, distributed/durability & liveness/readiness semantics, `mvc`/`mvc/core` composition, and cross-tag AST boundary enforcement.
 - **[Verification & Qualification Guide](docs/VERIFICATION.md)** — Reproducible commands separating **canonical pure-Go (`CGO_ENABLED=0`) verification** from **supplemental (`-race` CGo, `node` ESM runtime, Linux kernel)** checks.
@@ -45,19 +45,29 @@ RawGo/
 │   ├── discovery/        # v0.2.0: Zero-concat Rendezvous + locality-aware SelectZoneAwareRendezvous, TTL lease fencing, FileStore LOCK & InspectPersistenceDir
 │   ├── servicemesh/      # v0.2.0: 0-alloc lock-free RouteRequest, real L7 HTTP ProxyHandler (idempotent-only retries, MaxInFlight bulkhead, async shadow mirroring), /xds/v1/* control plane + LKG NACK preservation & active health prober
 │   ├── crdt/             # v0.3.0: PeritextRichText (Fugue + inline mark spans) & Kleppmann cycle-free MoveTree (verified over 7! = 5,040 permutations) + ESM peritext_movetree.js, AWSet, RGAText, "RCRD1" sync & "RWCRDWL1" DocumentStore
-│   ├── sqlite/           # v0.14.0: 100% pure-Go (zero-CGo) SQLite 3 B-Tree + WAL engine, Selinger/DPccp bitmask multi-join optimizer, runtime Split-Block Bloom hash-join pushdown, temporal ASOF JOIN / LEFT ASOF JOIN (35.7x vectorized speedup), VectorizedBatch GroupBy/HashJoin, Window EXCLUDE, Row-Value seeks, STRICT tables, Expression Indexes, RGW1 WAL streaming, R*-Tree +aux/k-NN, AES-256-GCM, JSONB & FTS5
+│   ├── sqlite/           # v0.15.0: 100% pure-Go (zero-CGo) SQLite 3 B-Tree + WAL engine, SQL:2016 MERGE INTO + RETURNING, adaptive morsel-driven parallel scan/aggregates (4.29x 8-worker speedup), SQL/PGQ bounded graph-path MATCH, Selinger/DPccp join optimizer, Split-Block Bloom hash-joins, ASOF JOIN, VectorizedBatch, Window EXCLUDE, Row-Value seeks, STRICT tables, Expression Indexes, RGW1 WAL streaming, R*-Tree +aux/k-NN, AES-256-GCM, JSONB & FTS5
+│   ├── olap/             # v0.2.0: Columnar DataCube (GROUPING SETS/ROLLUP/CUBE + Iceberg top-k pruning), mergeable HLLSketch (6.55 ns/op, 0 allocs) & DDSketch quantiles (30.9 ns/op, 0 allocs), and late-materialized SelectionVector (5.09x faster, 10.45x less memory)
+│   ├── fmindex/          # v0.2.0: Wavelet-Tree WaveletFMIndex (Count, Locate, Extract) & BidirectionalFMIndex (k-mismatch search & FindMaximalExactMatches)
+│   ├── succinct/         # v0.2.0: Inventory-accelerated O(1) CompactRankSelect (35 ns/op, 0 allocs), 2n-bit Cartesian-tree SuccinctRMQ & full LOUDSNavigator (Parent, FirstChild, NextSibling, SubtreeSize, LCA)
 │   ├── parquet/          # v0.2.0: Hybrid RLE/Bit-Packing, DELTA_BINARY_PACKED, BYTE_STREAM_SPLIT, SplitBlockBloomFilter row-group pruning & ColumnarTableScanner projection pushdown
 │   ├── roaring/          # v0.2.0: 64-bit Roaring64Bitmap (Array/Bitset/Run containers), 0-alloc AndCardinality64/OrCardinality64/JaccardIndex64 & deterministic binary codec
 │   ├── erasure/          # v0.2.0: Systematic CauchyRSCodec (935 MB/s, 0 allocs/op), Azure LRCCodec(k, l, g) & ScrubAndLocateCorruptedShard syndrome bit-rot repair
+│   ├── fountain/         # v0.2.0: SystematicRaptorCodec (LDPC + HDPC pre-code + peeling + permanent-inactivation GF(256) Gaussian elimination recovering K symbols from any K+2 packets)
 │   ├── cdc/              # v0.2.0: DBLog watermark-consistent Snapshot -> Log-Tail incremental Change Data Capture, SchemaEvolutionRegistry & TransactionalOutboxRouter
 │   ├── vector/           # v0.2.0: IVFPQIndex (32x compression, O(M) SearchADC), RaBitQIndex (POPCNT + rescore 0.9567 Recall@10), HNSW SearchFiltered pushdown & FuseReciprocalRank
 │   ├── sql/              # v0.3.0: Pure-Go MySQL 8.4/MariaDB 12.3 & PostgreSQL v3 wire drivers (SCRAM-SHA-256-PLUS, binary protocol, LISTEN/NOTIFY, COPY), ORM & Migrator
 │   ├── unified/          # v0.11.0: Single-port HTTP/WS/TCP/UDP + QUIC demux, tail-tolerant HedgedExecutor/HedgedRoundTripper + 10% HedgeBudgetBucket + AdaptiveCircuitBreaker, Virtual-Finish-Time TenantFairQueueScheduler, DeadlineBudgetController, SCM_RIGHTS hitless handoff & cgroup v2 pool
+│   ├── disruptor/        # v0.2.0: Zero-alloc PublishBatch (72 ns/op, 0 allocs/op), LMAX-style DiamondPipeline (177 ns/op, 0 allocs/op) & lock-free WorkPool[T]
+│   ├── stm/              # v0.2.0: TL2 global version-clock opacity validation, TVar wait-queue blocking Retry(), AlwaysInvariant, bounded composable TChan[T] & 64-way striped TMap[K,V]
 │   ├── bridge/           # v0.2.0: Cross-language SSRF-guarded TCP/UDP/HTTP/FastCGI v1 & bidirectional "RBG1" wire bridge
 │   ├── quic/             # v0.3.0: RFC 9000 §9 Connection Migration (PATH_CHALLENGE/RESPONSE + 3x anti-amplification), RFC 9001 0-RTT + AntiReplayStrikeRegister, RFC 9114 HTTP/3, RFC 9204 QPACK, RFC 9221 DATAGRAM & RFC 9297 WebTransport datagrams
 │   ├── mcp/              # v0.2.0: Model Context Protocol (2025-06-18 / 2025-03-26) OutputSchema/StructuredContent, elicitation/create, sampling/createMessage, roots/list, resources/subscribe & HMAC CapabilityToken sandboxes
-│   ├── lsp/              # Language Server Protocol (LSP 3.17) Go/Blade/.rawgo.html/.env/i18n analyzer & server
-│   ├── auth/             # v0.13.0: IETF JOSE Composite Hybrid PQ JWT/JWKS (MLDSA65-Ed25519), PQ-bound RFC 9449 DPoP & RFC 9180 crypto/hpke (SealHPKETokenEnvelope/OpenHPKETokenEnvelope) + ESM pqc_hybrid.js, SCIM 2.0 + SSF/RISC, RFC 9635 GNAP + FIPS 203 X25519MLKEM768, OpenID4VCI/VP, FAPI 2.0 & Passkeys
+│   ├── lsp/              # v0.2.0: Language Server Protocol (LSP 3.17) AVL UTF-16 incremental TextRope, delta semantic tokens, cross-layer .go + .rawgo.html WorkspaceEdit rename & diagnostic quick-fix code actions
+│   ├── auth/             # v0.14.0: WebAuthn Level 3 PRF DEK envelope wrap/unwrap/rotation + ESM prf_stepup_rar.js, RFC 9396 RAR + MLDSA65-Ed25519 PQ-DPoP transaction binding & RFC 9470 Step-Up, OpenID CAEP, SelectiveMerkleCredential, Composite PQ JWT/JWKS, RFC 9180 crypto/hpke, SCIM 2.0 + SSF/RISC, RFC 9635 GNAP + FIPS 203 X25519MLKEM768, OpenID4VCI/VP, FAPI 2.0 & Passkeys
+│   ├── vault/            # v0.2.0: Enclave TransitEngine (HKDF-SHA256 AES-256-GCM convergent encryption, zero-plaintext RewrapCiphertext, dual FIPS 204 ML-DSA-65 + Ed25519 signing), Shamir RekeyCeremony w/ SHA-256 commitments & LeaseTreeManager prefix cascade revocation
+│   ├── policy/           # v0.2.0: Cedar-style permit/forbid entity-DAG ABAC (EvaluateCedar) & canonical ROBDD symbolic policy equivalence / privilege-escalation witness synthesis (DiffCedarPoliciesSymbolic)
+│   ├── bdd/              # v0.2.0: Minato Zero-Suppressed BDDs (ZDDManager, MinimalHittingSets, exact *big.Int 2^80 family counting), symbolic CTL model checker (VerifySymbolicCTL) & Rudell dynamic sifting (-96.6% node reduction)
+│   ├── sbom/             # v0.2.0: RFC 9162 SHA-256 Merkle Transparency Log (ProveInclusion, ProveConsistency, cosigned TreeHeadCheckpoint), hybrid PQ ML-DSA-65 + Ed25519 DSSE signing & OpenVEX release admission (EvaluateVEXReleaseGate)
 │   ├── pqc/              # v0.2.0: NIST FIPS 204 ML-DSA-44/65/87 (crypto/mldsa + explicit Z_8380417 NTT/Power2Round/Decompose/MakeHint) & pure-Go FIPS 205 SLH-DSA-SHA2-128s/128f (FORS + XMSS + WOTS+)
 │   ├── oram/             # v0.2.0: Stefanov et al. RecursivePathORAM (O(1) client root map + AES-256-GCM bucket encryption + stash watermarks) & AuditORAMIndistinguishability
 │   ├── privacy/          # v0.2.0: Mironov RDPAccountant (tight BBG ConvertToApproxDP) + exact crypto/rand SampleDiscreteLaplace & SampleDiscreteGaussian (ReleaseDPInt64Sum, ReleaseDPQuantileExponential)
@@ -66,7 +76,8 @@ RawGo/
 │   ├── fhe/              # v0.2.0: Ring-LWE BFV (N=256/512) with negacyclic O(N log N) NTT, CRT SIMD batching, 192-bit Garner CRT BFVMulRelin & Galois slot rotations / encrypted inner products
 │   ├── ipa/              # v0.2.0: Halo-style Inner-Product Argument polynomial commitment folding & accumulation (FoldIPA, VerifyAccumulatedIPA, O(log d) SuccinctChallengePoly, 0 trusted setup)
 │   ├── zkp/              # v0.2.0: Multilinear LFKN Sumcheck & zero-trusted-setup GKR layered circuit proofs (F_{2^127-1}), NIST P-256 Pedersen commitments, Sigma-OR range proofs & confidential Proof-of-Solvency
-│   ├── ledger/           # v0.11.0: Exact math/big & int64 GL, Basel III SRP31 Standardized IRRBB (19 buckets, 6 BCBS shocks, 15% Tier-1 outlier), BCP40 LCR & NSF30 NSFR, ISO 20022 pacs.009.001.10 FI Credit Transfer + cover settlement, FRTB Pillar-1 (SBM+DRC+RRAO), camt.054.001.08 + BCBS 248 Intraday Ladder, SA-CCR/BA-CVA, CLS PvP & UMR SIMM
+│   ├── ledger/           # v0.12.0: Exact math/big & int64 GL, Basel III MAR50 Standardized SA-CVA, OPE25 SMA OpRisk (BI, BIC, LC, ILM, ORC), ISO 20022 camt.053.001.10 EOD 3-way FileJournal reconciliation, SRP31 IRRBB, BCP40 LCR & NSF30 NSFR, pacs.009.001.10 FI Cover Transfers, FRTB Pillar-1 (SBM+DRC+RRAO), camt.054 + BCBS 248, SA-CCR/BA-CVA, CLS PvP & UMR SIMM
+│   ├── mincostflow/      # v0.2.0: Goldberg-Tarjan epsilon-cost-scaling SolveCostScalingCirculation w/ price-potential complementary-slackness certificates & OptimizeMultilateralNettingFlow
 │   ├── orderbook/        # v0.2.0: Institutional L3 price-time CLOB (1.05 µs/op, GTC/IOC/FOK/PostOnly, FIFO Icebergs, ModifyOrder, 4 STPModes, ComputeL3Microstructure & VWAPExecutionSweep)
 │   ├── auction/          # v0.2.0: Budish-Cramton-Shim Frequent Batch Auctions, ClearMultiUnitTreasuryAuction (Uniform/Dutch & Discriminatory + 35% dealer cap) & VerifyVCGProperties (IR + DSIC)
 │   ├── wasm/             # v0.2.0: Static single-pass W3C Wasm 1.0 bytecode validator, Table/Element + signature-checked call_indirect, select, bulk memory (memory.copy/fill) & SHA-256 CaptureSnapshot/RestoreSnapshot
@@ -80,14 +91,18 @@ RawGo/
 │   ├── queue/            # v0.3.0: Durable WAL background jobs, leases, tenant quotas, idempotency & online backup
 │   ├── pm/               # v0.2.0: OS process supervisor, DAG startup, PID recovery, resource limits & Linux namespaces/cgroupv2
 │   ├── deploy/           # v0.6.0: Multi-region failure-domain anti-affinity placement, Ed25519 fencing leases, multi-shard quorum rollouts, rolling canary SLO supervisor, zero-downtime TLS/mTLS rotation & signed ops bundles
-│   ├── vault/            # v0.2.0: Durable AES-256-GCM / HKDF-SHA256 KMS, Shamir quorum, scoped tokens & RAM zeroization
 │   ├── live/             # Heliosphere v1.2 server-driven Live Components, Sankey/Contour/Sparkline SVG & WCAG 2.2 AA UI
 │   ├── nexosjs/          # v0.2.0: ResumableSnapshotCodec (nxrs1 HMAC-SHA256 closure sealing), PlanSelectiveHydration (eager/visible/idle/interaction/media) & BuildViewTransitionManifest + ESM resumable_transitions.js
+│   ├── cdcl/             # v0.2.0: Two-Watched-Literals (2WL) + 1-UIP + VSIDS + Luby restarts (SolveCDCL2WL) & machine-checked DRAT RUP/RAT unsatisfiability proof verification (VerifyDRATProof)
 │   ├── smt/              # v0.3.0: Exact math/big.Rat QF_LRA Farkas duals, QF_LIA Gomory cuts, bidirectional Nelson-Oppen EUF <-> LRA convex combination & McCarthy extensional Theory of Arrays
-│   ├── gentzen/          # v0.8.0: MLTT + CCHM Cubical + Univalence (Glue, ua, S^1) + Crisp/Real-Cohesive + Riehl-Shulman Directed HoTT + Homotopy Pushouts, Suspension Sigma(2) ~= S^1, Torus T^2 & Mayer-Vietoris SNF torsion
+│   ├── grobner/          # v0.2.0: Faugere F4-style sparse Macaulay matrix Grobner basis engine over exact *big.Rat (ComputeGrobnerF4, Gebauer-Moller, Rabinowitsch ProveRadicalIdealMembership & AnalyzeQuotientAlgebra)
+│   ├── gentzen/          # v0.9.0: MLTT + CCHM Cubical + Univalence + Crisp/Real-Cohesive + Directed HoTT + Pushouts/Torus/Mayer-Vietoris + Synthetic Hopf Fibration S^1->S^3->S^2 (H(eta)=1), James J(A) & exact *big.Rat Serre Spectral Sequence (separating S^3 vs S^2xS^1 & S^7)
+│   ├── petri/            # v0.2.0: Karp-Miller omega-coverability tree (BuildKarpMillerTree, DecideCoverability), Farkas-Fourier-Motzkin minimal semipositive P-/T-invariants & Commoner Siphon-Trap CertifyAtomicSettlementPetriNet
 │   ├── timedauto/        # v0.2.0: Alur-Dill ClockZoneDBM NormalizeExtraLUPlus (LU-extrapolation + dead-clock reduction), VerifyTimedSafetyWithWitness + ReplayConcreteTimedTrace, ComposeTimedAutomataProduct & VerifySettlementSLATimedSuite
 │   ├── absinterp/        # v0.2.0: Miné Relational Octagon domain (±x_i ± x_j <= c, coherent Z-tight StrongClosure, pre-closure widening & narrowing, VerifyConservationLoopOctagon)
 │   ├── buchi/            # v0.2.0: Gerth-Peled-Vardi-Wolper LTL -> GBA -> Büchi tableau + two-color Nested DFS ModelCheckLTL with verified prefix + lasso counterexample synthesis
+│   ├── multigrid/        # v0.2.0: Ruge-Stuben Algebraic Multigrid (BuildAMGHierarchy, SolveAMG, SolveAMGCG 4-7 iter convergence < 1e-10 on 10^4x jumping-conductivity PDEs) & geometric Full Multigrid (SolveFMG2D)
+│   ├── weno/             # v0.2.0: 5th-order Borges WENO-Z characteristic reconstruction (order 5.09) + compressible 1D Euler w/ Toro HLLC & SSP-RK3 (SolveEuler1DWENOZ, Sod shock-tube L1 rho error 0.22%, conservation 3.8e-14)
 │   ├── dg/               # v0.2.0: Hesthaven-Warburton Nodal LGL Discontinuous Galerkin (P in [1,6], Toro HLLC + Cockburn-Shu TVB + Zhang-Shu positivity SSPRK3, 0 allocs/op, SimulateLiquidityShockWaveDG)
 │   ├── parareal/         # v0.2.0: Concurrent bounded-worker Parareal + multi-level FAS MGRIT (F- and FCF-relaxation, VerifyPinTContractionSuite)
 │   ├── fmm/              # v0.2.0: 3D Adaptive Octree Greengard-Rokhlin & Black-Box Chebyshev Fast Multipole (Solve3DLaplaceFMM, Solve3DScreenedYukawaFMM, Solve3DChebyshevFMM, < 10^-7 L2 error, empirical O(N) scaling)
@@ -109,12 +124,12 @@ RawGo/
 │   ├── pdr/              # v0.2.0: TLA+-style guarded-action IC3/PDR symbolic safety, minimal inductive cores & SAT temporal k-induction
 │   ├── bft/              # v0.2.0: Quorum-Intersection prover, exhaustive HotStuff LockedQC safety model checker & Accountable fork forensics
 │   └── ...               # All 301 standalone full-stack, systems, networking, security, data & scientific primitives
-├── frontend/             # @rawgo/frontend v1.12.0 (47 package entrypoints, 34 #imports aliases, 0 npm deps) & @rawgo/reactive v2.2.0
-├── mvc/                  # Integrated 301-primitive MVC (v1.7.0), lean 20-primitive mvc/core, 8 mvc/packs/* & CLI (mvc/cmd/rawgo)
+├── frontend/             # @rawgo/frontend v1.13.0 (49 package entrypoints, 36 #imports aliases, 0 npm deps) & @rawgo/reactive v2.2.0
+├── mvc/                  # Integrated 301-primitive MVC (v1.9.0), lean 20-primitive mvc/core, 8 mvc/packs/* & CLI (mvc/cmd/rawgo)
 └── examples/             # 472 standalone showcases & full-stack reference applications
     ├── admin-showcase/   # Standalone 0-MVC Back-Office & Structured CMS Block Studio over stdlib net/http
-    ├── epistemic-quant-lab/ # Dual-mode Part VI + Waves I–VII flagship & 8-panel /lab/observatory Zero-Dependency Visual Observatory (standalone 0-MVC + MVC v1.7.0 over unified TCP/UDP/HTTP: Homotopy Pushouts/Torus/Mayer-Vietoris, Timed Automata ExtraLUPlus, 3D Octree FMM, Merton Jump-PIDE ETDRK4, 6D/10D Tensor-Train PDEs, Directed/Real-Cohesive HoTT, Octagons/Büchi, Nodal DG & MGRIT)
-    ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP FX Treasury v1.7.0 (Basel III SRP31 IRRBB + BCP40 LCR + NSF30 NSFR, pacs.009.001.10 FI Cover Transfers, L3 CLOB + Frequent Batch/Treasury Auctions, Composite PQ MLDSA65-Ed25519 + RFC 9180 HPKE, FRTB Pillar-1 SBM+DRC+RRAO, BCBS 248 Intraday Ladder, FROST/SPDZ/BFV & SQLite v0.14.0)
+    ├── epistemic-quant-lab/ # Dual-mode Part VI + Waves I–VIII flagship & 9-panel /lab/observatory Zero-Dependency Visual Observatory (standalone 0-MVC + MVC v1.9.0 over unified TCP/UDP/HTTP: Synthetic Hopf Fibration & Serre Spectral Sequence, Karp-Miller Petri PvP, Ruge-Stuben AMG, Borges WENO-Z 1D Euler Sod Shock Tube, Faugere F4 Grobner, Pushouts/Torus, Timed Automata, 3D FMM, Merton ETDRK4 & Tensor-Train PDEs)
+    ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP FX Treasury v1.9.0 (/api/treasury/v180-unification, WS treasury.v180_unification, TCP FXTK V180: Basel III MAR50 SA-CVA + OPE25 SMA OpRisk + camt.053.001.10 3-way reconciliation, Goldberg-Tarjan cost-scaling multilateral netting, WebAuthn PRF + RAR MLDSA65-Ed25519 PQ-DPoP, SRP31 IRRBB, LCR/NSFR, FRTB Pillar-1 & SQLite v0.15.0 MERGE INTO/Morsel/PGQ)
     ├── observe-showcase/ # Standalone observe v0.2.0 HTTP service (/livez, /readyz, SetDraining, bounded metrics, P50/P95/P99 & redacting ring)
     ├── raft-showcase/    # Standalone 3-node durable Raft cluster over real "RFT1" TCP sockets with HMAC-SHA256, Joint Consensus, ReadIndex & WAL crash recovery
     ├── stream-showcase/  # Standalone durable commit-log broker ("RWSMWAL1" WAL, crash-aborted txns, compaction, PollContext & HTTP handler)
@@ -124,8 +139,8 @@ RawGo/
     ├── lsm-showcase/     # Standalone durable "RGLSMWL2" LSM engine, MVCC snapshots, streaming k-way iterator, LOCK recovery & HTTP service
     ├── servicemesh-showcase/ # Standalone L7 SidecarProxy + /xds/v1/* control plane, idempotent retry, shadow mirror & active health prober
     ├── crdt-showcase/    # Standalone 3-node "RCRD1" TCP/HTTP CRDT cluster (AWSet, RGAText DeleteText, CompactOpLog & "RWCRDWL1" WAL recovery)
-    ├── sqlite-showcase/  # Standalone pure-Go SQLite 3 (WAL, STRICT, Expression Indexes, PERCENTILE_CONT, WITHOUT ROWID, JSONB, R*-Tree, FTS5 & ATTACH)
-    ├── mvc-core-showcase/# Lean 20-primitive mvc/core + 7 opt-in domain packs showcase
+    ├── sqlite-showcase/  # Standalone pure-Go SQLite 3 (WAL, MERGE INTO, Morsel parallel scan, SQL/PGQ, STRICT, Expression Indexes, WITHOUT ROWID, JSONB, R*-Tree, FTS5 & ATTACH)
+    ├── mvc-core-showcase/# Lean 20-primitive mvc/core + 7 opt-in domain packs showcase (99 active across core + 6 packs; 112 across core + all 7 packs)
     ├── rawx-ops/         # Non-web standalone infrastructure CLI & durable worker (0 MVC imports)
     ├── rawx-forge/       # Multi-ecosystem deployment, TLS RawGo-RPC v1 host agent, zero-downtime cutover & rollback
     ├── rawx-cloud/       # Multi-tenant hosting, untrusted WASI/OCI sandboxes, noisy-neighbor quotas & micro-batched metering
@@ -152,7 +167,7 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo audit --root ..
 
 # Isolated zero-sibling primitive build & test proof (no Node.js or CGo required)
-RAWGO_SKIP_NODE=1 sh scripts/verify_isolation.sh sqlite parquet roaring erasure orderbook auction ledger pqc auth oram privacy egraph datalog nexosjs gentzen timedauto fmm etdrk4 tucker
+RAWGO_SKIP_NODE=1 sh scripts/verify_isolation.sh sqlite olap fmindex succinct mincostflow ledger vault policy bdd sbom auth disruptor stm fountain cdcl lsp gentzen petri multigrid weno grobner
 
 # Standalone ordinary-Go showcases & MVC / Core / CLI suites
 cd examples/observe-showcase     && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
@@ -200,7 +215,11 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo pushout-tt-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo orderbook-irrbb-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo admin-inspect --self-test
-cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.7.0 --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo olap-succinct-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo vault-policy-sbom-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo disruptor-fountain-cdcl-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo hopf-amg-weno-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.9.0 --self-test
 ```
 
 ### 2. Supplemental Verification (`-race` Requires Host CGo; Frontend JS Runtime Tests Use `node`)
@@ -216,7 +235,7 @@ cd primitives/actor   && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOL
 cd primitives/tsdb    && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 cd mvc && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./core/... ./cmd/rawgo/...
 
-# Zero-dependency ESM runtime verification (@rawgo/reactive v2.2.0 & @rawgo/frontend v1.12.0)
+# Zero-dependency ESM runtime verification (@rawgo/reactive v2.2.0 & @rawgo/frontend v1.13.0)
 cd frontend/reactive && node tools/check-zero-deps.js && node tools/check-exports.js
-cd frontend && node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-auth-passkeys.mjs && node tools/test-gnap-pqhybrid.mjs && node tools/test-scim-ssf-and-crdt.mjs && node tools/test-pqc-hybrid-and-resumable.mjs && node tools/test-ai-stream.mjs && node tools/test-i18n.mjs && node tools/test-feature.mjs && node tools/test-nexos.mjs
+cd frontend && node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-auth-passkeys.mjs && node tools/test-gnap-pqhybrid.mjs && node tools/test-scim-ssf-and-crdt.mjs && node tools/test-pqc-hybrid-and-resumable.mjs && node tools/test-prf-stepup-and-opfs-wal.mjs && node tools/test-ai-stream.mjs && node tools/test-i18n.mjs && node tools/test-feature.mjs && node tools/test-nexos.mjs
 ```

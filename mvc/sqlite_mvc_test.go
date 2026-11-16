@@ -36,11 +36,20 @@ func TestSQLiteManagerV0140DPccpBloomAndAsofJoin(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
 		t.Fatalf("unmarshal status: %v", err)
 	}
-	if status["primitive_version"] != "v0.14.0" ||
+	if status["primitive_version"] != "v0.15.0" ||
 		status["dpccp_join_optimizer_supported"] != true ||
 		status["bloom_hash_join_supported"] != true ||
-		status["asof_join_supported"] != true {
+		status["asof_join_supported"] != true ||
+		status["merge_into_supported"] != true ||
+		status["morsel_parallel_agg_supported"] != true ||
+		status["sql_pgq_graph_path_supported"] != true {
 		t.Fatalf("unexpected /_rawgo/sqlite/status payload: %+v", status)
+	}
+
+	aliasRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(aliasRec, httptest.NewRequest(http.MethodGet, "/_sqlite/status", nil))
+	if aliasRec.Code != http.StatusOK {
+		t.Fatalf("GET /_sqlite/status = %d: %s", aliasRec.Code, aliasRec.Body.String())
 	}
 
 	// 1. PlanJoinOrderDP over a 4-relation star/chain graph
@@ -132,5 +141,63 @@ func TestSQLiteManagerV0140DPccpBloomAndAsofJoin(t *testing.T) {
 	}
 	if asofVec.RowCount != 3 {
 		t.Fatalf("ExecuteVectorizedAsofJoin RowCount = %d, want 3", asofVec.RowCount)
+	}
+
+	// 4. SQLite v0.15.0: ExecMergeInto + MorselParallelScanAgg + GraphPathMatch
+	if _, err := eng.Exec(ctx, `
+		CREATE TABLE positions (acct TEXT PRIMARY KEY, qty INTEGER NOT NULL) STRICT;
+		CREATE TABLE delta_fills (acct TEXT NOT NULL, delta INTEGER NOT NULL) STRICT;
+		INSERT INTO positions VALUES ('A1', 100), ('A2', 50);
+		INSERT INTO delta_fills VALUES ('A1', 25), ('A2', -50), ('A3', 75);
+		CREATE TABLE corridors (id INTEGER PRIMARY KEY, src TEXT NOT NULL, dst TEXT NOT NULL, cap_minor INTEGER NOT NULL, fee_bps INTEGER NOT NULL) STRICT;
+		INSERT INTO corridors VALUES (1, 'N1', 'N2', 500000, 3), (2, 'N2', 'N3', 400000, 2), (3, 'N1', 'N3', 200000, 9);
+	`); err != nil {
+		t.Fatalf("v0.15.0 DDL/seed: %v", err)
+	}
+	mergeRes, err := app.SQLite.ExecMergeInto(ctx, "v0140_unit.sqlite", `
+		MERGE INTO positions p
+		USING delta_fills d ON p.acct = d.acct
+		WHEN MATCHED AND p.qty + d.delta = 0 THEN DELETE
+		WHEN MATCHED THEN UPDATE SET qty = p.qty + d.delta
+		WHEN NOT MATCHED THEN INSERT (acct, qty) VALUES (d.acct, d.delta)
+		RETURNING p.acct, p.qty
+	`)
+	if err != nil || len(mergeRes.Rows) != 3 {
+		t.Fatalf("ExecMergeInto RETURNING failed: res=%+v err=%v", mergeRes, err)
+	}
+	morselRes, err := app.SQLite.MorselParallelScanAgg(
+		ctx,
+		"v0140_unit.sqlite",
+		sqlite.MorselParallelConfig{
+			Table:        "positions",
+			GroupColumns: []string{"acct"},
+			MorselSize:   1,
+			Workers:      2,
+		},
+		[]sqlite.MorselAggSpec{{Op: "SUM", Column: "qty", Alias: "total_qty"}},
+	)
+	if err != nil || !morselRes.ParityVerified || morselRes.GroupCount != 2 {
+		t.Fatalf("MorselParallelScanAgg failed: res=%+v err=%v", morselRes, err)
+	}
+	pgqRep, err := app.SQLite.GraphPathMatch(
+		ctx,
+		"v0140_unit.sqlite",
+		sqlite.GraphEdgeSpec{
+			EdgeTable:    "corridors",
+			EdgeIDColumn: "id",
+			SrcColumn:    "src",
+			DstColumn:    "dst",
+			AmountColumn: "cap_minor",
+			FeeBpsColumn: "fee_bps",
+		},
+		sqlite.GraphPathQuery{
+			SrcVertex: "N1",
+			DstVertex: "N3",
+			MinHops:   1,
+			MaxHops:   3,
+		},
+	)
+	if err != nil || len(pgqRep.Matches) != 2 || pgqRep.MinFeePath == nil || pgqRep.MinFeePath.TotalFeeBps != 5 {
+		t.Fatalf("GraphPathMatch failed: rep=%+v err=%v", pgqRep, err)
 	}
 }

@@ -1161,6 +1161,107 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
+	// Verify v0.15.0 SQL:2016 MERGE INTO ... RETURNING + Morsel-Driven Parallel Scan/Agg + SQL/PGQ Graph-Path MATCH
+	v0150Path := filepath.Join(tmpDir, "v0150_merge_morsel_pgq.sqlite")
+	v0150Eng, err := sqlite.OpenEngine(v0150Path)
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.15.0 OpenEngine FAILED: %v\n", err)
+		return 1
+	}
+	v0150Eng.SetVectorizedExecutionEnabled(true)
+	var v0150Bootstrap strings.Builder
+	v0150Bootstrap.WriteString(`
+		CREATE TABLE v0150_positions (acct TEXT PRIMARY KEY, desk TEXT NOT NULL, qty INTEGER NOT NULL) STRICT;
+		CREATE TABLE v0150_deltas (acct TEXT PRIMARY KEY, desk TEXT NOT NULL, delta INTEGER NOT NULL) STRICT;
+		INSERT INTO v0150_positions VALUES ('A1', 'FX', 100), ('A2', 'RATES', 40);
+		INSERT INTO v0150_deltas VALUES ('A1', 'FX', 25), ('A2', 'RATES', -40), ('A3', 'EQ', 75);
+
+		CREATE TABLE v0150_morsel (id INTEGER PRIMARY KEY, region TEXT NOT NULL, amount INTEGER NOT NULL) STRICT;
+		CREATE TABLE v0150_banks (bank_id TEXT PRIMARY KEY) STRICT;
+		CREATE TABLE v0150_rails (edge_id INTEGER PRIMARY KEY, src TEXT NOT NULL, dst TEXT NOT NULL, cap INTEGER NOT NULL, fee_bps INTEGER NOT NULL) STRICT;
+		INSERT INTO v0150_banks VALUES ('NYC'), ('LDN'), ('SGP');
+		INSERT INTO v0150_rails VALUES
+			(1, 'NYC', 'LDN', 900000, 2),
+			(2, 'LDN', 'SGP', 800000, 3),
+			(3, 'NYC', 'SGP', 300000, 9),
+			(4, 'LDN', 'NYC', 500000, 1);
+		INSERT INTO v0150_morsel VALUES `)
+	for i := 1; i <= 96; i++ {
+		if i > 1 {
+			v0150Bootstrap.WriteByte(',')
+		}
+		reg := "AMER"
+		if i%2 == 0 {
+			reg = "EMEA"
+		}
+		fmt.Fprintf(&v0150Bootstrap, "(%d, '%s', %d)", i, reg, int64(i)*100)
+	}
+	v0150Bootstrap.WriteByte(';')
+	if _, err := v0150Eng.Exec(ctx, v0150Bootstrap.String()); err != nil {
+		_ = v0150Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.15.0 DDL/seed FAILED: %v\n", err)
+		return 1
+	}
+	mergeQR, err := v0150Eng.Query(ctx, `
+		MERGE INTO v0150_positions p
+		USING v0150_deltas d ON p.acct = d.acct
+		WHEN MATCHED AND p.qty + d.delta = 0 THEN DELETE
+		WHEN MATCHED THEN UPDATE SET qty = p.qty + d.delta
+		WHEN NOT MATCHED THEN INSERT (acct, desk, qty) VALUES (d.acct, d.desk, d.delta)
+		RETURNING p.acct, p.qty
+	`)
+	if err != nil || len(mergeQR.Rows) != 3 {
+		_ = v0150Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.15.0 MERGE INTO RETURNING FAILED: res=%+v err=%v\n", mergeQR, err)
+		return 1
+	}
+	morselAgg, err := sqlite.ExecuteMorselParallelScanAgg(
+		ctx,
+		v0150Eng,
+		sqlite.MorselParallelConfig{
+			Table:        "v0150_morsel",
+			GroupColumns: []string{"region"},
+			MorselSize:   24,
+			Workers:      4,
+		},
+		[]sqlite.MorselAggSpec{
+			{Op: "COUNT", Column: "*", Alias: "cnt"},
+			{Op: "SUM", Column: "amount", Alias: "total"},
+		},
+	)
+	if err != nil || !morselAgg.ParityVerified || morselAgg.RowsScanned != 96 {
+		_ = v0150Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.15.0 ExecuteMorselParallelScanAgg FAILED: res=%+v err=%v\n", morselAgg, err)
+		return 1
+	}
+	pgqRep, err := sqlite.ExecuteGraphPathMatch(
+		ctx,
+		v0150Eng,
+		sqlite.GraphEdgeSpec{
+			VertexTable:    "v0150_banks",
+			VertexIDColumn: "bank_id",
+			EdgeTable:      "v0150_rails",
+			EdgeIDColumn:   "edge_id",
+			SrcColumn:      "src",
+			DstColumn:      "dst",
+			AmountColumn:   "cap",
+			FeeBpsColumn:   "fee_bps",
+		},
+		sqlite.GraphPathQuery{
+			SrcVertex:         "NYC",
+			DstVertex:         "SGP",
+			MinHops:           1,
+			MaxHops:           3,
+			HasMaxTotalFeeBps: true,
+			MaxTotalFeeBps:    12,
+		},
+	)
+	_ = v0150Eng.Close()
+	if err != nil || len(pgqRep.Matches) != 2 || pgqRep.MinFeePath == nil || pgqRep.MinFeePath.TotalFeeBps != 5 {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.15.0 ExecuteGraphPathMatch FAILED: rep=%+v err=%v\n", pgqRep, err)
+		return 1
+	}
+
 	rep, err := sqlite.InspectFile(dbPath)
 	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 || len(rep.Stat1Entries) == 0 || len(rep.Stat4Entries) == 0 {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test InspectFile FAILED: %+v err=%v\n", rep, err)
@@ -1174,7 +1275,7 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 
 	cliIntegrity := "skipped"
 	if bin, berr := exec.LookPath("sqlite3"); berr == nil {
-		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath, walRepPath, v0130Path, v0140Path} {
+		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath, walRepPath, v0130Path, v0140Path, v0150Path} {
 			out, cerr := exec.Command(bin, p, "PRAGMA integrity_check;").CombinedOutput()
 			if cerr != nil || strings.TrimSpace(string(out)) != "ok" {
 				fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 integrity_check (%s) FAILED: %v (%s)\n", p, cerr, string(out))
@@ -1210,16 +1311,20 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 			"v0120_strict_expr_percentile":   "PASS",
 			"v0130_vectorized_window_rowval": "PASS",
 			"v0140_dpccp_bloom_asof":         "PASS",
+			"v0150_merge_morsel_pgq":         "PASS",
 			"vectorized_batches":             v0130Batches,
 			"window_exclude_verified":        true,
 			"row_value_seek_indexed":         true,
 			"dpccp_10rel_subgraphs":          dpPlan.ConnectedSubgraphsEvaluated,
 			"bloom_hash_join_filtered_rows":  bloomStats.BloomFilteredRows,
 			"asof_join_verified":             true,
+			"merge_into_verified":            true,
+			"morsel_parallel_agg_verified":   morselAgg.ParityVerified,
+			"sql_pgq_paths_matched":          len(pgqRep.Matches),
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d v0130=PASS v0140=PASS integrity=%v system_sqlite3=%s\n",
+	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d v0130=PASS v0140=PASS v0150=PASS integrity=%v system_sqlite3=%s\n",
 		sqlite.DriverName, sqlite.Version, rep.JournalMode, rep.PageCount, len(rep.Tables), len(rep.Indexes), len(rep.Triggers), len(rep.Views), len(rep.VirtualTables), rep.IntegrityOK, cliIntegrity)
 	return 0
 }

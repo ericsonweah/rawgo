@@ -6,7 +6,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/gomoryhu v0.0.0
 	github.com/ericsonweah/rawgo/primitives/graph v0.0.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
-	github.com/ericsonweah/rawgo/primitives/mincostflow v0.0.0
+	github.com/ericsonweah/rawgo/primitives/mincostflow v0.2.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/stoerwagner v0.0.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0

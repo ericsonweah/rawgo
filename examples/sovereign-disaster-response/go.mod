@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/ericsonweah/rawgo/primitives/delaunay v0.1.0
-	github.com/ericsonweah/rawgo/primitives/fountain v0.1.0
+	github.com/ericsonweah/rawgo/primitives/fountain v0.2.0
 	github.com/ericsonweah/rawgo/primitives/geo v0.1.0
 	github.com/ericsonweah/rawgo/primitives/provenance v0.1.0
 	github.com/ericsonweah/rawgo/primitives/queueing v0.1.0

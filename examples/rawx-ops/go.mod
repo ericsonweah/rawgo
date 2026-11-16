@@ -11,7 +11,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/pm v0.1.0
 	github.com/ericsonweah/rawgo/primitives/queue v0.2.0
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0
-	github.com/ericsonweah/rawgo/primitives/vault v0.1.0
+	github.com/ericsonweah/rawgo/primitives/vault v0.2.0
 )
 
 replace (

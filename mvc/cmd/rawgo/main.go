@@ -173,6 +173,14 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdPushoutTTInspect(args[1:], stdout, stderr)
 	case "orderbook-irrbb-inspect":
 		return cmdOrderBookIRRBBInspect(args[1:], stdout, stderr)
+	case "olap-succinct-inspect":
+		return cmdOLAPSuccinctInspect(args[1:], stdout, stderr)
+	case "vault-policy-sbom-inspect":
+		return cmdVaultPolicySBOMInspect(args[1:], stdout, stderr)
+	case "disruptor-fountain-cdcl-inspect":
+		return cmdDisruptorFountainCDCLInspect(args[1:], stdout, stderr)
+	case "hopf-amg-weno-inspect":
+		return cmdHopfAMGWENOInspect(args[1:], stdout, stderr)
 	case "lsp":
 		return cmdLSP(args[1:], stdout, stderr)
 	case "typegen":
@@ -272,6 +280,10 @@ Commands:
   egraph-datalog-inspect Run v1.7.0 Analyzed E-Graph DAG + Stratified Datalog/N[X]/Magic Sets + NexosJS nxrs1 + Cauchy/LRC Erasure self-test (--self-test | --json)
   pushout-tt-inspect Run v1.7.0 Homotopy Pushout Torus + Timed Automata ExtraLUPlus + 3D FMM + ETDRK4 PIDE + 6D TT-ALS self-test (--self-test | --json)
   orderbook-irrbb-inspect Run v1.7.0 L3 OrderBook + FBA/Treasury/VCG + Basel IRRBB/LCR/NSFR/pacs.009.001.10 + Parquet/Roaring64 self-test (--self-test | --json)
+  olap-succinct-inspect Run v1.8.0 SQLite v0.15.0 MERGE/Morsel/PGQ + OLAP CUBE/HLL++/DDSketch + Wavelet/Bidi FM-Index + Succinct Rank/RMQ/LOUDS self-test (--self-test | --json)
+  vault-policy-sbom-inspect Run v1.8.0 Vault Transit/Rekey/LeaseTree + Cedar ROBDD Diff + ZDD/CTL BDD + PQ SBOM/VEX + Petri + Auth v0.14.0 self-test (--self-test | --json)
+  disruptor-fountain-cdcl-inspect Run v1.8.0 Systematic Raptor FEC + Disruptor Diamond/WorkPool + TL2 STM + CDCL DRAT + LSP Rope/Rename + SA-CVA/SMA/Netting/camt.053.001.10 self-test (--self-test | --json)
+  hopf-amg-weno-inspect Run v1.8.0 Gentzen v0.9.0 Hopf/James/Serre Spectral + Faugere F4 Gröbner + Ruge-Stuben AMG/FMG + WENO-Z 1D Euler Sod self-test (--self-test | --json)
   lsp             Start LSP 3.17 language server over stdio, check workspace templates/.env, or self-test (--stdio | --check <dir> | --self-test)
   typegen         Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts (--dir <path> | --self-test)
   dev             Run native OS file watcher (kqueue/stat), incremental builder, and SSE/CSS live reload server (--dir <path> | --self-test)
@@ -350,6 +362,10 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"egraph-datalog-inspect", "Run v1.7.0 Analyzed E-Graph DAG + Stratified Datalog/N[X]/Magic Sets + NexosJS nxrs1 + Cauchy/LRC Erasure self-test"},
 		{"pushout-tt-inspect", "Run v1.7.0 Homotopy Pushout Torus + Timed Automata ExtraLUPlus + 3D FMM + ETDRK4 PIDE + 6D TT-ALS self-test"},
 		{"orderbook-irrbb-inspect", "Run v1.7.0 L3 OrderBook + FBA/Treasury/VCG + Basel IRRBB/LCR/NSFR/pacs.009.001.10 + Parquet/Roaring64 self-test"},
+		{"olap-succinct-inspect", "Run v1.8.0 SQLite v0.15.0 MERGE/Morsel/PGQ + OLAP CUBE/HLL++/DDSketch + Wavelet/Bidi FM-Index + Succinct Rank/RMQ/LOUDS self-test"},
+		{"vault-policy-sbom-inspect", "Run v1.8.0 Vault Transit/Rekey/LeaseTree + Cedar ROBDD Diff + ZDD/CTL BDD + PQ SBOM/VEX + Petri + Auth v0.14.0 self-test"},
+		{"disruptor-fountain-cdcl-inspect", "Run v1.8.0 Systematic Raptor FEC + Disruptor Diamond/WorkPool + TL2 STM + CDCL DRAT + LSP Rope/Rename + SA-CVA/SMA/Netting/camt.053.001.10 self-test"},
+		{"hopf-amg-weno-inspect", "Run v1.8.0 Gentzen v0.9.0 Hopf/James/Serre Spectral + Faugere F4 Gröbner + Ruge-Stuben AMG/FMG + WENO-Z 1D Euler Sod self-test"},
 		{"lsp", "Start LSP 3.17 language server over stdio or run workspace template/.env diagnostics"},
 		{"typegen", "Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts"},
 		{"dev", "Run native OS watcher, incremental builder, and SSE/CSS live reload server"},

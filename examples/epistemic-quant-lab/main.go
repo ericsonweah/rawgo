@@ -388,6 +388,46 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 		_ = json.NewEncoder(w).Encode(rep)
 	}))
 
+	app.Router.Get("/api/lab/frontier-v180", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rep, err := standalone.RunFrontierV180Evaluation("mvc", app.Ledger.Engine, standalone.FrontierV180Request{
+			RunID:                  "v180-default-snapshot",
+			Currency:               "USD",
+			PortfolioNotionalMinor: 5_000_000,
+			ConductivityContrast:   1e4,
+			SodNumCells:            160,
+			SodCFL:                 0.45,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	}))
+
+	app.Router.Post("/api/lab/frontier-v180", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req standalone.FrontierV180Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ms.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ms.seq++
+			req.RunID = fmt.Sprintf("mvc-v180-%d", ms.seq)
+		}
+		ms.mu.Unlock()
+		rep, err := standalone.RunFrontierV180Evaluation("mvc", app.Ledger.Engine, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	}))
+
 	app.Router.Get("/api/lab/observatory-snapshot", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		snap, err := standalone.BuildObservatorySnapshot("mvc", app.Ledger.Engine)
 		if err != nil {
@@ -418,7 +458,18 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 		_, _ = io.WriteString(w, standalone.RenderObservatoryPageHTML("mvc", snap, liveFrag))
 	}))
 
-	if err := srv.SetHTTPHandler(app); err != nil {
+	mvcHTTPHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/lab/frontier-v180" &&
+			!strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") &&
+			strings.TrimSpace(r.Header.Get("X-Requested-With")) == "" {
+			rClone := r.Clone(r.Context())
+			rClone.Header.Set("X-Requested-With", "RawGo-Frontier-V180-JSON")
+			app.ServeHTTP(w, rClone)
+			return
+		}
+		app.ServeHTTP(w, r)
+	})
+	if err := srv.SetHTTPHandler(mvcHTTPHandler); err != nil {
 		return nil, err
 	}
 	srv.WS().On("lab.ping", func(c *unified.WSContext) error {
@@ -610,6 +661,23 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return errors.New("standalone <-> mvc v1.7.0 frontier parity diverged")
 	}
 
+	v180Stand, err := standalone.RunFrontierV180Evaluation("standalone", standSrv.Ledger, standalone.FrontierV180Request{RunID: "demo-v180"})
+	if err != nil {
+		return err
+	}
+	v180MVC, err := standalone.RunFrontierV180Evaluation("mvc", mvcSrv.App.Ledger.Engine, standalone.FrontierV180Request{RunID: "demo-v180"})
+	if err != nil {
+		return err
+	}
+	normV180Stand := v180Stand
+	normV180MVC := v180MVC
+	normV180Stand.Mode = ""
+	normV180MVC.Mode = ""
+	if !v180Stand.AllTracksCertifiedOK || !v180MVC.AllTracksCertifiedOK ||
+		!reflect.DeepEqual(normV180Stand, normV180MVC) {
+		return errors.New("standalone <-> mvc v1.8.0 frontier parity diverged")
+	}
+
 	fmt.Fprintf(out, "Epistemic & Regulated Quantitative Lab Demo: PASS\n")
 	fmt.Fprintf(out, "  Pillar 1 (AGM-8 / Rung-3 / CEGAR) : AGM=%t | Rung3=%.0f bps | CEGARBlock=%t\n",
 		standRep.AGM8PostulatesVerified, standRep.Rung3CounterfactualLossBps, standRep.CEGARViolatingBlocked)
@@ -646,6 +714,12 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		v170Stand.TT6DCompressionRatio, v170Stand.TT6DRelativeResidual,
 		v170Stand.MLDSA65VerifiedOK, v170Stand.SLHDSA128fVerifiedOK,
 		v170Stand.IRRBBMaxEVELossMinor, v170Stand.RequiredMarginMinor)
+	fmt.Fprintf(out, "  Frontier v1.8.0 (Hopf/AMG/SA-CVA) : H(eta)=%d E3=%v | PvP=%t | AMGCG=%d (%.2e) | WENOZ-L1=%.4f | DRAT=%t | Hold=%d minor\n",
+		v180Stand.HopfInvariant, v180Stand.HopfSerreTotalBetti,
+		v180Stand.PvPSettlementLive,
+		v180Stand.AMGIterations, v180Stand.AMGRelativeResidual,
+		v180Stand.SodL1Rho, v180Stand.DRATVerified,
+		v180Stand.TotalV180CapitalHoldMinor)
 	fmt.Fprintf(out, "  Standalone <-> MVC Exact Parity   : BIT-EXACT VERIFIED\n")
 	return nil
 }

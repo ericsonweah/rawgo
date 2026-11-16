@@ -54,7 +54,7 @@ func cmdDirectedDGInspect(args []string, stdout, stderr io.Writer) int {
 
 	payload := map[string]any{
 		"status":                         "ok",
-		"gentzen_version":                "v0.8.0",
+		"gentzen_version":                gentzen.Version,
 		"absinterp_version":              "v0.2.0",
 		"buchi_version":                  "v0.2.0",
 		"dg_version":                     "v0.2.0",

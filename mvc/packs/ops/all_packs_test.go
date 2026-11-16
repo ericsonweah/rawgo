@@ -63,17 +63,17 @@ func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
 		t.Fatalf("core.New with 6 packs: %v", err)
 	}
 
-	// 20 core + 8 data + 13 ai + 4 protocol + 17 ops (mehrotra shared with commerce) + 3 observability + 21 commerce = 85 active primitives
-	if got := len(app.ActivePrimitives()); got != 85 {
-		t.Fatalf("expected 85 active primitives across core + 6 domain packs, got %d", got)
+	// 20 core + 11 data + 16 ai + 7 protocol + 21 ops (mehrotra shared with commerce) + 3 observability + 22 commerce = 99 active primitives
+	if got := len(app.ActivePrimitives()); got != 99 {
+		t.Fatalf("expected 99 active primitives across core + 6 domain packs, got %d", got)
 	}
-	// Attach 7th domain pack (scicomp): +11 unique primitives (tensor, sim, symplectic, ode, infogeo, eikonal, dg, parareal, fmm, etdrk4, tucker; sde, fem, tda, sinkhorn, control & unified shared) = 96
+	// Attach 7th domain pack (scicomp): +13 unique primitives (tensor, sim, symplectic, ode, infogeo, eikonal, dg, parareal, fmm, etdrk4, tucker, multigrid, weno; sde, fem, tda, sinkhorn, control & unified shared) = 112
 	sp := scicomppack.New()
 	if err := app.Use(sp); err != nil {
 		t.Fatalf("app.Use(scicomp): %v", err)
 	}
-	if got := len(app.ActivePrimitives()); got != 96 {
-		t.Fatalf("expected 96 active primitives across core + all 7 domain packs, got %d", got)
+	if got := len(app.ActivePrimitives()); got != 112 {
+		t.Fatalf("expected 112 active primitives across core + all 7 domain packs, got %d", got)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -243,5 +243,22 @@ func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
 	opsWave7Resp.Body.Close()
 	if opsWave7Resp.StatusCode != http.StatusOK || opsWave7["all_certified"] != true {
 		t.Fatalf("unexpected /api/ops/pqc-oram-timedauto response: status=%d body=%v", opsWave7Resp.StatusCode, opsWave7)
+	}
+
+	// 6. Wave 8 domain-pack endpoint verification (Ops Vault v0.2.0 + Cedar Policy + ZDD/CTL BDD + PQ SBOM/VEX + Petri)
+	opsWave8Req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/ops/vault-cedar-bdd-sbom-petri", nil)
+	if err != nil {
+		t.Fatalf("NewRequest /api/ops/vault-cedar-bdd-sbom-petri: %v", err)
+	}
+	opsWave8Req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	opsWave8Resp, err := http.DefaultClient.Do(opsWave8Req)
+	if err != nil {
+		t.Fatalf("POST /api/ops/vault-cedar-bdd-sbom-petri: %v", err)
+	}
+	var opsWave8 map[string]any
+	_ = json.NewDecoder(opsWave8Resp.Body).Decode(&opsWave8)
+	opsWave8Resp.Body.Close()
+	if opsWave8Resp.StatusCode != http.StatusOK || opsWave8["all_certified"] != true {
+		t.Fatalf("unexpected /api/ops/vault-cedar-bdd-sbom-petri response: status=%d body=%v", opsWave8Resp.StatusCode, opsWave8)
 	}
 }

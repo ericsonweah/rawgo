@@ -25,10 +25,10 @@ import (
 func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	// 1. Verify IntegratedPrimitives() reports exact upgraded versions for all 17 Wave 6 primitives.
 	wantVersions := map[string]string{
-		"sqlite":    "v0.14.0",
-		"auth":      "v0.13.0",
-		"ledger":    "v0.11.0",
-		"gentzen":   "v0.8.0",
+		"sqlite":    "v0.15.0",
+		"auth":      "v0.14.0",
+		"ledger":    "v0.12.0",
+		"gentzen":   "v0.9.0",
 		"quic":      "v0.3.0",
 		"crdt":      "v0.3.0",
 		"cdc":       "v0.2.0",

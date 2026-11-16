@@ -77,6 +77,10 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "pqc", ModulePath: "github.com/ericsonweah/rawgo/primitives/pqc", Version: "v0.2.0"},
 		{Name: "oram", ModulePath: "github.com/ericsonweah/rawgo/primitives/oram", Version: "v0.2.0"},
 		{Name: "timedauto", ModulePath: "github.com/ericsonweah/rawgo/primitives/timedauto", Version: "v0.2.0"},
+		{Name: "policy", ModulePath: "github.com/ericsonweah/rawgo/primitives/policy", Version: "v0.2.0"},
+		{Name: "bdd", ModulePath: "github.com/ericsonweah/rawgo/primitives/bdd", Version: "v0.2.0"},
+		{Name: "sbom", ModulePath: "github.com/ericsonweah/rawgo/primitives/sbom", Version: "v0.2.0"},
+		{Name: "petri", ModulePath: "github.com/ericsonweah/rawgo/primitives/petri", Version: "v0.2.0"},
 	}
 }
 
@@ -370,6 +374,37 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/ops/pqc-oram-timedauto", wave7Handler)
 	app.Router.Handle(http.MethodPost, "/api/ops/pqc-oram-timedauto", wave7Handler)
+
+	app.RegisterOperation("ops.wave8.vault_cedar_bdd_sbom_petri", func(ctx context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req VaultCedarBDDSBOMPetriRequest
+		if len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+		}
+		return VerifyVaultCedarBDDSBOMAndPetri(ctx, req)
+	})
+	wave8Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req VaultCedarBDDSBOMPetriRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		rep, w8Err := VerifyVaultCedarBDDSBOMAndPetri(r.Context(), req)
+		if w8Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w8Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ops/vault-cedar-bdd-sbom-petri", wave8Handler)
+	app.Router.Handle(http.MethodPost, "/api/ops/vault-cedar-bdd-sbom-petri", wave8Handler)
 	return nil
 }
 

@@ -6,7 +6,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/bft v0.1.0
 	github.com/ericsonweah/rawgo/primitives/control v0.1.0
 	github.com/ericsonweah/rawgo/primitives/dsp v0.1.0
-	github.com/ericsonweah/rawgo/primitives/fountain v0.1.0
+	github.com/ericsonweah/rawgo/primitives/fountain v0.2.0
 	github.com/ericsonweah/rawgo/primitives/netcalc v0.1.0
 	github.com/ericsonweah/rawgo/primitives/ode v0.1.0
 	github.com/ericsonweah/rawgo/primitives/pqc v0.1.0

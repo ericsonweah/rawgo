@@ -1,6 +1,6 @@
 module github.com/ericsonweah/rawgo/examples/policy-showcase
 
-go 1.26.2
+go 1.27
 
 require github.com/ericsonweah/rawgo/primitives/policy v0.1.0
 

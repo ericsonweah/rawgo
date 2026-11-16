@@ -185,6 +185,12 @@ type TreasuryBook struct {
 	// SQLite v0.14.0 (DPccp + Vectorized Bloom Hash Join + ASOF JOIN) + Parquet SBBF + Roaring64 + Erasure LRC,
 	// and Post-Quantum Composite MLDSA65-Ed25519 JWT/DPoP/HPKE + Recursive Path-ORAM + Rényi DP.
 	V170Unification *V170TreasuryUnificationReport `json:"v170_unification"`
+
+	// Increment 13 (v1.8.0): Basel III MAR50 SA-CVA + OPE25 SMA + Multilateral Min-Cost Netting + camt.053.001.10,
+	// SQLite v0.15.0 (MERGE INTO + Morsel Parallel Agg + SQL/PGQ MATCH) + OLAP Cube/Sketches + FM-Index/Succinct,
+	// HSM Transit Vault + Symbolic Cedar ABAC Diff + RFC 9162 Transparency Log + WebAuthn PRF/RAR-DPoP/CAEP/Merkle,
+	// and Mechanical-Sympathy DiamondPipeline + TL2 STM + Systematic Raptor Fountain Replication.
+	V180Unification *V180TreasuryUnificationReport `json:"v180_unification"`
 }
 
 // BuildDeterministicTreasuryBook constructs the canonical 4-currency (USD, EUR, GBP, JPY) Nostro book,
@@ -1465,6 +1471,10 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 	if err != nil {
 		return nil, err
 	}
+	v180Rep, err := ExecuteV180TreasuryUnification(ctx, sqlitePath, "standalone", V180TreasuryUnificationRequest{})
+	if err != nil {
+		return nil, err
+	}
 
 	return &TreasuryBook{
 		Desk:                        desk,
@@ -1557,6 +1567,7 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		PSIMatchedUETRCount:           psiMatchedCount,
 		PSIMatchedUETRs:               psiMatchedUETRs,
 		V170Unification:               v170Rep,
+		V180Unification:               v180Rep,
 	}, nil
 }
 
@@ -2563,11 +2574,27 @@ func SummaryPayload(book *TreasuryBook) map[string]any {
 		"parquet_bloom_pruned":           book.V170Unification.LakehouseAndAnalytics.ParquetBloomPruned,
 		"roaring64_jaccard":              book.V170Unification.LakehouseAndAnalytics.Roaring64JaccardIndex,
 		"wal_lrc_repaired":               book.V170Unification.LakehouseAndAnalytics.WALPostRepairExactMatch,
-		"pq_composite_jwt_dpop_ok":       book.V170Unification.ZeroTrustPQAndPrivacy.CompositeJWTAndDPoPOK,
-		"oram_oblivious_reads_ok":        book.V170Unification.ZeroTrustPQAndPrivacy.ORAMObliviousReadsOK,
-		"rdp_approx_epsilon":             book.V170Unification.ZeroTrustPQAndPrivacy.RDPApproxEpsilon,
-		"v170_all_invariants_verified":   book.V170Unification.AllInvariantsVerified,
-		"v170_audit_digest_sha256":       book.V170Unification.AuditDigestSHA256,
+		"pq_composite_jwt_dpop_ok":          book.V170Unification.ZeroTrustPQAndPrivacy.CompositeJWTAndDPoPOK,
+		"oram_oblivious_reads_ok":           book.V170Unification.ZeroTrustPQAndPrivacy.ORAMObliviousReadsOK,
+		"rdp_approx_epsilon":                book.V170Unification.ZeroTrustPQAndPrivacy.RDPApproxEpsilon,
+		"v170_all_invariants_verified":      book.V170Unification.AllInvariantsVerified,
+		"v170_audit_digest_sha256":          book.V170Unification.AuditDigestSHA256,
+		"sacva_total_capital_minor":         book.V180Unification.BaselNettingAndCamt053.SACVA.TotalSACVACapitalMinor,
+		"sacva_hedge_saved_minor":           book.V180Unification.BaselNettingAndCamt053.SACVAHedgeSavedMinor,
+		"sma_oprisk_orc_minor":              book.V180Unification.BaselNettingAndCamt053.SMAOpRisk.ORCMinor,
+		"mcf_netting_compression_bps":       book.V180Unification.BaselNettingAndCamt053.MultilateralNettingPlan.CompressionBps,
+		"mcf_funding_saved_minor":           book.V180Unification.BaselNettingAndCamt053.MultilateralNettingPlan.FundingCostSavedMinor,
+		"camt053_v10_three_way_reconciled":  book.V180Unification.BaselNettingAndCamt053.Camt053V10.ThreeWayReconciled,
+		"sqlite_merge_affected_rows":        book.V180Unification.LakehouseGraphAndSuccinct.MergeAffectedRows,
+		"sqlite_morsel_parity_verified":     book.V180Unification.LakehouseGraphAndSuccinct.MorselParityVerified,
+		"pgq_min_fee_bps":                   book.V180Unification.LakehouseGraphAndSuccinct.PGQMinFeePath.TotalFeeBps,
+		"vault_transit_dual_pq_ok":          book.V180Unification.ZeroTrustAndSupplyChain.TransitDualPQVerifiedOK,
+		"cedar_symbolic_equiv_ok":           book.V180Unification.ZeroTrustAndSupplyChain.CedarRefactorEquivalent,
+		"tlog_inclusion_consistency_ok":     book.V180Unification.ZeroTrustAndSupplyChain.TLogInclusionVerified && book.V180Unification.ZeroTrustAndSupplyChain.TLogConsistencyVerified,
+		"auth_prf_rar_caep_merkle_ok":       book.V180Unification.ZeroTrustAndSupplyChain.PRFWrapRotateUnwrapExactOK && book.V180Unification.ZeroTrustAndSupplyChain.RARTransactionVerifiedOK && book.V180Unification.ZeroTrustAndSupplyChain.CAEPRevocationEnforcedOK && book.V180Unification.ZeroTrustAndSupplyChain.SelectiveMerkleVerifiedOK,
+		"raptor_50pct_erasure_recovered_ok": book.V180Unification.MechanicalSympathyAndRaptor.RaptorExactBlockRecovered,
+		"v180_all_invariants_verified":      book.V180Unification.AllInvariantsVerified,
+		"v180_audit_digest_sha256":          book.V180Unification.AuditDigestSHA256,
 	}
 }
 
@@ -2808,6 +2835,10 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 	rt.Post("/api/treasury/v170-unification", HandleV170UnificationHTTP(book, "standalone"))
 	rt.Get("/api/treasury/v170-unification", HandleV170UnificationHTTP(book, "standalone"))
 	rt.Get("/treasury/v170-unification", HandleV170UnificationHTTP(book, "standalone"))
+	rt.Post("/api/treasury/v180-unification", HandleV180UnificationHTTP(book, "standalone"))
+	rt.Get("/api/treasury/v180-unification", HandleV180UnificationHTTP(book, "standalone"))
+	rt.Get("/treasury/v180-unification", HandleV180UnificationHTTP(book, "standalone"))
+	rt.Get("/ws/treasury", srv.WSServer().ServeHTTP)
 	rt.Get("/treasury/search", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
 		hits, autoPlan, sErr := SearchDealCommentary(r.Context(), book.SQLitePath, q)
@@ -2865,6 +2896,13 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 	})
 	srv.WS().On("treasury.v170_unification", func(c *unified.WSContext) error {
 		return c.Reply(200, V170UnificationPayload(book, "standalone"))
+	})
+	srv.WS().On("treasury.v180_unification", func(c *unified.WSContext) error {
+		rep, wErr := ResolveV180WSRequest(c.Context(), book, "standalone", c.Envelope().Payload)
+		if wErr != nil {
+			return c.Reply(400, map[string]any{"error": wErr.Error()})
+		}
+		return c.Reply(200, rep)
 	})
 
 	if err := srv.RegisterTCPService(unified.TCPService{
@@ -2956,6 +2994,8 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 					}
 				case "FXTK V170":
 					resp = V170TCPPayload(book)
+				case "FXTK V180":
+					resp = V180TCPPayload(book)
 				default:
 					resp = map[string]any{"error": "unknown_command", "line": line}
 				}
@@ -3006,6 +3046,11 @@ func (s *TreasuryServer) Addr() string {
 // Port returns the bound numeric port shared by TCP and UDP.
 func (s *TreasuryServer) Port() int {
 	return s.Server.Port()
+}
+
+// Service returns a standalone TreasuryService bound to the server's deterministic TreasuryBook.
+func (s *TreasuryServer) Service() *TreasuryService {
+	return NewTreasuryService(s.Book, "standalone")
 }
 
 // Shutdown cleanly drains and stops all listeners.

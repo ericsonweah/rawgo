@@ -77,6 +77,8 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "fmm", ModulePath: "github.com/ericsonweah/rawgo/primitives/fmm", Version: "v0.2.0"},
 		{Name: "etdrk4", ModulePath: "github.com/ericsonweah/rawgo/primitives/etdrk4", Version: "v0.2.0"},
 		{Name: "tucker", ModulePath: "github.com/ericsonweah/rawgo/primitives/tucker", Version: "v0.2.0"},
+		{Name: "multigrid", ModulePath: "github.com/ericsonweah/rawgo/primitives/multigrid", Version: "v0.2.0"},
+		{Name: "weno", ModulePath: "github.com/ericsonweah/rawgo/primitives/weno", Version: "v0.2.0"},
 		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.11.0"},
 	}
 }
@@ -778,6 +780,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Post("/_packs/scicomp/fmm3d-etdrk4-tt-als", wave7Handler)
 	app.Router.Post("/api/scicomp/fmm3d-etdrk4-tt-als", wave7Handler)
+
+	app.RegisterOperation("scicomp.wave8.amg_fmg_wenoz_euler", func(ctx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return p.RunAMGFMGAndWENOZEulerPipeline(ctx)
+	})
+	wave8Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := p.RunAMGFMGAndWENOZEulerPipeline(r.Context())
+		if err != nil {
+			writePackCPUError(w, err)
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Post("/_packs/scicomp/amg-fmg-wenoz-euler", wave8Handler)
+	app.Router.Post("/api/scicomp/amg-fmg-wenoz-euler", wave8Handler)
 
 	return nil
 }

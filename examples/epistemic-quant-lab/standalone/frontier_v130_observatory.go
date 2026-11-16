@@ -360,6 +360,7 @@ type ObservatorySnapshot struct {
 	FrontierV150         FrontierV150Report `json:"frontier_v150"`
 	FrontierV160         FrontierV160Report `json:"frontier_v160"`
 	FrontierV170         FrontierV170Report `json:"frontier_v170"`
+	FrontierV180         FrontierV180Report `json:"frontier_v180"`
 	DiagramSteps         []DiagramStepView  `json:"diagram_steps"`
 	NormalizedDiagram    string             `json:"normalized_diagram"`
 	TDABarcodes          []TDABarcodeItem   `json:"tda_barcodes"`
@@ -425,6 +426,17 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 		Currency:               "USD",
 		PortfolioNotionalMinor: 5_000_000,
 		YukawaKappa:            0.65,
+	})
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	v180Rep, err := RunFrontierV180Evaluation(mode, led, FrontierV180Request{
+		RunID:                  "obs-v180-" + mode,
+		Currency:               "USD",
+		PortfolioNotionalMinor: 5_000_000,
+		ConductivityContrast:   1e4,
+		SodNumCells:            160,
+		SodCFL:                 0.45,
 	})
 	if err != nil {
 		return ObservatorySnapshot{}, err
@@ -626,6 +638,7 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 		FrontierV150:        v150Rep,
 		FrontierV160:        v160Rep,
 		FrontierV170:        v170Rep,
+		FrontierV180:        v180Rep,
 		DiagramSteps:        steps,
 		NormalizedDiagram:   optExpr.String(),
 		TDABarcodes:         barcodes,
@@ -887,6 +900,44 @@ func (c *ObservatoryLiveComponent) buildTabSpecs() []live.WorkbenchTabSpec {
 				c.Snapshot.FrontierV170.NSFRCompliantOK,
 			)),
 		},
+		{
+			ID:    "wave8-hopf-petri-amg-wenoz-sacva",
+			Label: "Hopf Spectral Seq, Petri PvP, AMG/WENO-Z & SA-CVA/SMA",
+			Badge: "v1.8.0",
+			Content: live.HTML(fmt.Sprintf(
+				`<div class="obs-live-proof-pane"><p>Hopf Fibration H(&eta;)=<code>%d</code> &amp; Serre Spectral Seq d<sub>2</sub>=<code>%d</code> (E<sub>%d</sub>=E<sub>&infin;</sub>, S&sup3;=<code>%v</code> vs S&sup2;&times;S&sup1;=<code>%v</code>, James J<sub>3</sub>=<code>%t</code>) | Karp–Miller PvP Petri Net (<code>%d</code> nodes, P-inv=<code>%d</code>, Siphons=<code>%d</code>, Live=<code>%t</code>, Split-Lock Caught=<code>%t</code>) | Ruge–St&uuml;ben AMGCG (10<sup>4</sup>&times;): <code>%d &lt; %d iters</code> (res=<code>%.2e</code>, FMG L2=<code>%.2e</code>) | WENO5-Z + HLLC Sod (N=<code>%d</code>): L1(&rho;)=<code>%.4f</code> (&Delta;M=<code>%.2e</code>) | Faug&egrave;re F<sub>4</sub> Gr&ouml;bner: dim=<code>%d</code> (tr=<code>%s</code>, rad exp=<code>%d</code>) | Cedar ROBDD + ZDD Cuts (<code>%d</code>) + 2WL CDCL DRAT (<code>%d</code> steps): <code>%t/%t</code> | Basel III SA-CVA (<code>%d</code>) + SMA OpRisk (<code>%d</code>, ILM=<code>%s</code>) + camt.053.001.10 Reconciled: <code>%t</code> (Hold=<code>%d minor</code>)</p></div>`,
+				c.Snapshot.FrontierV180.HopfInvariant,
+				c.Snapshot.FrontierV180.HopfSerreD2Rank,
+				c.Snapshot.FrontierV180.HopfSerreStabilizedPage,
+				c.Snapshot.FrontierV180.HopfSerreTotalBetti,
+				c.Snapshot.FrontierV180.TrivialSerreTotalBetti,
+				c.Snapshot.FrontierV180.JamesStage3SplittingOK,
+				c.Snapshot.FrontierV180.PvPKarpMillerNodes,
+				c.Snapshot.FrontierV180.PvPMinimalPInvariants,
+				c.Snapshot.FrontierV180.PvPMinimalSiphons,
+				c.Snapshot.FrontierV180.PvPSettlementLive,
+				c.Snapshot.FrontierV180.SplitLockDeadlockCaughtOK,
+				c.Snapshot.FrontierV180.AMGIterations,
+				c.Snapshot.FrontierV180.UnpreconditionedCGIterations,
+				c.Snapshot.FrontierV180.AMGRelativeResidual,
+				c.Snapshot.FrontierV180.FMGDiscretizationL2Err,
+				c.Snapshot.FrontierV180.SodNumCells,
+				c.Snapshot.FrontierV180.SodL1Rho,
+				c.Snapshot.FrontierV180.SodMaxConservationDefect,
+				c.Snapshot.FrontierV180.GrobnerQuotientDim,
+				html.EscapeString(c.Snapshot.FrontierV180.GrobnerState1TraceRat),
+				c.Snapshot.FrontierV180.GrobnerCollarRadicalExp,
+				c.Snapshot.FrontierV180.ZDDMinimalCutSetCount,
+				c.Snapshot.FrontierV180.DRATProofSteps,
+				c.Snapshot.FrontierV180.CedarEscalationDetectedOK,
+				c.Snapshot.FrontierV180.DRATVerified,
+				c.Snapshot.FrontierV180.SACVATotalCapitalMinor,
+				c.Snapshot.FrontierV180.SMAOpRiskCapitalMinor,
+				html.EscapeString(c.Snapshot.FrontierV180.SMAEffectiveILMDecimal),
+				c.Snapshot.FrontierV180.Camt053Reconciled,
+				c.Snapshot.FrontierV180.TotalV180CapitalHoldMinor,
+			)),
+		},
 	}
 }
 
@@ -974,7 +1025,7 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
   <header>
     <div>
       <span class="badge" data-testid="observatory-mode">%s</span>
-      <h1>RawGo v1.7.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
+      <h1>RawGo v1.8.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
       <p style="margin:0;color:var(--muted);font-size:0.9rem;">Zero third-party JS/CSS dependencies | Native Go <code>primitives/live</code> SSR + Vanilla ESM SVG/Canvas &amp; <code>BigInt</code></p>
     </div>
     <nav aria-label="Lab Navigation">
@@ -1170,6 +1221,56 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
         <span>6D 16&#8310; TT-ALS (%.0fx): <strong id="v170-tt6d-ok">%t</strong></span>
         <span>ML-DSA-65 + SLH-DSA-128f: <strong id="v170-pqc-ok">%t</strong></span>
         <span>IRRBB Max &Delta;EVE + LCR/NSFR: <strong id="v170-irrbb-cap">%d minor (%d/%d bps)</strong></span>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="panel-wave8-heading" style="grid-column: 1 / -1;">
+      <h2 id="panel-wave8-heading">IX. Frontier Wave VIII &amp; Grand Unification IV (v1.8.0) — Hopf Spectral Sequence, Karp–Miller Petri Net, Algebraic Multigrid &amp; WENO5-Z Shock Tube</h2>
+      <div class="controls">
+        <label for="select-wave8-contrast" style="font-size:0.84rem;">Contrast:</label>
+        <select id="select-wave8-contrast">
+          <option value="1000">10&sup3;&times; Conductivity</option>
+          <option value="10000" selected>10&#8308;&times; Conductivity</option>
+          <option value="100000">10&#8309;&times; Conductivity</option>
+        </select>
+        <label for="select-wave8-cfl" style="font-size:0.84rem;">Shock-Tube:</label>
+        <select id="select-wave8-cfl">
+          <option value="0.35|160">CFL=0.35, N=160</option>
+          <option value="0.45|160" selected>CFL=0.45, N=160</option>
+          <option value="0.50|240">CFL=0.50, N=240</option>
+        </select>
+        <label for="select-wave8-notional" style="font-size:0.84rem;">Notional:</label>
+        <select id="select-wave8-notional">
+          <option value="5000000" selected>$50,000 (5M minor)</option>
+          <option value="10000000">$100,000 (10M minor)</option>
+          <option value="25000000">$250,000 (25M minor)</option>
+        </select>
+        <label for="select-wave8-mode" style="font-size:0.84rem;">View:</label>
+        <select id="select-wave8-mode">
+          <option value="wenoz-sod-amg">WENO5-Z + HLLC Sod Density &amp; Pressure vs Exact Riemann + AMGCG Residual</option>
+          <option value="wenoz-velocity-capital">WENO5-Z Velocity Profile + SA-CVA / SMA OpRisk Capital Waterfall</option>
+        </select>
+        <button type="button" id="btn-v180-resolve">Live Re-Solve Wave VIII (/api/lab/frontier-v180)</button>
+        <span id="v180-live-status" role="status" aria-live="polite" style="font-size:0.82rem;color:var(--amber);"></span>
+        <span style="font-size:0.84rem;margin-left:auto;">
+          Wave VIII <code>BigInt</code> Capital Hold:
+          <strong id="obs-v180-bigint-conservation" role="status" aria-live="polite" data-seed="%s" data-cash="%s" data-hold="%s">verifying...</strong>
+        </span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem;">
+        <svg id="svg-hopf-spectral-petri" class="viz-svg" viewBox="0 0 460 220" role="img" aria-labelledby="svg-wave8-title">
+          <title id="svg-wave8-title">Serre Spectral Sequence E2 to E-Infinity Bidegree Diagram and Karp-Miller PvP Petri Net Invariants</title>
+        </svg>
+        <canvas id="canvas-amg-wenoz-sod" width="520" height="220" aria-label="WENO5-Z HLLC Sod Shock Tube Density and Pressure vs Exact Riemann Solution and Ruge-Stuben AMGCG Residual Convergence Canvas"></canvas>
+      </div>
+      <div class="stat-row">
+        <span>Hopf H(&eta;)=%d &amp; Serre E<sub>%d</sub>=E<sub>&infin;</sub> (%v): <strong id="v180-hopf-ok">%t</strong></span>
+        <span>Karp–Miller PvP (P-inv=%d, Siphons=%d): <strong id="v180-petri-ok">%t</strong></span>
+        <span>Ruge–St&uuml;ben AMGCG (%d&le;8 vs CG %d): <strong id="v180-amg-ok">%.2e</strong></span>
+        <span>WENO5-Z + HLLC Sod (N=%d): <strong id="v180-sod-ok">L1(&rho;)=%.4f</strong></span>
+        <span>Faug&egrave;re F<sub>4</sub> (dim=%d, tr=%s): <strong id="v180-grobner-ok">%t</strong></span>
+        <span>Cedar ROBDD + ZDD (%d) + 2WL DRAT: <strong id="v180-drat-ok">%t</strong></span>
+        <span>SA-CVA + SMA + camt.053.001.10: <strong id="v180-sacva-sma-cap">%d minor (recon=%t)</strong></span>
       </div>
     </section>
   </main>
@@ -1993,6 +2094,238 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
         statusV170.textContent = 'error: ' + err.message;
       }
     });
+
+    // 9. Panel IX: Frontier Wave VIII & Grand Unification IV (v1.8.0) — Serre Spectral Sequence E_2 -> E_infty +
+    //    Karp-Miller PvP Petri-Net Invariant/Siphon-Trap SVG, High-DPI WENO5-Z + HLLC Sod Shock-Tube +
+    //    Ruge-Stuben AMGCG Residual Convergence Canvas, and BigInt(data.total_v180_capital_hold_minor_str) Check
+    let curV180 = snap.frontier_v180 || {};
+    const consV180El = document.getElementById('obs-v180-bigint-conservation');
+    const svgW8 = document.getElementById('svg-hopf-spectral-petri');
+    const canvasW8 = document.getElementById('canvas-amg-wenoz-sod');
+    const ctxW8 = canvasW8.getContext('2d');
+    const wave8Contrast = document.getElementById('select-wave8-contrast');
+    const wave8CFL = document.getElementById('select-wave8-cfl');
+    const wave8Notional = document.getElementById('select-wave8-notional');
+    const wave8Mode = document.getElementById('select-wave8-mode');
+    const btnV180 = document.getElementById('btn-v180-resolve');
+    const statusV180 = document.getElementById('v180-live-status');
+    const w8LogicalW = 520;
+    const w8LogicalH = 220;
+    const w8DPR = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1, 2);
+    canvasW8.width = Math.round(w8LogicalW * w8DPR);
+    canvasW8.height = Math.round(w8LogicalH * w8DPR);
+    if (typeof ctxW8.setTransform === 'function') {
+      ctxW8.setTransform(w8DPR, 0, 0, w8DPR, 0, 0);
+    }
+
+    function verifyV180BigInt(rawData) {
+      const data = {
+        seed_cash_minor_str: (rawData && rawData.seed_cash_minor_str) ? rawData.seed_cash_minor_str : (consV180El.dataset.seed || '0'),
+        post_hold_cash_minor_str: (rawData && rawData.post_hold_cash_minor_str) ? rawData.post_hold_cash_minor_str : (consV180El.dataset.cash || '0'),
+        total_v180_capital_hold_minor_str: (rawData && rawData.total_v180_capital_hold_minor_str) ? rawData.total_v180_capital_hold_minor_str : (consV180El.dataset.hold || '0')
+      };
+      const holdBig = BigInt(data.total_v180_capital_hold_minor_str);
+      const seedBig = BigInt(data.seed_cash_minor_str);
+      const cashBig = BigInt(data.post_hold_cash_minor_str);
+      const exactOK = holdBig > 0n && (seedBig - holdBig === cashBig);
+      consV180El.textContent = exactOK
+        ? 'EXACT (' + seedBig.toString() + 'n - ' + holdBig.toString() + 'n === ' + cashBig.toString() + 'n)'
+        : 'CONSERVATION BREACH';
+    }
+
+    function renderWave8SVG(rep) {
+      const hopfInv = Number(rep.hopf_invariant !== undefined ? rep.hopf_invariant : 1);
+      const d2Rank = Number(rep.hopf_serre_d2_rank !== undefined ? rep.hopf_serre_d2_rank : 1);
+      const stabPage = Number(rep.hopf_serre_stabilized_page || 3);
+      const hopfBetti = rep.hopf_serre_total_betti || [1, 0, 0, 1];
+      const trivBetti = rep.trivial_serre_total_betti || [1, 1, 1, 1];
+      const kmNodes = Number(rep.pvp_karp_miller_nodes || 6);
+      const pInvs = Number(rep.pvp_minimal_p_invariants || 5);
+      const siphons = Number(rep.pvp_minimal_siphons || 5);
+      const pvpLive = Boolean(rep.pvp_settlement_live);
+      const splitCaught = Boolean(rep.split_lock_deadlock_caught_ok);
+      const gbDim = Number(rep.grobner_quotient_dim || 2);
+      const gbTrace = rep.grobner_state1_trace_rat || '11/12';
+      const cutCount = Number(rep.zdd_minimal_cut_set_count || 5);
+      const dratSteps = Number(rep.drat_proof_steps || 12);
+      const dratOK = Boolean(rep.drat_verified);
+
+      let out = '<title id="svg-wave8-title">Serre Spectral Sequence E2 to E-Infinity Bidegree Diagram and Karp-Miller PvP Petri Net Invariants</title>';
+
+      // Left half: Serre Spectral Sequence E_2 -> E_3 = E_infty bidegree grid for S^1 -> S^3 -> S^2
+      out += '<text x="14" y="19" fill="#bae6fd" font-size="10.2" font-weight="600">Hopf Serre Spectral Seq (H(&eta;)=' + hopfInv + ', E_' + stabPage + '=E_&infin;)</text>';
+      // Axes p in {0, 1, 2} (x: 42, 104, 166) and q in {0, 1} (y: 132, 62)
+      out += '<line x1="32" y1="144" x2="198" y2="144" stroke="#64748b" stroke-width="1.2"/>';
+      out += '<line x1="32" y1="144" x2="32" y2="38" stroke="#64748b" stroke-width="1.2"/>';
+      out += '<text x="48" y="157" text-anchor="middle" fill="#9fb0d9" font-size="8.2">p=0</text>';
+      out += '<text x="108" y="157" text-anchor="middle" fill="#64748b" font-size="8.2">p=1</text>';
+      out += '<text x="168" y="157" text-anchor="middle" fill="#9fb0d9" font-size="8.2">p=2</text>';
+      out += '<text x="18" y="135" text-anchor="middle" fill="#9fb0d9" font-size="8.2">q=0</text>';
+      out += '<text x="18" y="66" text-anchor="middle" fill="#9fb0d9" font-size="8.2">q=1</text>';
+
+      // Transgression differential d_2 : E_2^{0,1} (48,62) -> E_2^{2,0} (168,132)
+      out += '<line x1="62" y1="70" x2="154" y2="124" stroke="#fb7185" stroke-width="2.3"/>';
+      out += '<polygon points="156,125 147,125 151,118" fill="#fb7185"/>';
+      out += '<text x="112" y="88" text-anchor="middle" fill="#fb7185" font-size="8.6" font-weight="600">d2 (rk=' + d2Rank + ')</text>';
+
+      // 4 active bidegree nodes: (0,0) survives, (0,1) & (2,0) killed by d_2, (2,1) survives!
+      [
+        [48, 132, '1', '#34d399', 'E_inf=1'],
+        [48, 62, 'y', '#fb7185', 'killed'],
+        [168, 132, 'x', '#fb7185', 'killed'],
+        [168, 62, 'xy', '#34d399', 'E_inf=1']
+      ].forEach((cell) => {
+        out += '<circle cx="' + cell[0] + '" cy="' + cell[1] + '" r="13" fill="#13203d" stroke="' + cell[3] + '" stroke-width="1.7"/>';
+        out += '<text x="' + cell[0] + '" y="' + (cell[1] + 3.5) + '" text-anchor="middle" fill="#e8eefc" font-size="8.5" font-weight="600">' + cell[2] + '</text>';
+      });
+      out += '<text x="14" y="176" fill="#34d399" font-size="8.7">S&sup3; H*=[' + hopfBetti.join(',') + '] vs S&sup2;&times;S&sup1;=[' + trivBetti.join(',') + ']</text>';
+
+      // Right half: Karp-Miller PvP Petri-Net Invariants / Commoner Siphon-Trap + F4 / ROBDD / ZDD / DRAT Badges
+      out += '<text x="226" y="19" fill="#bae6fd" font-size="10.2" font-weight="600">Karp–Miller &amp; Siphon-Trap PvP Proof</text>';
+      out += '<rect x="226" y="29" width="218" height="58" rx="7" fill="#13203d" stroke="#34d399" stroke-width="1.3"/>';
+      out += '<text x="236" y="46" fill="#34d399" font-size="9.2" font-weight="600">Atomic FX PvP Live: ' + pvpLive + ' (1-bounded, ' + kmNodes + ' KM nodes)</text>';
+      out += '<text x="236" y="62" fill="#e8eefc" font-size="8.6">Farkas P-Invariants: ' + pInvs + ' | Minimal Siphons: ' + siphons + '</text>';
+      out += '<text x="236" y="78" fill="#fbbf24" font-size="8.5">Split-Lock Unguarded Siphon Caught: ' + splitCaught + '</text>';
+
+      out += '<rect x="226" y="96" width="218" height="72" rx="7" fill="#13203d" stroke="#38bdf8" stroke-width="1.2"/>';
+      out += '<text x="236" y="113" fill="#38bdf8" font-size="9" font-weight="600">F4 Grobner Q-Algebra: dim=' + gbDim + ' (tr=' + gbTrace + ')</text>';
+      out += '<text x="236" y="130" fill="#e8eefc" font-size="8.5">Cedar ROBDD Diff + ZDD Cut-Sets: ' + cutCount + ' minimal</text>';
+      out += '<text x="236" y="147" fill="#34d399" font-size="8.8" font-weight="600">2WL CDCL + DRAT Proof (' + dratSteps + ' steps): ' + dratOK + '</text>';
+      out += '<text x="236" y="161" fill="#9fb0d9" font-size="8.2">camt.053.001.10 UETR Reconciled: ' + Boolean(rep.camt053_reconciled) + '</text>';
+
+      out += '<text x="14" y="205" fill="#9fb0d9" font-size="9">James &Sigma;J3(S&sup1;)&#8771;S&sup2;&or;S&sup3;&or;S&#8308;=' + Boolean(rep.james_stage3_splitting_ok) + ' | VASS &omega;-Accel=' + Boolean(rep.vass_omega_accelerated_ok) + ' | SA-CVA=' + Number(rep.sacva_total_capital_minor || 0) + ' | SMA=' + Number(rep.sma_op_risk_capital_minor || 0) + '</text>';
+      svgW8.innerHTML = out;
+    }
+
+    function drawW8SeriesRegion(xs, ys, xMin, xMax, yMin, yMax, leftPx, widthPx, color, dashed = false) {
+      if (!xs || !ys || xs.length === 0) return;
+      ctxW8.save();
+      ctxW8.strokeStyle = color;
+      ctxW8.lineWidth = 2.1;
+      if (dashed) ctxW8.setLineDash([5, 4]);
+      ctxW8.beginPath();
+      for (let i = 0; i < xs.length; i++) {
+        const px = leftPx + ((xs[i] - xMin) / Math.max(1e-9, xMax - xMin)) * widthPx;
+        const py = w8LogicalH - 28 - ((ys[i] - yMin) / Math.max(1e-9, yMax - yMin)) * (w8LogicalH - 56);
+        if (i === 0) ctxW8.moveTo(px, py); else ctxW8.lineTo(px, py);
+      }
+      ctxW8.stroke();
+      ctxW8.restore();
+    }
+
+    function renderWave8Canvas(rep) {
+      ctxW8.clearRect(0, 0, w8LogicalW, w8LogicalH);
+      ctxW8.fillStyle = '#9fb0d9';
+      ctxW8.font = '10.5px system-ui, sans-serif';
+
+      const gx = rep.grid_x || [0.1, 0.5, 0.9];
+      const rhoW = rep.density_wenoz || [1.0, 0.43, 0.125];
+      const rhoEx = rep.density_exact || rhoW;
+      const presW = rep.pressure_wenoz || [1.0, 0.30, 0.1];
+      const presEx = rep.pressure_exact || presW;
+      const velW = rep.velocity_wenoz || [0.0, 0.92, 0.0];
+
+      if (wave8Mode.value === 'wenoz-velocity-capital') {
+        const yMaxV = Math.max(...rhoW, ...velW, 1.15) * 1.06;
+        drawW8SeriesRegion(gx, rhoW, 0.0, 1.0, -0.05, yMaxV, 26, 294, '#34d399');
+        drawW8SeriesRegion(gx, velW, 0.0, 1.0, -0.05, yMaxV, 26, 294, '#fbbf24');
+
+        const sacva = Number(rep.sacva_total_capital_minor || 1);
+        const sma = Number(rep.sma_op_risk_capital_minor || 1);
+        const tot = Number(rep.total_v180_capital_hold_minor || (sacva + sma));
+        const bars = [sacva, sma, tot];
+        const labels = ['CVA', 'SMA', 'HOLD'];
+        const cols = ['#38bdf8', '#a78bfa', '#34d399'];
+        const bMax = Math.max(...bars, 1);
+        ctxW8.save();
+        bars.forEach((bv, bi) => {
+          const bx = 348 + bi * 50;
+          const bh = Math.max(8, (bv / bMax) * 128);
+          const by = w8LogicalH - 28 - bh;
+          ctxW8.fillStyle = cols[bi];
+          ctxW8.fillRect(bx, by, 32, bh);
+          ctxW8.fillStyle = '#e8eefc';
+          ctxW8.fillText(labels[bi], bx + 2, w8LogicalH - 10);
+        });
+        ctxW8.restore();
+        ctxW8.fillText('WENO5-Z Sod Density (emerald) & Velocity u(x,t) (amber) | Basel III SA-CVA + SMA Hold Bars', 14, 17);
+        return;
+      }
+
+      // Default view: WENO5-Z + HLLC Sod density & pressure overlaid on exact Riemann + AMGCG residual convergence
+      const yMaxSod = Math.max(...rhoW, ...rhoEx, ...presW, ...presEx, 1.05) * 1.06;
+      drawW8SeriesRegion(gx, rhoEx, 0.0, 1.0, 0.0, yMaxSod, 26, 294, '#fb7185', true);
+      drawW8SeriesRegion(gx, presEx, 0.0, 1.0, 0.0, yMaxSod, 26, 294, '#fbbf24', true);
+      drawW8SeriesRegion(gx, rhoW, 0.0, 1.0, 0.0, yMaxSod, 26, 294, '#34d399');
+      drawW8SeriesRegion(gx, presW, 0.0, 1.0, 0.0, yMaxSod, 26, 294, '#38bdf8');
+
+      // Right pane (x: 344..504): Ruge-Stuben AMGCG Log10 relative residual curve
+      const hist = rep.amg_residual_history || [1.0, 1e-3, 1e-7, 1e-11];
+      const r0 = Math.max(1e-30, Number(hist[0] || 1.0));
+      const logHist = hist.map((v) => Math.log10(Math.max(1e-16, Number(v) / r0)));
+      const itersX = logHist.map((_, idx) => idx);
+      const maxK = Math.max(1, logHist.length - 1);
+      const yMinLog = Math.min(...logHist, -12.5) - 0.5;
+      drawW8SeriesRegion([0, maxK], [-10, -10], 0, maxK, yMinLog, 0.5, 344, 158, '#fbbf24', true);
+      drawW8SeriesRegion(itersX, logHist, 0, maxK, yMinLog, 0.5, 344, 158, '#a78bfa');
+
+      ctxW8.fillText('WENO5-Z+HLLC Sod rho (emerald)/p (blue) vs Exact (dashed) | AMGCG Log10 Residual', 14, 17);
+      ctxW8.fillText('Sod L1(rho)=' + Number(rep.sod_l1_rho || 0).toFixed(4), 28, w8LogicalH - 10);
+      ctxW8.fillText('AMGCG ' + Number(rep.amg_iterations || 0) + ' iters (<1e-10)', 346, w8LogicalH - 10);
+    }
+
+    function updateWave8StatBadges(rep) {
+      const amgEl = document.getElementById('v180-amg-ok');
+      const sodEl = document.getElementById('v180-sod-ok');
+      const capEl = document.getElementById('v180-sacva-sma-cap');
+      if (amgEl && rep.amg_relative_residual !== undefined) {
+        amgEl.textContent = Number(rep.amg_relative_residual).toExponential(2);
+      }
+      if (sodEl && rep.sod_l1_rho !== undefined) {
+        sodEl.textContent = 'L1(rho)=' + Number(rep.sod_l1_rho).toFixed(4);
+      }
+      if (capEl && rep.total_v180_capital_hold_minor_str) {
+        capEl.textContent = rep.total_v180_capital_hold_minor_str + ' minor (recon=' + Boolean(rep.camt053_reconciled) + ')';
+      }
+    }
+
+    wave8Mode.addEventListener('change', () => renderWave8Canvas(curV180));
+    verifyV180BigInt(curV180);
+    renderWave8SVG(curV180);
+    renderWave8Canvas(curV180);
+
+    btnV180.addEventListener('click', async () => {
+      statusV180.textContent = 'solving Wave VIII (Hopf + Petri + AMGCG + WENO5-Z + SA-CVA)...';
+      try {
+        const cflParts = String(wave8CFL.value || '0.45|160').split('|');
+        const cflVal = Number(cflParts[0]) || 0.45;
+        const cellsVal = Number(cflParts[1]) || 160;
+        const res = await fetch('/api/lab/frontier-v180', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: JSON.stringify({
+            run_id: 'live-ui-v180-' + Date.now(),
+            currency: 'USD',
+            portfolio_notional_minor: Number(wave8Notional.value) || 5000000,
+            conductivity_contrast: Number(wave8Contrast.value) || 10000,
+            sod_num_cells: cellsVal,
+            sod_cfl: cflVal
+          })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        curV180 = await res.json();
+        verifyV180BigInt(curV180);
+        renderWave8SVG(curV180);
+        renderWave8Canvas(curV180);
+        updateWave8StatBadges(curV180);
+        statusV180.textContent = 'certified (' + curV180.total_v180_capital_hold_minor_str + ' minor hold, AMGCG=' + curV180.amg_iterations + ' iters, DRAT=' + curV180.drat_verified + ')';
+      } catch (err) {
+        statusV180.textContent = 'error: ' + err.message;
+      }
+    });
   </script>
 </body>
 </html>`,
@@ -2026,7 +2359,7 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
 		snap.FrontierV140.LasserreMomentRank,
 		snap.FrontierV140.LasserreMomentLowerBound,
 		html.EscapeString(snap.FrontierV150.SeedCashMinorStr),
-		html.EscapeString(snap.FrontierV150.PostHoldCashMinorStr),
+		snap.FrontierV150.PostHoldCashMinorStr,
 		html.EscapeString(snap.FrontierV150.RequiredMarginMinorStr),
 		snap.FrontierV150.RealCohesiveAllChecksPassed,
 		snap.FrontierV150.PDELMontyHallInformedPosterior,
@@ -2067,6 +2400,28 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
 		snap.FrontierV170.IRRBBMaxEVELossMinor,
 		snap.FrontierV170.LCRRatioBps,
 		snap.FrontierV170.NSFRRatioBps,
+		html.EscapeString(snap.FrontierV180.SeedCashMinorStr),
+		html.EscapeString(snap.FrontierV180.PostHoldCashMinorStr),
+		html.EscapeString(snap.FrontierV180.TotalV180CapitalHoldMinorStr),
+		snap.FrontierV180.HopfInvariant,
+		snap.FrontierV180.HopfSerreStabilizedPage,
+		snap.FrontierV180.HopfSerreTotalBetti,
+		snap.FrontierV180.HopfJamesSpectralSuiteOK,
+		snap.FrontierV180.PvPMinimalPInvariants,
+		snap.FrontierV180.PvPMinimalSiphons,
+		snap.FrontierV180.PvPSettlementLive,
+		snap.FrontierV180.AMGIterations,
+		snap.FrontierV180.UnpreconditionedCGIterations,
+		snap.FrontierV180.AMGRelativeResidual,
+		snap.FrontierV180.SodNumCells,
+		snap.FrontierV180.SodL1Rho,
+		snap.FrontierV180.GrobnerQuotientDim,
+		html.EscapeString(snap.FrontierV180.GrobnerState1TraceRat),
+		snap.FrontierV180.GrobnerNoArbitrageOK,
+		snap.FrontierV180.ZDDMinimalCutSetCount,
+		snap.FrontierV180.DRATVerified,
+		snap.FrontierV180.TotalV180CapitalHoldMinor,
+		snap.FrontierV180.Camt053Reconciled,
 		string(snapJSON),
 	)
 }
