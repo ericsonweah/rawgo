@@ -29,7 +29,7 @@ import (
 	"time"
 )
 
-const Version = "v0.2.1"
+const Version = "v0.3.0"
 
 var (
 	ErrUnauthenticated      = errors.New("admin: authentication required")
@@ -229,6 +229,7 @@ type FieldSpec struct {
 	HelpText      string             `json:"help_text,omitempty"`
 	Default       any                `json:"default,omitempty"`
 	Options       []FieldOption      `json:"options,omitempty"`
+	BelongsTo     *BelongsToSpec     `json:"belongs_to,omitempty"`
 	Validator     func(val any) error `json:"-"`
 }
 
@@ -270,6 +271,7 @@ type ResourceSpec struct {
 	Filters            []FilterSpec          `json:"filters,omitempty"`
 	SavedViews         []SavedViewSpec       `json:"saved_views,omitempty"`
 	Workflow           *ResourceWorkflowSpec `json:"workflow,omitempty"`
+	HasMany            []HasManySpec         `json:"has_many,omitempty"`
 	DefaultSort        string                `json:"default_sort,omitempty"`
 	DefaultSortDesc    bool                  `json:"default_sort_desc,omitempty"`
 	RequiredPermission string                `json:"required_permission,omitempty"`

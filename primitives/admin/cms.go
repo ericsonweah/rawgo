@@ -493,27 +493,33 @@ type NavigationMenu struct {
 	UpdatedAt time.Time  `json:"updated_at"`
 }
 
-// CMSState holds in-memory/SQL/replicated/file-persisted CMS entities (content, revisions, terms, menus, settings).
+// CMSState holds in-memory/SQL/replicated/file-persisted CMS entities (content, revisions, terms, menus, settings, forms, webhooks).
 type CMSState struct {
-	mu         sync.RWMutex
-	path       string
-	backend    CMSBackend
-	replicator ClusterReplicator
-	Content    map[string]ContentItem       `json:"content"`
-	Revisions  map[string][]ContentRevision `json:"revisions"`
-	Terms      map[string]Term              `json:"terms"`
-	Menus      map[string]NavigationMenu    `json:"menus"`
-	Settings   map[string]Record            `json:"settings"`
+	mu              sync.RWMutex
+	path            string
+	backend         CMSBackend
+	replicator      ClusterReplicator
+	Content         map[string]ContentItem       `json:"content"`
+	Revisions       map[string][]ContentRevision `json:"revisions"`
+	Terms           map[string]Term              `json:"terms"`
+	Menus           map[string]NavigationMenu    `json:"menus"`
+	Settings        map[string]Record            `json:"settings"`
+	Forms           map[string]FormSpec          `json:"forms,omitempty"`
+	FormSubmissions map[string]FormSubmission    `json:"form_submissions,omitempty"`
+	Webhooks        map[string]WebhookEndpoint   `json:"webhooks,omitempty"`
 }
 
 // NewCMSState creates an in-memory CMSState, optionally persisted atomically to jsonPath when non-empty.
 func NewCMSState(jsonPath string) (*CMSState, error) {
 	st := &CMSState{
-		Content:   make(map[string]ContentItem),
-		Revisions: make(map[string][]ContentRevision),
-		Terms:     make(map[string]Term),
-		Menus:     make(map[string]NavigationMenu),
-		Settings:  make(map[string]Record),
+		Content:         make(map[string]ContentItem),
+		Revisions:       make(map[string][]ContentRevision),
+		Terms:           make(map[string]Term),
+		Menus:           make(map[string]NavigationMenu),
+		Settings:        make(map[string]Record),
+		Forms:           make(map[string]FormSpec),
+		FormSubmissions: make(map[string]FormSubmission),
+		Webhooks:        make(map[string]WebhookEndpoint),
 	}
 	if strings.TrimSpace(jsonPath) != "" {
 		clean := filepath.Clean(strings.TrimSpace(jsonPath))

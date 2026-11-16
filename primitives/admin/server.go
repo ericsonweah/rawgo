@@ -60,9 +60,13 @@ type Config struct {
 	MaxRequestBytes      int64 // Defaults to 4 MiB for JSON/form bodies
 	MaxUploadBytes       int64 // Defaults to 16 MiB for media multipart bodies
 	AllowedMediaMIMEs    []string
-	MaxInFlightRequests  int // Defaults to 128 concurrent requests
-	SearchHooks          []SearchHook
-	MediaUploadHooks     []MediaUploadHook
+	MaxInFlightRequests        int // Defaults to 128 concurrent requests
+	SiteURL                    string
+	PublicDeliveryWithoutToken bool
+	AllowLocalWebhooks         bool
+	WebhookTransport           http.RoundTripper
+	SearchHooks                []SearchHook
+	MediaUploadHooks           []MediaUploadHook
 }
 
 // Panel is a self-contained, concurrent-safe Back-Office and Publishing Admin http.Handler.
@@ -75,6 +79,7 @@ type Panel struct {
 	cms          *CMSState
 	collab       CollabEngine
 	csrf         *CSRFManager
+	formLimiter  *formRateWindow
 	inFlightSem  chan struct{}
 	maxReqBytes  int64
 	maxUpBytes   int64
@@ -195,6 +200,7 @@ func New(cfg Config) (*Panel, error) {
 		cms:           cmsState,
 		collab:        collabEngine,
 		csrf:          NewCSRFManager(cfg.CSRFSecret, cfg.CSRFTTL),
+		formLimiter:   newFormRateWindow(),
 		inFlightSem:   make(chan struct{}, maxInFlight),
 		maxReqBytes:   maxReq,
 		maxUpBytes:    maxUp,
@@ -383,6 +389,15 @@ func (p *Panel) SyncFromClusterReplicator(ctx context.Context) (bool, error) {
 	}
 	if snap.Settings != nil {
 		p.cms.Settings = snap.Settings
+	}
+	if snap.Forms != nil {
+		p.cms.Forms = snap.Forms
+	}
+	if snap.FormSubmissions != nil {
+		p.cms.FormSubmissions = snap.FormSubmissions
+	}
+	if snap.Webhooks != nil {
+		p.cms.Webhooks = snap.Webhooks
 	}
 	if p.cms.backend != nil {
 		_ = p.cms.backend.PersistCMSState(ctx, p.cms)
@@ -704,6 +719,9 @@ func (p *Panel) CreateRecord(ctx context.Context, pr *Principal, slug string, ra
 	if verr != nil {
 		return nil, verr
 	}
+	if btErr := p.validateBelongsToReferences(ctx, pr, spec.Fields, coerced, false); btErr != nil {
+		return nil, btErr
+	}
 	if idVal, hasID := raw["id"]; hasID && strings.TrimSpace(fmt.Sprint(idVal)) != "" {
 		coerced["id"] = strings.TrimSpace(fmt.Sprint(idVal))
 	}
@@ -717,6 +735,7 @@ func (p *Panel) CreateRecord(ctx context.Context, pr *Principal, slug string, ra
 		_ = p.store.Delete(ctx, spec.Table, tid, createdID)
 		return nil, auditErr
 	}
+	_, _ = p.DispatchWebhooks(ctx, tid, "resource.created", map[string]any{"resource": spec.Slug, "record": created})
 	return created, nil
 }
 
@@ -741,10 +760,17 @@ func (p *Panel) UpdateRecord(ctx context.Context, pr *Principal, slug, id string
 	if verr != nil {
 		return nil, verr
 	}
+	if btErr := p.validateBelongsToReferences(ctx, pr, spec.Fields, coerced, partial); btErr != nil {
+		return nil, btErr
+	}
 	if err := p.recordAudit(ctx, pr, "resource.updated", spec.Slug, id, fmt.Sprintf("Updated %s %s", spec.Slug, id), coerced); err != nil {
 		return nil, err
 	}
-	return p.store.Update(ctx, spec.Table, tid, id, coerced)
+	updated, err := p.store.Update(ctx, spec.Table, tid, id, coerced)
+	if err == nil {
+		_, _ = p.DispatchWebhooks(ctx, tid, "resource.updated", map[string]any{"resource": spec.Slug, "record": updated})
+	}
+	return updated, err
 }
 
 // DeleteRecord authorizes, audits, and deletes a Back-Office Resource record.
@@ -770,7 +796,11 @@ func (p *Panel) DeleteRecord(ctx context.Context, pr *Principal, slug, id string
 	if err := p.recordAudit(ctx, pr, "resource.deleted", spec.Slug, id, fmt.Sprintf("Deleted %s %s", spec.Slug, id), nil); err != nil {
 		return err
 	}
-	return p.store.Delete(ctx, spec.Table, tid, id)
+	if err := p.store.Delete(ctx, spec.Table, tid, id); err != nil {
+		return err
+	}
+	_, _ = p.DispatchWebhooks(ctx, tid, "resource.deleted", map[string]any{"resource": spec.Slug, "id": id})
+	return nil
 }
 
 // ExecuteAction runs a registered row or bulk ActionSpec with permission, confirmation, and mandatory audit enforcement.
@@ -1088,6 +1118,9 @@ func (p *Panel) TransitionContent(ctx context.Context, pr *Principal, contentTyp
 		fmt.Sprintf("Transitioned %s %q to %s", ct.Slug, item.Title, target), nil); err != nil {
 		return ContentItem{}, err
 	}
+	if target == StatusPublished {
+		_, _ = p.DispatchWebhooks(ctx, item.TenantID, "cms.published", map[string]any{"item": item})
+	}
 	return item, nil
 }
 
@@ -1224,6 +1257,7 @@ func (p *Panel) PublishDueScheduled(ctx context.Context, pr *Principal, now time
 			fmt.Sprintf("Published scheduled %s %q", it.Type, it.Title), nil); err != nil {
 			return nil, err
 		}
+		_, _ = p.DispatchWebhooks(ctx, it.TenantID, "cms.published", map[string]any{"item": it, "scheduled": true})
 	}
 	return published, nil
 }
@@ -1504,15 +1538,18 @@ func (p *Panel) SearchGlobal(ctx context.Context, pr *Principal, query string) (
 	// 1. Navigation shortcuts
 	navItems := []SearchHit{
 		{Kind: "nav", ID: "dashboard", Title: "Dashboard", URL: p.prefix},
+		{Kind: "nav", ID: "webhooks", Title: "Webhooks & Event Dispatch", URL: p.prefix + "/webhooks"},
 		{Kind: "nav", ID: "settings", Title: "Settings", URL: p.prefix + "/settings"},
 		{Kind: "nav", ID: "audit", Title: "Audit Trail", URL: p.prefix + "/audit"},
 	}
 	if !p.cfg.DisableCMS {
 		navItems = append(navItems,
 			SearchHit{Kind: "nav", ID: "media", Title: "Media Library", URL: p.prefix + "/media"},
+			SearchHit{Kind: "nav", ID: "forms", Title: "Form Builder & Submissions", URL: p.prefix + "/forms"},
 			SearchHit{Kind: "nav", ID: "taxonomies", Title: "Taxonomies & Terms", URL: p.prefix + "/taxonomies"},
 			SearchHit{Kind: "nav", ID: "menus", Title: "Navigation Menus", URL: p.prefix + "/menus"},
 			SearchHit{Kind: "nav", ID: "themes", Title: "Themes & Preview Switcher", URL: p.prefix + "/themes"},
+			SearchHit{Kind: "nav", ID: "delivery", Title: "Headless Delivery, Feeds & Static Export", URL: p.prefix + "/delivery-console"},
 		)
 	}
 	for _, ni := range navItems {
@@ -1641,10 +1678,27 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	applyAdminSecurityHeaders(w, p.prefix, false)
 	isAPI := strings.HasPrefix(rel, "/api/") || wantsJSON(r)
 
-	// 2b. Signed Theme & Draft Preview link (accessible with a valid HMAC-SHA256 preview token even when logged out)
+	// 2b. Signed Theme & Draft Preview link, Headless Delivery API, Syndication Feeds, and Public Forms
 	if rel == "/preview" && r.Method == http.MethodGet && !p.cfg.DisableCMS {
 		p.serveSignedPreview(w, r)
 		return
+	}
+	if strings.HasPrefix(rel, "/delivery/") && !p.cfg.DisableCMS {
+		p.serveDeliveryAPI(w, r, strings.TrimPrefix(rel, "/delivery"))
+		return
+	}
+	if strings.HasPrefix(rel, "/feeds/") && !p.cfg.DisableCMS {
+		feedReq := r.Clone(r.Context())
+		feedReq.URL.Path = "/" + strings.TrimPrefix(rel, "/feeds/")
+		p.PublicSyndicationHandler(p.cfg.SiteURL, r.URL.Query().Get("tenant_id")).ServeHTTP(w, feedReq)
+		return
+	}
+	if strings.HasPrefix(rel, "/public-forms/") && !p.cfg.DisableCMS {
+		segs := splitCleanSegments(strings.TrimPrefix(rel, "/public-forms"))
+		if len(segs) == 1 {
+			p.servePublicFormBySlug(w, r, r.URL.Query().Get("tenant_id"), segs[0])
+			return
+		}
 	}
 
 	// 3. Resolve Principal
@@ -1900,6 +1954,130 @@ func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request, pr *Principal, 
 			writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 			return
 		}
+	}
+
+	// V3 API: /admin/api/forms, /admin/api/webhooks, /admin/api/delivery/tokens, /admin/api/export/static.tar.gz
+	if len(segs) >= 1 && segs[0] == "forms" && !p.cfg.DisableCMS {
+		tid := effectiveTenantID(pr, true)
+		if len(segs) == 1 && r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, map[string]any{"forms": p.ListForms(tid)})
+			return
+		}
+		if len(segs) == 1 && r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, p.maxReqBytes)
+			var spec FormSpec
+			if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+				return
+			}
+			saved, err := p.SaveForm(ctx, pr, spec)
+			if err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, map[string]any{"form": saved})
+			return
+		}
+		if len(segs) == 3 && segs[2] == "submissions" && r.Method == http.MethodGet {
+			subs := p.ListFormSubmissions(tid, segs[1], r.URL.Query().Get("status"))
+			writeJSON(w, http.StatusOK, map[string]any{"submissions": subs, "total": len(subs)})
+			return
+		}
+		if len(segs) == 4 && segs[2] == "submissions" && segs[3] == "export.csv" && r.Method == http.MethodGet {
+			fm, ok := p.GetForm(tid, segs[1])
+			if !ok {
+				writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "form not found", nil)
+				return
+			}
+			exportSubmissionsCSV(w, fm, p.ListFormSubmissions(tid, fm.Slug, r.URL.Query().Get("status")))
+			return
+		}
+		if len(segs) == 4 && segs[1] == "submissions" && segs[3] == "status" && r.Method == http.MethodPost {
+			body, err := decodeJSONMap(w, r, p.maxReqBytes)
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+				return
+			}
+			updated, err := p.UpdateFormSubmissionStatus(ctx, pr, segs[2], strOrEmpty(body["status"]))
+			if err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"submission": updated})
+			return
+		}
+	}
+
+	if len(segs) >= 1 && segs[0] == "webhooks" {
+		tid := effectiveTenantID(pr, true)
+		if len(segs) == 1 && r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, map[string]any{"webhooks": p.ListWebhooks(tid)})
+			return
+		}
+		if len(segs) == 1 && r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, p.maxReqBytes)
+			var ep WebhookEndpoint
+			if err := json.NewDecoder(r.Body).Decode(&ep); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+				return
+			}
+			saved, err := p.RegisterWebhook(ctx, pr, ep)
+			if err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, map[string]any{"webhook": saved})
+			return
+		}
+		if len(segs) == 2 && r.Method == http.MethodDelete {
+			if err := p.DeleteWebhook(ctx, pr, segs[1]); err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": segs[1]})
+			return
+		}
+		if len(segs) == 3 && segs[2] == "ping" && r.Method == http.MethodPost {
+			receipts, err := p.DispatchWebhooks(ctx, tid, "webhook.ping", map[string]any{"ping": true, "webhook_id": segs[1]})
+			if err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"deliveries": receipts})
+			return
+		}
+	}
+
+	if len(segs) == 2 && segs[0] == "delivery" && segs[1] == "tokens" && r.Method == http.MethodPost && !p.cfg.DisableCMS {
+		body, err := decodeJSONMap(w, r, p.maxReqBytes)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+			return
+		}
+		var types []string
+		if rawT, ok := body["allowed_types"].([]any); ok {
+			for _, v := range rawT {
+				types = append(types, fmt.Sprint(v))
+			}
+		}
+		tok, err := p.IssueDeliveryToken(pr, strOrEmpty(body["name"]), types, 30*24*time.Hour)
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"token": tok})
+		return
+	}
+
+	if len(segs) == 2 && segs[0] == "export" && segs[1] == "static.tar.gz" && r.Method == http.MethodGet && !p.cfg.DisableCMS {
+		w.Header().Set("Content-Type", "application/gzip")
+		w.Header().Set("Content-Disposition", `attachment; filename="rawgo-static-site.tar.gz"`)
+		_, _ = p.ExportStaticSiteTARGZ(ctx, pr, StaticExportOptions{
+			SiteURL:  p.cfg.SiteURL,
+			TenantID: effectiveTenantID(pr, true),
+			ThemeID:  r.URL.Query().Get("theme"),
+		}, w)
+		return
 	}
 
 	writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "admin API endpoint not found", nil)
@@ -2626,6 +2804,129 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 		return
 	}
 
+	// Form Builder & Submissions Inbox HTML routes: /admin/forms...
+	if len(segs) >= 1 && segs[0] == "forms" && !p.cfg.DisableCMS {
+		tid := effectiveTenantID(pr, true)
+		if len(segs) == 1 && r.Method == http.MethodPost {
+			var fields []FieldSpec
+			if err := json.Unmarshal([]byte(r.FormValue("fields_json")), &fields); err != nil {
+				http.Redirect(w, r, p.prefix+"/forms?err="+url.QueryEscape("Invalid fields JSON: "+err.Error()), http.StatusSeeOther)
+				return
+			}
+			saved, err := p.SaveForm(ctx, pr, FormSpec{
+				Slug:           r.FormValue("slug"),
+				Title:          r.FormValue("title"),
+				Description:    r.FormValue("description"),
+				SubmitLabel:    r.FormValue("submit_label"),
+				SuccessMessage: r.FormValue("success_message"),
+				Fields:         fields,
+			})
+			if err != nil {
+				http.Redirect(w, r, p.prefix+"/forms?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, fmt.Sprintf("%s/forms/%s?flash=%s", p.prefix, url.PathEscape(saved.Slug), url.QueryEscape("Saved form "+saved.Title)), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 1 && r.Method == http.MethodGet {
+			forms := p.ListForms(tid)
+			counts := make(map[string]int, len(forms))
+			for _, f := range forms {
+				counts[f.Slug] = len(p.ListFormSubmissions(tid, f.Slug, ""))
+			}
+			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("forms", "Forms & Submissions"), renderFormsIndexBody(p.prefix, forms, counts, csrfToken)))
+			return
+		}
+		if len(segs) == 2 && r.Method == http.MethodGet {
+			fm, ok := p.GetForm(tid, segs[1])
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			statusFilter := r.URL.Query().Get("status")
+			subs := p.ListFormSubmissions(tid, fm.Slug, statusFilter)
+			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("forms", fm.Title), renderFormSubmissionsBody(p.prefix, fm, subs, statusFilter, csrfToken)))
+			return
+		}
+		if len(segs) == 3 && segs[2] == "delete" && r.Method == http.MethodPost {
+			_ = p.DeleteForm(ctx, pr, segs[1])
+			http.Redirect(w, r, p.prefix+"/forms?flash="+url.QueryEscape("Deleted form."), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 4 && segs[1] == "submissions" && segs[3] == "status" && r.Method == http.MethodPost {
+			sub, err := p.UpdateFormSubmissionStatus(ctx, pr, segs[2], r.FormValue("status"))
+			if err != nil {
+				http.Redirect(w, r, p.prefix+"/forms?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, fmt.Sprintf("%s/forms/%s?flash=%s", p.prefix, url.PathEscape(sub.FormSlug), url.QueryEscape("Updated submission status.")), http.StatusSeeOther)
+			return
+		}
+	}
+
+	// Outbound Webhooks HTML routes: /admin/webhooks...
+	if len(segs) >= 1 && segs[0] == "webhooks" {
+		tid := effectiveTenantID(pr, true)
+		if len(segs) == 1 && r.Method == http.MethodPost {
+			evParts := strings.Split(r.FormValue("events"), ",")
+			var evs []string
+			for _, part := range evParts {
+				if s := strings.TrimSpace(part); s != "" {
+					evs = append(evs, s)
+				}
+			}
+			_, err := p.RegisterWebhook(ctx, pr, WebhookEndpoint{
+				Name:      r.FormValue("name"),
+				TargetURL: r.FormValue("target_url"),
+				Secret:    r.FormValue("secret"),
+				Events:    evs,
+				Active:    true,
+			})
+			if err != nil {
+				http.Redirect(w, r, p.prefix+"/webhooks?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, p.prefix+"/webhooks?flash="+url.QueryEscape("Registered webhook endpoint."), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 3 && segs[2] == "delete" && r.Method == http.MethodPost {
+			_ = p.DeleteWebhook(ctx, pr, segs[1])
+			http.Redirect(w, r, p.prefix+"/webhooks?flash="+url.QueryEscape("Deleted webhook."), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 3 && segs[2] == "ping" && r.Method == http.MethodPost {
+			receipts, _ := p.DispatchWebhooks(ctx, tid, "webhook.ping", map[string]any{"ping": true})
+			http.Redirect(w, r, fmt.Sprintf("%s/webhooks?flash=%s", p.prefix, url.QueryEscape(fmt.Sprintf("Dispatched test ping (%d endpoints).", len(receipts)))), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 1 && r.Method == http.MethodGet {
+			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("webhooks", "Webhooks"), renderWebhooksBody(p.prefix, p.ListWebhooks(tid), csrfToken)))
+			return
+		}
+	}
+
+	// Headless Delivery, Feeds & Static Site Export Console: /admin/delivery-console
+	if len(segs) == 1 && segs[0] == "delivery-console" && !p.cfg.DisableCMS {
+		mintedTok := r.URL.Query().Get("minted")
+		if r.Method == http.MethodPost {
+			var types []string
+			for _, part := range strings.Split(r.FormValue("allowed_types"), ",") {
+				if s := Slugify(part); s != "" {
+					types = append(types, s)
+				}
+			}
+			tok, err := p.IssueDeliveryToken(pr, r.FormValue("name"), types, 30*24*time.Hour)
+			if err != nil {
+				http.Redirect(w, r, p.prefix+"/delivery-console?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, p.prefix+"/delivery-console?minted="+url.QueryEscape(tok)+"&flash="+url.QueryEscape("Minted read-only Headless Delivery Token."), http.StatusSeeOther)
+			return
+		}
+		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("delivery", "Headless, Feeds & Static Export"), renderDeliveryConsoleBody(p.prefix, effectiveTenantID(pr, true), mintedTok, csrfToken)))
+		return
+	}
+
 	http.NotFound(w, r)
 }
 
@@ -2639,6 +2940,19 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 	}
 	resBase := p.prefix + "/resources/" + spec.Slug
 
+	resolveBT := func() (map[string][]FieldOption, map[string]map[string]string) {
+		optsMap := make(map[string][]FieldOption)
+		labelsMap := make(map[string]map[string]string)
+		for _, f := range spec.Fields {
+			if f.BelongsTo != nil {
+				opts, lbls := p.ResolveBelongsToOptions(ctx, pr, f.BelongsTo)
+				optsMap[f.Name] = opts
+				labelsMap[f.Name] = lbls
+			}
+		}
+		return optsMap, labelsMap
+	}
+
 	if len(segs) == 1 {
 		if r.Method == http.MethodGet {
 			if err := p.checkAuthz(ctx, pr, "viewAny", spec.Slug, spec.RequiredPermission, nil); err != nil {
@@ -2651,7 +2965,8 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 				writeDomainError(w, err)
 				return
 			}
-			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("resource:"+spec.Slug, spec.Title), renderResourceIndexBody(p.prefix, spec, res, lq, r.URL.Query().Get("view"), csrfToken)))
+			_, btLabels := resolveBT()
+			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("resource:"+spec.Slug, spec.Title), renderResourceIndexBody(p.prefix, spec, res, lq, r.URL.Query().Get("view"), csrfToken, btLabels)))
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -2660,9 +2975,10 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 			if err != nil {
 				var verr *ValidationError
 				if errors.As(err, &verr) {
+					btOpts, _ := resolveBT()
 					lctx := makeLayout("resource:"+spec.Slug, "New "+spec.Title)
 					lctx.FlashError = "Please correct the validation errors below."
-					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderResourceFormBody(p.prefix, spec, rawMap, true, verr, csrfToken)))
+					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderResourceFormBody(p.prefix, spec, rawMap, true, verr, csrfToken, resourceFormExtras{BelongsToOptions: btOpts})))
 					return
 				}
 				writeDomainError(w, err)
@@ -2678,7 +2994,17 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 			writeDomainError(w, err)
 			return
 		}
-		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("resource:"+spec.Slug, "New "+spec.Title), renderResourceFormBody(p.prefix, spec, nil, true, nil, csrfToken)))
+		var prefill Record
+		for _, f := range spec.Fields {
+			if pv := strings.TrimSpace(r.URL.Query().Get("prefill_" + f.Name)); pv != "" {
+				if prefill == nil {
+					prefill = make(Record)
+				}
+				prefill[f.Name] = pv
+			}
+		}
+		btOpts, _ := resolveBT()
+		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("resource:"+spec.Slug, "New "+spec.Title), renderResourceFormBody(p.prefix, spec, prefill, true, nil, csrfToken, resourceFormExtras{BelongsToOptions: btOpts})))
 		return
 	}
 
@@ -2696,6 +3022,20 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 
 	id := segs[1]
 	tid := effectiveTenantID(pr, spec.TenantScoped)
+	buildHasManyViews := func() []hasManyTableView {
+		var out []hasManyTableView
+		for _, hm := range spec.HasMany {
+			if childSpec, rows, ok := p.ListHasManyRecords(ctx, pr, hm, id); ok {
+				out = append(out, hasManyTableView{
+					Spec:      hm,
+					ChildSpec: childSpec,
+					Rows:      rows,
+				})
+			}
+		}
+		return out
+	}
+
 	if len(segs) == 2 {
 		if r.Method == http.MethodGet {
 			rec, err := p.store.Get(ctx, spec.Table, tid, id)
@@ -2707,7 +3047,11 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 				writeDomainError(w, err)
 				return
 			}
-			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("resource:"+spec.Slug, spec.Title), renderResourceFormBody(p.prefix, spec, rec, false, nil, csrfToken)))
+			btOpts, _ := resolveBT()
+			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("resource:"+spec.Slug, spec.Title), renderResourceFormBody(p.prefix, spec, rec, false, nil, csrfToken, resourceFormExtras{
+				BelongsToOptions: btOpts,
+				HasManyTables:    buildHasManyViews(),
+			})))
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -2717,9 +3061,13 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 				var verr *ValidationError
 				if errors.As(err, &verr) {
 					rawMap["id"] = id
+					btOpts, _ := resolveBT()
 					lctx := makeLayout("resource:"+spec.Slug, spec.Title)
 					lctx.FlashError = "Please correct the validation errors below."
-					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderResourceFormBody(p.prefix, spec, rawMap, false, verr, csrfToken)))
+					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderResourceFormBody(p.prefix, spec, rawMap, false, verr, csrfToken, resourceFormExtras{
+						BelongsToOptions: btOpts,
+						HasManyTables:    buildHasManyViews(),
+					})))
 					return
 				}
 				writeDomainError(w, err)

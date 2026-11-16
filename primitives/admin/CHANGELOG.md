@@ -1,5 +1,11 @@
 # Changelog — `github.com/ericsonweah/rawgo/primitives/admin`
 
+## `v0.3.0` (2026-11-15)
+
+- **Headless Content Delivery, Feeds, Sitemaps & SEO**: Added stateless HMAC-SHA256 `IssueDeliveryToken` / `VerifyDeliveryToken`, ETag-cached (`304 Not Modified`) read-only `/admin/delivery/...` API, RSS 2.0 (`RenderRSS20Feed`), Atom 1.0 (`RenderAtom10Feed`), JSON Feed 1.1 (`RenderJSONFeed11`), XML Sitemap 0.9 (`RenderXMLSitemap`), `PublicSyndicationHandler`, and OpenGraph/Twitter/JSON-LD `RenderContentSEOHeadHTML`.
+- **Relational Back-Office & Form Builder**: Added `BelongsToSpec` foreign-key dropdowns + referential integrity validation (`EnforceExists`), inline `HasManySpec` child sub-tables with 1-click prefill creation links, and first-class `FormSpec` / `FormSubmission` Form Builder (`/admin/forms`, `PublicFormHandler`, honeypot anti-spam trap, sliding-window rate limiter, and CSV submission export).
+- **Signed Webhooks & Zero-Dependency Static Site Exporter**: Added SSRF-guarded HMAC-SHA256 outbound webhooks (`RegisterWebhook`, `DispatchWebhooks`, `VerifyWebhookSignature`, `/admin/webhooks`) and pure-Go static HTML/CSS/Media/Feed site compiler (`ExportStaticSite` & `.tar.gz` streaming `ExportStaticSiteTARGZ`).
+
 ## `v0.2.1` (2026-11-15)
 
 - Upgraded Visual Block Studio with rich contextual controls (`heading` H2–H4 selector, `code` language selector, `callout` tone selector, `list` ordered `<ol>`/`<ul>` + multi-line items editor, `image` Media Library asset picker, custom block `attrs.input` parameter editor, `Duplicate` block action, live Word Count & Reading Time badge, and clickable Document Outline jump buttons).

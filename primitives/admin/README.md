@@ -1,6 +1,6 @@
 # `primitives/admin` (`github.com/ericsonweah/rawgo/primitives/admin`)
 
-Zero-third-party-dependency **Application Back-Office & Structured CMS/Publishing Admin Panel** primitive for Go (`v0.2.1`).
+Zero-third-party-dependency **Application Back-Office, Relational Admin, Form Builder, Headless CMS & Static Publishing Studio** primitive for Go (`v0.3.0`).
 
 ## Capabilities
 

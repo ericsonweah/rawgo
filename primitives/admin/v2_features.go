@@ -536,6 +536,30 @@ func (b *SQLCMSBackend) LoadCMSState(ctx context.Context, dst *CMSState) error {
 			if json.Unmarshal([]byte(raw), &rec) == nil {
 				dst.Settings[key] = rec
 			}
+		case "forms":
+			var fm FormSpec
+			if json.Unmarshal([]byte(raw), &fm) == nil {
+				if dst.Forms == nil {
+					dst.Forms = make(map[string]FormSpec)
+				}
+				dst.Forms[key] = fm
+			}
+		case "form_submissions":
+			var sub FormSubmission
+			if json.Unmarshal([]byte(raw), &sub) == nil {
+				if dst.FormSubmissions == nil {
+					dst.FormSubmissions = make(map[string]FormSubmission)
+				}
+				dst.FormSubmissions[key] = sub
+			}
+		case "webhooks":
+			var wh WebhookEndpoint
+			if json.Unmarshal([]byte(raw), &wh) == nil {
+				if dst.Webhooks == nil {
+					dst.Webhooks = make(map[string]WebhookEndpoint)
+				}
+				dst.Webhooks[key] = wh
+			}
 		}
 	}
 	return kvRows.Err()
@@ -597,6 +621,24 @@ func (b *SQLCMSBackend) PersistCMSState(ctx context.Context, src *CMSState) erro
 	for k, st := range src.Settings {
 		raw, _ := json.Marshal(st)
 		if _, err := tx.ExecContext(ctx, insKV, "settings", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, fm := range src.Forms {
+		raw, _ := json.Marshal(fm)
+		if _, err := tx.ExecContext(ctx, insKV, "forms", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, sub := range src.FormSubmissions {
+		raw, _ := json.Marshal(sub)
+		if _, err := tx.ExecContext(ctx, insKV, "form_submissions", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, wh := range src.Webhooks {
+		raw, _ := json.Marshal(wh)
+		if _, err := tx.ExecContext(ctx, insKV, "webhooks", k, string(raw)); err != nil {
 			return err
 		}
 	}

@@ -63,9 +63,11 @@ func renderShellHTML(ctx uiLayoutContext, bodyHTML string) string {
 			writeNavItem(&b, ctx.Prefix+"/cms/"+ct.Slug, ct.Title, ctx.ActiveNav == "cms:"+ct.Slug)
 		}
 		writeNavItem(&b, ctx.Prefix+"/media", "Media Library", ctx.ActiveNav == "media")
+		writeNavItem(&b, ctx.Prefix+"/forms", "Forms & Submissions", ctx.ActiveNav == "forms")
 		writeNavItem(&b, ctx.Prefix+"/taxonomies", "Taxonomies", ctx.ActiveNav == "taxonomies")
 		writeNavItem(&b, ctx.Prefix+"/menus", "Navigation Menus", ctx.ActiveNav == "menus")
 		writeNavItem(&b, ctx.Prefix+"/themes", "Themes & Preview", ctx.ActiveNav == "themes")
+		writeNavItem(&b, ctx.Prefix+"/delivery-console", "Headless, Feeds & Export", ctx.ActiveNav == "delivery")
 		b.WriteString("        </ul>\n      </div>\n")
 	}
 
@@ -78,6 +80,7 @@ func renderShellHTML(ctx uiLayoutContext, bodyHTML string) string {
 	}
 
 	b.WriteString("      <div>\n        <p class=\"rg-nav-section-title\">Governance &amp; System</p>\n        <ul class=\"rg-nav-list\">\n")
+	writeNavItem(&b, ctx.Prefix+"/webhooks", "Webhooks", ctx.ActiveNav == "webhooks")
 	writeNavItem(&b, ctx.Prefix+"/settings", "Settings", ctx.ActiveNav == "settings")
 	writeNavItem(&b, ctx.Prefix+"/audit", "Audit Trail", ctx.ActiveNav == "audit")
 	b.WriteString("        </ul>\n      </div>\n")
@@ -328,7 +331,11 @@ func buildResourceQueryURL(base string, q ListQuery, activeView string, override
 	return base + "?" + enc
 }
 
-func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q ListQuery, activeView, csrfToken string) string {
+func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q ListQuery, activeView, csrfToken string, belongsTo ...map[string]map[string]string) string {
+	var btLabels map[string]map[string]string
+	if len(belongsTo) > 0 {
+		btLabels = belongsTo[0]
+	}
 	var b strings.Builder
 	escPrefix := html.EscapeString(prefix)
 	resBase := fmt.Sprintf("%s/resources/%s", escPrefix, html.EscapeString(spec.Slug))
@@ -474,7 +481,18 @@ func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q
 		}
 		fmt.Fprintf(&b, "<td><code>%s</code></td>", html.EscapeString(id))
 		for _, f := range visibleFields {
-			val := formatRecordCell(f, rec[f.Name])
+			var val string
+			if f.BelongsTo != nil && rec[f.Name] != nil && strings.TrimSpace(fmt.Sprint(rec[f.Name])) != "" {
+				fk := fmt.Sprint(rec[f.Name])
+				lbl := fk
+				if btLabels != nil && btLabels[f.Name] != nil && btLabels[f.Name][fk] != "" {
+					lbl = btLabels[f.Name][fk]
+				}
+				val = fmt.Sprintf("<a class=\"rg-badge rg-badge-info\" href=\"%s/resources/%s/%s\">%s</a>",
+					escPrefix, html.EscapeString(f.BelongsTo.Resource), html.EscapeString(url.PathEscape(fk)), html.EscapeString(lbl))
+			} else {
+				val = formatRecordCell(f, rec[f.Name])
+			}
 			b.WriteString("<td>" + val + "</td>")
 		}
 		fmt.Fprintf(&b, "<td><a class=\"rg-btn rg-btn-sm\" href=\"%s/%s\">Manage</a></td>", resBase, html.EscapeString(url.PathEscape(id)))
@@ -526,7 +544,22 @@ func formatRecordCell(f FieldSpec, raw any) string {
 	return html.EscapeString(str)
 }
 
-func renderResourceFormBody(prefix string, spec ResourceSpec, rec Record, isCreate bool, verr *ValidationError, csrfToken string) string {
+type hasManyTableView struct {
+	Spec      HasManySpec
+	ChildSpec ResourceSpec
+	Rows      []Record
+}
+
+type resourceFormExtras struct {
+	BelongsToOptions map[string][]FieldOption
+	HasManyTables    []hasManyTableView
+}
+
+func renderResourceFormBody(prefix string, spec ResourceSpec, rec Record, isCreate bool, verr *ValidationError, csrfToken string, extras ...resourceFormExtras) string {
+	var ext resourceFormExtras
+	if len(extras) > 0 {
+		ext = extras[0]
+	}
 	var b strings.Builder
 	escPrefix := html.EscapeString(prefix)
 	resBase := fmt.Sprintf("%s/resources/%s", escPrefix, html.EscapeString(spec.Slug))
@@ -553,8 +586,15 @@ func renderResourceFormBody(prefix string, spec ResourceSpec, rec Record, isCrea
 		if f.HiddenOnForm {
 			continue
 		}
+		fRender := f
+		if f.BelongsTo != nil && ext.BelongsToOptions != nil {
+			if btOpts, ok := ext.BelongsToOptions[f.Name]; ok && len(btOpts) > 0 {
+				fRender.Type = FieldSelect
+				fRender.Options = btOpts
+			}
+		}
 		var cur any
-		if rec != nil {
+		if rec != nil && rec[f.Name] != nil {
 			cur = rec[f.Name]
 		} else if f.Default != nil {
 			cur = f.Default
@@ -563,7 +603,7 @@ func renderResourceFormBody(prefix string, spec ResourceSpec, rec Record, isCrea
 		if verr != nil && verr.Errors != nil {
 			fieldErrs = verr.Errors[f.Name]
 		}
-		renderFormFieldHTML(&b, f, cur, fieldErrs)
+		renderFormFieldHTML(&b, fRender, cur, fieldErrs)
 	}
 
 	if (isCreate && !spec.DisableCreate) || (!isCreate && !spec.DisableUpdate) {
@@ -630,6 +670,43 @@ func renderResourceFormBody(prefix string, spec ResourceSpec, rec Record, isCrea
 				b.WriteString("<button class=\"rg-btn rg-btn-danger\" type=\"submit\">Delete Record</button></form>\n")
 			}
 			b.WriteString("</div></section>\n")
+		}
+
+		for _, hm := range ext.HasManyTables {
+			secTitle := hm.Spec.Title
+			if secTitle == "" {
+				secTitle = "Related " + hm.ChildSpec.Title
+			}
+			childBase := fmt.Sprintf("%s/resources/%s", escPrefix, html.EscapeString(hm.ChildSpec.Slug))
+			b.WriteString("<section class=\"rg-card\" aria-label=\"Related records\"><div class=\"rg-toolbar\">")
+			fmt.Fprintf(&b, "<h2 class=\"rg-card-title\">%s (%d)</h2>", html.EscapeString(secTitle), len(hm.Rows))
+			if !hm.ChildSpec.DisableCreate {
+				fmt.Fprintf(&b, "<a class=\"rg-btn rg-btn-sm rg-btn-primary\" href=\"%s/new?prefill_%s=%s\">+ New %s</a>",
+					childBase, html.EscapeString(url.QueryEscape(hm.Spec.ForeignKey)), html.EscapeString(url.QueryEscape(id)),
+					html.EscapeString(singularName(hm.ChildSpec.SingularTitle, hm.ChildSpec.Title)))
+			}
+			b.WriteString("</div><div class=\"rg-table-wrap\"><table class=\"rg-table\"><thead><tr><th scope=\"col\">ID</th>")
+			var cols []FieldSpec
+			for _, cf := range hm.ChildSpec.Fields {
+				if !cf.HiddenOnIndex && cf.Name != hm.Spec.ForeignKey {
+					cols = append(cols, cf)
+					fmt.Fprintf(&b, "<th scope=\"col\">%s</th>", html.EscapeString(fieldLabel(cf)))
+				}
+			}
+			b.WriteString("<th scope=\"col\">Manage</th></tr></thead><tbody>")
+			if len(hm.Rows) == 0 {
+				fmt.Fprintf(&b, "<tr><td colspan=\"%d\" class=\"rg-help\">No related records yet.</td></tr>", len(cols)+2)
+			}
+			for _, row := range hm.Rows {
+				cid := fmt.Sprint(row["id"])
+				fmt.Fprintf(&b, "<tr><td><code>%s</code></td>", html.EscapeString(cid))
+				for _, cf := range cols {
+					b.WriteString("<td>" + formatRecordCell(cf, row[cf.Name]) + "</td>")
+				}
+				fmt.Fprintf(&b, "<td><a class=\"rg-btn rg-btn-sm\" href=\"%s/%s\">Open</a></td></tr>",
+					childBase, html.EscapeString(url.PathEscape(cid)))
+			}
+			b.WriteString("</tbody></table></div></section>\n")
 		}
 	}
 	return b.String()
@@ -1237,6 +1314,7 @@ func renderSignedPreviewHTML(prefix string, theme ThemeSpec, item ContentItem, r
 	b.WriteString("<!DOCTYPE html>\n")
 	fmt.Fprintf(&b, "<html lang=\"en\" data-rg-theme=\"%s\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n", html.EscapeString(tone))
 	fmt.Fprintf(&b, "  <title>Preview: %s (%s)</title>\n", html.EscapeString(item.Title), html.EscapeString(theme.Title))
+	b.WriteString(RenderContentSEOHeadHTML("http://localhost:8095", "RawGo Publication", item))
 	fmt.Fprintf(&b, "  <link rel=\"stylesheet\" href=\"%s/assets/admin.css\">\n</head>\n", escPrefix)
 	fmt.Fprintf(&b, "<body class=\"rg-admin-body\" data-rg-theme=\"%s\">\n", html.EscapeString(tone))
 	b.WriteString("  <header class=\"rg-preview-banner\" role=\"region\" aria-label=\"Theme preview controls\">\n")
@@ -1261,5 +1339,169 @@ func renderSignedPreviewHTML(prefix string, theme ThemeSpec, item ContentItem, r
 	b.WriteString("    <hr>\n")
 	b.WriteString(item.RenderedHTML)
 	b.WriteString("  </article></main>\n</body>\n</html>\n")
+	return b.String()
+}
+
+func renderFormsIndexBody(prefix string, forms []FormSpec, counts map[string]int, csrfToken string) string {
+	var b strings.Builder
+	escPrefix := html.EscapeString(prefix)
+	b.WriteString("<div class=\"rg-page-header\"><div><h1 class=\"rg-page-title\">Form Builder &amp; Submissions Inbox</h1><p class=\"rg-subtitle\">Create public intake/lead/contact forms with built-in honeypot anti-spam, sliding-window rate limits, and CSV export.</p></div></div>\n")
+
+	defaultSchema := "[\n  {\"name\": \"name\", \"label\": \"Full Name\", \"type\": \"text\", \"required\": true},\n  {\"name\": \"email\", \"label\": \"Work Email\", \"type\": \"email\", \"required\": true},\n  {\"name\": \"message\", \"label\": \"Message\", \"type\": \"textarea\", \"required\": true}\n]"
+	fmt.Fprintf(&b, "<section class=\"rg-card\"><h2 class=\"rg-card-title\">Create or Update Form</h2><form method=\"post\" action=\"%s/forms\">\n", escPrefix)
+	fmt.Fprintf(&b, "  <input type=\"hidden\" name=\"_csrf\" value=\"%s\">\n", html.EscapeString(csrfToken))
+	b.WriteString("  <div class=\"rg-grid-2col\"><div>")
+	b.WriteString("    <div class=\"rg-field\"><label class=\"rg-label\" for=\"fm-title\">Form Title *</label><input id=\"fm-title\" class=\"rg-input\" type=\"text\" name=\"title\" placeholder=\"Contact Engineering\" required></div>")
+	b.WriteString("    <div class=\"rg-field\"><label class=\"rg-label\" for=\"fm-slug\">Slug</label><input id=\"fm-slug\" class=\"rg-input\" type=\"text\" name=\"slug\" placeholder=\"contact\"></div>")
+	b.WriteString("  </div><div>")
+	b.WriteString("    <div class=\"rg-field\"><label class=\"rg-label\" for=\"fm-submit\">Submit Button Label</label><input id=\"fm-submit\" class=\"rg-input\" type=\"text\" name=\"submit_label\" value=\"Send Message\"></div>")
+	b.WriteString("    <div class=\"rg-field\"><label class=\"rg-label\" for=\"fm-msg\">Success Message</label><input id=\"fm-msg\" class=\"rg-input\" type=\"text\" name=\"success_message\" value=\"Thank you — we received your submission.\"></div>")
+	b.WriteString("  </div></div>\n")
+	fmt.Fprintf(&b, "  <div class=\"rg-field\"><label class=\"rg-label\" for=\"fm-fields\">Typed Field Schema JSON</label><textarea id=\"fm-fields\" class=\"rg-textarea rg-textarea-mono\" name=\"fields_json\" rows=\"6\">%s</textarea></div>\n", html.EscapeString(defaultSchema))
+	b.WriteString("  <button class=\"rg-btn rg-btn-primary\" type=\"submit\">Save Form</button>\n</form></section>\n")
+
+	b.WriteString("<div class=\"rg-table-wrap\"><table class=\"rg-table\"><thead><tr><th scope=\"col\">Title</th><th scope=\"col\">Slug</th><th scope=\"col\">Fields</th><th scope=\"col\">Submissions</th><th scope=\"col\">Public URL</th><th scope=\"col\">Actions</th></tr></thead><tbody>\n")
+	if len(forms) == 0 {
+		b.WriteString("<tr><td colspan=\"6\" class=\"rg-help\">No forms created yet.</td></tr>\n")
+	}
+	for _, fm := range forms {
+		pubHref := fmt.Sprintf("%s/public-forms/%s", escPrefix, html.EscapeString(url.PathEscape(fm.Slug)))
+		if fm.TenantID != "" {
+			pubHref += "?tenant_id=" + html.EscapeString(url.QueryEscape(fm.TenantID))
+		}
+		fmt.Fprintf(&b, "<tr><td><strong>%s</strong></td><td><code>%s</code></td><td>%d</td><td><span class=\"rg-badge rg-badge-info\">%d</span></td><td><a href=\"%s\" target=\"_blank\" rel=\"noopener\">Open Form</a></td><td class=\"rg-inline-form\"><a class=\"rg-btn rg-btn-sm\" href=\"%s/forms/%s\">Inbox</a><form method=\"post\" action=\"%s/forms/%s/delete\" data-rg-confirm=\"Delete form %s?\"><input type=\"hidden\" name=\"_csrf\" value=\"%s\"><button class=\"rg-btn rg-btn-sm rg-btn-danger\" type=\"submit\">Delete</button></form></td></tr>\n",
+			html.EscapeString(fm.Title),
+			html.EscapeString(fm.Slug),
+			len(fm.Fields),
+			counts[fm.Slug],
+			pubHref,
+			escPrefix,
+			html.EscapeString(url.PathEscape(fm.Slug)),
+			escPrefix,
+			html.EscapeString(url.PathEscape(fm.Slug)),
+			html.EscapeString(fm.Title),
+			html.EscapeString(csrfToken),
+		)
+	}
+	b.WriteString("</tbody></table></div>\n")
+	return b.String()
+}
+
+func renderFormSubmissionsBody(prefix string, form FormSpec, subs []FormSubmission, statusFilter, csrfToken string) string {
+	var b strings.Builder
+	escPrefix := html.EscapeString(prefix)
+	formBase := fmt.Sprintf("%s/forms/%s", escPrefix, html.EscapeString(url.PathEscape(form.Slug)))
+	csvHref := fmt.Sprintf("%s/api/forms/%s/submissions/export.csv", escPrefix, html.EscapeString(url.PathEscape(form.Slug)))
+
+	b.WriteString("<div class=\"rg-page-header\"><div>")
+	fmt.Fprintf(&b, "<h1 class=\"rg-page-title\">%s — Submissions (%d)</h1></div>", html.EscapeString(form.Title), len(subs))
+	fmt.Fprintf(&b, "<div class=\"rg-inline-form\"><a class=\"rg-btn\" href=\"%s\">Export CSV</a><a class=\"rg-btn\" href=\"%s/forms\">Back to Forms</a></div></div>\n", csvHref, escPrefix)
+
+	b.WriteString("<div class=\"rg-toolbar\"><div class=\"rg-inline-form\">")
+	for _, st := range []struct{ val, label string }{{"", "All"}, {"unread", "Unread"}, {"reviewed", "Reviewed"}, {"spam", "Spam"}} {
+		cls := "rg-btn rg-btn-sm"
+		if statusFilter == st.val {
+			cls += " rg-btn-primary"
+		}
+		fmt.Fprintf(&b, "<a class=\"%s\" href=\"%s?status=%s\">%s</a>", cls, formBase, st.val, st.label)
+	}
+	b.WriteString("</div></div>\n")
+
+	b.WriteString("<div class=\"rg-table-wrap\"><table class=\"rg-table\"><thead><tr><th scope=\"col\">Time (UTC)</th><th scope=\"col\">Status</th>")
+	for _, f := range form.Fields {
+		fmt.Fprintf(&b, "<th scope=\"col\">%s</th>", html.EscapeString(fieldLabel(f)))
+	}
+	b.WriteString("<th scope=\"col\">Moderate</th></tr></thead><tbody>\n")
+	if len(subs) == 0 {
+		fmt.Fprintf(&b, "<tr><td colspan=\"%d\" class=\"rg-help\">No submissions match this filter.</td></tr>\n", len(form.Fields)+3)
+	}
+	for _, sub := range subs {
+		tone := "info"
+		if sub.Status == "reviewed" {
+			tone = "success"
+		} else if sub.Status == "spam" {
+			tone = "danger"
+		}
+		fmt.Fprintf(&b, "<tr><td>%s</td><td><span class=\"rg-badge rg-badge-%s\">%s</span></td>",
+			html.EscapeString(sub.CreatedAt.UTC().Format("2006-01-02 15:04:05")), tone, html.EscapeString(sub.Status))
+		for _, f := range form.Fields {
+			b.WriteString("<td>" + formatRecordCell(f, sub.Data[f.Name]) + "</td>")
+		}
+		fmt.Fprintf(&b, "<td class=\"rg-inline-form\"><form method=\"post\" action=\"%s/forms/submissions/%s/status\"><input type=\"hidden\" name=\"_csrf\" value=\"%s\"><input type=\"hidden\" name=\"status\" value=\"reviewed\"><button class=\"rg-btn rg-btn-sm\" type=\"submit\">Mark Reviewed</button></form></td></tr>\n",
+			escPrefix, html.EscapeString(url.PathEscape(sub.ID)), html.EscapeString(csrfToken))
+	}
+	b.WriteString("</tbody></table></div>\n")
+	return b.String()
+}
+
+func renderWebhooksBody(prefix string, hooks []WebhookEndpoint, csrfToken string) string {
+	var b strings.Builder
+	escPrefix := html.EscapeString(prefix)
+	b.WriteString("<div class=\"rg-page-header\"><div><h1 class=\"rg-page-title\">Signed Outbound Webhooks</h1><p class=\"rg-subtitle\">HMAC-SHA256 signed event notifications (`X-RawGo-Webhook-Signature`) with SSRF loopback/private-IP protection.</p></div></div>\n")
+
+	fmt.Fprintf(&b, "<section class=\"rg-card\"><h2 class=\"rg-card-title\">Register Webhook Endpoint</h2><form method=\"post\" action=\"%s/webhooks\">\n", escPrefix)
+	fmt.Fprintf(&b, "  <input type=\"hidden\" name=\"_csrf\" value=\"%s\">\n", html.EscapeString(csrfToken))
+	b.WriteString("  <div class=\"rg-grid-2col\"><div>")
+	b.WriteString("    <div class=\"rg-field\"><label class=\"rg-label\" for=\"wh-name\">Endpoint Name *</label><input id=\"wh-name\" class=\"rg-input\" type=\"text\" name=\"name\" placeholder=\"CDN Cache Purge\" required></div>")
+	b.WriteString("    <div class=\"rg-field\"><label class=\"rg-label\" for=\"wh-url\">Target HTTPS URL *</label><input id=\"wh-url\" class=\"rg-input\" type=\"url\" name=\"target_url\" placeholder=\"https://hooks.example.org/rawgo\" required></div>")
+	b.WriteString("  </div><div>")
+	b.WriteString("    <div class=\"rg-field\"><label class=\"rg-label\" for=\"wh-ev\">Subscribed Events (comma-separated)</label><input id=\"wh-ev\" class=\"rg-input\" type=\"text\" name=\"events\" value=\"cms.published,form.submitted,resource.*\"></div>")
+	b.WriteString("    <div class=\"rg-field\"><label class=\"rg-label\" for=\"wh-sec\">HMAC Secret (auto-generated if blank)</label><input id=\"wh-sec\" class=\"rg-input\" type=\"text\" name=\"secret\"></div>")
+	b.WriteString("  </div></div>\n")
+	b.WriteString("  <button class=\"rg-btn rg-btn-primary\" type=\"submit\">Register Webhook</button>\n</form></section>\n")
+
+	for _, wh := range hooks {
+		b.WriteString("<section class=\"rg-card\"><div class=\"rg-toolbar\">")
+		fmt.Fprintf(&b, "<div><strong>%s</strong> · <code>%s</code><p class=\"rg-help\">Events: <code>%s</code></p></div>",
+			html.EscapeString(wh.Name), html.EscapeString(wh.TargetURL), html.EscapeString(strings.Join(wh.Events, ", ")))
+		fmt.Fprintf(&b, "<div class=\"rg-inline-form\"><form method=\"post\" action=\"%s/webhooks/%s/ping\"><input type=\"hidden\" name=\"_csrf\" value=\"%s\"><button class=\"rg-btn rg-btn-sm\" type=\"submit\">Send Test Ping</button></form><form method=\"post\" action=\"%s/webhooks/%s/delete\" data-rg-confirm=\"Delete webhook %s?\"><input type=\"hidden\" name=\"_csrf\" value=\"%s\"><button class=\"rg-btn rg-btn-sm rg-btn-danger\" type=\"submit\">Delete</button></form></div></div>\n",
+			escPrefix, html.EscapeString(url.PathEscape(wh.ID)), html.EscapeString(csrfToken),
+			escPrefix, html.EscapeString(url.PathEscape(wh.ID)), html.EscapeString(wh.Name), html.EscapeString(csrfToken))
+		if len(wh.RecentDeliveries) > 0 {
+			b.WriteString("<div class=\"rg-table-wrap\"><table class=\"rg-table\"><thead><tr><th scope=\"col\">Time</th><th scope=\"col\">Event</th><th scope=\"col\">HTTP Status</th><th scope=\"col\">Latency</th><th scope=\"col\">Result</th></tr></thead><tbody>")
+			for _, d := range wh.RecentDeliveries {
+				resBadge := "<span class=\"rg-badge rg-badge-success\">Delivered</span>"
+				if !d.Success {
+					resBadge = fmt.Sprintf("<span class=\"rg-badge rg-badge-danger\">Failed (%s)</span>", html.EscapeString(d.Error))
+				}
+				fmt.Fprintf(&b, "<tr><td>%s</td><td><code>%s</code></td><td>%d</td><td>%d ms</td><td>%s</td></tr>",
+					html.EscapeString(d.Timestamp.UTC().Format("15:04:05")), html.EscapeString(d.Event), d.StatusCode, d.DurationMs, resBadge)
+			}
+			b.WriteString("</tbody></table></div>")
+		}
+		b.WriteString("</section>\n")
+	}
+	return b.String()
+}
+
+func renderDeliveryConsoleBody(prefix, tenantID, mintedTok, csrfToken string) string {
+	var b strings.Builder
+	escPrefix := html.EscapeString(prefix)
+	qSuffix := ""
+	if tenantID != "" {
+		qSuffix = "?tenant_id=" + html.EscapeString(url.QueryEscape(tenantID))
+	}
+
+	b.WriteString("<div class=\"rg-page-header\"><div><h1 class=\"rg-page-title\">Headless Delivery, Syndication Feeds &amp; Static Site Exporter</h1><p class=\"rg-subtitle\">Read-only ETag-cached Content Delivery API, RSS 2.0 / Atom 1.0 / JSON Feed 1.1 / XML Sitemap, and 1-click `.tar.gz` static site export.</p></div>")
+	fmt.Fprintf(&b, "<div class=\"rg-inline-form\"><a class=\"rg-btn rg-btn-primary\" href=\"%s/api/export/static.tar.gz\">Download Static Site (.tar.gz)</a></div></div>\n", escPrefix)
+
+	if mintedTok != "" {
+		fmt.Fprintf(&b, "<div class=\"rg-alert rg-alert-success\" role=\"status\"><strong>Minted Scoped Delivery Token:</strong> <code>%s</code><br><small>Pass via <code>Authorization: Bearer ...</code> to <code>%s/delivery/content</code></small></div>\n",
+			html.EscapeString(mintedTok), escPrefix)
+	}
+
+	b.WriteString("<div class=\"rg-grid-2col\">\n")
+	fmt.Fprintf(&b, "<section class=\"rg-card\"><h2 class=\"rg-card-title\">Mint Read-Only Delivery Token</h2><form method=\"post\" action=\"%s/delivery-console\">\n", escPrefix)
+	fmt.Fprintf(&b, "  <input type=\"hidden\" name=\"_csrf\" value=\"%s\">\n", html.EscapeString(csrfToken))
+	b.WriteString("  <div class=\"rg-field\"><label class=\"rg-label\" for=\"dlv-name\">Client / App Name *</label><input id=\"dlv-name\" class=\"rg-input\" type=\"text\" name=\"name\" placeholder=\"Mobile App / Edge Worker\" required></div>\n")
+	b.WriteString("  <div class=\"rg-field\"><label class=\"rg-label\" for=\"dlv-types\">Allowed Content Types (comma-separated, blank = all published)</label><input id=\"dlv-types\" class=\"rg-input\" type=\"text\" name=\"allowed_types\" placeholder=\"post,page,changelog\"></div>\n")
+	b.WriteString("  <button class=\"rg-btn rg-btn-primary\" type=\"submit\">Generate 30-Day Token</button>\n</form></section>\n")
+
+	b.WriteString("<section class=\"rg-card\"><h2 class=\"rg-card-title\">Live Syndication &amp; SEO Endpoints</h2><ul class=\"rg-nav-list\">")
+	fmt.Fprintf(&b, "<li><a class=\"rg-btn rg-btn-sm\" href=\"%s/feeds/rss.xml%s\" target=\"_blank\" rel=\"noopener\">RSS 2.0 XML Feed</a></li>", escPrefix, qSuffix)
+	fmt.Fprintf(&b, "<li><a class=\"rg-btn rg-btn-sm\" href=\"%s/feeds/atom.xml%s\" target=\"_blank\" rel=\"noopener\">Atom 1.0 XML Feed</a></li>", escPrefix, qSuffix)
+	fmt.Fprintf(&b, "<li><a class=\"rg-btn rg-btn-sm\" href=\"%s/feeds/feed.json%s\" target=\"_blank\" rel=\"noopener\">JSON Feed 1.1</a></li>", escPrefix, qSuffix)
+	fmt.Fprintf(&b, "<li><a class=\"rg-btn rg-btn-sm\" href=\"%s/feeds/sitemap.xml%s\" target=\"_blank\" rel=\"noopener\">XML Sitemap 0.9</a></li>", escPrefix, qSuffix)
+	b.WriteString("</ul></section>\n</div>\n")
 	return b.String()
 }

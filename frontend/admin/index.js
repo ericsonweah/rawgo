@@ -398,3 +398,62 @@ export class AdminCollaborativeStudioSession {
     return this.#tree.toHierarchy(rootId);
   }
 }
+
+/**
+ * V3 Headless Content Delivery Client with automatic ETag / If-None-Match (304 Not Modified) caching.
+ */
+export class AdminDeliveryClient {
+  #baseUrl;
+  #token;
+  #fetchFn;
+  #cache = new Map();
+
+  constructor({ baseUrl = '/admin/delivery', token = '', fetchImpl = globalThis.fetch } = {}) {
+    this.#baseUrl = String(baseUrl || '/admin/delivery').replace(/\/+$/, '');
+    this.#token = String(token || '').trim();
+    this.#fetchFn = fetchImpl;
+  }
+
+  async #getCachedJSON(relPath) {
+    if (typeof this.#fetchFn !== 'function') {
+      throw new Error('AdminDeliveryClient requires a fetch implementation');
+    }
+    const url = `${this.#baseUrl}${relPath}`;
+    const headers = { Accept: 'application/json' };
+    if (this.#token) {
+      headers.Authorization = `Bearer ${this.#token}`;
+    }
+    const entry = this.#cache.get(url);
+    if (entry?.etag) {
+      headers['If-None-Match'] = entry.etag;
+    }
+    const resp = await this.#fetchFn(url, { method: 'GET', headers });
+    if (resp.status === 304 && entry) {
+      return { data: entry.data, fromCache: true, etag: entry.etag };
+    }
+    if (!resp.ok) {
+      throw new Error(`Delivery API HTTP ${resp.status}`);
+    }
+    const data = await resp.json();
+    const etag = resp.headers?.get?.('ETag') || resp.headers?.get?.('etag') || '';
+    if (etag) {
+      this.#cache.set(url, { etag, data });
+    }
+    return { data, fromCache: false, etag };
+  }
+
+  async listPublished(contentType = 'post') {
+    const clean = String(contentType || '').trim();
+    return this.#getCachedJSON(clean ? `/content/${encodeURIComponent(clean)}` : '/content');
+  }
+
+  async getPublished(contentType, slugOrId) {
+    return this.#getCachedJSON(
+      `/content/${encodeURIComponent(contentType)}/${encodeURIComponent(slugOrId)}`,
+    );
+  }
+
+  async getMenu(location = 'primary') {
+    return this.#getCachedJSON(`/menus/${encodeURIComponent(location)}`);
+  }
+}

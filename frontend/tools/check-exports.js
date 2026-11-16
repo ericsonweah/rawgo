@@ -256,6 +256,7 @@ for (const adminSymbol of [
   'AdminBulkSelectionModel',
   'AdminCommandPaletteController',
   'AdminCollaborativeStudioSession',
+  'AdminDeliveryClient',
   'computeBlockReadingStats',
   'mountRawGoAdminEnhancements',
   'isSafeAdminURL',

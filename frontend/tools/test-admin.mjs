@@ -7,6 +7,7 @@ import {
   AdminBulkSelectionModel,
   AdminCollaborativeStudioSession,
   AdminCommandPaletteController,
+  AdminDeliveryClient,
   computeBlockReadingStats,
   isSafeAdminURL,
   mountRawGoAdminEnhancements,
@@ -99,5 +100,32 @@ assert.equal(alice.blockPlainText('sec_intro'), 'RawGo Admin V2');
 assert.equal(bob.blockPlainText('sec_intro'), 'RawGo Admin V2');
 assert.deepEqual(alice.blockAnnotatedRuns('sec_intro'), bob.blockAnnotatedRuns('sec_intro'));
 assert.deepEqual(alice.hierarchy(), bob.hierarchy());
+
+// 5. V3 Headless Delivery Client with ETag / 304 Not Modified cache coherence
+let fetchCalls = 0;
+const dlv = new AdminDeliveryClient({
+  baseUrl: 'https://studio.rawgo.example/admin/delivery',
+  token: 'rgdlv_test',
+  fetchImpl: async (_url, init) => {
+    fetchCalls += 1;
+    assert.equal(init.headers.Authorization, 'Bearer rgdlv_test');
+    if (init.headers['If-None-Match'] === '"v3-etag-1"') {
+      return { status: 304, ok: false, headers: new Map([['ETag', '"v3-etag-1"']]) };
+    }
+    return {
+      status: 200,
+      ok: true,
+      headers: { get: (k) => (k.toLowerCase() === 'etag' ? '"v3-etag-1"' : '') },
+      json: async () => ({ items: [{ slug: 'headless-v3' }], total: 1 }),
+    };
+  },
+});
+const firstFetch = await dlv.listPublished('post');
+assert.equal(firstFetch.fromCache, false);
+assert.equal(firstFetch.data.total, 1);
+const secondFetch = await dlv.listPublished('post');
+assert.equal(secondFetch.fromCache, true);
+assert.equal(secondFetch.data.items[0].slug, 'headless-v3');
+assert.equal(fetchCalls, 2);
 
 process.stdout.write('@rawgo/frontend/admin (#admin) contracts verified: OK\n');
