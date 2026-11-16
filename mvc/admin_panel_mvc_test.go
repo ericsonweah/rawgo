@@ -22,16 +22,16 @@ import (
 )
 
 func TestMVCAdminPanelUnifiedBackOfficeAndCMSStudioEndToEnd(t *testing.T) {
-	// 1. Verify "admin" v0.2.0 is listed in mvc.IntegratedPrimitives().
+	// 1. Verify "admin" v0.2.1 is listed in mvc.IntegratedPrimitives().
 	foundAdmin := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "admin" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/admin" && p.Version == "v0.2.0" {
+		if p.Name == "admin" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/admin" && p.Version == "v0.2.1" {
 			foundAdmin = true
 			break
 		}
 	}
 	if !foundAdmin {
-		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/admin v0.2.0 in mvc.IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/admin v0.2.1 in mvc.IntegratedPrimitives()")
 	}
 
 	cfg := config.New()

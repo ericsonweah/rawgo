@@ -286,32 +286,69 @@ func BuildShowcaseMux(dataDir string) (*http.ServeMux, *admin.Panel, error) {
 			http.NotFound(w, r)
 			return
 		}
+		activeTheme := panel.ActiveTheme()
+		tone := activeTheme.PaletteTone
+		if tone == "" {
+			tone = "light"
+		}
+		general := panel.GetSettingsValues("tenant_studio")["general"]
+		siteTitle := "RawGo Public Publication"
+		if general != nil && strings.TrimSpace(fmt.Sprint(general["site_title"])) != "" {
+			siteTitle = fmt.Sprint(general["site_title"])
+		}
+		tagline := "Live server-rendered articles powered by RawGo Admin Block Studio."
+		if general != nil && strings.TrimSpace(fmt.Sprint(general["tagline"])) != "" {
+			tagline = fmt.Sprint(general["tagline"])
+		}
+		maint := general != nil && general["maintenance_mode"] == true
+
 		published := panel.ListContent("tenant_studio", "post", string(admin.StatusPublished), "")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprintf(w, `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-rg-theme="%s">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RawGo Public Publication</title>
+  <title>%s</title>
   <link rel="stylesheet" href="/admin/assets/admin.css">
 </head>
-<body class="rg-admin-body">
+<body class="rg-admin-body" data-rg-theme="%s">
+  <header class="rg-topbar">
+    <nav class="rg-inline-form" aria-label="Primary site navigation">
+`, html.EscapeString(tone), html.EscapeString(siteTitle), html.EscapeString(tone))
+		if mn, ok := panel.GetMenu("tenant_studio", "primary"); ok && len(mn.Items) > 0 {
+			for _, it := range mn.Items {
+				if admin.IsSafeHrefOrSrc(it.URL) {
+					_, _ = fmt.Fprintf(w, "      <a class=\"rg-btn rg-btn-sm\" href=\"%s\">%s</a>\n",
+						html.EscapeString(it.URL), html.EscapeString(it.Label))
+				}
+			}
+		} else {
+			_, _ = fmt.Fprintln(w, "      <a class=\"rg-btn rg-btn-sm\" href=\"/\">Home</a>")
+		}
+		_, _ = fmt.Fprintf(w, `    </nav>
+    <div class="rg-inline-form">
+      <span class="rg-badge">Theme: %s</span>
+      <a class="rg-btn rg-btn-sm rg-btn-primary" href="/admin">Open /admin</a>
+      <a class="rg-btn rg-btn-sm" href="/login">Switch Persona</a>
+    </div>
+  </header>
   <main class="rg-main">
-    <div class="rg-page-header">
+`, html.EscapeString(activeTheme.Title))
+		if maint {
+			_, _ = fmt.Fprintln(w, `    <div class="rg-alert rg-alert-error" role="status">Maintenance Mode is currently enabled in /admin/settings.</div>`)
+		}
+		_, _ = fmt.Fprintf(w, `    <div class="rg-page-header">
       <div>
-        <h1 class="rg-page-title">RawGo Public Publication (%d Published)</h1>
-        <p class="rg-subtitle">Live server-rendered articles powered by RawGo Admin Block Studio.</p>
-      </div>
-      <div class="rg-inline-form">
-        <a class="rg-btn rg-btn-primary" href="/admin">Open /admin Control Plane</a>
-        <a class="rg-btn" href="/login">Switch Persona</a>
+        <h1 class="rg-page-title">%s (%d Published)</h1>
+        <p class="rg-subtitle">%s</p>
       </div>
     </div>
-`, len(published))
+`, html.EscapeString(siteTitle), len(published), html.EscapeString(tagline))
 		for _, p := range published {
-			_, _ = fmt.Fprintf(w, "    <article class=\"rg-card\"><h2 class=\"rg-card-title\">%s</h2>%s</article>\n",
-				html.EscapeString(p.Title), p.RenderedHTML)
+			words, mins := admin.CountContentWords(p.Blocks)
+			_, _ = fmt.Fprintf(w, "    <article class=\"rg-card\"><div class=\"rg-toolbar\"><h2 class=\"rg-card-title\">%s</h2><span class=\"rg-badge\">%d words · ~%d min read</span></div>%s</article>\n",
+				html.EscapeString(p.Title), words, mins, p.RenderedHTML)
 		}
 		_, _ = fmt.Fprintln(w, "  </main>\n</body>\n</html>")
 	})

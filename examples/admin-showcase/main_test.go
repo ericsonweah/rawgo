@@ -145,4 +145,30 @@ func TestStandaloneAdminShowcaseEndToEndWithoutMVC(t *testing.T) {
 	if frontRec.Code != http.StatusOK || !strings.Contains(frontRec.Body.String(), "Why Single-Binary Admin Matters") || !strings.Contains(frontRec.Body.String(), "Zero Node Modules") {
 		t.Fatalf("public storefront did not render published CMS post: %s", frontRec.Body.String())
 	}
+
+	// Verify activating a theme and saving primary menu + settings in /admin immediately updates public "/" storefront!
+	if _, err := panel.SetActiveTheme(ctx, superPr, "midnight-ops"); err != nil {
+		t.Fatalf("SetActiveTheme: %v", err)
+	}
+	if _, err := panel.SaveMenu(ctx, superPr, "primary", "Main Nav", []admin.MenuItem{
+		{Label: "Architecture Hub", URL: "/"},
+	}); err != nil {
+		t.Fatalf("SaveMenu: %v", err)
+	}
+	if _, err := panel.UpdateSettings(ctx, superPr, "general", map[string]any{
+		"site_title":       "Sovereign Engineering Journal",
+		"tagline":          "Zero-Dependency Systems Dispatch",
+		"admin_email":      "ops@example.org",
+		"maintenance_mode": false,
+	}); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+	themedFront := httptest.NewRecorder()
+	mux.ServeHTTP(themedFront, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := themedFront.Body.String()
+	if !strings.Contains(body, `data-rg-theme="dark"`) ||
+		!strings.Contains(body, "Sovereign Engineering Journal") ||
+		!strings.Contains(body, "Architecture Hub") {
+		t.Fatalf("expected active dark theme + live settings + primary menu on '/', got: %s", body)
+	}
 }

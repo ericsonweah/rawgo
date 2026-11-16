@@ -1,6 +1,6 @@
 # `examples/admin-showcase`
 
-Standalone ordinary-Go reference application demonstrating `github.com/ericsonweah/rawgo/primitives/admin` (`v0.2.0`) mounted directly on standard library `net/http.ServeMux` with **zero MVC imports** and **zero third-party dependencies** — featuring Saved Views, Resource State-Machine Workflows (`deployments`), Custom Sanitized Blocks (`pricing_card`), Workspace Theme Switcher, Signed Draft/Theme Previews, and Collaborative Block Studio.
+Standalone ordinary-Go reference application demonstrating `github.com/ericsonweah/rawgo/primitives/admin` (`v0.2.1`) mounted directly on standard library `net/http.ServeMux` with **zero MVC imports** and **zero third-party dependencies** — featuring Saved Views, Resource State-Machine Workflows (`deployments`), Rich Multi-Attribute Visual Block Studio, Visual Navigation Menu Builder, Custom Sanitized Blocks (`pricing_card`), Workspace & Public Storefront Theme Switcher, Signed Draft/Theme Previews, Revision Diff Inspector, and Collaborative Block Studio.
 
 ## Run Tests
 
