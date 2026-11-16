@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/ericsonweah/rawgo/primitives/bft v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ipa v0.2.0
-	github.com/ericsonweah/rawgo/primitives/ledger v0.13.0
+	github.com/ericsonweah/rawgo/primitives/ledger v0.14.0
 	github.com/ericsonweah/rawgo/primitives/orderbook v0.2.0
 	github.com/ericsonweah/rawgo/primitives/payment v0.1.0
 	github.com/ericsonweah/rawgo/primitives/reedsolomon v0.1.0

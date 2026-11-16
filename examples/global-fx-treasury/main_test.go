@@ -133,6 +133,11 @@ func TestGlobalFXTreasuryDemoStandaloneMVCParityAndMultiprotocol(t *testing.T) {
 		"Benders+Basel IRB/LEV/LEX+DvP: MagnantiWong=USD",
 		"ZeroTrust PQ+WAF+SLSA+OSCAL  : VOPRF+DBSC+PQ9421=true",
 		"v1.12.0 Audit Digest SHA-256 :",
+		"Basel CRE40-44 & 72.5% Floor : SeniorSTC=1000bps",
+		"Simplex+colr.016/semt.002+SLP:",
+		"SQLite v0.17 QUALIFY+ZoneMap : QUALIFY=8 rows (true)",
+		"CWT-PoP+JARM+Passkey+MLS(4)  : CWT-PoP=true | JARM=true | HWPasskey(BE=0,BS=0)=true",
+		"v1.15.0 Audit Digest SHA-256 :",
 		"Standalone <-> MVC Parity    : BIT-EXACT VERIFIED",
 	} {
 		if !strings.Contains(out, want) {
@@ -260,14 +265,14 @@ func TestGlobalFXTreasuryFAPI2JARPARRARDPoPTradeExecutionAndIsomorphicBlade(t *t
 	redirectURI := "http://127.0.0.1:18999/cb"
 
 	if err := mvcTreasury.App.OAuth2Server.RegisterClient(auth.OAuthClientConfig{
-		ClientID:                  "cls-fx-workstation",
-		Public:                    true,
-		RedirectURIs:              []string{redirectURI},
-		AllowedGrantTypes:         []string{auth.GrantTypeAuthorizationCode},
-		AllowedScopes:             []string{"openid", "fx:settle"},
-		JWKS:                      []map[string]any{ecJWK(&jarKey.PublicKey, "cls-jar-1")},
+		ClientID:                   "cls-fx-workstation",
+		Public:                     true,
+		RedirectURIs:               []string{redirectURI},
+		AllowedGrantTypes:          []string{auth.GrantTypeAuthorizationCode},
+		AllowedScopes:              []string{"openid", "fx:settle"},
+		JWKS:                       []map[string]any{ecJWK(&jarKey.PublicKey, "cls-jar-1")},
 		RequireSignedRequestObject: true,
-		AuthorizationDetailsTypes: []string{"fx_pvp_settlement"},
+		AuthorizationDetailsTypes:  []string{"fx_pvp_settlement"},
 	}); err != nil {
 		t.Fatalf("RegisterClient: %v", err)
 	}
@@ -513,11 +518,11 @@ func TestGlobalFXTreasuryEncryptedJARAndOpenID4VCISDJWTStanding(t *testing.T) {
 	redirectURI := "http://127.0.0.1:18998/cb"
 
 	if err := mvcTreasury.App.OAuth2Server.RegisterClient(auth.OAuthClientConfig{
-		ClientID:                     "cls-fx-encrypted-wallet",
-		Public:                       true,
-		RedirectURIs:                 []string{redirectURI},
-		AllowedGrantTypes:            []string{auth.GrantTypeAuthorizationCode},
-		AllowedScopes:                []string{"openid", "credential"},
+		ClientID:                   "cls-fx-encrypted-wallet",
+		Public:                     true,
+		RedirectURIs:               []string{redirectURI},
+		AllowedGrantTypes:          []string{auth.GrantTypeAuthorizationCode},
+		AllowedScopes:              []string{"openid", "credential"},
 		JWKS:                       []map[string]any{ecJWK(&jarKey.PublicKey, "wallet-jar-1")},
 		RequireSignedRequestObject: true,
 	}); err != nil {
@@ -2424,6 +2429,248 @@ func TestGlobalFXTreasuryV1120UnificationStandaloneMVCParity(t *testing.T) {
 		out, cmdErr := exec.CommandContext(ctx, sqliteBin, mvcTreasury.SQLitePath, "PRAGMA integrity_check;").CombinedOutput()
 		if cmdErr != nil || strings.TrimSpace(string(out)) != "ok" {
 			t.Fatalf("/usr/bin/sqlite3 PRAGMA integrity_check failed on MVC blotter after v0.16.0: err=%v out=%q", cmdErr, string(out))
+		}
+	}
+}
+
+func TestGlobalFXTreasuryV1150SecuritizationFloorCWTMLSStandaloneMVCParity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	tmpDir := t.TempDir()
+	standSrv, err := standalone.NewTreasuryServer(ctx, "127.0.0.1:0", filepath.Join(tmpDir, "standalone"), filepath.Join("resources", "views"))
+	if err != nil {
+		t.Fatalf("standalone.NewTreasuryServer: %v", err)
+	}
+	if err := standSrv.Start(ctx); err != nil {
+		t.Fatalf("standSrv.Start: %v", err)
+	}
+	defer func() { _ = standSrv.Shutdown(ctx) }()
+
+	var mvcTreasury *FXTreasuryMVCApp
+	mvcHTTPSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mvcTreasury.Handler().ServeHTTP(w, r)
+	}))
+	defer mvcHTTPSrv.Close()
+
+	mvcTreasury, err = NewFXTreasuryMVCApp(ctx, filepath.Join(tmpDir, "mvc"), mvcHTTPSrv.URL)
+	if err != nil {
+		t.Fatalf("NewFXTreasuryMVCApp: %v", err)
+	}
+	if err := mvcTreasury.StartUnified(ctx); err != nil {
+		t.Fatalf("mvcTreasury.StartUnified: %v", err)
+	}
+	defer func() { _ = mvcTreasury.App.Shutdown(ctx) }()
+
+	assertPOSTParity := func(label string, endpoint string, body string) standalone.Wave10SecuritizationFloorCWTMLSReport {
+		t.Helper()
+		standResp, err := http.Post("http://"+standSrv.Addr()+endpoint, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("%s POST standalone %s: %v", label, endpoint, err)
+		}
+		standRaw, _ := io.ReadAll(standResp.Body)
+		_ = standResp.Body.Close()
+		if standResp.StatusCode != http.StatusOK {
+			t.Fatalf("%s standalone status=%d body=%s", label, standResp.StatusCode, string(standRaw))
+		}
+
+		mvcResp, err := http.Post(mvcHTTPSrv.URL+endpoint, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("%s POST mvc %s: %v", label, endpoint, err)
+		}
+		mvcRaw, _ := io.ReadAll(mvcResp.Body)
+		_ = mvcResp.Body.Close()
+		if mvcResp.StatusCode != http.StatusOK {
+			t.Fatalf("%s mvc status=%d body=%s", label, mvcResp.StatusCode, string(mvcRaw))
+		}
+
+		var standRep, mvcRep standalone.Wave10SecuritizationFloorCWTMLSReport
+		if err := json.Unmarshal(standRaw, &standRep); err != nil {
+			t.Fatalf("%s decode standalone typed report: %v", label, err)
+		}
+		if err := json.Unmarshal(mvcRaw, &mvcRep); err != nil {
+			t.Fatalf("%s decode mvc typed report: %v", label, err)
+		}
+		if standRep.Mode != "standalone" || mvcRep.Mode != "mvc" || standRep.Version != "v1.15.0" {
+			t.Fatalf("%s expected modes standalone vs mvc (v1.15.0), got %q/%q (%q)", label, standRep.Mode, mvcRep.Mode, standRep.Version)
+		}
+		if !standRep.AllInvariantsVerified || standRep.AuditDigestSHA256 == "" || standRep.AuditDigestSHA256 != mvcRep.AuditDigestSHA256 {
+			t.Fatalf("%s invariants or audit digest failed: stand=%t/%s mvc=%t/%s",
+				label, standRep.AllInvariantsVerified, standRep.AuditDigestSHA256, mvcRep.AllInvariantsVerified, mvcRep.AuditDigestSHA256)
+		}
+		normMVC := mvcRep
+		normMVC.Mode = standRep.Mode
+		if !reflect.DeepEqual(standRep, normMVC) {
+			t.Fatalf("%s typed Wave10SecuritizationFloorCWTMLSReport diverged between standalone and MVC", label)
+		}
+
+		var standAST, mvcAST map[string]any
+		if err := json.Unmarshal(standRaw, &standAST); err != nil {
+			t.Fatalf("%s decode standalone JSON AST: %v", label, err)
+		}
+		if err := json.Unmarshal(mvcRaw, &mvcAST); err != nil {
+			t.Fatalf("%s decode mvc JSON AST: %v", label, err)
+		}
+		mvcAST["mode"] = standAST["mode"]
+		if !reflect.DeepEqual(standAST, mvcAST) {
+			t.Fatalf("%s raw JSON AST diverged between standalone and MVC", label)
+		}
+		return standRep
+	}
+
+	// 1. Default POST {} parity on /api/treasury/securitization-floor-cwt-mls across all 4 Wave-10 pillars.
+	defRep := assertPOSTParity("default-post-wave10", "/api/treasury/securitization-floor-cwt-mls", `{}`)
+	if !defRep.BaselSecuritizationAndOutputFloor.SeniorSTCFloor10PctVerified ||
+		!defRep.BaselSecuritizationAndOutputFloor.MonotoneSubordinationIRBAOK ||
+		!defRep.BaselSecuritizationAndOutputFloor.MonotoneSubordinationSAOK ||
+		!defRep.BaselSecuritizationAndOutputFloor.OutputFloor725BindingOK ||
+		!defRep.BaselSecuritizationAndOutputFloor.MDAHeadroomPositiveOK ||
+		!defRep.SimplexTripartyCustodyAndCompression.SimplexComplementarySlacknessOK ||
+		defRep.SimplexTripartyCustodyAndCompression.SimplexDualityGap != 0 ||
+		!defRep.SimplexTripartyCustodyAndCompression.Colr016RoundTripVerifiedOK ||
+		!defRep.SimplexTripartyCustodyAndCompression.CustodyReconciliation.IsFullyReconciled ||
+		!defRep.SimplexTripartyCustodyAndCompression.InterleavedRANSRoundTripExactOK ||
+		!defRep.SimplexTripartyCustodyAndCompression.RePairRandomAccessISINExactOK ||
+		defRep.SimplexTripartyCustodyAndCompression.DoubleArrayACSanctionsBlotterHit != 0 ||
+		!defRep.SQLiteQualifyLateralAndZoneMap.QualifyReferenceParityOK ||
+		!defRep.SQLiteQualifyLateralAndZoneMap.LateralScheduleParityOK ||
+		!defRep.SQLiteQualifyLateralAndZoneMap.ZoneMapOver90PctSkippedOK ||
+		!defRep.ZeroTrustCWTPoPJARMPasskeyAndMLS.CWTPoPVerifiedOK ||
+		!defRep.ZeroTrustCWTPoPJARMPasskeyAndMLS.JARMVerifiedOK ||
+		!defRep.ZeroTrustCWTPoPJARMPasskeyAndMLS.SyncedPasskeyRejectedForHighValueOK ||
+		!defRep.ZeroTrustCWTPoPJARMPasskeyAndMLS.HardwarePasskeyAcceptedOK ||
+		!defRep.ZeroTrustCWTPoPJARMPasskeyAndMLS.MLSAllDealersDecryptedExact ||
+		!defRep.ZeroTrustCWTPoPJARMPasskeyAndMLS.CQRSIdempotentDedupOK {
+		t.Fatalf("unexpected default v1.15.0 Wave-10 report metrics: %+v", defRep)
+	}
+
+	// 2. GET /api/treasury/securitization-floor-cwt-mls + headerless CSRF-exempt POST on MVC UnifiedServer.
+	standGetResp, err := http.Get("http://" + standSrv.Addr() + "/api/treasury/securitization-floor-cwt-mls")
+	if err != nil {
+		t.Fatalf("GET standalone /api/treasury/securitization-floor-cwt-mls: %v", err)
+	}
+	standGetRaw, _ := io.ReadAll(standGetResp.Body)
+	_ = standGetResp.Body.Close()
+
+	mvcGetResp, err := http.Get(mvcHTTPSrv.URL + "/api/treasury/securitization-floor-cwt-mls")
+	if err != nil {
+		t.Fatalf("GET mvc /api/treasury/securitization-floor-cwt-mls: %v", err)
+	}
+	mvcGetRaw, _ := io.ReadAll(mvcGetResp.Body)
+	_ = mvcGetResp.Body.Close()
+
+	barePostReq, _ := http.NewRequest(http.MethodPost, "http://"+mvcTreasury.UnifiedAddr()+"/api/treasury/securitization-floor-cwt-mls", nil)
+	barePostResp, err := http.DefaultClient.Do(barePostReq)
+	if err != nil {
+		t.Fatalf("bare POST mvc UnifiedServer /api/treasury/securitization-floor-cwt-mls: %v", err)
+	}
+	barePostRaw, _ := io.ReadAll(barePostResp.Body)
+	_ = barePostResp.Body.Close()
+	if barePostResp.StatusCode != http.StatusOK || string(bytes.TrimSpace(barePostRaw)) != string(bytes.TrimSpace(mvcGetRaw)) {
+		t.Fatalf("CSRF-exempt bare POST vs GET mismatch on MVC UnifiedServer: status=%d\nPOST=%s\nGET=%s",
+			barePostResp.StatusCode, string(barePostRaw), string(mvcGetRaw))
+	}
+	if !strings.Contains(string(standGetRaw), `"version":"v1.15.0"`) {
+		t.Fatalf("unexpected standalone GET /api/treasury/securitization-floor-cwt-mls body: %s", string(standGetRaw))
+	}
+
+	// 3. Parameterized custom POST parity on both /api/treasury/securitization-floor-cwt-mls and /api/treasury/v1150-unification.
+	customRep := assertPOSTParity(
+		"custom-post-wave10",
+		"/api/treasury/securitization-floor-cwt-mls",
+		`{"portfolio_id":"PARITY-CLO-V1150","entity_id":"PARITY-GSIB-V1150","securitization_pool_ead_minor":65000000000,"cet1_capital_usd_minor":820000000000,"nostro_transfer_supply_minor":9600000000,"high_value_wire_usd_minor":3200000000}`,
+	)
+	if customRep.Request.PortfolioID != "PARITY-CLO-V1150" ||
+		customRep.Request.SecuritizationPoolEADMinor != 650_000_000_00 ||
+		customRep.AuditDigestSHA256 == defRep.AuditDigestSHA256 {
+		t.Fatalf("unexpected custom Wave-10 report: %+v", customRep)
+	}
+
+	// 4. SSR /treasury/blotter bit-exact parity including Wave-10 summary section.
+	standBlotterResp, err := http.Get("http://" + standSrv.Addr() + "/treasury/blotter")
+	if err != nil {
+		t.Fatalf("GET standalone /treasury/blotter: %v", err)
+	}
+	standBlotterRaw, _ := io.ReadAll(standBlotterResp.Body)
+	_ = standBlotterResp.Body.Close()
+
+	mvcBlotterResp, err := http.Get(mvcHTTPSrv.URL + "/treasury/blotter")
+	if err != nil {
+		t.Fatalf("GET mvc /treasury/blotter: %v", err)
+	}
+	mvcBlotterRaw, _ := io.ReadAll(mvcBlotterResp.Body)
+	_ = mvcBlotterResp.Body.Close()
+	if string(standBlotterRaw) != string(mvcBlotterRaw) ||
+		!strings.Contains(string(standBlotterRaw), `data-testid="wave10-summary"`) ||
+		!strings.Contains(string(standBlotterRaw), defRep.AuditDigestSHA256) {
+		t.Fatalf("GET /treasury/blotter Wave-10 SSR parity failed")
+	}
+
+	// 5. WebSocket treasury.securitization_floor_cwt_mls & TCP "FXTK V1150" parity across standalone & MVC.
+	standWS, err := unified.DialWS(ctx, "ws://"+standSrv.Addr()+"/ws/treasury", unified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS standalone /ws/treasury: %v", err)
+	}
+	standWSEnv, err := standWS.Call(ctx, "treasury.securitization_floor_cwt_mls", map[string]any{})
+	_ = standWS.Close(unified.CloseNormalClosure, "ok")
+	if err != nil {
+		t.Fatalf("standalone WS treasury.securitization_floor_cwt_mls: %v", err)
+	}
+
+	for _, mvcWSURL := range []string{
+		"ws://" + strings.TrimPrefix(mvcHTTPSrv.URL, "http://") + "/ws/treasury",
+		"ws://" + mvcTreasury.UnifiedAddr() + "/ws",
+	} {
+		mvcWS, err := unified.DialWS(ctx, mvcWSURL, unified.DefaultWSClientConfig())
+		if err != nil {
+			t.Fatalf("DialWS mvc (%s): %v", mvcWSURL, err)
+		}
+		mvcWSEnv, err := mvcWS.Call(ctx, "treasury.securitization_floor_cwt_mls", map[string]any{})
+		_ = mvcWS.Close(unified.CloseNormalClosure, "ok")
+		if err != nil {
+			t.Fatalf("mvc WS (%s) treasury.securitization_floor_cwt_mls: %v", mvcWSURL, err)
+		}
+		var standWSRep, mvcWSRep standalone.Wave10SecuritizationFloorCWTMLSReport
+		if err := json.Unmarshal(standWSEnv.Payload, &standWSRep); err != nil || !reflect.DeepEqual(standWSRep, defRep) {
+			t.Fatalf("standalone WS treasury.securitization_floor_cwt_mls diverged from HTTP report: err=%v", err)
+		}
+		if err := json.Unmarshal(mvcWSEnv.Payload, &mvcWSRep); err != nil || mvcWSRep.Mode != "mvc" {
+			t.Fatalf("mvc WS (%s) decode failed: err=%v mode=%q", mvcWSURL, err, mvcWSRep.Mode)
+		}
+		mvcWSRep.Mode = standWSRep.Mode
+		if !reflect.DeepEqual(standWSRep, mvcWSRep) {
+			t.Fatalf("standalone <-> MVC WebSocket (%s) treasury.securitization_floor_cwt_mls diverged", mvcWSURL)
+		}
+	}
+
+	wantTCP, _ := json.Marshal(standalone.V1150TCPPayload(mvcTreasury.Book))
+	for _, tcpTarget := range []struct {
+		label string
+		addr  string
+	}{
+		{label: "standalone", addr: standSrv.Addr()},
+		{label: "mvc-unified", addr: mvcTreasury.UnifiedAddr()},
+	} {
+		tcpConn, err := net.DialTimeout("tcp", tcpTarget.addr, 5*time.Second)
+		if err != nil {
+			t.Fatalf("Dial TCP (%s): %v", tcpTarget.label, err)
+		}
+		_, _ = tcpConn.Write([]byte("FXTK V1150\n"))
+		tcpLine, err := bufio.NewReader(tcpConn).ReadBytes('\n')
+		_ = tcpConn.Close()
+		if err != nil {
+			t.Fatalf("Read FXTK V1150 TCP line (%s): %v", tcpTarget.label, err)
+		}
+		if string(bytes.TrimSpace(tcpLine)) != string(wantTCP) {
+			t.Fatalf("FXTK V1150 TCP payload (%s) diverged:\ngot =%s\nwant=%s", tcpTarget.label, string(bytes.TrimSpace(tcpLine)), string(wantTCP))
+		}
+	}
+
+	// 6. External /usr/bin/sqlite3 PRAGMA integrity_check compatibility on MVC blotter after SQLite v0.17.0 ZoneMap/QUALIFY/LATERAL.
+	if sqliteBin, lookErr := exec.LookPath("sqlite3"); lookErr == nil {
+		out, cmdErr := exec.CommandContext(ctx, sqliteBin, mvcTreasury.SQLitePath, "PRAGMA integrity_check;").CombinedOutput()
+		if cmdErr != nil || strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("/usr/bin/sqlite3 PRAGMA integrity_check failed on MVC blotter after v0.17.0: err=%v out=%q", cmdErr, string(out))
 		}
 	}
 }

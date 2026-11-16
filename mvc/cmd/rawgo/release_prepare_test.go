@@ -81,7 +81,6 @@ replace (
 		"--root", "../../..",
 		"--out", stageOut,
 		"--target-namespace", "example.org/acme",
-		"--mvc-version", "v0.2.0",
 		"--strip-local-replaces",
 	}, &out, &errBuf); code != 0 {
 		t.Fatalf("release-prepare --strip-local-replaces failed (%d): %s", code, errBuf.String())
@@ -111,7 +110,7 @@ replace (
 	if len(plan.Phases[0].Tags) == 0 || !strings.HasPrefix(plan.Phases[0].Tags[0].GitTag, "primitives/") {
 		t.Fatalf("unexpected phase-1 tag format: %+v", plan.Phases[0])
 	}
-	if len(plan.Phases[1].Tags) != 1 || plan.Phases[1].Tags[0].GitTag != "mvc/v0.2.0" || plan.Phases[1].Tags[0].DependsOnPhase != 1 {
+	if len(plan.Phases[1].Tags) != 1 || plan.Phases[1].Tags[0].GitTag != "mvc/v1.15.0" || plan.Phases[1].Tags[0].DependsOnPhase != 1 {
 		t.Fatalf("unexpected phase-2 mvc tag: %+v", plan.Phases[1])
 	}
 
@@ -123,7 +122,7 @@ replace (
 	if err := json.Unmarshal(rawManifest, &relManifest); err != nil {
 		t.Fatalf("invalid RELEASE_MANIFEST.json: %v", err)
 	}
-	if len(relManifest.FrontendPackages) == 0 || relManifest.FrontendPackages[0] != "@rawgo/frontend@1.14.0" {
-		t.Fatalf("expected @rawgo/frontend@1.14.0 in RELEASE_MANIFEST.json, got %+v", relManifest.FrontendPackages)
+	if len(relManifest.FrontendPackages) == 0 || relManifest.FrontendPackages[0] != "@rawgo/frontend@1.15.0" {
+		t.Fatalf("expected @rawgo/frontend@1.15.0 in RELEASE_MANIFEST.json, got %+v", relManifest.FrontendPackages)
 	}
 }

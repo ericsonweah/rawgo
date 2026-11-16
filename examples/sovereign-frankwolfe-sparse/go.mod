@@ -3,7 +3,7 @@ module github.com/ericsonweah/rawgo/examples/sovereign-frankwolfe-sparse
 go 1.27.3
 
 require (
-	github.com/ericsonweah/rawgo/primitives/admm v0.1.0
+	github.com/ericsonweah/rawgo/primitives/admm v0.2.0
 	github.com/ericsonweah/rawgo/primitives/frankwolfe v0.1.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/opt v0.1.0

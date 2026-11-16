@@ -17,8 +17,8 @@ func TestVerifyHopfSpectralCDCLGrobnerAndLSP(t *testing.T) {
 	ctx := context.Background()
 
 	pack := aipack.New()
-	if got := len(pack.Primitives()); got != 18 {
-		t.Fatalf("len(ai.Primitives()) = %d, want 18", got)
+	if got := len(pack.Primitives()); got != 19 {
+		t.Fatalf("len(ai.Primitives()) = %d, want 19", got)
 	}
 
 	cfg := config.New()
@@ -55,7 +55,7 @@ func TestVerifyHopfSpectralCDCLGrobnerAndLSP(t *testing.T) {
 		t.Fatalf("unmarshal response: %v", err)
 	}
 	if !rep.AllCertified ||
-		rep.GentzenVersion != "v0.10.0" ||
+		rep.GentzenVersion != "v0.11.0" ||
 		rep.CDCLVersion != "v0.2.0" ||
 		rep.GrobnerVersion != "v0.2.0" ||
 		rep.LSPVersion != "v0.2.0" ||

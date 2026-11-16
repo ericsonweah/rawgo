@@ -33,8 +33,8 @@ func TestWave9InspectSubcommandsJSON(t *testing.T) {
 				t.Fatalf("expected status=ok from %v, got %+v", tc.args, parsed)
 			}
 			if tc.name == "sqlite-inspect-v0160" {
-				if parsed["primitive_version"] != "v0.16.0" || parsed["v0160_aqe_ivm_pivot"] != "PASS" {
-					t.Fatalf("expected sqlite v0.16.0 PASS fields, got %+v", parsed)
+				if parsed["primitive_version"] != "v0.17.0" || parsed["v0160_aqe_ivm_pivot"] != "PASS" {
+					t.Fatalf("expected sqlite v0.17.0 PASS fields, got %+v", parsed)
 				}
 			} else if parsed["all_certified"] != true {
 				t.Fatalf("expected all_certified=true from %v, got %+v", tc.args, parsed)

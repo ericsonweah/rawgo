@@ -36,7 +36,7 @@ func TestSQLiteManagerV0140DPccpBloomAndAsofJoin(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
 		t.Fatalf("unmarshal status: %v", err)
 	}
-	if status["primitive_version"] != "v0.16.0" ||
+	if status["primitive_version"] != "v0.17.0" ||
 		status["dpccp_join_optimizer_supported"] != true ||
 		status["bloom_hash_join_supported"] != true ||
 		status["asof_join_supported"] != true ||

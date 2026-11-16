@@ -306,7 +306,9 @@ func (t *FXTreasuryMVCApp) Service() *standalone.TreasuryService {
 func (t *FXTreasuryMVCApp) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost &&
-			(r.URL.Path == "/api/treasury/v1120-unification" ||
+			(r.URL.Path == "/api/treasury/securitization-floor-cwt-mls" ||
+				r.URL.Path == "/api/treasury/v1150-unification" ||
+				r.URL.Path == "/api/treasury/v1120-unification" ||
 				r.URL.Path == "/api/treasury/v180-unification" ||
 				r.URL.Path == "/api/treasury/v170-unification") &&
 			strings.TrimSpace(r.Header.Get("Content-Type")) == "" {
@@ -698,6 +700,14 @@ func (t *FXTreasuryMVCApp) registerRoutes() {
 	t.App.Router.Get("/api/treasury/v1120-unification", standalone.HandleV1120UnificationHTTP(t.Book, "mvc")).Name("api.treasury.v1120_unification.get")
 	t.App.Router.Get("/treasury/v1120-unification", standalone.HandleV1120UnificationHTTP(t.Book, "mvc")).Name("treasury.v1120_unification")
 
+	t.App.Router.Post("/api/treasury/securitization-floor-cwt-mls", standalone.HandleWave10SecuritizationFloorCWTMLSHTTP(t.Book, "mvc")).Name("api.treasury.securitization_floor_cwt_mls.post")
+	t.App.Router.Get("/api/treasury/securitization-floor-cwt-mls", standalone.HandleWave10SecuritizationFloorCWTMLSHTTP(t.Book, "mvc")).Name("api.treasury.securitization_floor_cwt_mls.get")
+	t.App.Router.Get("/treasury/securitization-floor-cwt-mls", standalone.HandleWave10SecuritizationFloorCWTMLSHTTP(t.Book, "mvc")).Name("treasury.securitization_floor_cwt_mls")
+
+	t.App.Router.Post("/api/treasury/v1150-unification", standalone.HandleV1150UnificationHTTP(t.Book, "mvc")).Name("api.treasury.v1150_unification.post")
+	t.App.Router.Get("/api/treasury/v1150-unification", standalone.HandleV1150UnificationHTTP(t.Book, "mvc")).Name("api.treasury.v1150_unification.get")
+	t.App.Router.Get("/treasury/v1150-unification", standalone.HandleV1150UnificationHTTP(t.Book, "mvc")).Name("treasury.v1150_unification")
+
 	if t.WSRouter != nil && t.WSServer != nil {
 		t.WSRouter.On("treasury.summary", func(c *uws.Context) error {
 			return c.Reply(200, standalone.SummaryPayload(t.Book))
@@ -737,10 +747,24 @@ func (t *FXTreasuryMVCApp) registerRoutes() {
 			}
 			return c.Reply(200, rep)
 		})
+		t.WSRouter.On("treasury.securitization_floor_cwt_mls", func(c *uws.Context) error {
+			rep, wErr := standalone.ResolveWave10WSRequest(c.Context(), t.Book, "mvc", c.Envelope().Payload)
+			if wErr != nil {
+				return c.Reply(400, map[string]any{"error": wErr.Error()})
+			}
+			return c.Reply(200, rep)
+		})
+		t.WSRouter.On("treasury.v1150_unification", func(c *uws.Context) error {
+			rep, wErr := standalone.ResolveV1150WSRequest(c.Context(), t.Book, "mvc", c.Envelope().Payload)
+			if wErr != nil {
+				return c.Reply(400, map[string]any{"error": wErr.Error()})
+			}
+			return c.Reply(200, rep)
+		})
 		t.App.Router.Get("/ws/treasury", t.WSServer.ServeHTTP).Name("ws.treasury")
 	}
 
-	// Expose identical HTTP + WebSocket (/ws) + "FXTK " TCP (including FXTK V1120) on mvc.App.UnifiedServer!
+	// Expose identical HTTP + WebSocket (/ws) + "FXTK " TCP (including FXTK V1120 / V1150) on mvc.App.UnifiedServer!
 	if t.App.UnifiedServer != nil {
 		t.App.UnifiedServer.HTTP().SetNotFoundHandler(t.Handler())
 		t.App.UnifiedServer.WS().On("treasury.summary", func(c *unified.WSContext) error {
@@ -776,6 +800,20 @@ func (t *FXTreasuryMVCApp) registerRoutes() {
 		})
 		t.App.UnifiedServer.WS().On("treasury.v1120_unification", func(c *unified.WSContext) error {
 			rep, wErr := standalone.ResolveV1120WSRequest(c.Context(), t.Book, "mvc", c.Envelope().Payload)
+			if wErr != nil {
+				return c.Reply(400, map[string]any{"error": wErr.Error()})
+			}
+			return c.Reply(200, rep)
+		})
+		t.App.UnifiedServer.WS().On("treasury.securitization_floor_cwt_mls", func(c *unified.WSContext) error {
+			rep, wErr := standalone.ResolveWave10WSRequest(c.Context(), t.Book, "mvc", c.Envelope().Payload)
+			if wErr != nil {
+				return c.Reply(400, map[string]any{"error": wErr.Error()})
+			}
+			return c.Reply(200, rep)
+		})
+		t.App.UnifiedServer.WS().On("treasury.v1150_unification", func(c *unified.WSContext) error {
+			rep, wErr := standalone.ResolveV1150WSRequest(c.Context(), t.Book, "mvc", c.Envelope().Payload)
 			if wErr != nil {
 				return c.Reply(400, map[string]any{"error": wErr.Error()})
 			}
@@ -882,18 +920,18 @@ func (t *FXTreasuryMVCApp) registerRoutes() {
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":                       true,
-			"desk_id":                  standalone.DeskID,
-			"subject":                  gnapInfo.Subject,
-			"key_jkt":                  gnapInfo.KeyJKT,
-			"access":                   gnapInfo.Access,
-			"frtb_total_capital_minor": t.Book.FRTBEvaluation.Capital.TotalCapitalMinor,
-			"frtb_binding_scenario":    t.Book.FRTBEvaluation.Capital.BindingScenario,
-			"frtb_audit_hash_hex":      t.Book.FRTBEvaluation.Capital.AuditHashHex,
-			"solvency_proof_verified":  t.Book.SolvencyProofVerified,
+			"ok":                        true,
+			"desk_id":                   standalone.DeskID,
+			"subject":                   gnapInfo.Subject,
+			"key_jkt":                   gnapInfo.KeyJKT,
+			"access":                    gnapInfo.Access,
+			"frtb_total_capital_minor":  t.Book.FRTBEvaluation.Capital.TotalCapitalMinor,
+			"frtb_binding_scenario":     t.Book.FRTBEvaluation.Capital.BindingScenario,
+			"frtb_audit_hash_hex":       t.Book.FRTBEvaluation.Capital.AuditHashHex,
+			"solvency_proof_verified":   t.Book.SolvencyProofVerified,
 			"solvency_min_buffer_minor": t.Book.SolvencyMinBufferMinor,
-			"pq_confidential_token":    pqToken,
-			"pq_sealed_audit_envelope": compactEnv,
+			"pq_confidential_token":     pqToken,
+			"pq_sealed_audit_envelope":  compactEnv,
 		})
 	}, t.GNAPServer.GNAPResourceMiddleware("fx_frtb_capital", "read")).Name("api.treasury.gnap.frtb_attestation")
 
@@ -1068,11 +1106,11 @@ func (t *FXTreasuryMVCApp) registerRoutes() {
 		detail, _ := auth.AuthorizationDetailFromContext(r.Context())
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":                  true,
-			"result":              res,
-			"outbound_pacs009":    string(res.OutboundPacs009XML),
-			"matched_rar_detail":  detail,
-			"all_trial_balances":  desk.Snapshot().AllTrialBalancesOK,
+			"ok":                 true,
+			"result":             res,
+			"outbound_pacs009":   string(res.OutboundPacs009XML),
+			"matched_rar_detail": detail,
+			"all_trial_balances": desk.Snapshot().AllTrialBalancesOK,
 		})
 	}, t.App.RequireDPoP(auth.DPoPResourceOptions{}), t.App.RequireRARMatch(
 		"fx_pvp_settlement",
@@ -1333,6 +1371,15 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return errors.New("parity failure: v1.12.0 SQLite AQE+IVM+PIVOT / FST+SA-IS+CSA / Benders+Basel IRB+LEV30-LEX+DvP / Auth VOPRF+DBSC+PQ-RFC9421+ACME+WAF+SLSA+OSCAL+Maglev+2PC+NetCalc diverged")
 	}
 
+	if standSrv.Book.V1150Unification == nil ||
+		mvcTreasury.Book.V1150Unification == nil ||
+		!standSrv.Book.V1150Unification.AllInvariantsVerified ||
+		standSrv.Book.V1150Unification.AuditDigestSHA256 == "" ||
+		standSrv.Book.V1150Unification.AuditDigestSHA256 != mvcTreasury.Book.V1150Unification.AuditDigestSHA256 ||
+		!reflect.DeepEqual(standalone.Wave10SecuritizationFloorCWTMLSPayload(standSrv.Book, ""), standalone.Wave10SecuritizationFloorCWTMLSPayload(mvcTreasury.Book, "")) {
+		return errors.New("parity failure: v1.15.0 Basel CRE40-44+RBC25 72.5% Output Floor / NetworkSimplex+colr.016+semt.002+rANS+SLP+DoubleArrayAC / SQLite QUALIFY+LATERAL+ZoneMap / CWT-PoP+JARM+Passkey+MLS+CQRS diverged")
+	}
+
 	// Verify Auth v0.11.0 NIST FIPS 203 X25519MLKEM768 post-quantum hybrid confidential token & envelope round-trip.
 	demoPQTok, err := auth.IssuePQHybridConfidentialToken(auth.PQHybridTokenIssueOptions{
 		Issuer:       "https://treasury.rawgo.local",
@@ -1529,6 +1576,34 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return errors.New("POST /api/treasury/v1120-unification standalone <-> MVC bit-exact JSON parity failed")
 	}
 
+	v1150StandHTTPResp, err := mvcTreasury.ResilientClient.Post("http://"+standSrv.Addr()+"/api/treasury/securitization-floor-cwt-mls", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		return fmt.Errorf("POST standalone /api/treasury/securitization-floor-cwt-mls: %w", err)
+	}
+	v1150StandRaw, _ := io.ReadAll(v1150StandHTTPResp.Body)
+	_ = v1150StandHTTPResp.Body.Close()
+	v1150MVCHTTPResp, err := mvcTreasury.ResilientClient.Post("http://"+mvcTreasury.UnifiedAddr()+"/api/treasury/securitization-floor-cwt-mls", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		return fmt.Errorf("POST mvc /api/treasury/securitization-floor-cwt-mls: %w", err)
+	}
+	v1150MVCRaw, _ := io.ReadAll(v1150MVCHTTPResp.Body)
+	_ = v1150MVCHTTPResp.Body.Close()
+	var v1150StandRep, v1150MVCRep standalone.Wave10SecuritizationFloorCWTMLSReport
+	if v1150StandHTTPResp.StatusCode != http.StatusOK ||
+		v1150MVCHTTPResp.StatusCode != http.StatusOK ||
+		json.Unmarshal(v1150StandRaw, &v1150StandRep) != nil ||
+		json.Unmarshal(v1150MVCRaw, &v1150MVCRep) != nil ||
+		v1150StandRep.Mode != "standalone" ||
+		v1150MVCRep.Mode != "mvc" ||
+		!v1150StandRep.AllInvariantsVerified ||
+		v1150StandRep.AuditDigestSHA256 != v1150MVCRep.AuditDigestSHA256 {
+		return fmt.Errorf("POST /api/treasury/securitization-floor-cwt-mls failed: stand=%d mvc=%d", v1150StandHTTPResp.StatusCode, v1150MVCHTTPResp.StatusCode)
+	}
+	v1150MVCRep.Mode = v1150StandRep.Mode
+	if !reflect.DeepEqual(v1150StandRep, v1150MVCRep) {
+		return errors.New("POST /api/treasury/securitization-floor-cwt-mls standalone <-> MVC bit-exact JSON parity failed")
+	}
+
 	wsCli, err := unified.DialWS(ctx, "ws://"+standSrv.Addr()+"/ws/treasury", unified.DefaultWSClientConfig())
 	if err != nil {
 		return fmt.Errorf("DialWS(/ws/treasury): %w", err)
@@ -1549,13 +1624,16 @@ func runDemo(ctx context.Context, out io.Writer) error {
 	if err == nil {
 		_, err = wsCli.Call(ctx, "treasury.v180_unification", map[string]any{"probe": "demo"})
 	}
-	var standV1120WSEnv unified.WSEnvelope
+	var standV1120WSEnv, standV1150WSEnv unified.WSEnvelope
 	if err == nil {
 		standV1120WSEnv, err = wsCli.Call(ctx, "treasury.v1120_unification", map[string]any{"probe": "demo"})
 	}
+	if err == nil {
+		standV1150WSEnv, err = wsCli.Call(ctx, "treasury.securitization_floor_cwt_mls", map[string]any{"probe": "demo"})
+	}
 	_ = wsCli.Close(unified.CloseNormalClosure, "demo-ok")
 	if err != nil {
-		return fmt.Errorf("WS treasury.summary/netting/frtb_returns/pillar1_intraday/v170_unification/v180_unification/v1120_unification: %w", err)
+		return fmt.Errorf("WS treasury.summary/netting/frtb_returns/pillar1_intraday/v170_unification/v180_unification/v1120_unification/securitization_floor_cwt_mls: %w", err)
 	}
 
 	mvcWSCli, err := unified.DialWS(ctx, "ws://"+mvcTreasury.UnifiedAddr()+"/ws/treasury", unified.DefaultWSClientConfig())
@@ -1563,9 +1641,13 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("DialWS mvc(/ws/treasury): %w", err)
 	}
 	mvcV1120WSEnv, err := mvcWSCli.Call(ctx, "treasury.v1120_unification", map[string]any{"probe": "demo"})
+	var mvcV1150WSEnv unified.WSEnvelope
+	if err == nil {
+		mvcV1150WSEnv, err = mvcWSCli.Call(ctx, "treasury.securitization_floor_cwt_mls", map[string]any{"probe": "demo"})
+	}
 	_ = mvcWSCli.Close(unified.CloseNormalClosure, "demo-ok")
 	if err != nil {
-		return fmt.Errorf("MVC WS treasury.v1120_unification: %w", err)
+		return fmt.Errorf("MVC WS treasury.v1120_unification/securitization_floor_cwt_mls: %w", err)
 	}
 	var standWSV1120Rep, mvcWSV1120Rep standalone.V1120TreasuryUnificationReport
 	if json.Unmarshal(standV1120WSEnv.Payload, &standWSV1120Rep) != nil ||
@@ -1578,12 +1660,23 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return errors.New("WS treasury.v1120_unification typed report diverged between standalone and MVC")
 	}
 
+	var standWSV1150Rep, mvcWSV1150Rep standalone.Wave10SecuritizationFloorCWTMLSReport
+	if json.Unmarshal(standV1150WSEnv.Payload, &standWSV1150Rep) != nil ||
+		json.Unmarshal(mvcV1150WSEnv.Payload, &mvcWSV1150Rep) != nil ||
+		standWSV1150Rep.AuditDigestSHA256 != mvcWSV1150Rep.AuditDigestSHA256 {
+		return errors.New("WS treasury.securitization_floor_cwt_mls standalone <-> MVC parity failed")
+	}
+	mvcWSV1150Rep.Mode = standWSV1150Rep.Mode
+	if !reflect.DeepEqual(standWSV1150Rep, mvcWSV1150Rep) {
+		return errors.New("WS treasury.securitization_floor_cwt_mls typed report diverged between standalone and MVC")
+	}
+
 	tcpConn, err := net.DialTimeout("tcp", standSrv.Addr(), 3*time.Second)
 	if err != nil {
 		return fmt.Errorf("Dial TCP: %w", err)
 	}
 	tcpReader := bufio.NewReader(tcpConn)
-	_, _ = tcpConn.Write([]byte("FXTK QUOTES\nFXTK NETTING\nFXTK UMR\nFXTK CAPITAL\nFXTK FRTB\nFXTK PIL1\nFXTK V170\nFXTK V180\nFXTK V1120\n"))
+	_, _ = tcpConn.Write([]byte("FXTK QUOTES\nFXTK NETTING\nFXTK UMR\nFXTK CAPITAL\nFXTK FRTB\nFXTK PIL1\nFXTK V170\nFXTK V180\nFXTK V1120\nFXTK V1150\n"))
 	line, err := tcpReader.ReadString('\n')
 	nettingLine, err2 := tcpReader.ReadString('\n')
 	umrLine, err3 := tcpReader.ReadString('\n')
@@ -1593,8 +1686,9 @@ func runDemo(ctx context.Context, out io.Writer) error {
 	v170Line, err7 := tcpReader.ReadString('\n')
 	v180Line, err8 := tcpReader.ReadString('\n')
 	v1120Line, err9 := tcpReader.ReadString('\n')
+	v1150Line, err10 := tcpReader.ReadString('\n')
 	_ = tcpConn.Close()
-	if err != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil || err7 != nil || err8 != nil || err9 != nil ||
+	if err != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil || err7 != nil || err8 != nil || err9 != nil || err10 != nil ||
 		!strings.Contains(line, `"wire_magic":"FXTK"`) ||
 		!strings.Contains(nettingLine, `"zero_sum_conserved":true`) ||
 		!strings.Contains(umrLine, `"vm_offset_applied_minor":0`) ||
@@ -1606,19 +1700,23 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		!strings.Contains(v180Line, `"all_invariants_verified":true`) ||
 		!strings.Contains(v180Line, `"version":"v1.8.0"`) ||
 		!strings.Contains(v1120Line, `"all_invariants_verified":true`) ||
-		!strings.Contains(v1120Line, `"version":"v1.12.0"`) {
-		return fmt.Errorf("FXTK TCP probe failed: err=%v/%v/%v/%v/%v/%v/%v/%v/%v v1120=%q", err, err2, err3, err4, err5, err6, err7, err8, err9, v1120Line)
+		!strings.Contains(v1120Line, `"version":"v1.12.0"`) ||
+		!strings.Contains(v1150Line, `"all_invariants_verified":true`) ||
+		!strings.Contains(v1150Line, `"version":"v1.15.0"`) {
+		return fmt.Errorf("FXTK TCP probe failed: err=%v/%v/%v/%v/%v/%v/%v/%v/%v/%v v1150=%q", err, err2, err3, err4, err5, err6, err7, err8, err9, err10, v1150Line)
 	}
 
 	mvcTCPConn, err := net.DialTimeout("tcp", mvcTreasury.UnifiedAddr(), 3*time.Second)
 	if err != nil {
 		return fmt.Errorf("Dial MVC TCP: %w", err)
 	}
-	_, _ = mvcTCPConn.Write([]byte("FXTK V1120\n"))
-	mvcV1120Line, err := bufio.NewReader(mvcTCPConn).ReadString('\n')
+	mvcTCPReader := bufio.NewReader(mvcTCPConn)
+	_, _ = mvcTCPConn.Write([]byte("FXTK V1120\nFXTK V1150\n"))
+	mvcV1120Line, err := mvcTCPReader.ReadString('\n')
+	mvcV1150Line, err2 := mvcTCPReader.ReadString('\n')
 	_ = mvcTCPConn.Close()
-	if err != nil || mvcV1120Line != v1120Line {
-		return fmt.Errorf("FXTK V1120 standalone <-> MVC TCP wire parity failed: err=%v stand=%q mvc=%q", err, v1120Line, mvcV1120Line)
+	if err != nil || err2 != nil || mvcV1120Line != v1120Line || mvcV1150Line != v1150Line {
+		return fmt.Errorf("FXTK V1120/V1150 standalone <-> MVC TCP wire parity failed: err=%v/%v stand=%q mvc=%q", err, err2, v1150Line, mvcV1150Line)
 	}
 
 	udpConn, err := net.DialTimeout("udp", standSrv.Addr(), 3*time.Second)
@@ -1845,6 +1943,44 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		v1120.ZeroTrustGovernanceAnd2PC.NetCalcPBOOEndToEndDelaySec*1000.0,
 	)
 	fmt.Fprintf(out, "v1.12.0 Audit Digest SHA-256 : %s (Standalone == MVC)\n", v1120.AuditDigestSHA256)
+	v1150 := standSrv.Book.V1150Unification
+	fmt.Fprintf(out, "Basel CRE40-44 & 72.5%% Floor : SeniorSTC=%dbps (<Mezz=%dbps<Eq=%dbps) | 72.5%% FlooredRWA=USD %.2f (AddOn=USD %.2f, MDAHeadroom=USD %.2f)\n",
+		v1150.BaselSecuritizationAndOutputFloor.SeniorSTCRiskWeightBps,
+		v1150.BaselSecuritizationAndOutputFloor.MezzanineIRBARiskWeightBps,
+		v1150.BaselSecuritizationAndOutputFloor.EquityIRBARiskWeightBps,
+		float64(v1150.BaselSecuritizationAndOutputFloor.OutputFloorCapitalStack.FlooredRWA)/100.0,
+		float64(v1150.BaselSecuritizationAndOutputFloor.OutputFloorCapitalStack.OutputFloorAddOn)/100.0,
+		float64(v1150.BaselSecuritizationAndOutputFloor.OutputFloorCapitalStack.MDATriggerHeadroomMinor)/100.0,
+	)
+	fmt.Fprintf(out, "Simplex+colr.016/semt.002+SLP: SimplexCost=%d (Gap=%d) | colr.016+semt.002=%t | rANS=%.4f | SLP(ISINs=%d)=%t | DA-AC(Sanctions=%d)=%t\n",
+		v1150.SimplexTripartyCustodyAndCompression.SimplexResult.OptimalCost,
+		v1150.SimplexTripartyCustodyAndCompression.SimplexDualityGap,
+		v1150.SimplexTripartyCustodyAndCompression.Colr016RoundTripVerifiedOK && v1150.SimplexTripartyCustodyAndCompression.CustodyReconciliation.IsFullyReconciled,
+		v1150.SimplexTripartyCustodyAndCompression.InterleavedRANSCompressionRatio,
+		len(v1150.SimplexTripartyCustodyAndCompression.RePairExtractedISINs),
+		v1150.SimplexTripartyCustodyAndCompression.RePairRandomAccessISINExactOK,
+		v1150.SimplexTripartyCustodyAndCompression.DoubleArrayACSanctionsBlotterHit,
+		v1150.SimplexTripartyCustodyAndCompression.DoubleArrayACSanctionsProbeBlock,
+	)
+	fmt.Fprintf(out, "SQLite v0.17 QUALIFY+ZoneMap : QUALIFY=%d rows (%t) | LATERAL=%d rows (NullPreserved=%t) | ZoneMapSkip=%.2f%% | Integrity=%s\n",
+		len(v1150.SQLiteQualifyLateralAndZoneMap.QualifyTop2Rows),
+		v1150.SQLiteQualifyLateralAndZoneMap.QualifyReferenceParityOK,
+		len(v1150.SQLiteQualifyLateralAndZoneMap.LateralCounterpartyRows),
+		v1150.SQLiteQualifyLateralAndZoneMap.LateralNullPreservedOK,
+		v1150.SQLiteQualifyLateralAndZoneMap.ZoneMapColdSkipRatioPct,
+		v1150.SQLiteQualifyLateralAndZoneMap.IntegrityCheckResult,
+	)
+	fmt.Fprintf(out, "CWT-PoP+JARM+Passkey+MLS(4)  : CWT-PoP=%t | JARM=%t | HWPasskey(BE=0,BS=0)=%t | MLS(n=%d,epoch=%d,ct=%d)=%t | CQRS=%t\n",
+		v1150.ZeroTrustCWTPoPJARMPasskeyAndMLS.CWTPoPVerifiedOK && v1150.ZeroTrustCWTPoPJARMPasskeyAndMLS.JWTCWTCrossValidatedOK,
+		v1150.ZeroTrustCWTPoPJARMPasskeyAndMLS.JARMVerifiedOK,
+		v1150.ZeroTrustCWTPoPJARMPasskeyAndMLS.SyncedPasskeyRejectedForHighValueOK && v1150.ZeroTrustCWTPoPJARMPasskeyAndMLS.HardwarePasskeyAcceptedOK,
+		v1150.ZeroTrustCWTPoPJARMPasskeyAndMLS.MLSMemberCount,
+		v1150.ZeroTrustCWTPoPJARMPasskeyAndMLS.MLSEpochAfterUpdatePath,
+		v1150.ZeroTrustCWTPoPJARMPasskeyAndMLS.MLSUpdatePathCiphertextCount,
+		v1150.ZeroTrustCWTPoPJARMPasskeyAndMLS.MLSAllDealersDecryptedExact,
+		v1150.ZeroTrustCWTPoPJARMPasskeyAndMLS.CQRSIdempotentDedupOK,
+	)
+	fmt.Fprintf(out, "v1.15.0 Audit Digest SHA-256 : %s (Standalone == MVC)\n", v1150.AuditDigestSHA256)
 	fmt.Fprintf(out, "Standalone <-> MVC Parity    : BIT-EXACT VERIFIED\n")
 	return nil
 }
@@ -1852,6 +1988,7 @@ func runDemo(ctx context.Context, out io.Writer) error {
 func main() {
 	var (
 		demoMode           = flag.Bool("demo", false, "Run self-contained standalone + MVC FX Treasury parity demonstration and exit 0")
+		verifyMode         = flag.Bool("verify", false, "Verify all v1.15.0 Global FX Treasury standalone + MVC multiprotocol invariants and exit 0")
 		exportOpsBundleDir = flag.String("export-ops-bundle", "", "Synthesize & Ed25519-verify a production ops bundle into <dir> and exit 0")
 		addr               = flag.String("addr", "127.0.0.1:8097", "Bind host:port for server mode")
 		dataDir            = flag.String("data-dir", "", "Optional persistent data directory")
@@ -1873,9 +2010,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if *demoMode {
+	if *demoMode || *verifyMode {
 		if err := runDemo(ctx, os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "global-fx-treasury --demo failed: %v\n", err)
+			fmt.Fprintf(os.Stderr, "global-fx-treasury verification failed: %v\n", err)
 			os.Exit(1)
 		}
 		return

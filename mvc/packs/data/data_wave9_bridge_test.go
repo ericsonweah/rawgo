@@ -18,8 +18,8 @@ func TestDataPackWave9SQLiteV016FSTSAISCSAShardingEndToEnd(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	pack := datapack.New(datapack.Options{DatabaseFile: filepath.Join(tmpDir, "wave9.sqlite")})
-	if got := len(pack.Primitives()); got != 15 {
-		t.Fatalf("len(data.Primitives()) = %d, want 15", got)
+	if got := len(pack.Primitives()); got != 22 {
+		t.Fatalf("len(data.Primitives()) = %d, want 22", got)
 	}
 
 	cfg := config.New()
@@ -56,7 +56,7 @@ func TestDataPackWave9SQLiteV016FSTSAISCSAShardingEndToEnd(t *testing.T) {
 		t.Fatalf("decode response: %v", err)
 	}
 	if !rep.AllCertified ||
-		rep.SQLiteVersion != "v0.16.0" ||
+		rep.SQLiteVersion != "v0.17.0" ||
 		rep.FSTVersion != "v0.2.0" ||
 		rep.SAISVersion != "v0.2.0" ||
 		rep.CSAVersion != "v0.2.0" ||

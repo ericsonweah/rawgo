@@ -3,24 +3,24 @@ module github.com/ericsonweah/rawgo/examples/sovereign-press
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/mvc v1.13.0
+	github.com/ericsonweah/rawgo/mvc v1.16.0
 	github.com/ericsonweah/rawgo/primitives/access v0.3.0
 	github.com/ericsonweah/rawgo/primitives/admin v0.4.0
-	github.com/ericsonweah/rawgo/primitives/config v0.1.0
+	github.com/ericsonweah/rawgo/primitives/config v0.2.0
 	github.com/ericsonweah/rawgo/primitives/http v0.2.0
 	github.com/ericsonweah/rawgo/primitives/mail v0.3.0
 	github.com/ericsonweah/rawgo/primitives/queue v0.3.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/search v0.1.0
+	github.com/ericsonweah/rawgo/primitives/search v0.2.0
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0
-	github.com/ericsonweah/rawgo/primitives/session v0.1.0
+	github.com/ericsonweah/rawgo/primitives/session v0.2.0
 )
 
 require (
 	github.com/ericsonweah/rawgo/primitives/ai v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/assets v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/auth v0.15.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/cache v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/auth v0.16.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/cache v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/console v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/crdt v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/dotenv v0.1.0 // indirect
@@ -29,12 +29,12 @@ require (
 	github.com/ericsonweah/rawgo/primitives/hash v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/i18n v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/image v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/jwt v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/jwt v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/mcp v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/observe v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/raft v0.3.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/scheduler v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.16.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/scheduler v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.17.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/storage v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/validation v0.2.0 // indirect

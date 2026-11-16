@@ -16,8 +16,8 @@ func TestEvaluateIRBLEVLEXDvPAndBendersSuite(t *testing.T) {
 	ctx := context.Background()
 
 	pack := commercepack.New()
-	if got := len(pack.Primitives()); got != 23 {
-		t.Fatalf("len(commerce.Primitives()) = %d, want 23", got)
+	if got := len(pack.Primitives()); got != 24 {
+		t.Fatalf("len(commerce.Primitives()) = %d, want 24", got)
 	}
 
 	cfg := config.New()
@@ -54,7 +54,7 @@ func TestEvaluateIRBLEVLEXDvPAndBendersSuite(t *testing.T) {
 		t.Fatalf("unmarshal response: %v", err)
 	}
 	if !rep.AllCertified ||
-		rep.LedgerVersion != "v0.13.0" ||
+		rep.LedgerVersion != "v0.14.0" ||
 		rep.BendersVersion != "v0.2.0" ||
 		rep.IRBTotalCreditRWAMinor <= 0 ||
 		!rep.LeverageBufferCompliant ||

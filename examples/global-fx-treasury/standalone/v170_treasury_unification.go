@@ -68,50 +68,50 @@ func (r V170UnificationRequest) withDefaults() V170UnificationRequest {
 
 // V170Pacs009CoverReport summarizes ISO 20022 pacs.009.001.10 FI Cover Transfer settlement.
 type V170Pacs009CoverReport struct {
-	SettlementID         string                       `json:"settlement_id"`
-	MessageID            string                       `json:"message_id"`
-	Namespace            string                       `json:"namespace"`
-	SettlementMethod     string                       `json:"settlement_method"`
-	Direction            string                       `json:"direction"`
-	UETR                 string                       `json:"uetr"`
-	Currency             string                       `json:"currency"`
-	TotalSettledMinor    int64                        `json:"total_settled_minor"`
-	UnderlyingDebtor     string                       `json:"underlying_debtor"`
-	UnderlyingCreditor   string                       `json:"underlying_creditor"`
-	NostroClosingMinor   int64                        `json:"nostro_closing_minor"`
-	VostroClosingMinor   int64                        `json:"vostro_closing_minor"`
+	SettlementID         string                        `json:"settlement_id"`
+	MessageID            string                        `json:"message_id"`
+	Namespace            string                        `json:"namespace"`
+	SettlementMethod     string                        `json:"settlement_method"`
+	Direction            string                        `json:"direction"`
+	UETR                 string                        `json:"uetr"`
+	Currency             string                        `json:"currency"`
+	TotalSettledMinor    int64                         `json:"total_settled_minor"`
+	UnderlyingDebtor     string                        `json:"underlying_debtor"`
+	UnderlyingCreditor   string                        `json:"underlying_creditor"`
+	NostroClosingMinor   int64                         `json:"nostro_closing_minor"`
+	VostroClosingMinor   int64                         `json:"vostro_closing_minor"`
 	Legs                 []ledger.Pacs009V10SettledLeg `json:"legs"`
-	CanonicalXMLSHA256   string                       `json:"canonical_xml_sha256"`
-	CanonicalXML         string                       `json:"canonical_xml"`
-	TrialBalanceOK       bool                         `json:"trial_balance_ok"`
-	BalanceSheetBalanced bool                         `json:"balance_sheet_balanced"`
-	IdempotentReplayOK   bool                         `json:"idempotent_replay_ok"`
+	CanonicalXMLSHA256   string                        `json:"canonical_xml_sha256"`
+	CanonicalXML         string                        `json:"canonical_xml"`
+	TrialBalanceOK       bool                          `json:"trial_balance_ok"`
+	BalanceSheetBalanced bool                          `json:"balance_sheet_balanced"`
+	IdempotentReplayOK   bool                          `json:"idempotent_replay_ok"`
 }
 
 // V170BaselAndSettlementPillar aggregates Basel III SRP31 IRRBB, BCP40 LCR, NSF30 NSFR & pacs.009.001.10.
 type V170BaselAndSettlementPillar struct {
-	IRRBB       *ledger.IRRBBStandardizedReport `json:"irrbb"`
-	LCR         *ledger.BaselLCRReport          `json:"lcr"`
-	NSFR        *ledger.BaselNSFRReport         `json:"nsfr"`
-	Pacs009V10  V170Pacs009CoverReport          `json:"pacs009_v10"`
+	IRRBB      *ledger.IRRBBStandardizedReport `json:"irrbb"`
+	LCR        *ledger.BaselLCRReport          `json:"lcr"`
+	NSFR       *ledger.BaselNSFRReport         `json:"nsfr"`
+	Pacs009V10 V170Pacs009CoverReport          `json:"pacs009_v10"`
 }
 
 // V170MicrostructureAndAuctionsPillar aggregates L3 CLOB (Iceberg + STP + OFI + VWAP) and FBA / UST / VCG auctions.
 type V170MicrostructureAndAuctionsPillar struct {
-	Symbol                   string                                `json:"symbol"`
-	IcebergReplenished       bool                                  `json:"iceberg_replenished"`
-	IcebergRemainingDisplay  int64                                 `json:"iceberg_remaining_display"`
-	IcebergRemainingHidden   int64                                 `json:"iceberg_remaining_hidden"`
-	STPTriggeredCount        int                                   `json:"stp_triggered_count"`
-	STPMakerCanceledQty      int64                                 `json:"stp_maker_canceled_qty"`
-	ModifiedQueuePreservedOK bool                                  `json:"modified_queue_preserved_ok"`
-	Microstructure           orderbook.L3MicrostructureAnalytics   `json:"microstructure"`
-	VWAPSweep                orderbook.L3VWAPSweepResult           `json:"vwap_sweep"`
-	FrequentBatchAuction     auction.FrequentBatchOutcome          `json:"frequent_batch_auction"`
-	TreasurySinglePrice      auction.TreasuryAuctionOutcome        `json:"treasury_single_price"`
-	TreasuryMultiplePrice    auction.TreasuryAuctionOutcome        `json:"treasury_multiple_price"`
-	DealerCapTrimmedUnits    int64                                 `json:"dealer_cap_trimmed_units"`
-	VCGVerification          auction.VCGVerificationReport         `json:"vcg_verification"`
+	Symbol                   string                              `json:"symbol"`
+	IcebergReplenished       bool                                `json:"iceberg_replenished"`
+	IcebergRemainingDisplay  int64                               `json:"iceberg_remaining_display"`
+	IcebergRemainingHidden   int64                               `json:"iceberg_remaining_hidden"`
+	STPTriggeredCount        int                                 `json:"stp_triggered_count"`
+	STPMakerCanceledQty      int64                               `json:"stp_maker_canceled_qty"`
+	ModifiedQueuePreservedOK bool                                `json:"modified_queue_preserved_ok"`
+	Microstructure           orderbook.L3MicrostructureAnalytics `json:"microstructure"`
+	VWAPSweep                orderbook.L3VWAPSweepResult         `json:"vwap_sweep"`
+	FrequentBatchAuction     auction.FrequentBatchOutcome        `json:"frequent_batch_auction"`
+	TreasurySinglePrice      auction.TreasuryAuctionOutcome      `json:"treasury_single_price"`
+	TreasuryMultiplePrice    auction.TreasuryAuctionOutcome      `json:"treasury_multiple_price"`
+	DealerCapTrimmedUnits    int64                               `json:"dealer_cap_trimmed_units"`
+	VCGVerification          auction.VCGVerificationReport       `json:"vcg_verification"`
 }
 
 // V170AlignedTradeQuoteRow records one FX spot trade aligned to its latest pre-trade L1 quote via SQL ASOF JOIN.
@@ -130,41 +130,41 @@ type V170AlignedTradeQuoteRow struct {
 
 // V170LakehouseAndAnalyticsPillar aggregates SQLite v0.14.0, Parquet v0.2.0, Roaring64 v0.2.0, and Erasure LRC v0.2.0.
 type V170LakehouseAndAnalyticsPillar struct {
-	DPccpLeafOrder               []int                      `json:"dpccp_leaf_order"`
-	DPccpOperator                string                     `json:"dpccp_operator"`
-	DPccpEstimatedRows           float64                    `json:"dpccp_estimated_rows"`
-	DPccpTotalCost               float64                    `json:"dpccp_total_cost"`
-	DPccpConnectedSubgraphs      int                        `json:"dpccp_connected_subgraphs"`
-	DPccpComplementPairs         int                        `json:"dpccp_complement_pairs"`
-	VectorizedBloomJoinStats     sqlite.BloomJoinStats      `json:"vectorized_bloom_join_stats"`
-	AsofExplainPlanStep          string                     `json:"asof_explain_plan_step"`
-	AsofAlignedRows              []V170AlignedTradeQuoteRow `json:"asof_aligned_rows"`
-	AsofVectorizedParityOK       bool                       `json:"asof_vectorized_parity_ok"`
-	ParquetArchiveBytes          int                        `json:"parquet_archive_bytes"`
-	ParquetArchiveSHA256         string                     `json:"parquet_archive_sha256"`
-	ParquetTotalRowGroups        int                        `json:"parquet_total_row_groups"`
-	ParquetZoneMapPruned         int                        `json:"parquet_zone_map_pruned"`
-	ParquetBloomPruned           int                        `json:"parquet_bloom_pruned"`
-	ParquetRowGroupsScanned      int                        `json:"parquet_row_groups_scanned"`
-	ParquetRowsReturned          int                        `json:"parquet_rows_returned"`
-	ParquetProjectedCols         []string                   `json:"parquet_projected_cols"`
-	ParquetMatchedCorridor       string                     `json:"parquet_matched_corridor"`
-	ParquetMatchedMidPrice       float64                    `json:"parquet_matched_mid_price"`
-	Roaring64CLSCount            uint64                     `json:"roaring64_cls_count"`
-	Roaring64PrimeBrokerCount    uint64                     `json:"roaring64_prime_broker_count"`
-	Roaring64IntersectionCount   uint64                     `json:"roaring64_intersection_count"`
-	Roaring64UnionCount          uint64                     `json:"roaring64_union_count"`
-	Roaring64XorCount            uint64                     `json:"roaring64_xor_count"`
-	Roaring64JaccardIndex        float64                    `json:"roaring64_jaccard_index"`
-	Roaring64WireBytes           int                        `json:"roaring64_wire_bytes"`
-	Roaring64WireSHA256          string                     `json:"roaring64_wire_sha256"`
-	WALStripeDataShards          int                        `json:"wal_stripe_data_shards"`
-	WALStripeLocalGroups         int                        `json:"wal_stripe_local_groups"`
-	WALStripeGlobalParity        int                        `json:"wal_stripe_global_parity"`
-	WALLocalRepairPeersRead      []int                      `json:"wal_local_repair_peers_read"`
-	WALSilentCorruptionAudit     erasure.CorruptionAuditReport `json:"wal_silent_corruption_audit"`
-	WALPayloadSHA256             string                     `json:"wal_payload_sha256"`
-	WALPostRepairExactMatch      bool                       `json:"wal_post_repair_exact_match"`
+	DPccpLeafOrder             []int                         `json:"dpccp_leaf_order"`
+	DPccpOperator              string                        `json:"dpccp_operator"`
+	DPccpEstimatedRows         float64                       `json:"dpccp_estimated_rows"`
+	DPccpTotalCost             float64                       `json:"dpccp_total_cost"`
+	DPccpConnectedSubgraphs    int                           `json:"dpccp_connected_subgraphs"`
+	DPccpComplementPairs       int                           `json:"dpccp_complement_pairs"`
+	VectorizedBloomJoinStats   sqlite.BloomJoinStats         `json:"vectorized_bloom_join_stats"`
+	AsofExplainPlanStep        string                        `json:"asof_explain_plan_step"`
+	AsofAlignedRows            []V170AlignedTradeQuoteRow    `json:"asof_aligned_rows"`
+	AsofVectorizedParityOK     bool                          `json:"asof_vectorized_parity_ok"`
+	ParquetArchiveBytes        int                           `json:"parquet_archive_bytes"`
+	ParquetArchiveSHA256       string                        `json:"parquet_archive_sha256"`
+	ParquetTotalRowGroups      int                           `json:"parquet_total_row_groups"`
+	ParquetZoneMapPruned       int                           `json:"parquet_zone_map_pruned"`
+	ParquetBloomPruned         int                           `json:"parquet_bloom_pruned"`
+	ParquetRowGroupsScanned    int                           `json:"parquet_row_groups_scanned"`
+	ParquetRowsReturned        int                           `json:"parquet_rows_returned"`
+	ParquetProjectedCols       []string                      `json:"parquet_projected_cols"`
+	ParquetMatchedCorridor     string                        `json:"parquet_matched_corridor"`
+	ParquetMatchedMidPrice     float64                       `json:"parquet_matched_mid_price"`
+	Roaring64CLSCount          uint64                        `json:"roaring64_cls_count"`
+	Roaring64PrimeBrokerCount  uint64                        `json:"roaring64_prime_broker_count"`
+	Roaring64IntersectionCount uint64                        `json:"roaring64_intersection_count"`
+	Roaring64UnionCount        uint64                        `json:"roaring64_union_count"`
+	Roaring64XorCount          uint64                        `json:"roaring64_xor_count"`
+	Roaring64JaccardIndex      float64                       `json:"roaring64_jaccard_index"`
+	Roaring64WireBytes         int                           `json:"roaring64_wire_bytes"`
+	Roaring64WireSHA256        string                        `json:"roaring64_wire_sha256"`
+	WALStripeDataShards        int                           `json:"wal_stripe_data_shards"`
+	WALStripeLocalGroups       int                           `json:"wal_stripe_local_groups"`
+	WALStripeGlobalParity      int                           `json:"wal_stripe_global_parity"`
+	WALLocalRepairPeersRead    []int                         `json:"wal_local_repair_peers_read"`
+	WALSilentCorruptionAudit   erasure.CorruptionAuditReport `json:"wal_silent_corruption_audit"`
+	WALPayloadSHA256           string                        `json:"wal_payload_sha256"`
+	WALPostRepairExactMatch    bool                          `json:"wal_post_repair_exact_match"`
 }
 
 // V170ZeroTrustPQPrivacyPillar aggregates PQC v0.2.0, Auth v0.13.0, ORAM v0.2.0, and Privacy v0.2.0.
@@ -207,17 +207,17 @@ type V170ZeroTrustPQPrivacyPillar struct {
 // V170TreasuryUnificationReport is the canonical v1.7.0 flagship unification report shared identically
 // by standalone and MVC modes (`reflect.DeepEqual` equal after normalizing `Mode`).
 type V170TreasuryUnificationReport struct {
-	Version                     string                              `json:"version"`
-	Mode                        string                              `json:"mode"`
-	DeskID                      string                              `json:"desk_id"`
-	InstitutionBIC              string                              `json:"institution_bic"`
-	Request                     V170UnificationRequest              `json:"request"`
-	BaselAndSettlement          V170BaselAndSettlementPillar        `json:"basel_and_settlement"`
-	MicrostructureAndAuctions   V170MicrostructureAndAuctionsPillar `json:"microstructure_and_auctions"`
-	LakehouseAndAnalytics       V170LakehouseAndAnalyticsPillar     `json:"lakehouse_and_analytics"`
-	ZeroTrustPQAndPrivacy       V170ZeroTrustPQPrivacyPillar        `json:"zero_trust_pq_and_privacy"`
-	AllInvariantsVerified       bool                                `json:"all_invariants_verified"`
-	AuditDigestSHA256           string                              `json:"audit_digest_sha256"`
+	Version                   string                              `json:"version"`
+	Mode                      string                              `json:"mode"`
+	DeskID                    string                              `json:"desk_id"`
+	InstitutionBIC            string                              `json:"institution_bic"`
+	Request                   V170UnificationRequest              `json:"request"`
+	BaselAndSettlement        V170BaselAndSettlementPillar        `json:"basel_and_settlement"`
+	MicrostructureAndAuctions V170MicrostructureAndAuctionsPillar `json:"microstructure_and_auctions"`
+	LakehouseAndAnalytics     V170LakehouseAndAnalyticsPillar     `json:"lakehouse_and_analytics"`
+	ZeroTrustPQAndPrivacy     V170ZeroTrustPQPrivacyPillar        `json:"zero_trust_pq_and_privacy"`
+	AllInvariantsVerified     bool                                `json:"all_invariants_verified"`
+	AuditDigestSHA256         string                              `json:"audit_digest_sha256"`
 }
 
 // SeedSQLiteV0140TemporalTables seeds the deterministic FX L1 quotes and FX spot trade blotter tables
@@ -1528,27 +1528,27 @@ func V170UnificationPayload(book *TreasuryBook, mode string) *V170TreasuryUnific
 func V170TCPPayload(book *TreasuryBook) map[string]any {
 	u := book.V170Unification
 	return map[string]any{
-		"desk_id":                     DeskID,
-		"wire_magic":                  CustomTCPMagic4,
-		"version":                     u.Version,
-		"irrbb_max_eve_loss_minor":    u.BaselAndSettlement.IRRBB.MaxEVELossMinor,
-		"irrbb_max_eve_scenario":      u.BaselAndSettlement.IRRBB.MaxEVEShockScenario,
-		"irrbb_outlier_breached":      u.BaselAndSettlement.IRRBB.OutlierBreached,
-		"basel_lcr_bps":               u.BaselAndSettlement.LCR.LCRBps,
-		"basel_nsfr_bps":              u.BaselAndSettlement.NSFR.NSFRBps,
-		"pacs009_v10_settled_minor":   u.BaselAndSettlement.Pacs009V10.TotalSettledMinor,
-		"l3_microprice_ticks":         u.MicrostructureAndAuctions.Microstructure.MicropriceTicks,
-		"fba_clearing_price_ticks":    u.MicrostructureAndAuctions.FrequentBatchAuction.ClearingPriceTicks,
-		"ust_single_stop_out_bps":     u.MicrostructureAndAuctions.TreasurySinglePrice.StopOutRateBps,
-		"asof_aligned_trade_count":    len(u.LakehouseAndAnalytics.AsofAlignedRows),
-		"parquet_bloom_pruned":        u.LakehouseAndAnalytics.ParquetBloomPruned,
-		"roaring64_jaccard":           u.LakehouseAndAnalytics.Roaring64JaccardIndex,
-		"wal_lrc_repaired":            u.LakehouseAndAnalytics.WALPostRepairExactMatch,
-		"pq_composite_jwt_dpop_ok":    u.ZeroTrustPQAndPrivacy.CompositeJWTAndDPoPOK,
-		"oram_oblivious_reads_ok":     u.ZeroTrustPQAndPrivacy.ORAMObliviousReadsOK,
-		"rdp_approx_epsilon":          u.ZeroTrustPQAndPrivacy.RDPApproxEpsilon,
-		"all_invariants_verified":     u.AllInvariantsVerified,
-		"v170_audit_digest_sha256":    u.AuditDigestSHA256,
+		"desk_id":                   DeskID,
+		"wire_magic":                CustomTCPMagic4,
+		"version":                   u.Version,
+		"irrbb_max_eve_loss_minor":  u.BaselAndSettlement.IRRBB.MaxEVELossMinor,
+		"irrbb_max_eve_scenario":    u.BaselAndSettlement.IRRBB.MaxEVEShockScenario,
+		"irrbb_outlier_breached":    u.BaselAndSettlement.IRRBB.OutlierBreached,
+		"basel_lcr_bps":             u.BaselAndSettlement.LCR.LCRBps,
+		"basel_nsfr_bps":            u.BaselAndSettlement.NSFR.NSFRBps,
+		"pacs009_v10_settled_minor": u.BaselAndSettlement.Pacs009V10.TotalSettledMinor,
+		"l3_microprice_ticks":       u.MicrostructureAndAuctions.Microstructure.MicropriceTicks,
+		"fba_clearing_price_ticks":  u.MicrostructureAndAuctions.FrequentBatchAuction.ClearingPriceTicks,
+		"ust_single_stop_out_bps":   u.MicrostructureAndAuctions.TreasurySinglePrice.StopOutRateBps,
+		"asof_aligned_trade_count":  len(u.LakehouseAndAnalytics.AsofAlignedRows),
+		"parquet_bloom_pruned":      u.LakehouseAndAnalytics.ParquetBloomPruned,
+		"roaring64_jaccard":         u.LakehouseAndAnalytics.Roaring64JaccardIndex,
+		"wal_lrc_repaired":          u.LakehouseAndAnalytics.WALPostRepairExactMatch,
+		"pq_composite_jwt_dpop_ok":  u.ZeroTrustPQAndPrivacy.CompositeJWTAndDPoPOK,
+		"oram_oblivious_reads_ok":   u.ZeroTrustPQAndPrivacy.ORAMObliviousReadsOK,
+		"rdp_approx_epsilon":        u.ZeroTrustPQAndPrivacy.RDPApproxEpsilon,
+		"all_invariants_verified":   u.AllInvariantsVerified,
+		"v170_audit_digest_sha256":  u.AuditDigestSHA256,
 	}
 }
 

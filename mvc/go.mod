@@ -8,18 +8,18 @@ require (
 	github.com/ericsonweah/rawgo/primitives/acme v0.2.0
 	github.com/ericsonweah/rawgo/primitives/actor v0.2.0
 	github.com/ericsonweah/rawgo/primitives/admin v0.4.0
-	github.com/ericsonweah/rawgo/primitives/admm v0.1.0
-	github.com/ericsonweah/rawgo/primitives/aho v0.1.0
+	github.com/ericsonweah/rawgo/primitives/admm v0.2.0
+	github.com/ericsonweah/rawgo/primitives/aho v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ai v0.1.0
 	github.com/ericsonweah/rawgo/primitives/analytics v0.1.0
 	github.com/ericsonweah/rawgo/primitives/analyzer v0.1.0
-	github.com/ericsonweah/rawgo/primitives/angluin v0.1.0
+	github.com/ericsonweah/rawgo/primitives/angluin v0.2.0
 	github.com/ericsonweah/rawgo/primitives/anomaly v0.1.0
-	github.com/ericsonweah/rawgo/primitives/arithcode v0.1.0
+	github.com/ericsonweah/rawgo/primitives/arithcode v0.2.0
 	github.com/ericsonweah/rawgo/primitives/arnoldi v0.1.0
 	github.com/ericsonweah/rawgo/primitives/assets v0.1.0
 	github.com/ericsonweah/rawgo/primitives/auction v0.2.0
-	github.com/ericsonweah/rawgo/primitives/auth v0.15.0
+	github.com/ericsonweah/rawgo/primitives/auth v0.16.0
 	github.com/ericsonweah/rawgo/primitives/automata v0.1.0
 	github.com/ericsonweah/rawgo/primitives/baumwelch v0.1.0
 	github.com/ericsonweah/rawgo/primitives/bch v0.1.0
@@ -30,7 +30,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/benders v0.2.0
 	github.com/ericsonweah/rawgo/primitives/bft v0.2.0
 	github.com/ericsonweah/rawgo/primitives/bicgstab v0.1.0
-	github.com/ericsonweah/rawgo/primitives/bitap v0.1.0
+	github.com/ericsonweah/rawgo/primitives/bitap v0.2.0
 	github.com/ericsonweah/rawgo/primitives/blossom v0.1.0
 	github.com/ericsonweah/rawgo/primitives/bridge v0.2.0
 	github.com/ericsonweah/rawgo/primitives/bronkerbosch v0.1.0
@@ -38,7 +38,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/bson v0.1.0
 	github.com/ericsonweah/rawgo/primitives/buchi v0.2.0
 	github.com/ericsonweah/rawgo/primitives/bwt v0.1.0
-	github.com/ericsonweah/rawgo/primitives/cache v0.2.0
+	github.com/ericsonweah/rawgo/primitives/cache v0.3.0
 	github.com/ericsonweah/rawgo/primitives/cas v0.1.0
 	github.com/ericsonweah/rawgo/primitives/causal v0.2.0
 	github.com/ericsonweah/rawgo/primitives/cca v0.1.0
@@ -60,7 +60,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/control v0.3.0
 	github.com/ericsonweah/rawgo/primitives/copula v0.2.0
 	github.com/ericsonweah/rawgo/primitives/crdt v0.3.0
-	github.com/ericsonweah/rawgo/primitives/crypto v0.2.0
+	github.com/ericsonweah/rawgo/primitives/crypto v0.3.0
 	github.com/ericsonweah/rawgo/primitives/csa v0.2.0
 	github.com/ericsonweah/rawgo/primitives/css v0.1.0
 	github.com/ericsonweah/rawgo/primitives/cyk v0.1.0
@@ -87,7 +87,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/ergodic v0.1.0
 	github.com/ericsonweah/rawgo/primitives/etdrk4 v0.2.0
 	github.com/ericsonweah/rawgo/primitives/event v0.2.0
-	github.com/ericsonweah/rawgo/primitives/eventsource v0.1.0
+	github.com/ericsonweah/rawgo/primitives/eventsource v0.2.0
 	github.com/ericsonweah/rawgo/primitives/evt v0.2.0
 	github.com/ericsonweah/rawgo/primitives/faker v0.2.0
 	github.com/ericsonweah/rawgo/primitives/fca v0.1.0
@@ -104,7 +104,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/fvm v0.2.0
 	github.com/ericsonweah/rawgo/primitives/gametheory v0.1.0
 	github.com/ericsonweah/rawgo/primitives/gaussquad v0.2.0
-	github.com/ericsonweah/rawgo/primitives/gentzen v0.10.0
+	github.com/ericsonweah/rawgo/primitives/gentzen v0.11.0
 	github.com/ericsonweah/rawgo/primitives/geo v0.1.0
 	github.com/ericsonweah/rawgo/primitives/geodb v0.1.0
 	github.com/ericsonweah/rawgo/primitives/glushkov v0.1.0
@@ -113,7 +113,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/gossip v0.2.0
 	github.com/ericsonweah/rawgo/primitives/gp v0.1.0
 	github.com/ericsonweah/rawgo/primitives/graph v0.1.0
-	github.com/ericsonweah/rawgo/primitives/graphql v0.2.0
+	github.com/ericsonweah/rawgo/primitives/graphql v0.3.0
 	github.com/ericsonweah/rawgo/primitives/grobner v0.2.0
 	github.com/ericsonweah/rawgo/primitives/hash v0.1.0
 	github.com/ericsonweah/rawgo/primitives/helpers v0.2.0
@@ -133,7 +133,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/johnson v0.1.0
 	github.com/ericsonweah/rawgo/primitives/journal v0.2.0
 	github.com/ericsonweah/rawgo/primitives/js v1.0.0
-	github.com/ericsonweah/rawgo/primitives/jwt v0.2.0
+	github.com/ericsonweah/rawgo/primitives/jwt v0.3.0
 	github.com/ericsonweah/rawgo/primitives/kalmansmooth v0.1.0
 	github.com/ericsonweah/rawgo/primitives/karger v0.1.0
 	github.com/ericsonweah/rawgo/primitives/knuthbendix v0.2.0
@@ -142,9 +142,9 @@ require (
 	github.com/ericsonweah/rawgo/primitives/lanczos v0.1.0
 	github.com/ericsonweah/rawgo/primitives/lattice v0.2.0
 	github.com/ericsonweah/rawgo/primitives/lbfgs v0.1.0
-	github.com/ericsonweah/rawgo/primitives/lbm v0.1.0
-	github.com/ericsonweah/rawgo/primitives/ldpc v0.1.0
-	github.com/ericsonweah/rawgo/primitives/ledger v0.13.0
+	github.com/ericsonweah/rawgo/primitives/lbm v0.2.0
+	github.com/ericsonweah/rawgo/primitives/ldpc v0.2.0
+	github.com/ericsonweah/rawgo/primitives/ledger v0.14.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/lobpcg v0.1.0
 	github.com/ericsonweah/rawgo/primitives/logger v0.2.0
@@ -172,7 +172,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/multigrid v0.2.0
 	github.com/ericsonweah/rawgo/primitives/myersdiff v0.1.0
 	github.com/ericsonweah/rawgo/primitives/netcalc v0.2.0
-	github.com/ericsonweah/rawgo/primitives/networksimplex v0.1.0
+	github.com/ericsonweah/rawgo/primitives/networksimplex v0.2.0
 	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
 	github.com/ericsonweah/rawgo/primitives/nmf v0.1.0
 	github.com/ericsonweah/rawgo/primitives/notify v0.2.0
@@ -200,7 +200,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/phone v0.2.0
 	github.com/ericsonweah/rawgo/primitives/planarity v0.1.0
 	github.com/ericsonweah/rawgo/primitives/pm v0.1.0
-	github.com/ericsonweah/rawgo/primitives/polar v0.1.0
+	github.com/ericsonweah/rawgo/primitives/polar v0.2.0
 	github.com/ericsonweah/rawgo/primitives/policy v0.2.0
 	github.com/ericsonweah/rawgo/primitives/pqc v0.2.0
 	github.com/ericsonweah/rawgo/primitives/privacy v0.2.0
@@ -218,10 +218,10 @@ require (
 	github.com/ericsonweah/rawgo/primitives/raft v0.3.0
 	github.com/ericsonweah/rawgo/primitives/rawmongo v0.2.0
 	github.com/ericsonweah/rawgo/primitives/realtime v0.1.0
-	github.com/ericsonweah/rawgo/primitives/reconcile v0.2.0
+	github.com/ericsonweah/rawgo/primitives/reconcile v0.3.0
 	github.com/ericsonweah/rawgo/primitives/redis v0.2.0
 	github.com/ericsonweah/rawgo/primitives/reedsolomon v0.1.0
-	github.com/ericsonweah/rawgo/primitives/repair v0.1.0
+	github.com/ericsonweah/rawgo/primitives/repair v0.2.0
 	github.com/ericsonweah/rawgo/primitives/resilience v0.2.0
 	github.com/ericsonweah/rawgo/primitives/riccati v0.1.0
 	github.com/ericsonweah/rawgo/primitives/rk45 v0.1.0
@@ -234,7 +234,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/sais v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sbom v0.2.0
 	github.com/ericsonweah/rawgo/primitives/scheduler v0.2.0
-	github.com/ericsonweah/rawgo/primitives/schemareg v0.1.0
+	github.com/ericsonweah/rawgo/primitives/schemareg v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sde v0.4.0
 	github.com/ericsonweah/rawgo/primitives/sdp v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sdspa v0.2.0
@@ -254,8 +254,8 @@ require (
 	github.com/ericsonweah/rawgo/primitives/spectral v0.1.0
 	github.com/ericsonweah/rawgo/primitives/sph v0.1.0
 	github.com/ericsonweah/rawgo/primitives/sql v0.4.0
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.16.0
-	github.com/ericsonweah/rawgo/primitives/sqp v0.1.0
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.17.0
+	github.com/ericsonweah/rawgo/primitives/sqp v0.2.0
 	github.com/ericsonweah/rawgo/primitives/stm v0.2.0
 	github.com/ericsonweah/rawgo/primitives/stoerwagner v0.1.0
 	github.com/ericsonweah/rawgo/primitives/storage v0.3.0
@@ -281,10 +281,10 @@ require (
 	github.com/ericsonweah/rawgo/primitives/tutte v0.1.0
 	github.com/ericsonweah/rawgo/primitives/twopc v0.2.0
 	github.com/ericsonweah/rawgo/primitives/udp v0.1.0
-	github.com/ericsonweah/rawgo/primitives/ukkonen v0.1.0
+	github.com/ericsonweah/rawgo/primitives/ukkonen v0.2.0
 	github.com/ericsonweah/rawgo/primitives/unified v0.12.0
 	github.com/ericsonweah/rawgo/primitives/validation v0.2.0
-	github.com/ericsonweah/rawgo/primitives/vass v0.1.0
+	github.com/ericsonweah/rawgo/primitives/vass v0.2.0
 	github.com/ericsonweah/rawgo/primitives/vault v0.2.0
 	github.com/ericsonweah/rawgo/primitives/vcs v0.1.0
 	github.com/ericsonweah/rawgo/primitives/vector v0.2.0

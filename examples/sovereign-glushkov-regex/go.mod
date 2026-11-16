@@ -3,7 +3,7 @@ module github.com/ericsonweah/rawgo/examples/sovereign-glushkov-regex
 go 1.27.3
 
 require (
-	github.com/ericsonweah/rawgo/primitives/angluin v0.1.0
+	github.com/ericsonweah/rawgo/primitives/angluin v0.2.0
 	github.com/ericsonweah/rawgo/primitives/automata v0.1.0
 	github.com/ericsonweah/rawgo/primitives/glushkov v0.1.0
 	github.com/ericsonweah/rawgo/primitives/hopcroft v0.1.0

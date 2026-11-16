@@ -50,7 +50,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "kripke", ModulePath: "github.com/ericsonweah/rawgo/primitives/kripke", Version: "v0.5.0"},
 		{Name: "belief", ModulePath: "github.com/ericsonweah/rawgo/primitives/belief", Version: "v0.2.0"},
 		{Name: "causal", ModulePath: "github.com/ericsonweah/rawgo/primitives/causal", Version: "v0.2.0"},
-		{Name: "gentzen", ModulePath: "github.com/ericsonweah/rawgo/primitives/gentzen", Version: "v0.10.0"},
+		{Name: "gentzen", ModulePath: "github.com/ericsonweah/rawgo/primitives/gentzen", Version: "v0.11.0"},
 		{Name: "lattice", ModulePath: "github.com/ericsonweah/rawgo/primitives/lattice", Version: "v0.2.0"},
 		{Name: "egraph", ModulePath: "github.com/ericsonweah/rawgo/primitives/egraph", Version: "v0.3.0"},
 		{Name: "absinterp", ModulePath: "github.com/ericsonweah/rawgo/primitives/absinterp", Version: "v0.2.0"},
@@ -61,6 +61,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "lsp", ModulePath: "github.com/ericsonweah/rawgo/primitives/lsp", Version: "v0.2.0"},
 		{Name: "knuthbendix", ModulePath: "github.com/ericsonweah/rawgo/primitives/knuthbendix", Version: "v0.2.0"},
 		{Name: "lr1", ModulePath: "github.com/ericsonweah/rawgo/primitives/lr1", Version: "v0.2.0"},
+		{Name: "angluin", ModulePath: "github.com/ericsonweah/rawgo/primitives/angluin", Version: "v0.2.0"},
 	}
 }
 
@@ -271,6 +272,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/ai/freudenthal-knuthbendix-lr1", wave9FreudHandler)
 	app.Router.Handle(http.MethodPost, "/api/ai/freudenthal-knuthbendix-lr1", wave9FreudHandler)
+
+	app.RegisterOperation("ai.wave10.poincare_postnikov_angluin", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return VerifyPoincareDualityPostnikovWhiteheadAndAngluin(opCtx)
+	})
+	wave10PoincareHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w10Err := VerifyPoincareDualityPostnikovWhiteheadAndAngluin(r.Context())
+		if w10Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w10Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ai/poincare-postnikov-angluin", wave10PoincareHandler)
+	app.Router.Handle(http.MethodPost, "/api/ai/poincare-postnikov-angluin", wave10PoincareHandler)
 
 	app.Router.Handle(http.MethodGet, "/_packs/ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{

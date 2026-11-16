@@ -107,30 +107,30 @@ func NewTreasuryService(book *TreasuryBook, mode string) *TreasuryService {
 // V180Camt053EODReport summarizes ISO 20022 camt.053.001.10 EOD statement generation, XML round-trip,
 // and three-way Ledger + CRC32C FileJournal reconciliation.
 type V180Camt053EODReport struct {
-	Namespace                string   `json:"namespace"`
-	MessageID                string   `json:"message_id"`
-	StatementID              string   `json:"statement_id"`
-	AccountIBAN              string   `json:"account_iban"`
-	ServicerBIC              string   `json:"servicer_bic"`
-	Currency                 string   `json:"currency"`
-	OpeningBalanceMinor      int64    `json:"opening_balance_minor"`
-	ClosingBalanceMinor      int64    `json:"closing_balance_minor"`
-	InterimAvailableMinor    int64    `json:"interim_available_minor"`
-	TotalCreditsMinor        int64    `json:"total_credits_minor"`
-	TotalDebitsMinor         int64    `json:"total_debits_minor"`
-	BookedUETRs              []string `json:"booked_uetrs"`
-	CanonicalXMLBytes        int      `json:"canonical_xml_bytes"`
-	CanonicalXMLSHA256       string   `json:"canonical_xml_sha256"`
-	CanonicalXML             string   `json:"canonical_xml"`
-	Balanced                 bool     `json:"balanced"`
-	ThreeWayReconciled       bool     `json:"three_way_reconciled"`
-	JournalVerified          bool     `json:"journal_verified"`
-	JournalFrameCount        int      `json:"journal_frame_count"`
-	MatchedCount             int      `json:"matched_count"`
-	UnmatchedCount           int      `json:"unmatched_count"`
-	IgnoredPendingCount      int      `json:"ignored_pending_count"`
-	ReconcileAuditHashHex    string   `json:"reconcile_audit_hash_hex"`
-	TamperedCLBDRejected     bool     `json:"tampered_clbd_rejected"`
+	Namespace             string   `json:"namespace"`
+	MessageID             string   `json:"message_id"`
+	StatementID           string   `json:"statement_id"`
+	AccountIBAN           string   `json:"account_iban"`
+	ServicerBIC           string   `json:"servicer_bic"`
+	Currency              string   `json:"currency"`
+	OpeningBalanceMinor   int64    `json:"opening_balance_minor"`
+	ClosingBalanceMinor   int64    `json:"closing_balance_minor"`
+	InterimAvailableMinor int64    `json:"interim_available_minor"`
+	TotalCreditsMinor     int64    `json:"total_credits_minor"`
+	TotalDebitsMinor      int64    `json:"total_debits_minor"`
+	BookedUETRs           []string `json:"booked_uetrs"`
+	CanonicalXMLBytes     int      `json:"canonical_xml_bytes"`
+	CanonicalXMLSHA256    string   `json:"canonical_xml_sha256"`
+	CanonicalXML          string   `json:"canonical_xml"`
+	Balanced              bool     `json:"balanced"`
+	ThreeWayReconciled    bool     `json:"three_way_reconciled"`
+	JournalVerified       bool     `json:"journal_verified"`
+	JournalFrameCount     int      `json:"journal_frame_count"`
+	MatchedCount          int      `json:"matched_count"`
+	UnmatchedCount        int      `json:"unmatched_count"`
+	IgnoredPendingCount   int      `json:"ignored_pending_count"`
+	ReconcileAuditHashHex string   `json:"reconcile_audit_hash_hex"`
+	TamperedCLBDRejected  bool     `json:"tampered_clbd_rejected"`
 }
 
 // V180BaselNettingAndCamt053Pillar aggregates Pillar 1: Basel III MAR50 SA-CVA, OPE25 SMA OpRisk,

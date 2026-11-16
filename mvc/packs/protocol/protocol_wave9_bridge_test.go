@@ -15,8 +15,8 @@ import (
 func TestProtocolPackWave9NetCalcAndWebRTCEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	pack := protocolpack.New()
-	if got := len(pack.Primitives()); got != 9 {
-		t.Fatalf("len(protocol.Primitives()) = %d, want 9", got)
+	if got := len(pack.Primitives()); got != 12 {
+		t.Fatalf("len(protocol.Primitives()) = %d, want 12", got)
 	}
 
 	cfg := config.New()

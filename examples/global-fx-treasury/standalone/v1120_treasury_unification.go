@@ -150,29 +150,29 @@ type V1120SQLiteAQEIVMPivotPillar struct {
 // V1120LexiconAndSelfIndexPillar aggregates Pillar 2: FST v0.2.0 Compiled MA-FST + Levenshtein/Damerau-OSA,
 // SA-IS v0.2.0 Enhanced Suffix Array (O(1) LCE + Supermaximal ISO 20022 XML Motifs + BWT), and CSA v0.2.0 Self-Index.
 type V1120LexiconAndSelfIndexPillar struct {
-	FSTEntryCount               int                      `json:"fst_entry_count"`
-	FSTNumStates                int                      `json:"fst_num_states"`
-	FSTNumTransitions           int                      `json:"fst_num_transitions"`
-	FSTCompiledBytes            int                      `json:"fst_compiled_bytes"`
-	FSTExactLookupOK            bool                     `json:"fst_exact_lookup_ok"`
-	FSTRangeScanCount           int                      `json:"fst_range_scan_count"`
-	FSTFuzzyLevenshteinHits     []fst.FuzzyMatch         `json:"fst_fuzzy_levenshtein_hits"`
-	FSTFuzzyDamerauHits         []fst.FuzzyMatch         `json:"fst_fuzzy_damerau_hits"`
-	ESACorpusBytes              int                      `json:"esa_corpus_bytes"`
-	ESADistinctSubstrings       int64                    `json:"esa_distinct_substrings"`
-	ESALongestRepeatLen         int                      `json:"esa_longest_repeat_len"`
-	ESALCEISINMatchLen          int                      `json:"esa_lce_isin_match_len"`
-	ESALCEExactVerified         bool                     `json:"esa_lce_exact_verified"`
-	ESABWTRoundTripExact        bool                     `json:"esa_bwt_round_trip_exact"`
-	ESASupermaximalMotifCount   int                      `json:"esa_supermaximal_motif_count"`
-	ESATopSupermaximalMotifs    []sais.SupermaximalRepeat `json:"esa_top_supermaximal_motifs"`
-	CSAAuditCorpusBytes         int                      `json:"csa_audit_corpus_bytes"`
-	CSACompressedSpaceBytes     int                      `json:"csa_compressed_space_bytes"`
-	CSADvPUETRCount             int                      `json:"csa_dvp_uetr_count"`
-	CSADvPUETROffsets           []int                    `json:"csa_dvp_uetr_offsets"`
-	CSATagCount                 int                      `json:"csa_tag_count"`
-	CSAExtractedDvPLine         string                   `json:"csa_extracted_dvp_line"`
-	CSAExtractExactVerified     bool                     `json:"csa_extract_exact_verified"`
+	FSTEntryCount             int                       `json:"fst_entry_count"`
+	FSTNumStates              int                       `json:"fst_num_states"`
+	FSTNumTransitions         int                       `json:"fst_num_transitions"`
+	FSTCompiledBytes          int                       `json:"fst_compiled_bytes"`
+	FSTExactLookupOK          bool                      `json:"fst_exact_lookup_ok"`
+	FSTRangeScanCount         int                       `json:"fst_range_scan_count"`
+	FSTFuzzyLevenshteinHits   []fst.FuzzyMatch          `json:"fst_fuzzy_levenshtein_hits"`
+	FSTFuzzyDamerauHits       []fst.FuzzyMatch          `json:"fst_fuzzy_damerau_hits"`
+	ESACorpusBytes            int                       `json:"esa_corpus_bytes"`
+	ESADistinctSubstrings     int64                     `json:"esa_distinct_substrings"`
+	ESALongestRepeatLen       int                       `json:"esa_longest_repeat_len"`
+	ESALCEISINMatchLen        int                       `json:"esa_lce_isin_match_len"`
+	ESALCEExactVerified       bool                      `json:"esa_lce_exact_verified"`
+	ESABWTRoundTripExact      bool                      `json:"esa_bwt_round_trip_exact"`
+	ESASupermaximalMotifCount int                       `json:"esa_supermaximal_motif_count"`
+	ESATopSupermaximalMotifs  []sais.SupermaximalRepeat `json:"esa_top_supermaximal_motifs"`
+	CSAAuditCorpusBytes       int                       `json:"csa_audit_corpus_bytes"`
+	CSACompressedSpaceBytes   int                       `json:"csa_compressed_space_bytes"`
+	CSADvPUETRCount           int                       `json:"csa_dvp_uetr_count"`
+	CSADvPUETROffsets         []int                     `json:"csa_dvp_uetr_offsets"`
+	CSATagCount               int                       `json:"csa_tag_count"`
+	CSAExtractedDvPLine       string                    `json:"csa_extracted_dvp_line"`
+	CSAExtractExactVerified   bool                      `json:"csa_extract_exact_verified"`
 }
 
 // V1120SecuritiesDvPAndPacs010Summary summarizes ISO 20022 sese.023.001.11 -> sese.025.001.11 atomic DvP
@@ -205,15 +205,15 @@ type V1120SecuritiesDvPAndPacs010Summary struct {
 // Collateral Optimization, Basel III CRE30–36 F-IRB/A-IRB Credit RWA, LEV30 + LEX10–40 Large Exposures,
 // and ISO 20022 sese.023/sese.025 DvP + pacs.010 Direct Debit.
 type V1120BendersBaselIRBDvPPillar struct {
-	CollateralPlan                 benders.StochasticCollateralAllocationResult `json:"collateral_plan"`
-	IRBCreditShortfallReport       *ledger.IRBPortfolioReport                   `json:"irb_credit_shortfall_report"`
-	IRBTier2ExcessAddBackMinor     int64                                        `json:"irb_tier2_excess_add_back_minor"`
-	IRBTier2ExcessCapMinor         int64                                        `json:"irb_tier2_excess_cap_minor"`
-	IRBBothShortfallAndExcessOK    bool                                         `json:"irb_both_shortfall_and_excess_ok"`
-	LeverageAndLargeExposures      *ledger.BaselLevAndLexReport                 `json:"leverage_and_large_exposures"`
-	LEXStressedGSIBBreachDetected  bool                                         `json:"lex_stressed_gsib_breach_detected"`
-	LEXStressedGSIBBreachMinor     int64                                        `json:"lex_stressed_gsib_breach_minor"`
-	SecuritiesDvPAndPacs010        V1120SecuritiesDvPAndPacs010Summary          `json:"securities_dvp_and_pacs010"`
+	CollateralPlan                benders.StochasticCollateralAllocationResult `json:"collateral_plan"`
+	IRBCreditShortfallReport      *ledger.IRBPortfolioReport                   `json:"irb_credit_shortfall_report"`
+	IRBTier2ExcessAddBackMinor    int64                                        `json:"irb_tier2_excess_add_back_minor"`
+	IRBTier2ExcessCapMinor        int64                                        `json:"irb_tier2_excess_cap_minor"`
+	IRBBothShortfallAndExcessOK   bool                                         `json:"irb_both_shortfall_and_excess_ok"`
+	LeverageAndLargeExposures     *ledger.BaselLevAndLexReport                 `json:"leverage_and_large_exposures"`
+	LEXStressedGSIBBreachDetected bool                                         `json:"lex_stressed_gsib_breach_detected"`
+	LEXStressedGSIBBreachMinor    int64                                        `json:"lex_stressed_gsib_breach_minor"`
+	SecuritiesDvPAndPacs010       V1120SecuritiesDvPAndPacs010Summary          `json:"securities_dvp_and_pacs010"`
 }
 
 // V1120ZeroTrustGovernance2PCPillar aggregates Pillar 4: Auth v0.15.0 (VOPRF PrivacyPass + W3C DBSC +
@@ -223,108 +223,108 @@ type V1120BendersBaselIRBDvPPillar struct {
 // TwoPC v0.2.0 (Presumed-Abort WAL + 1PC + Recovery), and NetCalc v0.2.0 (Tandem PBOO Wire-Latency SLA).
 type V1120ZeroTrustGovernance2PCPillar struct {
 	// Auth v0.15.0
-	VOPRFIssuerKeyIDHex            string   `json:"voprf_issuer_key_id_hex"`
-	PrivacyPassTokenBytes          int      `json:"privacypass_token_bytes"`
-	PrivacyPassAuthenticatorHex    string   `json:"privacypass_authenticator_hex"`
-	PrivacyPassRedeemOK            bool     `json:"privacypass_redeem_ok"`
-	PrivacyPassDoubleSpendBlocked  bool     `json:"privacypass_double_spend_blocked"`
-	PrivacyPassDoubleSpendStrikes  uint64   `json:"privacypass_double_spend_strikes"`
-	DBSCRegisteredAlg              string   `json:"dbsc_registered_alg"`
-	DBSCDeviceJKT                  string   `json:"dbsc_device_jkt"`
-	DBSCInitialEpoch               uint64   `json:"dbsc_initial_epoch"`
-	DBSCChallengeStatusCode        int      `json:"dbsc_challenge_status_code"`
-	DBSCRotatedEpoch               uint64   `json:"dbsc_rotated_epoch"`
-	DBSCStaleCookieRejectedOK      bool     `json:"dbsc_stale_cookie_rejected_ok"`
-	DBSCRefreshedCookieVerifiedOK  bool     `json:"dbsc_refreshed_cookie_verified_ok"`
-	PQHTTPSigAlgorithm             string   `json:"pq_http_sig_algorithm"`
-	PQHTTPSigKeyThumbprint         string   `json:"pq_http_sig_key_thumbprint"`
-	PQHTTPSigContentDigest         string   `json:"pq_http_sig_content_digest"`
-	PQHTTPSigBytesLen              int      `json:"pq_http_sig_bytes_len"`
-	PQHTTPSigVerifiedOK            bool     `json:"pq_http_sig_verified_ok"`
-	PQHTTPSigTamperedBodyRejected  bool     `json:"pq_http_sig_tampered_body_rejected"`
-	PQHTTPSigNonceReplayRejected   bool     `json:"pq_http_sig_nonce_replay_rejected"`
+	VOPRFIssuerKeyIDHex           string `json:"voprf_issuer_key_id_hex"`
+	PrivacyPassTokenBytes         int    `json:"privacypass_token_bytes"`
+	PrivacyPassAuthenticatorHex   string `json:"privacypass_authenticator_hex"`
+	PrivacyPassRedeemOK           bool   `json:"privacypass_redeem_ok"`
+	PrivacyPassDoubleSpendBlocked bool   `json:"privacypass_double_spend_blocked"`
+	PrivacyPassDoubleSpendStrikes uint64 `json:"privacypass_double_spend_strikes"`
+	DBSCRegisteredAlg             string `json:"dbsc_registered_alg"`
+	DBSCDeviceJKT                 string `json:"dbsc_device_jkt"`
+	DBSCInitialEpoch              uint64 `json:"dbsc_initial_epoch"`
+	DBSCChallengeStatusCode       int    `json:"dbsc_challenge_status_code"`
+	DBSCRotatedEpoch              uint64 `json:"dbsc_rotated_epoch"`
+	DBSCStaleCookieRejectedOK     bool   `json:"dbsc_stale_cookie_rejected_ok"`
+	DBSCRefreshedCookieVerifiedOK bool   `json:"dbsc_refreshed_cookie_verified_ok"`
+	PQHTTPSigAlgorithm            string `json:"pq_http_sig_algorithm"`
+	PQHTTPSigKeyThumbprint        string `json:"pq_http_sig_key_thumbprint"`
+	PQHTTPSigContentDigest        string `json:"pq_http_sig_content_digest"`
+	PQHTTPSigBytesLen             int    `json:"pq_http_sig_bytes_len"`
+	PQHTTPSigVerifiedOK           bool   `json:"pq_http_sig_verified_ok"`
+	PQHTTPSigTamperedBodyRejected bool   `json:"pq_http_sig_tampered_body_rejected"`
+	PQHTTPSigNonceReplayRejected  bool   `json:"pq_http_sig_nonce_replay_rejected"`
 
 	// ACME v0.2.0
-	ACMETLSALPN01Domain            string   `json:"acme_tls_alpn01_domain"`
-	ACMETLSALPN01IPv6              string   `json:"acme_tls_alpn01_ipv6"`
-	ACMERFC8738ARPASNI             string   `json:"acme_rfc8738_arpa_sni"`
-	ACMETLSALPN01VerifiedOK        bool     `json:"acme_tls_alpn01_verified_ok"`
-	ACMENonCriticalExtRejectedOK   bool     `json:"acme_non_critical_ext_rejected_ok"`
-	ACMERFC8738IPCertValidOK       bool     `json:"acme_rfc8738_ip_cert_valid_ok"`
-	ACMEARICertIDParsedOK          bool     `json:"acme_ari_cert_id_parsed_ok"`
-	ACMEARIHTTPStatus              int      `json:"acme_ari_http_status"`
-	ACMEARIRetryAfterSeconds       int      `json:"acme_ari_retry_after_seconds"`
-	ACMEARIWindowStartUTC          string   `json:"acme_ari_window_start_utc"`
-	ACMEARIWindowEndUTC            string   `json:"acme_ari_window_end_utc"`
-	ACMEARIRenewNowActive          bool     `json:"acme_ari_renew_now_active"`
+	ACMETLSALPN01Domain          string `json:"acme_tls_alpn01_domain"`
+	ACMETLSALPN01IPv6            string `json:"acme_tls_alpn01_ipv6"`
+	ACMERFC8738ARPASNI           string `json:"acme_rfc8738_arpa_sni"`
+	ACMETLSALPN01VerifiedOK      bool   `json:"acme_tls_alpn01_verified_ok"`
+	ACMENonCriticalExtRejectedOK bool   `json:"acme_non_critical_ext_rejected_ok"`
+	ACMERFC8738IPCertValidOK     bool   `json:"acme_rfc8738_ip_cert_valid_ok"`
+	ACMEARICertIDParsedOK        bool   `json:"acme_ari_cert_id_parsed_ok"`
+	ACMEARIHTTPStatus            int    `json:"acme_ari_http_status"`
+	ACMEARIRetryAfterSeconds     int    `json:"acme_ari_retry_after_seconds"`
+	ACMEARIWindowStartUTC        string `json:"acme_ari_window_start_utc"`
+	ACMEARIWindowEndUTC          string `json:"acme_ari_window_end_utc"`
+	ACMEARIRenewNowActive        bool   `json:"acme_ari_renew_now_active"`
 
 	// WAF v0.2.0
-	WAFSQLiFingerprint             string   `json:"waf_sqli_fingerprint"`
-	WAFSQLiFamily                  string   `json:"waf_sqli_family"`
-	WAFXSSContext                  string   `json:"waf_xss_context"`
-	WAFXSSVector                   string   `json:"waf_xss_vector"`
-	WAFBlockedSQLiStatus           int      `json:"waf_blocked_sqli_status"`
-	WAFBlockedXSSStatus            int      `json:"waf_blocked_xss_status"`
-	WAFAllowedCleanTreasuryStatus  int      `json:"waf_allowed_clean_treasury_status"`
+	WAFSQLiFingerprint            string `json:"waf_sqli_fingerprint"`
+	WAFSQLiFamily                 string `json:"waf_sqli_family"`
+	WAFXSSContext                 string `json:"waf_xss_context"`
+	WAFXSSVector                  string `json:"waf_xss_vector"`
+	WAFBlockedSQLiStatus          int    `json:"waf_blocked_sqli_status"`
+	WAFBlockedXSSStatus           int    `json:"waf_blocked_xss_status"`
+	WAFAllowedCleanTreasuryStatus int    `json:"waf_allowed_clean_treasury_status"`
 
 	// Provenance v0.2.0
-	SLSAAttestationPredicateType   string   `json:"slsa_attestation_predicate_type"`
-	SLSASignatureAlgorithms        []string `json:"slsa_signature_algorithms"`
-	SLSASubjectArtifactDigest      string   `json:"slsa_subject_artifact_digest"`
-	SLSADSSEPAESHA256              string   `json:"slsa_dsse_pae_sha256"`
-	SLSADSSEVerifiedOK             bool     `json:"slsa_dsse_verified_ok"`
-	SLSATamperedPAERejectedOK      bool     `json:"slsa_tampered_pae_rejected_ok"`
-	SLSAHermeticChainAllowed       bool     `json:"slsa_hermetic_chain_allowed"`
-	SLSAAchievedLevel              int      `json:"slsa_achieved_level"`
-	SLSADAGVerifiedSteps           int      `json:"slsa_dag_verified_steps"`
-	SLSACompromiseBlastRadius      int      `json:"slsa_compromise_blast_radius"`
+	SLSAAttestationPredicateType string   `json:"slsa_attestation_predicate_type"`
+	SLSASignatureAlgorithms      []string `json:"slsa_signature_algorithms"`
+	SLSASubjectArtifactDigest    string   `json:"slsa_subject_artifact_digest"`
+	SLSADSSEPAESHA256            string   `json:"slsa_dsse_pae_sha256"`
+	SLSADSSEVerifiedOK           bool     `json:"slsa_dsse_verified_ok"`
+	SLSATamperedPAERejectedOK    bool     `json:"slsa_tampered_pae_rejected_ok"`
+	SLSAHermeticChainAllowed     bool     `json:"slsa_hermetic_chain_allowed"`
+	SLSAAchievedLevel            int      `json:"slsa_achieved_level"`
+	SLSADAGVerifiedSteps         int      `json:"slsa_dag_verified_steps"`
+	SLSACompromiseBlastRadius    int      `json:"slsa_compromise_blast_radius"`
 
 	// Compliance v0.2.0
-	OSCALFrameworksEvaluated       int      `json:"oscal_frameworks_evaluated"`
-	OSCALControlsSatisfied         int      `json:"oscal_controls_satisfied"`
-	OSCALOverallCoveragePct        float64  `json:"oscal_overall_coverage_pct"`
-	OSCALFullyCompliant            bool     `json:"oscal_fully_compliant"`
-	OSCALBaselineDriftClean        bool     `json:"oscal_baseline_drift_clean"`
-	OSCALMutatedDriftDetectedOK    bool     `json:"oscal_mutated_drift_detected_ok"`
-	OSCALMutatedImpactedControls   int      `json:"oscal_mutated_impacted_controls"`
-	OSCALBundleID                  string   `json:"oscal_bundle_id"`
-	OSCALMerkleRootHex             string   `json:"oscal_merkle_root_hex"`
-	OSCALMerkleLeafCount           int      `json:"oscal_merkle_leaf_count"`
-	OSCALBundleVerifiedOK          bool     `json:"oscal_bundle_verified_ok"`
-	OSCALTamperedBundleRejectedOK  bool     `json:"oscal_tampered_bundle_rejected_ok"`
+	OSCALFrameworksEvaluated      int     `json:"oscal_frameworks_evaluated"`
+	OSCALControlsSatisfied        int     `json:"oscal_controls_satisfied"`
+	OSCALOverallCoveragePct       float64 `json:"oscal_overall_coverage_pct"`
+	OSCALFullyCompliant           bool    `json:"oscal_fully_compliant"`
+	OSCALBaselineDriftClean       bool    `json:"oscal_baseline_drift_clean"`
+	OSCALMutatedDriftDetectedOK   bool    `json:"oscal_mutated_drift_detected_ok"`
+	OSCALMutatedImpactedControls  int     `json:"oscal_mutated_impacted_controls"`
+	OSCALBundleID                 string  `json:"oscal_bundle_id"`
+	OSCALMerkleRootHex            string  `json:"oscal_merkle_root_hex"`
+	OSCALMerkleLeafCount          int     `json:"oscal_merkle_leaf_count"`
+	OSCALBundleVerifiedOK         bool    `json:"oscal_bundle_verified_ok"`
+	OSCALTamperedBundleRejectedOK bool    `json:"oscal_tampered_bundle_rejected_ok"`
 
 	// Sharding v0.2.0 + TwoPC v0.2.0 + NetCalc v0.2.0
-	MaglevTableSize                int                        `json:"maglev_table_size"`
-	MaglevPrimaryShardForDvP       string                     `json:"maglev_primary_shard_for_dvp"`
-	MaglevSlotDistribution         map[string]int             `json:"maglev_slot_distribution"`
-	MaglevScaleOutDisruptionRatio  float64                    `json:"maglev_scale_out_disruption_ratio"`
-	ShardSplitCutover              sharding.SplitCutoverReport `json:"shard_split_cutover"`
-	TwoPCCommittedMultiShard       twopc.DurableTxResult      `json:"twopc_committed_multi_shard"`
-	TwoPCOnePhaseFastPath          twopc.DurableTxResult      `json:"twopc_one_phase_fast_path"`
-	TwoPCPresumedAbortTx           twopc.DurableTxResult      `json:"twopc_presumed_abort_tx"`
-	TwoPCCrashRecovery             twopc.InDoubtRecoveryReport `json:"twopc_crash_recovery"`
-	NetCalcHopCount                int                        `json:"netcalc_hop_count"`
-	NetCalcPBOOEndToEndDelaySec    float64                    `json:"netcalc_pboo_end_to_end_delay_sec"`
-	NetCalcNaiveHopByHopDelaySec   float64                    `json:"netcalc_naive_hop_by_hop_delay_sec"`
-	NetCalcPBOODelayReductionPct   float64                    `json:"netcalc_pboo_delay_reduction_pct"`
-	NetCalcPBOOEndToEndBacklogB    float64                    `json:"netcalc_pboo_end_to_end_backlog_bytes"`
-	NetCalcStrictlyTighter         bool                       `json:"netcalc_strictly_tighter"`
-	NetCalcWithinWireSLABound      bool                       `json:"netcalc_within_wire_sla_bound"`
+	MaglevTableSize               int                         `json:"maglev_table_size"`
+	MaglevPrimaryShardForDvP      string                      `json:"maglev_primary_shard_for_dvp"`
+	MaglevSlotDistribution        map[string]int              `json:"maglev_slot_distribution"`
+	MaglevScaleOutDisruptionRatio float64                     `json:"maglev_scale_out_disruption_ratio"`
+	ShardSplitCutover             sharding.SplitCutoverReport `json:"shard_split_cutover"`
+	TwoPCCommittedMultiShard      twopc.DurableTxResult       `json:"twopc_committed_multi_shard"`
+	TwoPCOnePhaseFastPath         twopc.DurableTxResult       `json:"twopc_one_phase_fast_path"`
+	TwoPCPresumedAbortTx          twopc.DurableTxResult       `json:"twopc_presumed_abort_tx"`
+	TwoPCCrashRecovery            twopc.InDoubtRecoveryReport `json:"twopc_crash_recovery"`
+	NetCalcHopCount               int                         `json:"netcalc_hop_count"`
+	NetCalcPBOOEndToEndDelaySec   float64                     `json:"netcalc_pboo_end_to_end_delay_sec"`
+	NetCalcNaiveHopByHopDelaySec  float64                     `json:"netcalc_naive_hop_by_hop_delay_sec"`
+	NetCalcPBOODelayReductionPct  float64                     `json:"netcalc_pboo_delay_reduction_pct"`
+	NetCalcPBOOEndToEndBacklogB   float64                     `json:"netcalc_pboo_end_to_end_backlog_bytes"`
+	NetCalcStrictlyTighter        bool                        `json:"netcalc_strictly_tighter"`
+	NetCalcWithinWireSLABound     bool                        `json:"netcalc_within_wire_sla_bound"`
 }
 
 // V1120TreasuryUnificationReport is the canonical Grand Unification V (v1.12.0) multi-transport FX Treasury report.
 type V1120TreasuryUnificationReport struct {
-	Version                    string                             `json:"version"`
-	Mode                       string                             `json:"mode"`
-	DeskID                     string                             `json:"desk_id"`
-	InstitutionBIC             string                             `json:"institution_bic"`
-	Request                    V1120TreasuryUnificationRequest    `json:"request"`
-	SQLiteAQEIVMAndPivot       V1120SQLiteAQEIVMPivotPillar       `json:"sqlite_aqe_ivm_and_pivot"`
-	LexiconESAAndSelfIndexCSA  V1120LexiconAndSelfIndexPillar     `json:"lexicon_esa_and_self_index_csa"`
-	BendersBaselIRBDvP         V1120BendersBaselIRBDvPPillar      `json:"benders_basel_irb_dvp"`
-	ZeroTrustGovernanceAnd2PC  V1120ZeroTrustGovernance2PCPillar  `json:"zero_trust_governance_and_2pc"`
-	AllInvariantsVerified      bool                               `json:"all_invariants_verified"`
-	AuditDigestSHA256          string                             `json:"audit_digest_sha256"`
+	Version                   string                            `json:"version"`
+	Mode                      string                            `json:"mode"`
+	DeskID                    string                            `json:"desk_id"`
+	InstitutionBIC            string                            `json:"institution_bic"`
+	Request                   V1120TreasuryUnificationRequest   `json:"request"`
+	SQLiteAQEIVMAndPivot      V1120SQLiteAQEIVMPivotPillar      `json:"sqlite_aqe_ivm_and_pivot"`
+	LexiconESAAndSelfIndexCSA V1120LexiconAndSelfIndexPillar    `json:"lexicon_esa_and_self_index_csa"`
+	BendersBaselIRBDvP        V1120BendersBaselIRBDvPPillar     `json:"benders_basel_irb_dvp"`
+	ZeroTrustGovernanceAnd2PC V1120ZeroTrustGovernance2PCPillar `json:"zero_trust_governance_and_2pc"`
+	AllInvariantsVerified     bool                              `json:"all_invariants_verified"`
+	AuditDigestSHA256         string                            `json:"audit_digest_sha256"`
 }
 
 // ExecuteV1120TreasuryUnification executes the v1.12.0 Grand Unification V evaluation on TreasuryService
@@ -990,80 +990,80 @@ func runV1120BendersBaselIRBDvPPillar(req V1120TreasuryUnificationRequest) (V112
 	// 2. Basel III CRE30–36 F-IRB & A-IRB Vasicek ASRF Credit RWA & EL Provision Shortfall / Tier-2 Excess.
 	irbExposures := []ledger.IRBExposureInput{
 		{
-			ExposureID:          "IRB-SOV-UST-01",
-			ObligorID:           "US_TREASURY",
-			ExposureClass:       ledger.IRBClassSovereign,
-			Approach:            ledger.IRBApproachFIRB,
-			EADMinor:            450_000_000_00,
-			PDBps:               2.0, // 2 bps sovereign PD (exempt from 5 bps floor per CRE31.4)
-			MaturityYears:       3.0,
+			ExposureID:    "IRB-SOV-UST-01",
+			ObligorID:     "US_TREASURY",
+			ExposureClass: ledger.IRBClassSovereign,
+			Approach:      ledger.IRBApproachFIRB,
+			EADMinor:      450_000_000_00,
+			PDBps:         2.0, // 2 bps sovereign PD (exempt from 5 bps floor per CRE31.4)
+			MaturityYears: 3.0,
 		},
 		{
-			ExposureID:          "IRB-BANK-GSIB-DEUT",
-			ObligorID:           "DEUTDEFFXXX",
-			ExposureClass:       ledger.IRBClassBank,
-			Approach:            ledger.IRBApproachFIRB,
-			EADMinor:            280_000_000_00,
-			PDBps:               14.0, // 14 bps
-			MaturityYears:       2.5,
-			IsLargeRegulatedFI:  true, // CRE31.5 1.25x AVC multiplier
-			CollateralType:      ledger.IRBCollateralFinancial,
+			ExposureID:                 "IRB-BANK-GSIB-DEUT",
+			ObligorID:                  "DEUTDEFFXXX",
+			ExposureClass:              ledger.IRBClassBank,
+			Approach:                   ledger.IRBApproachFIRB,
+			EADMinor:                   280_000_000_00,
+			PDBps:                      14.0, // 14 bps
+			MaturityYears:              2.5,
+			IsLargeRegulatedFI:         true, // CRE31.5 1.25x AVC multiplier
+			CollateralType:             ledger.IRBCollateralFinancial,
 			CollateralPostHaircutMinor: 80_000_000_00,
 			SpecificProvisionMinor:     150_000_00,
 		},
 		{
-			ExposureID:          "IRB-CORP-FIRB-GLOBALFX",
-			ObligorID:           "ACME_MULTINATIONAL_CORP",
-			ExposureClass:       ledger.IRBClassCorporate,
-			Approach:            ledger.IRBApproachFIRB,
-			EADMinor:            220_000_000_00,
-			PDBps:               65.0, // 65 bps, Final Basel III 40% senior corporate LGD
-			MaturityYears:       3.5,
+			ExposureID:             "IRB-CORP-FIRB-GLOBALFX",
+			ObligorID:              "ACME_MULTINATIONAL_CORP",
+			ExposureClass:          ledger.IRBClassCorporate,
+			Approach:               ledger.IRBApproachFIRB,
+			EADMinor:               220_000_000_00,
+			PDBps:                  65.0, // 65 bps, Final Basel III 40% senior corporate LGD
+			MaturityYears:          3.5,
 			SpecificProvisionMinor: 320_000_00,
 		},
 		{
-			ExposureID:          "IRB-SME-FIRB-EXPORT",
-			ObligorID:           "MITTELSTAND_PRECISION_GMBH",
-			ExposureClass:       ledger.IRBClassCorporateSME,
-			Approach:            ledger.IRBApproachFIRB,
-			EADMinor:            65_000_000_00,
-			PDBps:               120.0, // 1.20% PD
-			AnnualSalesMillions: 18.0,  // CRE31.6 SME turnover firm-size correlation reduction
-			MaturityYears:       2.5,
-			CollateralType:      ledger.IRBCollateralReceivables,
+			ExposureID:                 "IRB-SME-FIRB-EXPORT",
+			ObligorID:                  "MITTELSTAND_PRECISION_GMBH",
+			ExposureClass:              ledger.IRBClassCorporateSME,
+			Approach:                   ledger.IRBApproachFIRB,
+			EADMinor:                   65_000_000_00,
+			PDBps:                      120.0, // 1.20% PD
+			AnnualSalesMillions:        18.0,  // CRE31.6 SME turnover firm-size correlation reduction
+			MaturityYears:              2.5,
+			CollateralType:             ledger.IRBCollateralReceivables,
 			CollateralPostHaircutMinor: 25_000_000_00,
 			SpecificProvisionMinor:     180_000_00,
 		},
 		{
-			ExposureID:          "IRB-CORP-AIRB-PRIME",
-			ObligorID:           "PRIME_TREASURY_CLIENT",
-			ExposureClass:       ledger.IRBClassCorporate,
-			Approach:            ledger.IRBApproachAIRB,
-			EADMinor:            190_000_000_00,
-			PDBps:               35.0,
-			LGD:                 0.18, // Floored to 25% CRE32.15 unsecured corporate A-IRB LGD floor!
-			MaturityYears:       2.0,
+			ExposureID:             "IRB-CORP-AIRB-PRIME",
+			ObligorID:              "PRIME_TREASURY_CLIENT",
+			ExposureClass:          ledger.IRBClassCorporate,
+			Approach:               ledger.IRBApproachAIRB,
+			EADMinor:               190_000_000_00,
+			PDBps:                  35.0,
+			LGD:                    0.18, // Floored to 25% CRE32.15 unsecured corporate A-IRB LGD floor!
+			MaturityYears:          2.0,
 			SpecificProvisionMinor: 90_000_00,
 		},
 		{
-			ExposureID:          "IRB-RRE-MORTGAGE-POOL",
-			ObligorID:           "PRIVATE_BANK_MORTGAGE_POOL",
-			ExposureClass:       ledger.IRBClassResidentialMortgage,
-			Approach:            ledger.IRBApproachAIRB,
-			EADMinor:            140_000_000_00,
-			PDBps:               28.0,
-			LGD:                 0.12,
+			ExposureID:             "IRB-RRE-MORTGAGE-POOL",
+			ObligorID:              "PRIVATE_BANK_MORTGAGE_POOL",
+			ExposureClass:          ledger.IRBClassResidentialMortgage,
+			Approach:               ledger.IRBApproachAIRB,
+			EADMinor:               140_000_000_00,
+			PDBps:                  28.0,
+			LGD:                    0.12,
 			SpecificProvisionMinor: 60_000_00,
 		},
 		{
-			ExposureID:          "IRB-QRRE-CORP-CARDS",
-			ObligorID:           "COMMERCIAL_FX_CARD_POOL",
-			ExposureClass:       ledger.IRBClassQualifyingRevolvingRetail,
-			Approach:            ledger.IRBApproachAIRB,
-			EADMinor:            45_000_000_00,
-			PDBps:               180.0,
-			LGD:                 0.55,
-			IsQRRERevolver:      true,
+			ExposureID:             "IRB-QRRE-CORP-CARDS",
+			ObligorID:              "COMMERCIAL_FX_CARD_POOL",
+			ExposureClass:          ledger.IRBClassQualifyingRevolvingRetail,
+			Approach:               ledger.IRBApproachAIRB,
+			EADMinor:               45_000_000_00,
+			PDBps:                  180.0,
+			LGD:                    0.55,
+			IsQRRERevolver:         true,
 			SpecificProvisionMinor: 120_000_00,
 		},
 	}
@@ -2456,7 +2456,7 @@ func runV1120ZeroTrustGovernance2PCPillar(
 		PQHTTPSigBytesLen:             auth.CompositePQSignatureSize,
 		PQHTTPSigVerifiedOK:           pqVerifyErr == nil && verifiedPQHTTPSig != nil && verifiedPQHTTPSig.ContentDigestVerified,
 		PQHTTPSigTamperedBodyRejected: pqTamperErr != nil,
-		PQHTTPSigNonceReplayRejected:   pqReplayErr != nil,
+		PQHTTPSigNonceReplayRejected:  pqReplayErr != nil,
 
 		ACMETLSALPN01Domain:          acmeDomain,
 		ACMETLSALPN01IPv6:            acmeIPv6,
@@ -2543,32 +2543,32 @@ func V1120UnificationPayload(book *TreasuryBook, mode string) *V1120TreasuryUnif
 func V1120TCPPayload(book *TreasuryBook) map[string]any {
 	u := book.V1120Unification
 	return map[string]any{
-		"desk_id":                           DeskID,
-		"wire_magic":                        CustomTCPMagic4,
-		"version":                           u.Version,
-		"sqlite_aqe_broadcast_ok":           u.SQLiteAQEIVMAndPivot.AQEBroadcastJoin.ConvertedToBroadcast && u.SQLiteAQEIVMAndPivot.AQEBroadcastJoin.SQLParityVerified,
-		"sqlite_aqe_skew_split_ok":          u.SQLiteAQEIVMAndPivot.AQESkewSplitJoin.SkewDetected && u.SQLiteAQEIVMAndPivot.AQESkewSplitJoin.SQLParityVerified,
-		"sqlite_ivm_parity_ok":              u.SQLiteAQEIVMAndPivot.IVMSQLParityVerified,
-		"sqlite_pivot_unpivot_ok":           u.SQLiteAQEIVMAndPivot.PivotUnpivotRoundTripExact,
-		"sqlite_integrity_ok":               u.SQLiteAQEIVMAndPivot.IntegrityCheckOK,
-		"fst_fuzzy_bic_ok":                  u.LexiconESAAndSelfIndexCSA.FSTExactLookupOK && len(u.LexiconESAAndSelfIndexCSA.FSTFuzzyLevenshteinHits) >= 1 && len(u.LexiconESAAndSelfIndexCSA.FSTFuzzyDamerauHits) >= 1,
-		"sais_esa_lce_motifs_ok":            u.LexiconESAAndSelfIndexCSA.ESALCEExactVerified && u.LexiconESAAndSelfIndexCSA.ESASupermaximalMotifCount > 0,
-		"csa_self_index_extract_ok":         u.LexiconESAAndSelfIndexCSA.CSAExtractExactVerified,
-		"benders_magnanti_wong_verified":    u.BendersBaselIRBDvP.CollateralPlan.BendersResult.MagnantiWongEnabled && u.BendersBaselIRBDvP.CollateralPlan.BendersResult.ExtensiveFormVerified,
-		"benders_total_expected_cost_usd":   math.Round(u.BendersBaselIRBDvP.CollateralPlan.TotalExpectedCost*100) / 100,
-		"irb_total_credit_rwa_minor":        u.BendersBaselIRBDvP.IRBCreditShortfallReport.TotalCreditRWAMinor,
-		"irb_shortfall_and_excess_ok":       u.BendersBaselIRBDvP.IRBBothShortfallAndExcessOK,
-		"lev30_ratio_bps":                   u.BendersBaselIRBDvP.LeverageAndLargeExposures.LeverageRatioBps,
-		"lex_all_compliant":                 u.BendersBaselIRBDvP.LeverageAndLargeExposures.AllLargeExposuresCompliant,
-		"sese023_dvp_and_pacs010_ok":        u.BendersBaselIRBDvP.SecuritiesDvPAndPacs010.CashTrialBalanceOK && u.BendersBaselIRBDvP.SecuritiesDvPAndPacs010.ShortfallDvPRolledBackZeroLeak && u.BendersBaselIRBDvP.SecuritiesDvPAndPacs010.Pacs010RoundTripVerified,
-		"auth_voprf_dbsc_pqhttpsig_ok":      u.ZeroTrustGovernanceAnd2PC.PrivacyPassRedeemOK && u.ZeroTrustGovernanceAnd2PC.PrivacyPassDoubleSpendBlocked && u.ZeroTrustGovernanceAnd2PC.DBSCRefreshedCookieVerifiedOK && u.ZeroTrustGovernanceAnd2PC.PQHTTPSigVerifiedOK,
-		"acme_alpn_ip_ari_ok":               u.ZeroTrustGovernanceAnd2PC.ACMETLSALPN01VerifiedOK && u.ZeroTrustGovernanceAnd2PC.ACMERFC8738IPCertValidOK && u.ZeroTrustGovernanceAnd2PC.ACMEARICertIDParsedOK,
-		"waf_sqli_xss_blocked_ok":           u.ZeroTrustGovernanceAnd2PC.WAFBlockedSQLiStatus == http.StatusForbidden && u.ZeroTrustGovernanceAnd2PC.WAFBlockedXSSStatus == http.StatusForbidden && u.ZeroTrustGovernanceAnd2PC.WAFAllowedCleanTreasuryStatus == http.StatusOK,
-		"slsa_v11_pq_hermetic_l3_ok":        u.ZeroTrustGovernanceAnd2PC.SLSAHermeticChainAllowed && u.ZeroTrustGovernanceAnd2PC.SLSAAchievedLevel == 3,
-		"oscal_4fw_bundle_verified_ok":      u.ZeroTrustGovernanceAnd2PC.OSCALFullyCompliant && u.ZeroTrustGovernanceAnd2PC.OSCALBundleVerifiedOK,
-		"maglev_2pc_pboo_sla_ok":            u.ZeroTrustGovernanceAnd2PC.ShardSplitCutover.ParityVerified && u.ZeroTrustGovernanceAnd2PC.TwoPCCommittedMultiShard.ForcedWALWrites == 1 && u.ZeroTrustGovernanceAnd2PC.NetCalcStrictlyTighter && u.ZeroTrustGovernanceAnd2PC.NetCalcWithinWireSLABound,
-		"all_invariants_verified":           u.AllInvariantsVerified,
-		"v1120_audit_digest_sha256":         u.AuditDigestSHA256,
+		"desk_id":                         DeskID,
+		"wire_magic":                      CustomTCPMagic4,
+		"version":                         u.Version,
+		"sqlite_aqe_broadcast_ok":         u.SQLiteAQEIVMAndPivot.AQEBroadcastJoin.ConvertedToBroadcast && u.SQLiteAQEIVMAndPivot.AQEBroadcastJoin.SQLParityVerified,
+		"sqlite_aqe_skew_split_ok":        u.SQLiteAQEIVMAndPivot.AQESkewSplitJoin.SkewDetected && u.SQLiteAQEIVMAndPivot.AQESkewSplitJoin.SQLParityVerified,
+		"sqlite_ivm_parity_ok":            u.SQLiteAQEIVMAndPivot.IVMSQLParityVerified,
+		"sqlite_pivot_unpivot_ok":         u.SQLiteAQEIVMAndPivot.PivotUnpivotRoundTripExact,
+		"sqlite_integrity_ok":             u.SQLiteAQEIVMAndPivot.IntegrityCheckOK,
+		"fst_fuzzy_bic_ok":                u.LexiconESAAndSelfIndexCSA.FSTExactLookupOK && len(u.LexiconESAAndSelfIndexCSA.FSTFuzzyLevenshteinHits) >= 1 && len(u.LexiconESAAndSelfIndexCSA.FSTFuzzyDamerauHits) >= 1,
+		"sais_esa_lce_motifs_ok":          u.LexiconESAAndSelfIndexCSA.ESALCEExactVerified && u.LexiconESAAndSelfIndexCSA.ESASupermaximalMotifCount > 0,
+		"csa_self_index_extract_ok":       u.LexiconESAAndSelfIndexCSA.CSAExtractExactVerified,
+		"benders_magnanti_wong_verified":  u.BendersBaselIRBDvP.CollateralPlan.BendersResult.MagnantiWongEnabled && u.BendersBaselIRBDvP.CollateralPlan.BendersResult.ExtensiveFormVerified,
+		"benders_total_expected_cost_usd": math.Round(u.BendersBaselIRBDvP.CollateralPlan.TotalExpectedCost*100) / 100,
+		"irb_total_credit_rwa_minor":      u.BendersBaselIRBDvP.IRBCreditShortfallReport.TotalCreditRWAMinor,
+		"irb_shortfall_and_excess_ok":     u.BendersBaselIRBDvP.IRBBothShortfallAndExcessOK,
+		"lev30_ratio_bps":                 u.BendersBaselIRBDvP.LeverageAndLargeExposures.LeverageRatioBps,
+		"lex_all_compliant":               u.BendersBaselIRBDvP.LeverageAndLargeExposures.AllLargeExposuresCompliant,
+		"sese023_dvp_and_pacs010_ok":      u.BendersBaselIRBDvP.SecuritiesDvPAndPacs010.CashTrialBalanceOK && u.BendersBaselIRBDvP.SecuritiesDvPAndPacs010.ShortfallDvPRolledBackZeroLeak && u.BendersBaselIRBDvP.SecuritiesDvPAndPacs010.Pacs010RoundTripVerified,
+		"auth_voprf_dbsc_pqhttpsig_ok":    u.ZeroTrustGovernanceAnd2PC.PrivacyPassRedeemOK && u.ZeroTrustGovernanceAnd2PC.PrivacyPassDoubleSpendBlocked && u.ZeroTrustGovernanceAnd2PC.DBSCRefreshedCookieVerifiedOK && u.ZeroTrustGovernanceAnd2PC.PQHTTPSigVerifiedOK,
+		"acme_alpn_ip_ari_ok":             u.ZeroTrustGovernanceAnd2PC.ACMETLSALPN01VerifiedOK && u.ZeroTrustGovernanceAnd2PC.ACMERFC8738IPCertValidOK && u.ZeroTrustGovernanceAnd2PC.ACMEARICertIDParsedOK,
+		"waf_sqli_xss_blocked_ok":         u.ZeroTrustGovernanceAnd2PC.WAFBlockedSQLiStatus == http.StatusForbidden && u.ZeroTrustGovernanceAnd2PC.WAFBlockedXSSStatus == http.StatusForbidden && u.ZeroTrustGovernanceAnd2PC.WAFAllowedCleanTreasuryStatus == http.StatusOK,
+		"slsa_v11_pq_hermetic_l3_ok":      u.ZeroTrustGovernanceAnd2PC.SLSAHermeticChainAllowed && u.ZeroTrustGovernanceAnd2PC.SLSAAchievedLevel == 3,
+		"oscal_4fw_bundle_verified_ok":    u.ZeroTrustGovernanceAnd2PC.OSCALFullyCompliant && u.ZeroTrustGovernanceAnd2PC.OSCALBundleVerifiedOK,
+		"maglev_2pc_pboo_sla_ok":          u.ZeroTrustGovernanceAnd2PC.ShardSplitCutover.ParityVerified && u.ZeroTrustGovernanceAnd2PC.TwoPCCommittedMultiShard.ForcedWALWrites == 1 && u.ZeroTrustGovernanceAnd2PC.NetCalcStrictlyTighter && u.ZeroTrustGovernanceAnd2PC.NetCalcWithinWireSLABound,
+		"all_invariants_verified":         u.AllInvariantsVerified,
+		"v1120_audit_digest_sha256":       u.AuditDigestSHA256,
 	}
 }
 

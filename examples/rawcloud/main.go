@@ -294,9 +294,9 @@ func cmdSelfCheck(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	if got := len(cloud.Core.ActivePrimitives()); got != 112 {
+	if got := len(cloud.Core.ActivePrimitives()); got != 127 {
 		_ = cloud.Shutdown(context.Background())
-		fmt.Fprintf(stderr, "expected 112 active primitives, got %d\n", got)
+		fmt.Fprintf(stderr, "expected 127 active primitives, got %d\n", got)
 		return 1
 	}
 	if extCSV := strings.Join(cloud.Core.ExtensionNames(), ","); extCSV != "data,ai,protocol,ops,observability,commerce" {
@@ -373,7 +373,7 @@ func cmdSelfCheck(args []string, stdout, stderr io.Writer) int {
 	}
 	rpcStats, err := rpc.CallTyped[rpcStatsRequest, CloudStats](ctx, rpcCli, "cloud.ControlPlane", "GetStats", rpcStatsRequest{IncludeCold: true})
 	_ = rpcCli.Close()
-	if err != nil || rpcStats.ActivePrimitives != 112 {
+	if err != nil || rpcStats.ActivePrimitives != 127 {
 		ts.Close()
 		_ = cloud.Shutdown(context.Background())
 		fmt.Fprintf(stderr, "rpc GetStats failed: err=%v stats=%+v\n", err, rpcStats)
@@ -413,7 +413,7 @@ func cmdSelfCheck(args []string, stdout, stderr io.Writer) int {
 	}
 	dgram, err := wtSess.ReceiveDatagram(ctx)
 	_ = wtSess.Close()
-	if err != nil || !strings.Contains(string(dgram), "primitives=112") {
+	if err != nil || !strings.Contains(string(dgram), "primitives=127") {
 		ts.Close()
 		_ = cloud.Shutdown(context.Background())
 		fmt.Fprintf(stderr, "ReceiveDatagram unexpected: %q (%v)\n", string(dgram), err)
@@ -442,7 +442,7 @@ func cmdSelfCheck(args []string, stdout, stderr io.Writer) int {
 	summary := map[string]any{
 		"status":            "PASS",
 		"kernel":            "github.com/ericsonweah/rawgo/mvc/core",
-		"active_primitives": 112,
+		"active_primitives": 127,
 		"extensions":        rpcStats.Extensions,
 		"sqlite_version":    sqlite.Version,
 		"triggers":          len(rep.Triggers),
@@ -455,7 +455,7 @@ func cmdSelfCheck(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, string(raw))
 		return 0
 	}
-	fmt.Fprintf(stdout, "RawCloud SelfCheck PASS: 112 active primitives (%s), SQLite %s (triggers=%d, vtabs=%d), PDF=%d bytes\n",
+	fmt.Fprintf(stdout, "RawCloud SelfCheck PASS: 127 active primitives (%s), SQLite %s (triggers=%d, vtabs=%d), PDF=%d bytes\n",
 		rpcStats.ExtensionCSV, sqlite.Version, len(rep.Triggers), len(rep.VirtualTables), pdfRes.ByteSize)
 	return 0
 }

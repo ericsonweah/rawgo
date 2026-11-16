@@ -381,7 +381,7 @@ func EvaluateIRBLEVLEXDvPAndBendersSuite(ctx context.Context, req IRBLEVLEXDvPBe
 		math.Abs(collRes.PrimalDualOptimalityGap) <= 1e-6
 
 	return &IRBLEVLEXDvPBendersReport{
-		LedgerVersion:                     "v0.13.0",
+		LedgerVersion:                     ledger.Version,
 		BendersVersion:                    "v0.2.0",
 		IRBTotalEADMinor:                  irbRep.TotalEADMinor,
 		IRBTotalCreditRWAMinor:            irbRep.TotalCreditRWAMinor,

@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/ericsonweah/rawgo/primitives/cdcl v0.2.0
 	github.com/ericsonweah/rawgo/primitives/control v0.3.0
-	github.com/ericsonweah/rawgo/primitives/gentzen v0.10.0
+	github.com/ericsonweah/rawgo/primitives/gentzen v0.11.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/lyapunov v0.1.0
 	github.com/ericsonweah/rawgo/primitives/riccati v0.1.0

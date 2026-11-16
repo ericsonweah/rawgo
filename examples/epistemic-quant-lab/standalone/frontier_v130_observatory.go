@@ -362,6 +362,8 @@ type ObservatorySnapshot struct {
 	FrontierV170         FrontierV170Report  `json:"frontier_v170"`
 	FrontierV180         FrontierV180Report  `json:"frontier_v180"`
 	FrontierV1120        FrontierV1120Report `json:"frontier_v1120"`
+	FrontierV1150        FrontierV1150Report `json:"frontier_v1150"`
+	FrontierWave10       FrontierV1150Report `json:"frontier_wave10"`
 	WCAG22AAScore        int                 `json:"wcag22_aa_score"`
 	WCAG22AAPassed       bool                `json:"wcag22_aa_passed"`
 	DiagramSteps         []DiagramStepView   `json:"diagram_steps"`
@@ -450,6 +452,16 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 		PortfolioNotionalMinor: 5_000_000,
 		FVMGridN:               32,
 		SDPDirection:           "NT",
+	})
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	v1150Rep, err := RunFrontierV1150Evaluation(mode, led, FrontierV1150Request{
+		RunID:                  "obs-v1150-" + mode,
+		Currency:               "USD",
+		PortfolioNotionalMinor: 5_000_000,
+		CavityLatticeSize:      33,
+		OutputFloorRate:        0.725,
 	})
 	if err != nil {
 		return ObservatorySnapshot{}, err
@@ -653,6 +665,8 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 		FrontierV170:        v170Rep,
 		FrontierV180:        v180Rep,
 		FrontierV1120:       v1120Rep,
+		FrontierV1150:       v1150Rep,
+		FrontierWave10:      v1150Rep,
 		WCAG22AAScore:       100,
 		WCAG22AAPassed:      true,
 		DiagramSteps:        steps,
@@ -998,6 +1012,54 @@ func (c *ObservatoryLiveComponent) buildTabSpecs() []live.WorkbenchTabSpec {
 				c.Snapshot.FrontierV1120.TotalV1120CapitalHoldMinor,
 			)),
 		},
+		{
+			ID:    "wave10-poincare-postnikov-vass-aaadmm-sqp-lbm",
+			Label: "Poincaré/Postnikov, DiscTree/VASS, AA-ADMM/SQP/LBM & SEC-IRBA",
+			Badge: "v1.15.0",
+			Content: live.HTML(fmt.Sprintf(
+				`<div class="obs-live-proof-pane"><p>Poincar&eacute; Duality: T&sup2; (&beta;<sub>&#8484;</sub>=<code>%v</code>, |det Q|=<code>%d</code>) &amp; &Sigma;<sub>2</sub> (&beta;<sub>&#8484;</sub>=<code>%v</code>, &chi;=<code>%d</code>) vs Klein Bottle K (&#8484;-Duality=<code>%t</code>, &#120125;<sub>2</sub>-Duality=<code>%t</code>, H<sub>1</sub> tor=<code>%v</code>) | Postnikov P<sub>4</sub>(S&sup2;) (k<sub>4</sub>=<code>%s</code>, Q-Betti=<code>%v</code> vs Split=<code>%v</code>) &amp; Whitehead Cone(deg 2)=<code>%s</code>: <code>%t</code> | KV Disc-Tree + Rivest–Schapire O(log|w|): <code>%.1fx</code> (<code>%d</code> vs <code>%d</code> MQs) + DvP Mealy (<code>%d</code> states) &amp; Unbounded VASS ([0,6,0]=<code>%t</code>, MutexBreach=<code>%t</code>, GCD=<code>%d</code>): <code>%t</code> | Type-II AA-ADMM: <code>%.1fx</code> (<code>%d &lt; %d</code> iters) + Filter-SQP+SOC (HS71=<code>%.1e</code>, Rosen=<code>%.1e</code>) | D2Q9 MRT Cavity (<code>%d&times;%d</code>, Re=<code>%.0f</code>, Vortex=(<code>%.3f, %.3f</code>), |&Delta;M|=<code>%.1e</code>, Poiseuille=<code>%.1e</code>): <code>%t</code> | CRE40 SEC-IRBA (<code>%d/%d/%d</code> bps) + RBC25 <code>%.1f%%</code> Output Floor (AddOn=<code>%d</code>) + Cunningham NetworkSimplex (cost=<code>%d</code>): Hold=<code>%d minor</code></p></div>`,
+				c.Snapshot.FrontierV1150.TorusT2BettiZ,
+				c.Snapshot.FrontierV1150.TorusT2IntersectionDetAbs,
+				c.Snapshot.FrontierV1150.Genus2Sigma2BettiZ,
+				c.Snapshot.FrontierV1150.Genus2Sigma2EulerChar,
+				c.Snapshot.FrontierV1150.KleinIntegralPoincareHolds,
+				c.Snapshot.FrontierV1150.KleinMod2PoincareHolds,
+				c.Snapshot.FrontierV1150.KleinH1Torsion,
+				html.EscapeString(c.Snapshot.FrontierV1150.PostnikovS2K3SteenrodExpr),
+				c.Snapshot.FrontierV1150.PostnikovS2Stage3BettiQ,
+				c.Snapshot.FrontierV1150.PostnikovSplitKZ23BettiQ,
+				html.EscapeString(c.Snapshot.FrontierV1150.WhiteheadDeg2ConeH2Label),
+				c.Snapshot.FrontierV1150.GentzenV110CertifiedOK,
+				c.Snapshot.FrontierV1150.DFAMQSpeedup,
+				c.Snapshot.FrontierV1150.DFADiscTreeMQs,
+				c.Snapshot.FrontierV1150.DFATableBaselineMQs,
+				c.Snapshot.FrontierV1150.MealyProtocolStates,
+				c.Snapshot.FrontierV1150.VASSBatchTargetCoverableOK,
+				!c.Snapshot.FrontierV1150.VASSMutexBreachUncoverableOK,
+				c.Snapshot.FrontierV1150.VASSModularGCDDivisor,
+				c.Snapshot.FrontierV1150.AngluinCertifiedOK && c.Snapshot.FrontierV1150.VASSCertifiedOK,
+				c.Snapshot.FrontierV1150.AAADMMSpeedup,
+				c.Snapshot.FrontierV1150.AAADMMIterations,
+				c.Snapshot.FrontierV1150.PlainADMMIterations,
+				c.Snapshot.FrontierV1150.SQPHS71KKTResidual,
+				c.Snapshot.FrontierV1150.SQPRosenbrockKKTResidual,
+				c.Snapshot.FrontierV1150.LBMCavitySize,
+				c.Snapshot.FrontierV1150.LBMCavitySize,
+				c.Snapshot.FrontierV1150.LBMCavityReynolds,
+				c.Snapshot.FrontierV1150.LBMCavityVortexX,
+				c.Snapshot.FrontierV1150.LBMCavityVortexY,
+				c.Snapshot.FrontierV1150.LBMCavityMassError,
+				c.Snapshot.FrontierV1150.LBMPoiseuilleRelL2Err,
+				c.Snapshot.FrontierV1150.LBMCertifiedOK,
+				c.Snapshot.FrontierV1150.SecSeniorNonSTCRWBps,
+				c.Snapshot.FrontierV1150.SecMezzanineRWBps,
+				c.Snapshot.FrontierV1150.SecEquityRWBps,
+				c.Snapshot.FrontierV1150.OutputFloorRate*100.0,
+				c.Snapshot.FrontierV1150.OutputFloorAddOnMinor,
+				c.Snapshot.FrontierV1150.NetworkSimplexOptimalCost,
+				c.Snapshot.FrontierV1150.TotalV1150CapitalHoldMinor,
+			)),
+		},
 	}
 }
 
@@ -1086,7 +1148,7 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
     <div>
       <span class="badge" data-testid="observatory-mode">%s</span>
       <span class="badge" data-testid="observatory-wcag-score" data-wcag-score="100">WCAG 2.2 AA: 100/100</span>
-      <h1>RawGo v1.12.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
+      <h1>RawGo v1.15.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
       <p style="margin:0;color:var(--muted);font-size:0.9rem;">Zero third-party JS/CSS dependencies | Native Go <code>primitives/live</code> SSR + Vanilla ESM SVG/Canvas &amp; <code>BigInt</code></p>
     </div>
     <nav aria-label="Lab Navigation">
@@ -1384,6 +1446,8 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
         <span>Benders (%d/%d cuts) + IRB/DvP Hold: <strong id="v1120-irb-dvp-cap">%d minor (DvP=%t)</strong></span>
       </div>
     </section>
+
+%s
   </main>
 
   <script id="observatory-snapshot-data" type="application/json">%s</script>
@@ -2723,6 +2787,78 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
         statusV1120.textContent = 'error: ' + err.message;
       }
     });
+
+    // 11. Panel XI: Frontier Wave X & Grand Unification VI (v1.15.0) — Poincare Duality & Postnikov k-Invariants,
+    //     Discrimination-Tree L* & VASS Coverability, AA-ADMM & Filter-SQP KKT, D2Q9 MRT Cavity & BigInt Hold
+    let curV1150 = snap.frontier_v1150 || snap.frontier_wave10 || {};
+    const consV1150El = document.getElementById('obs-v1150-bigint-conservation');
+    const wave10Cavity = document.getElementById('select-wave10-cavity');
+    const wave10Floor = document.getElementById('select-wave10-floor');
+    const wave10Notional = document.getElementById('select-wave10-notional');
+    const btnWave10 = document.getElementById('btn-wave10-resolve');
+    const statusV1150 = document.getElementById('v1150-live-status');
+
+    function verifyV1150BigInt(rawData) {
+      if (!consV1150El) return;
+      const data = {
+        seed_cash_minor_str: (rawData && rawData.seed_cash_minor_str) ? rawData.seed_cash_minor_str : (consV1150El.dataset.seed || '0'),
+        post_hold_cash_minor_str: (rawData && rawData.post_hold_cash_minor_str) ? rawData.post_hold_cash_minor_str : (consV1150El.dataset.cash || '0'),
+        total_v1150_capital_hold_minor_str: (rawData && rawData.total_v1150_capital_hold_minor_str) ? rawData.total_v1150_capital_hold_minor_str : (consV1150El.dataset.hold || '0')
+      };
+      const holdBig = BigInt(data.total_v1150_capital_hold_minor_str);
+      const seedBig = BigInt(data.seed_cash_minor_str);
+      const cashBig = BigInt(data.post_hold_cash_minor_str);
+      const exactOK = holdBig > 0n && (seedBig - holdBig === cashBig);
+      consV1150El.textContent = exactOK
+        ? 'EXACT (' + seedBig.toString() + 'n - ' + holdBig.toString() + 'n === ' + cashBig.toString() + 'n)'
+        : 'CONSERVATION BREACH';
+    }
+
+    function updateWave10ClientBadges(rep) {
+      const capEl = document.getElementById('v1150-sec-floor-cap');
+      const lbmEl = document.getElementById('v1150-lbm-ok');
+      const optEl = document.getElementById('v1150-opt-ok');
+      if (capEl && rep.total_v1150_capital_hold_minor_str) {
+        capEl.textContent = rep.total_v1150_capital_hold_minor_str + ' minor (cert=' + Boolean(rep.all_certified) + ')';
+      }
+      if (lbmEl) {
+        lbmEl.textContent = String(Boolean(rep.lbm_certified_ok));
+      }
+      if (optEl) {
+        optEl.textContent = String(Boolean(rep.aa_admm_certified_ok && rep.sqp_certified_ok));
+      }
+    }
+
+    verifyV1150BigInt(curV1150);
+
+    if (btnWave10) {
+      btnWave10.addEventListener('click', async () => {
+        statusV1150.textContent = 'solving Wave X (Poincare + Postnikov + VASS + AA-ADMM + SQP + D2Q9 MRT + SEC-IRBA)...';
+        try {
+          const res = await fetch('/api/lab/frontier-wave10', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest'
+            },
+            body: JSON.stringify({
+              run_id: 'live-ui-wave10-' + Date.now(),
+              currency: 'USD',
+              portfolio_notional_minor: Number(wave10Notional.value) || 5000000,
+              cavity_lattice_size: Number(wave10Cavity.value) || 33,
+              output_floor_rate: Number(wave10Floor.value) || 0.725
+            })
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          curV1150 = await res.json();
+          verifyV1150BigInt(curV1150);
+          updateWave10ClientBadges(curV1150);
+          statusV1150.textContent = 'certified (' + curV1150.total_v1150_capital_hold_minor_str + ' minor hold, Vortex=(' + Number(curV1150.lbm_cavity_vortex_x || 0).toFixed(3) + ',' + Number(curV1150.lbm_cavity_vortex_y || 0).toFixed(3) + '), all_certified=' + Boolean(curV1150.all_certified) + ')';
+        } catch (err) {
+          statusV1150.textContent = 'error: ' + err.message;
+        }
+      });
+    }
   </script>
 </body>
 </html>`,
@@ -2846,6 +2982,7 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
 		snap.FrontierV1120.BendersOptimalityCuts,
 		snap.FrontierV1120.TotalV1120CapitalHoldMinor,
 		snap.FrontierV1120.DvPAtomicPrincipalSafeOK,
+		RenderPanelXIHTML(snap.FrontierV1150),
 		string(snapJSON),
 	)
 }

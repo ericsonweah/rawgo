@@ -50,5 +50,19 @@ Every institutional FX deal requires an **RFC 9101 JAR** signed request carrying
     @endforeach
   </div>
 
+  <section class="fx-wave10-summary" data-testid="wave10-summary">
+    <h2>v1.15.0 Securitization Output Floor, Network Simplex Triparty Custody &amp; CWT-PoP / MLS</h2>
+    @if($wave10Verified)
+    <p class="wave10-status verified" data-testid="wave10-status">Wave 10 Grand Unification VI Verified — Senior STC Floor: {{ $wave10SeniorSTCRWBps }} bps · 72.5% Floored RWA: {{ $wave10FlooredRWA }} · MDA Headroom: {{ $wave10MDAHeadroom }}</p>
+    @else
+    <p class="wave10-status warning" data-testid="wave10-status">Wave 10 Telemetry Pending</p>
+    @endif
+    <ul class="wave10-metrics" data-testid="wave10-metrics">
+      <li>Cunningham Network Simplex Cost: <strong data-testid="wave10-simplex-cost">{{ $wave10SimplexCost }}</strong> (0 Duality Gap) · Triparty colr.016 Post-Haircut: <strong data-testid="wave10-colr016">{{ $wave10Colr016PostHaircut }}</strong></li>
+      <li>SQLite v0.17.0 QUALIFY + LEFT JOIN LATERAL + ZoneMap Cold Skip: <strong data-testid="wave10-zonemap-skip">{{ $wave10ZoneMapSkipPct }}</strong></li>
+      <li>Zero-Trust CWT-PoP + FAPI 2.0 JARM + Hardware Passkey (BE=0, BS=0) + 4-Dealer MLS TreeKEM Epoch: <strong data-testid="wave10-mls-epoch">{{ $wave10MLSEpoch }}</strong> · Digest: <code>{{ $wave10AuditDigest }}</code></li>
+    </ul>
+  </section>
+
   <script id="treasury-portable-state" type="application/json">{!! $portableStateJSON !!}</script>
 </section>

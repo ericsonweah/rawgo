@@ -98,7 +98,7 @@ func cmdReleasePrepare(args []string, stdout, stderr io.Writer) int {
 	rootFlag := fsFlags.String("root", ".", "Path to RawGo repository root")
 	outFlag := fsFlags.String("out", "", "Output staging directory (never mutates --root)")
 	targetNS := fsFlags.String("target-namespace", defaultModulePrefix, "Target Go module prefix (default: github.com/ericsonweah/rawgo)")
-	mvcVersion := fsFlags.String("mvc-version", "v0.1.0", "Target semantic version tag for the mvc module (e.g. v0.1.0)")
+	mvcVersion := fsFlags.String("mvc-version", "v1.16.0", "Target semantic version tag for the mvc module (e.g. v1.15.0)")
 	stripReplaces := fsFlags.Bool("strip-local-replaces", false, "Strip local replace directives in staged mvc/go.mod and starter templates (Phase 2 post-tag mode)")
 	verify := fsFlags.Bool("verify", false, "Run offline isolated go vet/build, post-tag proxy checks, and Node ESM export checks on staged outputs")
 	dryRun := fsFlags.Bool("dry-run", false, "Rehearse staging in an ephemeral temp directory and emit manifest without persisting --out")
@@ -188,7 +188,7 @@ func runReleasePrepareSelfTest(rootDir string, stdout, stderr io.Writer) int {
 	const rehearsalNS = "example.org/rawgo-rehearsal"
 	manifest, err := stageDistributables(rootDir, tmpOut, releaseStageOptions{
 		TargetNamespace:    rehearsalNS,
-		MVCVersion:         "v0.1.0",
+		MVCVersion:         "v1.16.0",
 		StripLocalReplaces: true,
 		RunVerify:          true,
 		FastVerify:         true,
@@ -414,7 +414,7 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 	targetNS := opts.TargetNamespace
 	mvcVer := opts.MVCVersion
 	if mvcVer == "" {
-		mvcVer = "v0.1.0"
+		mvcVer = "v1.16.0"
 	}
 
 	versionByPrim := parseGoModPrimitiveVersions(filepath.Join(rootDir, "mvc", "go.mod"))
@@ -573,7 +573,7 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 	if err != nil {
 		return nil, fmt.Errorf("staging frontend: %w", err)
 	}
-	feVer := "1.14.0"
+	feVer := "1.15.0"
 	if rawPkg, pErr := os.ReadFile(filepath.Join(rootDir, "frontend", "package.json")); pErr == nil {
 		var pkgMeta struct {
 			Version string `json:"version"`

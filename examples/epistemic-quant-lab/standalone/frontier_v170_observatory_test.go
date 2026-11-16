@@ -165,7 +165,7 @@ func TestExecuteFrontierV170SuiteBitExactDeterminismAndObservatory8Panels(t *tes
 		t.Fatalf("RenderObservatoryPageHTML contains fmt.Sprintf formatting defect: %%!")
 	}
 	for _, want := range []string{
-		"RawGo v1.12.0 — Philosophical, Topological &amp; Quantitative Visual Observatory",
+		"RawGo v1.15.0 — Philosophical, Topological &amp; Quantitative Visual Observatory",
 		"wave7-torus-timed-tt-pqc-irrbb",
 		`id="panel-wave7-heading"`,
 		`id="svg-torus-timedauto"`,

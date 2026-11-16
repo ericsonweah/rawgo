@@ -15,8 +15,8 @@ import (
 func TestOpsPackWave9ACMEProvenanceComplianceTwoPCAndProcessMineEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	pack := opspack.New()
-	if got := len(pack.Primitives()); got != 25 {
-		t.Fatalf("len(ops.Primitives()) = %d, want 25", got)
+	if got := len(pack.Primitives()); got != 28 {
+		t.Fatalf("len(ops.Primitives()) = %d, want 28", got)
 	}
 
 	cfg := config.New()

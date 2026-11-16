@@ -253,7 +253,7 @@ func TestRunFrontierV1120EvaluationBitExactDeterminismAndObservatory10Panels(t *
 		t.Fatalf("RenderObservatoryPageHTML contains fmt.Sprintf formatting defect: %%!")
 	}
 	for _, want := range []string{
-		"RawGo v1.12.0 — Philosophical, Topological &amp; Quantitative Visual Observatory",
+		"RawGo v1.15.0 — Philosophical, Topological &amp; Quantitative Visual Observatory",
 		"wave9-freudenthal-cupring-sdp-rpdhg-fvm2d",
 		`id="panel-wave9-freudenthal-cupring-sdp-fvm2d"`,
 		`id="panel-wave9-heading"`,
@@ -277,9 +277,9 @@ func TestRunFrontierV1120EvaluationBitExactDeterminismAndObservatory10Panels(t *
 	}
 
 	// Verify full SSR page WCAG 2.2 AA 100/100 score!
-	pageA11y := live.AuditComponentHTML("obs-page-v1120", "observatory-10-panel-page", obsHTML)
+	pageA11y := live.AuditComponentHTML("obs-page-v1120", "observatory-11-panel-page", obsHTML)
 	if !pageA11y.Passed || pageA11y.Score != 100 {
-		t.Fatalf("expected 100/100 WCAG 2.2 AA score on full 10-panel /lab/observatory page, got %+v", pageA11y)
+		t.Fatalf("expected 100/100 WCAG 2.2 AA score on full 11-panel /lab/observatory page, got %+v", pageA11y)
 	}
 
 	snap, err := BuildObservatorySnapshot("standalone", ledger.NewEngine())
@@ -302,6 +302,6 @@ func TestRunFrontierV1120EvaluationBitExactDeterminismAndObservatory10Panels(t *
 	}
 	a11y := live.AuditComponentHTML("obs-v1120-standalone", comp.Name(), string(frag))
 	if !a11y.Passed || a11y.Score != 100 {
-		t.Fatalf("expected 100/100 WCAG 2.2 AA score on 9-tab ObservatoryLiveComponent, got %+v", a11y)
+		t.Fatalf("expected 100/100 WCAG 2.2 AA score on 10-tab ObservatoryLiveComponent, got %+v", a11y)
 	}
 }

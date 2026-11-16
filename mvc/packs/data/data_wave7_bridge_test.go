@@ -20,8 +20,8 @@ func TestDataPackWave7SQLiteV014ParquetRoaringAndLRC(t *testing.T) {
 	cfg := config.New()
 	cfg.Set("APP_SECRET", "data-wave7-pack-secret-0123456789")
 	pack := datapack.New(datapack.Options{DatabaseFile: filepath.Join(tmpDir, "wave7.sqlite")})
-	if got := len(pack.Primitives()); got != 15 {
-		t.Fatalf("len(data.Primitives()) = %d, want 15", got)
+	if got := len(pack.Primitives()); got != 22 {
+		t.Fatalf("len(data.Primitives()) = %d, want 22", got)
 	}
 
 	app, err := core.New(core.Options{
@@ -56,7 +56,7 @@ func TestDataPackWave7SQLiteV014ParquetRoaringAndLRC(t *testing.T) {
 		t.Fatalf("decode response: %v", err)
 	}
 	if !rep.AllCertified ||
-		rep.SQLiteVersion != "v0.16.0" ||
+		rep.SQLiteVersion != "v0.17.0" ||
 		rep.ParquetVersion != "v0.2.0" ||
 		rep.RoaringVersion != "v0.2.0" ||
 		rep.ErasureVersion != "v0.2.0" ||

@@ -85,6 +85,9 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "compliance", ModulePath: "github.com/ericsonweah/rawgo/primitives/compliance", Version: "v0.2.0"},
 		{Name: "twopc", ModulePath: "github.com/ericsonweah/rawgo/primitives/twopc", Version: "v0.2.0"},
 		{Name: "processmine", ModulePath: "github.com/ericsonweah/rawgo/primitives/processmine", Version: "v0.2.0"},
+		{Name: "crypto", ModulePath: "github.com/ericsonweah/rawgo/primitives/crypto", Version: "v0.3.0"},
+		{Name: "reconcile", ModulePath: "github.com/ericsonweah/rawgo/primitives/reconcile", Version: "v0.3.0"},
+		{Name: "vass", ModulePath: "github.com/ericsonweah/rawgo/primitives/vass", Version: "v0.2.0"},
 	}
 }
 
@@ -423,6 +426,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/ops/acme-provenance-compliance-twopc-processmine", wave9Handler)
 	app.Router.Handle(http.MethodPost, "/api/ops/acme-provenance-compliance-twopc-processmine", wave9Handler)
+
+	app.RegisterOperation("ops.wave10.mls_reconcile_vass", func(ctx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return VerifyMLSTreeKEMReconcileAndVASS(ctx)
+	})
+	wave10Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w10Err := VerifyMLSTreeKEMReconcileAndVASS(r.Context())
+		if w10Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w10Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ops/mls-reconcile-vass", wave10Handler)
+	app.Router.Handle(http.MethodPost, "/api/ops/mls-reconcile-vass", wave10Handler)
 	return nil
 }
 

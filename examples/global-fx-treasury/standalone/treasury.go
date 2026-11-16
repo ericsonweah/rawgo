@@ -88,45 +88,45 @@ type CommentarySearchHit struct {
 // Nostro reconciliation report, BCBS 248 intraday liquidity stress report, zero-Herstatt-risk proof, revaluation report,
 // and SQLite v0.8.0 analytics snapshot.
 type TreasuryBook struct {
-	Desk                  *ledger.FXTreasuryDesk          `json:"-"`
-	SQLitePath            string                          `json:"-"`
-	Snapshot              ledger.FXTreasurySnapshot       `json:"snapshot"`
-	Revaluation           *ledger.FXRevaluationReport     `json:"revaluation"`
-	EURUSDPvP             *ledger.PvPSettlementResult     `json:"eurusd_pvp"`
-	GBPUSDPvP             *ledger.PvPSettlementResult     `json:"gbpusd_pvp"`
-	USDJPYPvP             *ledger.PvPSettlementResult     `json:"usdjpy_pvp"`
-	AbortedHerstattCheck  *ledger.PvPSettlementResult     `json:"aborted_herstatt_check"`
-	SampleOutboundPacs009 string                          `json:"sample_outbound_pacs009"`
-	EURCamt053XML         string                          `json:"eur_camt053_xml"`
-	EURNostroReconcile    *ledger.NostroReconcileReport   `json:"eur_nostro_reconcile"`
-	USDCamt054XML         string                          `json:"usd_camt054_xml"`
-	USDCamt054Ingest      *ledger.Camt054IngestResult     `json:"usd_camt054_ingest"`
-	EURIntradayStress     *ledger.IntradayLiquidityReport `json:"eur_intraday_stress"`
-	ZeroHerstattVerified  bool                            `json:"zero_herstatt_verified"`
-	LedgerSequence        int64                           `json:"ledger_sequence"`
-	Tickets               []TicketView                    `json:"tickets"`
-	AnalyticsRows         []CorridorAnalyticsRow          `json:"analytics_rows"`
-	JoinExplainFirstStep  string                                      `json:"join_explain_first_step"`
-	AutoIndexExplainStep  string                                      `json:"auto_index_explain_step"`
-	MergeJoinExplainStep  string                                      `json:"merge_join_explain_step"`
-	BloomJoinExplainStep  string                                      `json:"bloom_join_explain_step"`
-	JSONBAuditCount       int                                         `json:"jsonb_audit_count"`
-	PageChecksumRoot      string                                      `json:"page_checksum_root"`
-	Stat4SampleCount      int                                         `json:"stat4_sample_count"`
-	MultilateralNetting   *ledger.MultilateralNettingReport           `json:"multilateral_netting"`
-	NettingSettlement     *ledger.MultilateralNettingSettlementResult `json:"netting_settlement"`
-	CSAVariationMargin    *ledger.CSAVariationMarginResult            `json:"csa_variation_margin"`
-	CSACollateralPost     *ledger.CSACollateralTransferResult         `json:"csa_collateral_post"`
-	Colr003XML            string                                      `json:"colr003_xml"`
-	Colr004XML            string                                      `json:"colr004_xml"`
-	UMRInitialMargin      *ledger.SIMMCalculationResult               `json:"umr_initial_margin"`
-	UMRCustodianPosition  *ledger.SIMMCollateralPosition              `json:"umr_custodian_position"`
-	CorrespondentWire     *ledger.CorrespondentWireResult             `json:"correspondent_wire"`
-	PaymentRecall         *ledger.PaymentRecallRecord                 `json:"payment_recall"`
-	Camt056XML            string                                      `json:"camt056_xml"`
-	Camt029XML            string                                      `json:"camt029_xml"`
-	UpdateFromRows        int                                         `json:"update_from_rows"`
-	ReplicaPatchsetBytes  int                                         `json:"replica_patchset_bytes"`
+	Desk                        *ledger.FXTreasuryDesk                      `json:"-"`
+	SQLitePath                  string                                      `json:"-"`
+	Snapshot                    ledger.FXTreasurySnapshot                   `json:"snapshot"`
+	Revaluation                 *ledger.FXRevaluationReport                 `json:"revaluation"`
+	EURUSDPvP                   *ledger.PvPSettlementResult                 `json:"eurusd_pvp"`
+	GBPUSDPvP                   *ledger.PvPSettlementResult                 `json:"gbpusd_pvp"`
+	USDJPYPvP                   *ledger.PvPSettlementResult                 `json:"usdjpy_pvp"`
+	AbortedHerstattCheck        *ledger.PvPSettlementResult                 `json:"aborted_herstatt_check"`
+	SampleOutboundPacs009       string                                      `json:"sample_outbound_pacs009"`
+	EURCamt053XML               string                                      `json:"eur_camt053_xml"`
+	EURNostroReconcile          *ledger.NostroReconcileReport               `json:"eur_nostro_reconcile"`
+	USDCamt054XML               string                                      `json:"usd_camt054_xml"`
+	USDCamt054Ingest            *ledger.Camt054IngestResult                 `json:"usd_camt054_ingest"`
+	EURIntradayStress           *ledger.IntradayLiquidityReport             `json:"eur_intraday_stress"`
+	ZeroHerstattVerified        bool                                        `json:"zero_herstatt_verified"`
+	LedgerSequence              int64                                       `json:"ledger_sequence"`
+	Tickets                     []TicketView                                `json:"tickets"`
+	AnalyticsRows               []CorridorAnalyticsRow                      `json:"analytics_rows"`
+	JoinExplainFirstStep        string                                      `json:"join_explain_first_step"`
+	AutoIndexExplainStep        string                                      `json:"auto_index_explain_step"`
+	MergeJoinExplainStep        string                                      `json:"merge_join_explain_step"`
+	BloomJoinExplainStep        string                                      `json:"bloom_join_explain_step"`
+	JSONBAuditCount             int                                         `json:"jsonb_audit_count"`
+	PageChecksumRoot            string                                      `json:"page_checksum_root"`
+	Stat4SampleCount            int                                         `json:"stat4_sample_count"`
+	MultilateralNetting         *ledger.MultilateralNettingReport           `json:"multilateral_netting"`
+	NettingSettlement           *ledger.MultilateralNettingSettlementResult `json:"netting_settlement"`
+	CSAVariationMargin          *ledger.CSAVariationMarginResult            `json:"csa_variation_margin"`
+	CSACollateralPost           *ledger.CSACollateralTransferResult         `json:"csa_collateral_post"`
+	Colr003XML                  string                                      `json:"colr003_xml"`
+	Colr004XML                  string                                      `json:"colr004_xml"`
+	UMRInitialMargin            *ledger.SIMMCalculationResult               `json:"umr_initial_margin"`
+	UMRCustodianPosition        *ledger.SIMMCollateralPosition              `json:"umr_custodian_position"`
+	CorrespondentWire           *ledger.CorrespondentWireResult             `json:"correspondent_wire"`
+	PaymentRecall               *ledger.PaymentRecallRecord                 `json:"payment_recall"`
+	Camt056XML                  string                                      `json:"camt056_xml"`
+	Camt029XML                  string                                      `json:"camt029_xml"`
+	UpdateFromRows              int                                         `json:"update_from_rows"`
+	ReplicaPatchsetBytes        int                                         `json:"replica_patchset_bytes"`
 	CapitalEvaluation           *ledger.DeskCapitalEvaluationReport         `json:"capital_evaluation"`
 	LiquiditySweep              *ledger.LiquiditySweepExecutionResult       `json:"liquidity_sweep"`
 	Camt052XML                  string                                      `json:"camt052_xml"`
@@ -152,33 +152,33 @@ type TreasuryBook struct {
 
 	// Increment 11 (v1.6.0): Unified Pillar-1 Capital (FRTB SBM + DRC + RRAO), camt.054.001.08 & BCBS 248 Intraday Ladder,
 	// SQLite v0.13.0 Vectorized / Window EXCLUDE / Composite Row-Value Seek, DKG v0.2.0 FROST (3,5) Custody, and MPC v0.2.0 SPDZ + ECDH-PSI.
-	Pillar1Capital                *ledger.FRTBPillar1Report        `json:"pillar1_capital"`
-	TotalPillar1CapitalMinor      int64                            `json:"total_pillar1_capital_minor"`
-	DRCCapitalChargeMinor         int64                            `json:"drc_capital_charge_minor"`
-	RRAOCapitalChargeMinor        int64                            `json:"rrao_capital_charge_minor"`
-	Camt054CreditXML              string                           `json:"camt054_credit_xml"`
-	Camt054DebitXML               string                           `json:"camt054_debit_xml"`
+	Pillar1Capital                *ledger.FRTBPillar1Report           `json:"pillar1_capital"`
+	TotalPillar1CapitalMinor      int64                               `json:"total_pillar1_capital_minor"`
+	DRCCapitalChargeMinor         int64                               `json:"drc_capital_charge_minor"`
+	RRAOCapitalChargeMinor        int64                               `json:"rrao_capital_charge_minor"`
+	Camt054CreditXML              string                              `json:"camt054_credit_xml"`
+	Camt054DebitXML               string                              `json:"camt054_debit_xml"`
 	IntradayLiquidityLadder       *ledger.BCBS248IntradayLadderReport `json:"intraday_liquidity_ladder"`
-	ClosingAvailableMinor         int64                            `json:"closing_available_minor"`
-	PeakIntradayUsageMinor        int64                            `json:"peak_intraday_usage_minor"`
-	MaxNetNegativeCumulativeMinor int64                            `json:"max_net_negative_cumulative_minor"`
-	VectorizedGroupByRowCount     int                              `json:"vectorized_group_by_row_count"`
-	VectorizedHashJoinRowCount    int                              `json:"vectorized_hash_join_row_count"`
-	VectorizedSQLParityOK         bool                             `json:"vectorized_sql_parity_ok"`
-	WindowExcludePeerSumBps       int64                            `json:"window_exclude_peer_sum_bps"`
-	RowValueSeekExplainStep       string                           `json:"row_value_seek_explain_step"`
-	RowValueSeekDealCount         int                              `json:"row_value_seek_deal_count"`
-	FROSTThreshold                int                              `json:"frost_threshold"`
-	FROSTParticipants             int                              `json:"frost_participants"`
-	FROSTSettlementDigestHex      string                           `json:"frost_settlement_digest_hex"`
-	FROSTCustodianQuorumOK        bool                             `json:"frost_custodian_quorum_ok"`
-	FROSTShareRefreshOK           bool                             `json:"frost_share_refresh_ok"`
-	SPDZMACVerifiedOK             bool                             `json:"spdz_mac_verified_ok"`
-	SPDZNetExposuresMinor         []int64                          `json:"spdz_net_exposures_minor"`
-	SPDZGrossExposureMinor        int64                            `json:"spdz_gross_exposure_minor"`
-	SPDZHHIBps                    int64                            `json:"spdz_hhi_bps"`
-	PSIMatchedUETRCount           int                              `json:"psi_matched_uetr_count"`
-	PSIMatchedUETRs               []string                         `json:"psi_matched_uetrs"`
+	ClosingAvailableMinor         int64                               `json:"closing_available_minor"`
+	PeakIntradayUsageMinor        int64                               `json:"peak_intraday_usage_minor"`
+	MaxNetNegativeCumulativeMinor int64                               `json:"max_net_negative_cumulative_minor"`
+	VectorizedGroupByRowCount     int                                 `json:"vectorized_group_by_row_count"`
+	VectorizedHashJoinRowCount    int                                 `json:"vectorized_hash_join_row_count"`
+	VectorizedSQLParityOK         bool                                `json:"vectorized_sql_parity_ok"`
+	WindowExcludePeerSumBps       int64                               `json:"window_exclude_peer_sum_bps"`
+	RowValueSeekExplainStep       string                              `json:"row_value_seek_explain_step"`
+	RowValueSeekDealCount         int                                 `json:"row_value_seek_deal_count"`
+	FROSTThreshold                int                                 `json:"frost_threshold"`
+	FROSTParticipants             int                                 `json:"frost_participants"`
+	FROSTSettlementDigestHex      string                              `json:"frost_settlement_digest_hex"`
+	FROSTCustodianQuorumOK        bool                                `json:"frost_custodian_quorum_ok"`
+	FROSTShareRefreshOK           bool                                `json:"frost_share_refresh_ok"`
+	SPDZMACVerifiedOK             bool                                `json:"spdz_mac_verified_ok"`
+	SPDZNetExposuresMinor         []int64                             `json:"spdz_net_exposures_minor"`
+	SPDZGrossExposureMinor        int64                               `json:"spdz_gross_exposure_minor"`
+	SPDZHHIBps                    int64                               `json:"spdz_hhi_bps"`
+	PSIMatchedUETRCount           int                                 `json:"psi_matched_uetr_count"`
+	PSIMatchedUETRs               []string                            `json:"psi_matched_uetrs"`
 
 	// Increment 12 (v1.7.0): Basel III SRP31 IRRBB + BCP40 LCR + NSF30 NSFR + pacs.009.001.10 COVE,
 	// L3 CLOB (Iceberg + STP + Microprice/OFI + VWAP) + FBA / UST / VCG Auctions,
@@ -197,6 +197,14 @@ type TreasuryBook struct {
 	// LEV30/LEX10–40 + ISO 20022 sese.023/sese.025 DvP + pacs.010, and Auth v0.15.0 (VOPRF PrivacyPass + DBSC +
 	// PQ RFC 9421) + ACME v0.2.0 + WAF v0.2.0 + Provenance v0.2.0 + Compliance v0.2.0 + Sharding/2PC/NetCalc PBOO.
 	V1120Unification *V1120TreasuryUnificationReport `json:"v1120_unification"`
+
+	// Increment 15 (v1.15.0 / Wave 10 Grand Unification VI): Basel III CRE40–CRE44 Trade-Finance/CLO Tranche
+	// Securitization (SEC-IRBA & SEC-SA, 10% STC floor) + RBC25 72.5% Output Floor & RBC30 MDA Stack, Cunningham
+	// Strongly-Feasible Primal Network Simplex + ISO 20022 colr.016.001.05 & semt.002.001.11 Triparty Custody
+	// Reconciliation + 4-way rANS + Re-Pair SLPIndex O(h) ISIN extraction + Ukkonen + DoubleArrayAC, SQLite v0.17.0
+	// QUALIFY + LEFT JOIN LATERAL + CompressedZoneMapColumn (>90% cold blocks skipped), and Zero-Trust RFC 8747
+	// CWT-PoP + FAPI 2.0 JARM + Hardware-Bound Passkey Policy + 4-Dealer MLS TreeKEM + SnapshotEventStore CQRS.
+	V1150Unification *Wave10SecuritizationFloorCWTMLSReport `json:"v1150_unification"`
 }
 
 // BuildDeterministicTreasuryBook constructs the canonical 4-currency (USD, EUR, GBP, JPY) Nostro book,
@@ -489,16 +497,16 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 				Description:                "CLS CET 14:00 Time-Specific EUR Pay-In Obligation",
 			},
 			{
-				EventID:         "BNP-DEFAULTED-PVP-OUT",
-				Timestamp:       t0.Add(45 * time.Minute),
-				Currency:        "EUR",
-				AmountMinor:     4_000_000_00,
-				Direction:       "DBIT",
-				CounterpartyID:  "BNPAFRPPXXX",
-				PvPProtected:    true,
+				EventID:                 "BNP-DEFAULTED-PVP-OUT",
+				Timestamp:               t0.Add(45 * time.Minute),
+				Currency:                "EUR",
+				AmountMinor:             4_000_000_00,
+				Direction:               "DBIT",
+				CounterpartyID:          "BNPAFRPPXXX",
+				PvPProtected:            true,
 				ExemptFromOutflowStress: true,
-				UETR:            abortRes.UETR,
-				Description:     "CLS PvP-Protected Outbound Leg (Withheld on Counterparty Default)",
+				UETR:                    abortRes.UETR,
+				Description:             "CLS PvP-Protected Outbound Leg (Withheld on Counterparty Default)",
 			},
 			{
 				EventID:        "BNP-DEFAULTED-CORR-IN",
@@ -1485,6 +1493,10 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 	if err != nil {
 		return nil, err
 	}
+	v1150Rep, err := ExecuteWave10SecuritizationFloorCWTMLS(ctx, sqlitePath, "standalone", Wave10SecuritizationFloorCWTMLSRequest{})
+	if err != nil {
+		return nil, err
+	}
 
 	return &TreasuryBook{
 		Desk:                        desk,
@@ -1579,6 +1591,7 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		V170Unification:               v170Rep,
 		V180Unification:               v180Rep,
 		V1120Unification:              v1120Rep,
+		V1150Unification:              v1150Rep,
 	}, nil
 }
 
@@ -2454,14 +2467,39 @@ func BuildBlotterTemplateData(book *TreasuryBook, chiefDealerName string) (map[s
 	jpyNostro := view.NewPortableMoney(book.Snapshot.Balances["JPY"].NostroReserveMinor, "JPY", 0)
 	unrealizedPnL := view.NewPortableMoney(book.Revaluation.TotalUnrealizedPnLReportingMinor, "USD", 2)
 
+	var (
+		wave10Verified           bool
+		wave10FlooredRWA         = view.NewPortableMoney(0, "USD", 2)
+		wave10MDAHeadroom        = view.NewPortableMoney(0, "USD", 2)
+		wave10Colr016PostHaircut = view.NewPortableMoney(0, "USD", 2)
+		wave10SeniorSTCRWBps     int64
+		wave10SimplexCost        int64
+		wave10ZoneMapSkipPct     = "0.00%"
+		wave10MLSEpoch           int64
+		wave10AuditDigest        string
+	)
+	if u := book.V1150Unification; u != nil {
+		wave10Verified = u.AllInvariantsVerified
+		wave10FlooredRWA = view.NewPortableMoney(u.BaselSecuritizationAndOutputFloor.OutputFloorCapitalStack.FlooredRWA, "USD", 2)
+		wave10MDAHeadroom = view.NewPortableMoney(u.BaselSecuritizationAndOutputFloor.OutputFloorCapitalStack.MDATriggerHeadroomMinor, "USD", 2)
+		wave10Colr016PostHaircut = view.NewPortableMoney(u.SimplexTripartyCustodyAndCompression.TripartyColr016Report.TotalPostHaircutCollateralMinor, "USD", 2)
+		wave10SeniorSTCRWBps = u.BaselSecuritizationAndOutputFloor.SeniorSTCRiskWeightBps
+		wave10SimplexCost = u.SimplexTripartyCustodyAndCompression.SimplexResult.OptimalCost
+		wave10ZoneMapSkipPct = fmt.Sprintf("%.2f%%", u.SQLiteQualifyLateralAndZoneMap.ZoneMapColdSkipRatioPct)
+		wave10MLSEpoch = int64(u.ZeroTrustCWTPoPJARMPasskeyAndMLS.MLSEpochAfterUpdatePath)
+		wave10AuditDigest = u.AuditDigestSHA256
+	}
+
 	portableRaw, err := view.EncodePortableState(map[string]any{
-		"usd_nostro":           usdNostro,
-		"eur_nostro":           eurNostro,
-		"gbp_nostro":           gbpNostro,
-		"jpy_nostro":           jpyNostro,
-		"unrealized_pnl_usd":   unrealizedPnL,
-		"treasury_epoch_i64":   int64(9_007_199_254_742_999),
-		"herstatt_exposure":    book.AbortedHerstattCheck.HerstattExposureMinor,
+		"usd_nostro":              usdNostro,
+		"eur_nostro":              eurNostro,
+		"gbp_nostro":              gbpNostro,
+		"jpy_nostro":              jpyNostro,
+		"unrealized_pnl_usd":      unrealizedPnL,
+		"wave10_floored_rwa_usd":  wave10FlooredRWA,
+		"wave10_mda_headroom_usd": wave10MDAHeadroom,
+		"treasury_epoch_i64":      int64(9_007_199_254_742_999),
+		"herstatt_exposure":       book.AbortedHerstattCheck.HerstattExposureMinor,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("EncodePortableState: %w", err)
@@ -2485,17 +2523,26 @@ func BuildBlotterTemplateData(book *TreasuryBook, chiefDealerName string) (map[s
 		"desk": map[string]any{
 			"chiefDealer": chiefDealer,
 		},
-		"institutionBIC":       InstitutionBIC,
-		"ledgerSequence":       book.LedgerSequence,
-		"usdNostro":            usdNostro,
-		"eurNostro":            eurNostro,
-		"gbpNostro":            gbpNostro,
-		"jpyNostro":            jpyNostro,
-		"unrealizedPnLUSD":     unrealizedPnL,
-		"zeroHerstattVerified": book.ZeroHerstattVerified,
-		"dealerCommentary":     "**G10 Liquidity Normal** — Review [CLS Settlement Schedule](https://cls.treasury.rawgo.example/windows) and block [Untrusted Script](javascript:alert(1)).",
-		"tickets":              ticketMaps,
-		"portableStateJSON":    string(portableRaw),
+		"institutionBIC":           InstitutionBIC,
+		"ledgerSequence":           book.LedgerSequence,
+		"usdNostro":                usdNostro,
+		"eurNostro":                eurNostro,
+		"gbpNostro":                gbpNostro,
+		"jpyNostro":                jpyNostro,
+		"unrealizedPnLUSD":         unrealizedPnL,
+		"zeroHerstattVerified":     book.ZeroHerstattVerified,
+		"dealerCommentary":         "**G10 Liquidity Normal** — Review [CLS Settlement Schedule](https://cls.treasury.rawgo.example/windows) and block [Untrusted Script](javascript:alert(1)).",
+		"tickets":                  ticketMaps,
+		"wave10Verified":           wave10Verified,
+		"wave10FlooredRWA":         wave10FlooredRWA,
+		"wave10MDAHeadroom":        wave10MDAHeadroom,
+		"wave10Colr016PostHaircut": wave10Colr016PostHaircut,
+		"wave10SeniorSTCRWBps":     wave10SeniorSTCRWBps,
+		"wave10SimplexCost":        wave10SimplexCost,
+		"wave10ZoneMapSkipPct":     wave10ZoneMapSkipPct,
+		"wave10MLSEpoch":           wave10MLSEpoch,
+		"wave10AuditDigest":        wave10AuditDigest,
+		"portableStateJSON":        string(portableRaw),
 	}
 	return data, portableRaw, nil
 }
@@ -2519,72 +2566,72 @@ func RenderBlotter(viewEng *view.Engine, templateName string, book *TreasuryBook
 // SummaryPayload returns the canonical JSON summary exposed identically over HTTP, WS, TCP ("FXTK"), and UDP.
 func SummaryPayload(book *TreasuryBook) map[string]any {
 	return map[string]any{
-		"desk_id":                  DeskID,
-		"institution_bic":          InstitutionBIC,
-		"zero_herstatt_verified":   book.ZeroHerstattVerified,
-		"all_trial_balances_ok":    book.Snapshot.AllTrialBalancesOK,
-		"settled_pvp_count":        book.Snapshot.SettledPvPCount,
-		"aborted_pvp_count":        book.Snapshot.AbortedPvPCount,
-		"balances":                 book.Snapshot.Balances,
-		"revaluation":              book.Revaluation,
-		"eur_nostro_reconciled":    book.EURNostroReconcile.ClosingReconciled,
-		"usd_intraday_pending":     book.USDCamt054Ingest.IntradayPendingNetMinor,
-		"bcbs248_pvp_saved_minor":  book.EURIntradayStress.PvPProtectedOutflowsSavedMinor,
-		"analytics_rows":           book.AnalyticsRows,
-		"join_explain_first_step":  book.JoinExplainFirstStep,
-		"auto_index_explain_step":  book.AutoIndexExplainStep,
-		"merge_join_explain_step":  book.MergeJoinExplainStep,
-		"bloom_join_explain_step":  book.BloomJoinExplainStep,
-		"jsonb_audit_count":        book.JSONBAuditCount,
-		"page_checksum_root":       book.PageChecksumRoot,
-		"stat4_sample_count":       book.Stat4SampleCount,
-		"netting_compression_bps":  book.MultilateralNetting.CompressionEfficiencyBps,
-		"csa_required_margin_usd":  book.CSAVariationMargin.RequiredTransferMinor,
-		"umr_simm_posted_usd":      book.UMRInitialMargin.RequiredTransferMinor,
-		"umr_vm_offset_usd":        book.UMRInitialMargin.VMOffsetAppliedMinor,
-		"recall_status":            book.PaymentRecall.Status,
-		"update_from_rows":         book.UpdateFromRows,
-		"replica_patchset_bytes":   book.ReplicaPatchsetBytes,
-		"total_ccr_cva_cap_usd":          book.CapitalEvaluation.TotalCCRandCVACapitalMinor,
-		"usd_sweep_action":               book.LiquiditySweep.Action,
-		"rollup_grouping_rows":           book.RollupGroupingRows,
-		"rtree_knn_nearest_hub":          book.RTreeKNNNearestHub,
-		"wal_stream_batch_bytes":         book.WALStreamBatchBytes,
-		"frtb_total_capital_usd":         book.FRTBEvaluation.Capital.TotalCapitalMinor,
-		"frtb_binding_scenario":          book.FRTBEvaluation.Capital.BindingScenario,
-		"frtb_audit_hash_hex":            book.FRTBEvaluation.Capital.AuditHashHex,
-		"pacs004_returned_gbp_minor":     book.PaymentReturnPacs004.ReturnedInterbankAmtMinor,
-		"strict_expr_index_step":         book.StrictExprIndexStep,
-		"spread_p95_bps":                 book.SpreadP95Bps,
-		"spread_median_bps":              book.SpreadMedianBps,
-		"spread_mode_corridor":           book.SpreadModeCorridor,
-		"solvency_proof_verified":        book.SolvencyProofVerified,
-		"solvency_customer_inclusion_ok": book.SolvencyCustomerInclusionOK,
-		"solvency_min_buffer_minor":      book.SolvencyMinBufferMinor,
-		"total_pillar1_capital_minor":    book.TotalPillar1CapitalMinor,
-		"drc_capital_charge_minor":       book.DRCCapitalChargeMinor,
-		"rrao_capital_charge_minor":      book.RRAOCapitalChargeMinor,
-		"closing_available_minor":        book.ClosingAvailableMinor,
-		"peak_intraday_usage_minor":      book.PeakIntradayUsageMinor,
-		"row_value_seek_explain_step":    book.RowValueSeekExplainStep,
-		"window_exclude_peer_sum_bps":    book.WindowExcludePeerSumBps,
-		"frost_custodian_quorum_ok":      book.FROSTCustodianQuorumOK,
-		"frost_share_refresh_ok":         book.FROSTShareRefreshOK,
-		"spdz_mac_verified_ok":           book.SPDZMACVerifiedOK,
-		"psi_matched_uetr_count":         book.PSIMatchedUETRCount,
-		"irrbb_max_eve_loss_minor":       book.V170Unification.BaselAndSettlement.IRRBB.MaxEVELossMinor,
-		"irrbb_max_eve_scenario":         book.V170Unification.BaselAndSettlement.IRRBB.MaxEVEShockScenario,
-		"irrbb_outlier_breached":         book.V170Unification.BaselAndSettlement.IRRBB.OutlierBreached,
-		"basel_lcr_bps":                  book.V170Unification.BaselAndSettlement.LCR.LCRBps,
-		"basel_nsfr_bps":                 book.V170Unification.BaselAndSettlement.NSFR.NSFRBps,
-		"pacs009_v10_settled_minor":      book.V170Unification.BaselAndSettlement.Pacs009V10.TotalSettledMinor,
-		"l3_microprice_ticks":            book.V170Unification.MicrostructureAndAuctions.Microstructure.MicropriceTicks,
-		"fba_clearing_price_ticks":       book.V170Unification.MicrostructureAndAuctions.FrequentBatchAuction.ClearingPriceTicks,
-		"ust_single_stop_out_bps":        book.V170Unification.MicrostructureAndAuctions.TreasurySinglePrice.StopOutRateBps,
-		"asof_aligned_trade_count":       len(book.V170Unification.LakehouseAndAnalytics.AsofAlignedRows),
-		"parquet_bloom_pruned":           book.V170Unification.LakehouseAndAnalytics.ParquetBloomPruned,
-		"roaring64_jaccard":              book.V170Unification.LakehouseAndAnalytics.Roaring64JaccardIndex,
-		"wal_lrc_repaired":               book.V170Unification.LakehouseAndAnalytics.WALPostRepairExactMatch,
+		"desk_id":                           DeskID,
+		"institution_bic":                   InstitutionBIC,
+		"zero_herstatt_verified":            book.ZeroHerstattVerified,
+		"all_trial_balances_ok":             book.Snapshot.AllTrialBalancesOK,
+		"settled_pvp_count":                 book.Snapshot.SettledPvPCount,
+		"aborted_pvp_count":                 book.Snapshot.AbortedPvPCount,
+		"balances":                          book.Snapshot.Balances,
+		"revaluation":                       book.Revaluation,
+		"eur_nostro_reconciled":             book.EURNostroReconcile.ClosingReconciled,
+		"usd_intraday_pending":              book.USDCamt054Ingest.IntradayPendingNetMinor,
+		"bcbs248_pvp_saved_minor":           book.EURIntradayStress.PvPProtectedOutflowsSavedMinor,
+		"analytics_rows":                    book.AnalyticsRows,
+		"join_explain_first_step":           book.JoinExplainFirstStep,
+		"auto_index_explain_step":           book.AutoIndexExplainStep,
+		"merge_join_explain_step":           book.MergeJoinExplainStep,
+		"bloom_join_explain_step":           book.BloomJoinExplainStep,
+		"jsonb_audit_count":                 book.JSONBAuditCount,
+		"page_checksum_root":                book.PageChecksumRoot,
+		"stat4_sample_count":                book.Stat4SampleCount,
+		"netting_compression_bps":           book.MultilateralNetting.CompressionEfficiencyBps,
+		"csa_required_margin_usd":           book.CSAVariationMargin.RequiredTransferMinor,
+		"umr_simm_posted_usd":               book.UMRInitialMargin.RequiredTransferMinor,
+		"umr_vm_offset_usd":                 book.UMRInitialMargin.VMOffsetAppliedMinor,
+		"recall_status":                     book.PaymentRecall.Status,
+		"update_from_rows":                  book.UpdateFromRows,
+		"replica_patchset_bytes":            book.ReplicaPatchsetBytes,
+		"total_ccr_cva_cap_usd":             book.CapitalEvaluation.TotalCCRandCVACapitalMinor,
+		"usd_sweep_action":                  book.LiquiditySweep.Action,
+		"rollup_grouping_rows":              book.RollupGroupingRows,
+		"rtree_knn_nearest_hub":             book.RTreeKNNNearestHub,
+		"wal_stream_batch_bytes":            book.WALStreamBatchBytes,
+		"frtb_total_capital_usd":            book.FRTBEvaluation.Capital.TotalCapitalMinor,
+		"frtb_binding_scenario":             book.FRTBEvaluation.Capital.BindingScenario,
+		"frtb_audit_hash_hex":               book.FRTBEvaluation.Capital.AuditHashHex,
+		"pacs004_returned_gbp_minor":        book.PaymentReturnPacs004.ReturnedInterbankAmtMinor,
+		"strict_expr_index_step":            book.StrictExprIndexStep,
+		"spread_p95_bps":                    book.SpreadP95Bps,
+		"spread_median_bps":                 book.SpreadMedianBps,
+		"spread_mode_corridor":              book.SpreadModeCorridor,
+		"solvency_proof_verified":           book.SolvencyProofVerified,
+		"solvency_customer_inclusion_ok":    book.SolvencyCustomerInclusionOK,
+		"solvency_min_buffer_minor":         book.SolvencyMinBufferMinor,
+		"total_pillar1_capital_minor":       book.TotalPillar1CapitalMinor,
+		"drc_capital_charge_minor":          book.DRCCapitalChargeMinor,
+		"rrao_capital_charge_minor":         book.RRAOCapitalChargeMinor,
+		"closing_available_minor":           book.ClosingAvailableMinor,
+		"peak_intraday_usage_minor":         book.PeakIntradayUsageMinor,
+		"row_value_seek_explain_step":       book.RowValueSeekExplainStep,
+		"window_exclude_peer_sum_bps":       book.WindowExcludePeerSumBps,
+		"frost_custodian_quorum_ok":         book.FROSTCustodianQuorumOK,
+		"frost_share_refresh_ok":            book.FROSTShareRefreshOK,
+		"spdz_mac_verified_ok":              book.SPDZMACVerifiedOK,
+		"psi_matched_uetr_count":            book.PSIMatchedUETRCount,
+		"irrbb_max_eve_loss_minor":          book.V170Unification.BaselAndSettlement.IRRBB.MaxEVELossMinor,
+		"irrbb_max_eve_scenario":            book.V170Unification.BaselAndSettlement.IRRBB.MaxEVEShockScenario,
+		"irrbb_outlier_breached":            book.V170Unification.BaselAndSettlement.IRRBB.OutlierBreached,
+		"basel_lcr_bps":                     book.V170Unification.BaselAndSettlement.LCR.LCRBps,
+		"basel_nsfr_bps":                    book.V170Unification.BaselAndSettlement.NSFR.NSFRBps,
+		"pacs009_v10_settled_minor":         book.V170Unification.BaselAndSettlement.Pacs009V10.TotalSettledMinor,
+		"l3_microprice_ticks":               book.V170Unification.MicrostructureAndAuctions.Microstructure.MicropriceTicks,
+		"fba_clearing_price_ticks":          book.V170Unification.MicrostructureAndAuctions.FrequentBatchAuction.ClearingPriceTicks,
+		"ust_single_stop_out_bps":           book.V170Unification.MicrostructureAndAuctions.TreasurySinglePrice.StopOutRateBps,
+		"asof_aligned_trade_count":          len(book.V170Unification.LakehouseAndAnalytics.AsofAlignedRows),
+		"parquet_bloom_pruned":              book.V170Unification.LakehouseAndAnalytics.ParquetBloomPruned,
+		"roaring64_jaccard":                 book.V170Unification.LakehouseAndAnalytics.Roaring64JaccardIndex,
+		"wal_lrc_repaired":                  book.V170Unification.LakehouseAndAnalytics.WALPostRepairExactMatch,
 		"pq_composite_jwt_dpop_ok":          book.V170Unification.ZeroTrustPQAndPrivacy.CompositeJWTAndDPoPOK,
 		"oram_oblivious_reads_ok":           book.V170Unification.ZeroTrustPQAndPrivacy.ORAMObliviousReadsOK,
 		"rdp_approx_epsilon":                book.V170Unification.ZeroTrustPQAndPrivacy.RDPApproxEpsilon,
@@ -2626,6 +2673,23 @@ func SummaryPayload(book *TreasuryBook) map[string]any {
 		"maglev_2pc_pboo_sla_ok":            book.V1120Unification.ZeroTrustGovernanceAnd2PC.ShardSplitCutover.ParityVerified && book.V1120Unification.ZeroTrustGovernanceAnd2PC.TwoPCCommittedMultiShard.ForcedWALWrites == 1 && book.V1120Unification.ZeroTrustGovernanceAnd2PC.NetCalcStrictlyTighter && book.V1120Unification.ZeroTrustGovernanceAnd2PC.NetCalcWithinWireSLABound,
 		"v1120_all_invariants_verified":     book.V1120Unification.AllInvariantsVerified,
 		"v1120_audit_digest_sha256":         book.V1120Unification.AuditDigestSHA256,
+		"sec_irba_total_rwa_minor":          book.V1150Unification.BaselSecuritizationAndOutputFloor.SecIRBAPortfolio.TotalRWAMinor,
+		"sec_sa_total_rwa_minor":            book.V1150Unification.BaselSecuritizationAndOutputFloor.SecSAPortfolio.TotalRWAMinor,
+		"senior_stc_floor_10pct_ok":         book.V1150Unification.BaselSecuritizationAndOutputFloor.SeniorSTCFloor10PctVerified,
+		"output_floor_725_floored_rwa":      book.V1150Unification.BaselSecuritizationAndOutputFloor.OutputFloorCapitalStack.FlooredRWA,
+		"output_floor_725_add_on_minor":     book.V1150Unification.BaselSecuritizationAndOutputFloor.OutputFloorCapitalStack.OutputFloorAddOn,
+		"mda_headroom_minor":                book.V1150Unification.BaselSecuritizationAndOutputFloor.OutputFloorCapitalStack.MDATriggerHeadroomMinor,
+		"simplex_optimal_cost":              book.V1150Unification.SimplexTripartyCustodyAndCompression.SimplexResult.OptimalCost,
+		"simplex_zero_duality_gap_ok":       book.V1150Unification.SimplexTripartyCustodyAndCompression.SimplexDualityGap == 0 && book.V1150Unification.SimplexTripartyCustodyAndCompression.SimplexComplementarySlacknessOK,
+		"colr016_and_semt002_reconciled_ok": book.V1150Unification.SimplexTripartyCustodyAndCompression.Colr016RoundTripVerifiedOK && book.V1150Unification.SimplexTripartyCustodyAndCompression.CustodyReconciliation.IsFullyReconciled,
+		"rans_and_repair_slp_isin_ok":       book.V1150Unification.SimplexTripartyCustodyAndCompression.InterleavedRANSRoundTripExactOK && book.V1150Unification.SimplexTripartyCustodyAndCompression.RePairRandomAccessISINExactOK,
+		"double_array_ac_sanctions_clean":   book.V1150Unification.SimplexTripartyCustodyAndCompression.DoubleArrayACSanctionsBlotterHit == 0 && book.V1150Unification.SimplexTripartyCustodyAndCompression.DoubleArrayACSanctionsProbeBlock,
+		"sqlite_qualify_and_lateral_ok":     book.V1150Unification.SQLiteQualifyLateralAndZoneMap.QualifyReferenceParityOK && book.V1150Unification.SQLiteQualifyLateralAndZoneMap.LateralScheduleParityOK,
+		"sqlite_zonemap_skip_pct":           book.V1150Unification.SQLiteQualifyLateralAndZoneMap.ZoneMapColdSkipRatioPct,
+		"cwt_pop_jarm_passkey_hw_ok":        book.V1150Unification.ZeroTrustCWTPoPJARMPasskeyAndMLS.CWTPoPVerifiedOK && book.V1150Unification.ZeroTrustCWTPoPJARMPasskeyAndMLS.JARMVerifiedOK && book.V1150Unification.ZeroTrustCWTPoPJARMPasskeyAndMLS.SyncedPasskeyRejectedForHighValueOK && book.V1150Unification.ZeroTrustCWTPoPJARMPasskeyAndMLS.HardwarePasskeyAcceptedOK,
+		"mls_4dealer_epoch4_cqrs_ok":        book.V1150Unification.ZeroTrustCWTPoPJARMPasskeyAndMLS.MLSEpochAfterUpdatePath == 5 && book.V1150Unification.ZeroTrustCWTPoPJARMPasskeyAndMLS.MLSAllDealersDecryptedExact && book.V1150Unification.ZeroTrustCWTPoPJARMPasskeyAndMLS.CQRSIdempotentDedupOK,
+		"v1150_all_invariants_verified":     book.V1150Unification.AllInvariantsVerified,
+		"v1150_audit_digest_sha256":         book.V1150Unification.AuditDigestSHA256,
 	}
 }
 
@@ -2704,12 +2768,12 @@ func CapitalAndSweepPayload(book *TreasuryBook) map[string]any {
 // UMRSIMMPayload returns the canonical BCBS-IOSCO UMR Segregated Initial Margin (ISDA SIMM) & Custodian Position payload.
 func UMRSIMMPayload(book *TreasuryBook) map[string]any {
 	return map[string]any{
-		"desk_id":                  DeskID,
-		"simm":                     book.UMRInitialMargin,
-		"custodian_position":       book.UMRCustodianPosition,
-		"umr_segregated_from_vm":   book.UMRInitialMargin.UMRSegregatedFromVM,
-		"vm_offset_applied_minor":  book.UMRInitialMargin.VMOffsetAppliedMinor,
-		"rehypothecation_allowed":  book.UMRInitialMargin.RehypothecationAllowed,
+		"desk_id":                 DeskID,
+		"simm":                    book.UMRInitialMargin,
+		"custodian_position":      book.UMRCustodianPosition,
+		"umr_segregated_from_vm":  book.UMRInitialMargin.UMRSegregatedFromVM,
+		"vm_offset_applied_minor": book.UMRInitialMargin.VMOffsetAppliedMinor,
+		"rehypothecation_allowed": book.UMRInitialMargin.RehypothecationAllowed,
 	}
 }
 
@@ -2749,21 +2813,21 @@ func CSAMarginPayload(book *TreasuryBook) map[string]any {
 // ReconcilePayload returns the canonical ISO 20022 camt.053 Nostro reconciliation + camt.054 intraday advice payload.
 func ReconcilePayload(book *TreasuryBook) map[string]any {
 	return map[string]any{
-		"desk_id":             DeskID,
+		"desk_id":              DeskID,
 		"eur_nostro_reconcile": book.EURNostroReconcile,
-		"eur_camt053_xml":     book.EURCamt053XML,
-		"usd_camt054_ingest":  book.USDCamt054Ingest,
-		"usd_camt054_xml":     book.USDCamt054XML,
+		"eur_camt053_xml":      book.EURCamt053XML,
+		"usd_camt054_ingest":   book.USDCamt054Ingest,
+		"usd_camt054_xml":      book.USDCamt054XML,
 	}
 }
 
 // LiquidityStressPayload returns the canonical Basel III BCBS 248 intraday liquidity stress report.
 func LiquidityStressPayload(book *TreasuryBook) map[string]any {
 	return map[string]any{
-		"desk_id":        DeskID,
-		"eur_stress":     book.EURIntradayStress,
-		"zero_herstatt":  book.EURIntradayStress.HerstattExposureMinor == 0,
-		"pvp_saved_eur":  book.EURIntradayStress.PvPProtectedOutflowsSavedMinor,
+		"desk_id":       DeskID,
+		"eur_stress":    book.EURIntradayStress,
+		"zero_herstatt": book.EURIntradayStress.HerstattExposureMinor == 0,
+		"pvp_saved_eur": book.EURIntradayStress.PvPProtectedOutflowsSavedMinor,
 	}
 }
 
@@ -2872,6 +2936,12 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 	rt.Post("/api/treasury/v1120-unification", HandleV1120UnificationHTTP(book, "standalone"))
 	rt.Get("/api/treasury/v1120-unification", HandleV1120UnificationHTTP(book, "standalone"))
 	rt.Get("/treasury/v1120-unification", HandleV1120UnificationHTTP(book, "standalone"))
+	rt.Post("/api/treasury/securitization-floor-cwt-mls", HandleWave10SecuritizationFloorCWTMLSHTTP(book, "standalone"))
+	rt.Get("/api/treasury/securitization-floor-cwt-mls", HandleWave10SecuritizationFloorCWTMLSHTTP(book, "standalone"))
+	rt.Get("/treasury/securitization-floor-cwt-mls", HandleWave10SecuritizationFloorCWTMLSHTTP(book, "standalone"))
+	rt.Post("/api/treasury/v1150-unification", HandleV1150UnificationHTTP(book, "standalone"))
+	rt.Get("/api/treasury/v1150-unification", HandleV1150UnificationHTTP(book, "standalone"))
+	rt.Get("/treasury/v1150-unification", HandleV1150UnificationHTTP(book, "standalone"))
 	rt.Get("/ws/treasury", srv.WSServer().ServeHTTP)
 	rt.Get("/treasury/search", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
@@ -2940,6 +3010,20 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 	})
 	srv.WS().On("treasury.v1120_unification", func(c *unified.WSContext) error {
 		rep, wErr := ResolveV1120WSRequest(c.Context(), book, "standalone", c.Envelope().Payload)
+		if wErr != nil {
+			return c.Reply(400, map[string]any{"error": wErr.Error()})
+		}
+		return c.Reply(200, rep)
+	})
+	srv.WS().On("treasury.securitization_floor_cwt_mls", func(c *unified.WSContext) error {
+		rep, wErr := ResolveWave10WSRequest(c.Context(), book, "standalone", c.Envelope().Payload)
+		if wErr != nil {
+			return c.Reply(400, map[string]any{"error": wErr.Error()})
+		}
+		return c.Reply(200, rep)
+	})
+	srv.WS().On("treasury.v1150_unification", func(c *unified.WSContext) error {
+		rep, wErr := ResolveV1150WSRequest(c.Context(), book, "standalone", c.Envelope().Payload)
 		if wErr != nil {
 			return c.Reply(400, map[string]any{"error": wErr.Error()})
 		}
@@ -3093,6 +3177,8 @@ func BuildFXTKTCPService(book *TreasuryBook) unified.TCPService {
 					resp = V180TCPPayload(book)
 				case "FXTK V1120":
 					resp = V1120TCPPayload(book)
+				case "FXTK V1150", "FXTK WAVE10":
+					resp = V1150TCPPayload(book)
 				default:
 					resp = map[string]any{"error": "unknown_command", "line": line}
 				}

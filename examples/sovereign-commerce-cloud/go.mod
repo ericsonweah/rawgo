@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/ericsonweah/rawgo/primitives/feature v0.1.0
-	github.com/ericsonweah/rawgo/primitives/graphql v0.1.0
+	github.com/ericsonweah/rawgo/primitives/graphql v0.3.0
 	github.com/ericsonweah/rawgo/primitives/i18n v0.1.0
 	github.com/ericsonweah/rawgo/primitives/image v0.1.0
 	github.com/ericsonweah/rawgo/primitives/payment v0.1.0

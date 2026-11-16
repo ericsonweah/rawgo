@@ -59,6 +59,9 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "stm", ModulePath: "github.com/ericsonweah/rawgo/primitives/stm", Version: "v0.2.0"},
 		{Name: "netcalc", ModulePath: "github.com/ericsonweah/rawgo/primitives/netcalc", Version: "v0.2.0"},
 		{Name: "webrtc", ModulePath: "github.com/ericsonweah/rawgo/primitives/webrtc", Version: "v0.2.0"},
+		{Name: "ldpc", ModulePath: "github.com/ericsonweah/rawgo/primitives/ldpc", Version: "v0.2.0"},
+		{Name: "polar", ModulePath: "github.com/ericsonweah/rawgo/primitives/polar", Version: "v0.2.0"},
+		{Name: "graphql", ModulePath: "github.com/ericsonweah/rawgo/primitives/graphql", Version: "v0.3.0"},
 	}
 }
 
@@ -92,9 +95,12 @@ func (p *Pack) Attach(app *core.App) error {
 			"stm_tl2_opacity_supported":      true,
 			"codel_lifo_admission_supported": true,
 			"cost_weighted_limiter_supported": true,
-			"netcalc_pboo_supported":         true,
-			"webrtc_dcep_stun_supported":     true,
-			"http3_addr":                     p.HTTP3Addr(),
+			"netcalc_pboo_supported":          true,
+			"webrtc_dcep_stun_supported":      true,
+			"qc_ldpc_layered_supported":       true,
+			"cascl_polar_supported":           true,
+			"graphql_apq_defer_supported":     true,
+			"http3_addr":                      p.HTTP3Addr(),
 			"rpc_mount":                      "/_rpc",
 		})
 	}))
@@ -126,6 +132,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/protocol/netcalc-webrtc", wave9Handler)
 	app.Router.Handle(http.MethodPost, "/api/protocol/netcalc-webrtc", wave9Handler)
+
+	app.RegisterOperation("protocol.wave10.ldpc_polar_graphql", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return ProbeQCLDPCCASCLPolarAndGraphQLSuite(opCtx)
+	})
+	wave10Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w10Err := ProbeQCLDPCCASCLPolarAndGraphQLSuite(r.Context())
+		if w10Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w10Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/protocol/ldpc-polar-graphql", wave10Handler)
+	app.Router.Handle(http.MethodPost, "/api/protocol/ldpc-polar-graphql", wave10Handler)
 	return nil
 }
 

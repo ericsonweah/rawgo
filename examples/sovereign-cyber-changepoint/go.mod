@@ -3,7 +3,7 @@ module github.com/ericsonweah/rawgo/examples/sovereign-cyber-changepoint
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/aho v0.1.0
+	github.com/ericsonweah/rawgo/primitives/aho v0.2.0
 	github.com/ericsonweah/rawgo/primitives/changepoint v0.1.0
 	github.com/ericsonweah/rawgo/primitives/hypergraph v0.1.0
 	github.com/ericsonweah/rawgo/primitives/kolmogorov v0.1.0

@@ -82,6 +82,9 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "sdp", ModulePath: "github.com/ericsonweah/rawgo/primitives/sdp", Version: "v0.2.0"},
 		{Name: "pdhg", ModulePath: "github.com/ericsonweah/rawgo/primitives/pdhg", Version: "v0.2.0"},
 		{Name: "fvm", ModulePath: "github.com/ericsonweah/rawgo/primitives/fvm", Version: "v0.2.0"},
+		{Name: "admm", ModulePath: "github.com/ericsonweah/rawgo/primitives/admm", Version: "v0.2.0"},
+		{Name: "sqp", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqp", Version: "v0.2.0"},
+		{Name: "lbm", ModulePath: "github.com/ericsonweah/rawgo/primitives/lbm", Version: "v0.2.0"},
 		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.12.0"},
 	}
 }
@@ -811,6 +814,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Post("/_packs/scicomp/sdp-pdhg-fvm2d", wave9Handler)
 	app.Router.Post("/api/scicomp/sdp-pdhg-fvm2d", wave9Handler)
+
+	app.RegisterOperation("scicomp.wave10.admm_sqp_lbm", func(ctx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return p.RunADMMSQPAndLBMPipeline(ctx)
+	})
+	wave10Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := p.RunADMMSQPAndLBMPipeline(r.Context())
+		if err != nil {
+			writePackCPUError(w, err)
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Post("/_packs/scicomp/admm-sqp-lbm", wave10Handler)
+	app.Router.Post("/api/scicomp/admm-sqp-lbm", wave10Handler)
 
 	return nil
 }

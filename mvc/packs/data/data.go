@@ -47,7 +47,7 @@ func (p *Pack) Name() string { return "data" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.16.0"},
+		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.17.0"},
 		{Name: "sql", ModulePath: "github.com/ericsonweah/rawgo/primitives/sql", Version: "v0.4.0"},
 		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.2.0"},
 		{Name: "cdc", ModulePath: "github.com/ericsonweah/rawgo/primitives/cdc", Version: "v0.2.0"},
@@ -62,6 +62,13 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "sais", ModulePath: "github.com/ericsonweah/rawgo/primitives/sais", Version: "v0.2.0"},
 		{Name: "csa", ModulePath: "github.com/ericsonweah/rawgo/primitives/csa", Version: "v0.2.0"},
 		{Name: "sharding", ModulePath: "github.com/ericsonweah/rawgo/primitives/sharding", Version: "v0.2.0"},
+		{Name: "ukkonen", ModulePath: "github.com/ericsonweah/rawgo/primitives/ukkonen", Version: "v0.2.0"},
+		{Name: "aho", ModulePath: "github.com/ericsonweah/rawgo/primitives/aho", Version: "v0.2.0"},
+		{Name: "bitap", ModulePath: "github.com/ericsonweah/rawgo/primitives/bitap", Version: "v0.2.0"},
+		{Name: "repair", ModulePath: "github.com/ericsonweah/rawgo/primitives/repair", Version: "v0.2.0"},
+		{Name: "arithcode", ModulePath: "github.com/ericsonweah/rawgo/primitives/arithcode", Version: "v0.2.0"},
+		{Name: "schemareg", ModulePath: "github.com/ericsonweah/rawgo/primitives/schemareg", Version: "v0.2.0"},
+		{Name: "eventsource", ModulePath: "github.com/ericsonweah/rawgo/primitives/eventsource", Version: "v0.2.0"},
 	}
 }
 
@@ -122,6 +129,9 @@ func (p *Pack) Attach(app *core.App) error {
 			"aqe_adaptive_join_supported":       true,
 			"ivm_incremental_views_supported":   true,
 			"pivot_unpivot_supported":           true,
+			"qualify_window_supported":          true,
+			"lateral_joins_supported":           true,
+			"zonemap_column_pruning_supported":  true,
 		})
 	}))
 
@@ -181,6 +191,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/data/sqlite-v016-fst-sais-csa-sharding", wave9Handler)
 	app.Router.Handle(http.MethodPost, "/api/data/sqlite-v016-fst-sais-csa-sharding", wave9Handler)
+
+	app.RegisterOperation("data.wave10.qualify_lateral_zonemap_text_cqrs", func(ctx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return ProbeSQLiteV017TextCompressionAndCQRSSuite(ctx, nil)
+	})
+	wave10Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := ProbeSQLiteV017TextCompressionAndCQRSSuite(r.Context(), nil)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/data/wave10-suite", wave10Handler)
+	app.Router.Handle(http.MethodPost, "/api/data/wave10-suite", wave10Handler)
 	return nil
 }
 

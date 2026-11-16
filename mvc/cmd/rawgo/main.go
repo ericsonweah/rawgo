@@ -189,6 +189,14 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdTwoPCNetCalcLR1Inspect(args[1:], stdout, stderr)
 	case "freudenthal-sdp-fvm-inspect":
 		return cmdFreudenthalSDPFVMInspect(args[1:], stdout, stderr)
+	case "ukkonen-aho-rans-inspect":
+		return cmdUkkonenAhoRANSInspect(args[1:], stdout, stderr)
+	case "cose-mls-cqrs-inspect":
+		return cmdCOSEMLSCQRSInspect(args[1:], stdout, stderr)
+	case "ldpc-polar-graphql-inspect":
+		return cmdLDPCPolarGraphQLInspect(args[1:], stdout, stderr)
+	case "poincare-vass-sqp-lbm-inspect":
+		return cmdPoincareVASSSQPLBMInspect(args[1:], stdout, stderr)
 	case "lsp":
 		return cmdLSP(args[1:], stdout, stderr)
 	case "typegen":
@@ -304,6 +312,10 @@ Commands:
   freudenthal-sdp-fvm-inspect Run v1.12.0 Gentzen v0.10.0 Freudenthal/CupRing + Knuth-Bendix + SDP/SOS + rPDHG + 2D FVM Euler/SWE + Benders/IRB/DvP self-test (--self-test | --json)
   federation-canary-inspect Run v1.12.0 SQL v0.4.0 pgoutput/ReplicaRouter + IAM v0.2.0 OpenID Fed + Access v0.3.0 Leopard + Deploy v0.7.0 Canary + Unified v0.12.0 CoDel + Queue v0.3.0 DAG self-test (--self-test | --json)
   resilience-proxy-cache-inspect Run v1.14.0 Reconcile v0.2.0 WAL Saga/Merkle + Resilience v0.2.0 SRE Throttle/AIMD/Hedge + Proxy v0.2.0 Maglev/Outlier/Mirror + Session v0.2.0 Epoch/Anomaly + Cache v0.2.0 W-TinyLFU/XFetch/Cuckoo + Scheduler v0.2.0 Fenced/Calendar/DAG self-test (--self-test | --json)
+  ukkonen-aho-rans-inspect Run v1.15.0 SQLite v0.17.0 QUALIFY/LATERAL/ZoneMap + Ukkonen + Double-Array Aho + Wu-Manber Bitap + Re-Pair SLP + 4-Way Interleaved rANS self-test (--self-test | --json)
+  cose-mls-cqrs-inspect Run v1.15.0 Auth v0.16.0 CWT-PoP/JARM/Passkey + JWT v0.2.0 COSE/CWT + Cache v0.3.0 W-TinyLFU/Singleflight + Crypto v0.2.0 MLS TreeKEM/Ratchet + Reconcile v0.3.0 GC + SchemaReg/EventSource CQRS self-test (--self-test | --json)
+  ldpc-polar-graphql-inspect Run v1.15.0 QC-LDPC Layered Min-Sum + CA-SCL Polar + GraphQL v0.2.0 Security/APQ/@defer + Ledger v0.14.0 SEC-IRBA/72.5% Floor/colr.016/semt.002 + NetworkSimplex v0.2.0 self-test (--self-test | --json)
+  poincare-vass-sqp-lbm-inspect Run v1.15.0 Gentzen v0.11.0 Poincare/Postnikov/Whitehead + Angluin v0.2.0 Tree/Mealy + VASS v0.2.0 Coverability/Rackoff + AA-ADMM + Filter SQP + D2Q9 MRT LBM self-test (--self-test | --json)
   lsp             Start LSP 3.17 language server over stdio, check workspace templates/.env, or self-test (--stdio | --check <dir> | --self-test)
   typegen         Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts (--dir <path> | --self-test)
   dev             Run native OS file watcher (kqueue/stat), incremental builder, and SSE/CSS live reload server (--dir <path> | --self-test)
@@ -390,6 +402,10 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"acme-waf-provenance-inspect", "Run v1.12.0 ACME v0.2.0 + WAF v0.2.0 + SLSA Provenance + OSCAL Compliance + Auth v0.15.0 PrivacyPass/DBSC/PQ9421 self-test"},
 		{"twopc-netcalc-lr1-inspect", "Run v1.12.0 Durable 2PC/3PC/Wound-Wait + Min-Plus NetCalc PBOO + WebRTC DataChannel + LALR(1)/Incremental LR(1) + ProcessMine self-test"},
 		{"freudenthal-sdp-fvm-inspect", "Run v1.12.0 Gentzen v0.10.0 Freudenthal/CupRing + Knuth-Bendix + SDP/SOS + rPDHG + 2D FVM Euler/SWE + Benders/IRB/DvP self-test"},
+		{"ukkonen-aho-rans-inspect", "Run v1.15.0 SQLite v0.17.0 QUALIFY/LATERAL/ZoneMap + Ukkonen + Double-Array Aho + Wu-Manber Bitap + Re-Pair SLP + 4-Way rANS self-test"},
+		{"cose-mls-cqrs-inspect", "Run v1.15.0 Auth v0.16.0 CWT-PoP/JARM/Passkey + JWT v0.2.0 COSE/CWT + Cache v0.3.0 W-TinyLFU + MLS TreeKEM + Reconcile v0.3.0 GC + CQRS self-test"},
+		{"ldpc-polar-graphql-inspect", "Run v1.15.0 QC-LDPC Layered Min-Sum + CA-SCL Polar + GraphQL v0.2.0 Security/APQ/@defer + Ledger v0.14.0 + NetworkSimplex v0.2.0 self-test"},
+		{"poincare-vass-sqp-lbm-inspect", "Run v1.15.0 Gentzen v0.11.0 Poincare/Postnikov/Whitehead + Angluin v0.2.0 + VASS v0.2.0 + AA-ADMM + Filter SQP + D2Q9 MRT LBM self-test"},
 		{"lsp", "Start LSP 3.17 language server over stdio or run workspace template/.env diagnostics"},
 		{"typegen", "Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts"},
 		{"dev", "Run native OS watcher, incremental builder, and SSE/CSS live reload server"},
@@ -844,7 +860,7 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 	profile := fs.String("profile", "stdlib", "Starter profile: stdlib (default), core (20-primitive Core Kernel), or mvc (full MVC)")
 	rawgoRoot := fs.String("rawgo-root", "", "Optional RawGo repo root for local replace directives in core/mvc profiles")
 	modulePrefix := fs.String("module-prefix", defaultModulePrefix, "Module namespace prefix for generated imports and requires")
-	mvcVersion := fs.String("mvc-version", "v0.1.0", "Target rawgo mvc module version in generated go.mod")
+	mvcVersion := fs.String("mvc-version", "v1.15.0", "Target rawgo mvc module version in generated go.mod")
 	stripReplaces := fs.Bool("strip-local-replaces", false, "Omit local replace directives in generated go.mod (post-tag published mode)")
 	packsFlag := fs.String("packs", "", "Optional comma-separated domain packs for --profile core (admin,ai,commerce,data,observability,ops,protocol)")
 	force := fs.Bool("force", false, "Allow overwriting existing scaffold files")
@@ -939,7 +955,7 @@ func buildScaffoldFiles(cleanName, profile, rawgoRootFlag string) (string, strin
 	return buildScaffoldFilesWithOptions(cleanName, profile, scaffoldBuildOptions{
 		RawgoRoot:    rawgoRootFlag,
 		ModulePrefix: defaultModulePrefix,
-		MVCVersion:   "v0.1.0",
+		MVCVersion:   "v1.15.0",
 	})
 }
 
@@ -950,7 +966,7 @@ func buildScaffoldFilesWithOptions(cleanName, profile string, opts scaffoldBuild
 	}
 	mvcVer := strings.TrimSpace(opts.MVCVersion)
 	if mvcVer == "" {
-		mvcVer = "v0.1.0"
+		mvcVer = "v1.15.0"
 	}
 
 	if profile == "stdlib" {

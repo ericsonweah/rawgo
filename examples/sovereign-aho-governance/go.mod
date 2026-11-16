@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/ericsonweah/rawgo/primitives/access v0.3.0
-	github.com/ericsonweah/rawgo/primitives/aho v0.1.0
+	github.com/ericsonweah/rawgo/primitives/aho v0.2.0
 	github.com/ericsonweah/rawgo/primitives/fca v0.1.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/provenance v0.2.0

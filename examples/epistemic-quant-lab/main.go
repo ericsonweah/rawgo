@@ -467,6 +467,48 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 		_ = json.NewEncoder(w).Encode(rep)
 	}))
 
+	handleMVCWave10Get := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rep, err := standalone.RunFrontierV1150Evaluation("mvc", app.Ledger.Engine, standalone.FrontierV1150Request{
+			RunID:                  "v1150-default-snapshot",
+			Currency:               "USD",
+			PortfolioNotionalMinor: 5_000_000,
+			CavityLatticeSize:      33,
+			OutputFloorRate:        0.725,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	})
+	handleMVCWave10Post := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req standalone.FrontierV1150Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ms.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ms.seq++
+			req.RunID = fmt.Sprintf("mvc-v1150-%d", ms.seq)
+		}
+		ms.mu.Unlock()
+		rep, err := standalone.RunFrontierV1150Evaluation("mvc", app.Ledger.Engine, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	})
+	app.Router.Get("/api/lab/frontier-wave10", handleMVCWave10Get)
+	app.Router.Post("/api/lab/frontier-wave10", handleMVCWave10Post)
+	app.Router.Get("/api/lab/frontier-v1150", handleMVCWave10Get)
+	app.Router.Post("/api/lab/frontier-v1150", handleMVCWave10Post)
+
 	app.Router.Get("/api/lab/observatory-snapshot", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		snap, err := standalone.BuildObservatorySnapshot("mvc", app.Ledger.Engine)
 		if err != nil {
@@ -499,7 +541,8 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 
 	mvcHTTPHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost &&
-			(r.URL.Path == "/api/lab/frontier-v180" || r.URL.Path == "/api/lab/frontier-v1120") &&
+			(r.URL.Path == "/api/lab/frontier-v180" || r.URL.Path == "/api/lab/frontier-v1120" ||
+				r.URL.Path == "/api/lab/frontier-wave10" || r.URL.Path == "/api/lab/frontier-v1150") &&
 			!strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") &&
 			strings.TrimSpace(r.Header.Get("X-Requested-With")) == "" {
 			rClone := r.Clone(r.Context())
@@ -735,6 +778,23 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return errors.New("standalone <-> mvc v1.12.0 frontier parity diverged")
 	}
 
+	v1150Stand, err := standalone.RunFrontierV1150Evaluation("standalone", standSrv.Ledger, standalone.FrontierV1150Request{RunID: "demo-v1150"})
+	if err != nil {
+		return err
+	}
+	v1150MVC, err := standalone.RunFrontierV1150Evaluation("mvc", mvcSrv.App.Ledger.Engine, standalone.FrontierV1150Request{RunID: "demo-v1150"})
+	if err != nil {
+		return err
+	}
+	normV1150Stand := v1150Stand
+	normV1150MVC := v1150MVC
+	normV1150Stand.Mode = ""
+	normV1150MVC.Mode = ""
+	if !v1150Stand.AllCertified || !v1150MVC.AllCertified ||
+		!reflect.DeepEqual(normV1150Stand, normV1150MVC) {
+		return errors.New("standalone <-> mvc v1.15.0 frontier wave-10 parity diverged")
+	}
+
 	fmt.Fprintf(out, "Epistemic & Regulated Quantitative Lab Demo: PASS\n")
 	fmt.Fprintf(out, "  Pillar 1 (AGM-8 / Rung-3 / CEGAR) : AGM=%t | Rung3=%.0f bps | CEGARBlock=%t\n",
 		standRep.AGM8PostulatesVerified, standRep.Rung3CounterfactualLossBps, standRep.CEGARViolatingBlocked)
@@ -782,6 +842,12 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		v1120Stand.KBGroupRuleCount, v1120Stand.ConformanceFitness, v1120Stand.PrimarySLABottleneck,
 		v1120Stand.RPDHGLPKKTSpeedup, v1120Stand.Euler2DMassDefect,
 		v1120Stand.TotalV1120CapitalHoldMinor)
+	fmt.Fprintf(out, "  Frontier v1.15.0 (Wave10 PD/LBM)  : T2=%v KleinF2=%t k4=%s | DiscTree=%.1fx VASS=%t | AA-ADMM=%.1fx SQP=%.1e | D2Q9-MRT=(%.3f,%.3f) dM=%.1e | Floor=%.1f%% Hold=%d minor\n",
+		v1150Stand.TorusT2BettiZ, v1150Stand.KleinMod2PoincareHolds, v1150Stand.PostnikovS2K3SteenrodExpr,
+		v1150Stand.DFAMQSpeedup, v1150Stand.VASSCertifiedOK,
+		v1150Stand.AAADMMSpeedup, v1150Stand.SQPHS71KKTResidual,
+		v1150Stand.LBMCavityVortexX, v1150Stand.LBMCavityVortexY, v1150Stand.LBMCavityMassError,
+		v1150Stand.OutputFloorRate*100.0, v1150Stand.TotalV1150CapitalHoldMinor)
 	fmt.Fprintf(out, "  Standalone <-> MVC Exact Parity   : BIT-EXACT VERIFIED\n")
 	return nil
 }
@@ -789,6 +855,7 @@ func runDemo(ctx context.Context, out io.Writer) error {
 func main() {
 	var (
 		demo    = flag.Bool("demo", false, "Run self-contained standalone + MVC 4-pillar parity demo and exit 0")
+		verify  = flag.Bool("verify", false, "Run self-contained standalone + MVC parity verification across all Frontier Waves (I..X) and exit 0")
 		addr    = flag.String("addr", "127.0.0.1:8098", "Bind host:port for rawgo-unified server")
 		mode    = flag.String("mode", "mvc", "Composition mode: 'mvc' or 'standalone'")
 		dataDir = flag.String("data-dir", "", "Optional persistent data directory for MVC mode")
@@ -798,9 +865,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if *demo {
+	if *demo || *verify {
 		if err := runDemo(ctx, os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "epistemic-quant-lab --demo failed: %v\n", err)
+			fmt.Fprintf(os.Stderr, "epistemic-quant-lab verification failed: %v\n", err)
 			os.Exit(1)
 		}
 		return

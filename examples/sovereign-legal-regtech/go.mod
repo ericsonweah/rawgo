@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/ericsonweah/rawgo/primitives/fhe v0.2.0
-	github.com/ericsonweah/rawgo/primitives/journal v0.1.0
+	github.com/ericsonweah/rawgo/primitives/journal v0.2.0
 	github.com/ericsonweah/rawgo/primitives/pdf v0.1.0
 	github.com/ericsonweah/rawgo/primitives/policy v0.2.0
 	github.com/ericsonweah/rawgo/primitives/privacy v0.2.0

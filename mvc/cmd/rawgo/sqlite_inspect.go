@@ -1396,6 +1396,102 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
+	// Verify v0.17.0 SQL:2023 QUALIFY, SQL:1999 LEFT JOIN LATERAL, and CompressedZoneMapColumn (>90% block skip + shadow BLOB persistence)
+	v0170Path := filepath.Join(tmpDir, "v0170_qualify_lateral_zonemap.sqlite")
+	v0170Eng, err := sqlite.OpenEngine(v0170Path)
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.17.0 OpenEngine FAILED: %v\n", err)
+		return 1
+	}
+	if _, err := v0170Eng.Exec(ctx, `
+		CREATE TABLE v0170_desks (id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT;
+		CREATE TABLE v0170_fills (id INTEGER PRIMARY KEY, desk_id INTEGER NOT NULL, sym TEXT NOT NULL, pnl INTEGER NOT NULL) STRICT;
+		INSERT INTO v0170_desks VALUES (1, 'FX_G10'), (2, 'RATES'), (3, 'DORMANT');
+		INSERT INTO v0170_fills VALUES
+			(101, 1, 'EURUSD', 2400),
+			(102, 1, 'USDJPY', 1800),
+			(103, 1, 'GBPUSD',  650),
+			(104, 2, 'UST10Y', 1950),
+			(105, 2, 'BUND10', 1100),
+			(106, 2, 'GILT10',  420);
+	`); err != nil {
+		_ = v0170Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.17.0 DDL/seed FAILED: %v\n", err)
+		return 1
+	}
+	qualQR, err := v0170Eng.Query(ctx, `
+		SELECT desk_id, sym, pnl
+		FROM v0170_fills
+		QUALIFY ROW_NUMBER() OVER (PARTITION BY desk_id ORDER BY pnl DESC, id ASC) <= 2
+		ORDER BY desk_id ASC, pnl DESC
+	`)
+	if err != nil || len(qualQR.Rows) != 4 || qualQR.Rows[0][1].Text() != "EURUSD" || qualQR.Rows[3][1].Text() != "BUND10" {
+		_ = v0170Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.17.0 QUALIFY FAILED: res=%+v err=%v\n", qualQR, err)
+		return 1
+	}
+	latQR, err := v0170Eng.Query(ctx, `
+		SELECT d.name, top2.sym, top2.pnl
+		FROM v0170_desks d
+		LEFT JOIN LATERAL (
+			SELECT f.sym, f.pnl
+			FROM v0170_fills f
+			WHERE f.desk_id = d.id
+			ORDER BY f.pnl DESC, f.id ASC
+			LIMIT 2
+		) AS top2 ON 1 = 1
+		ORDER BY d.id ASC, top2.pnl DESC
+	`)
+	if err != nil || len(latQR.Rows) != 5 || latQR.Rows[4][0].Text() != "DORMANT" || !latQR.Rows[4][1].IsNull() {
+		_ = v0170Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.17.0 LEFT JOIN LATERAL FAILED: res=%+v err=%v\n", latQR, err)
+		return 1
+	}
+	const zmN = 8192
+	zmRowIDs := make([]int64, zmN)
+	zmTS := make([]int64, zmN)
+	zmValid := make([]bool, zmN)
+	for i := 0; i < zmN; i++ {
+		zmRowIDs[i] = int64(i + 1)
+		if i%257 != 19 {
+			zmValid[i] = true
+			zmTS[i] = int64(1_760_000_000) + int64(i)*10
+		}
+	}
+	zmCol, err := sqlite.BuildInt64ZoneMapColumn(zmRowIDs, zmTS, zmValid, sqlite.ZoneMapConfig{
+		BlockSize:  128,
+		ColumnName: "fill_ts",
+	})
+	if err != nil {
+		_ = v0170Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.17.0 BuildInt64ZoneMapColumn FAILED: %v\n", err)
+		return 1
+	}
+	zmLo := int64(1_760_000_000) + 4000*10
+	zmHi := int64(1_760_000_000) + 4200*10
+	zmHits, zmStats := zmCol.FilterRowIDs(sqlite.ZoneMapRangeInt64(zmLo, zmHi))
+	if len(zmHits) == 0 || zmStats.SkipRatio() <= 0.90 {
+		_ = v0170Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.17.0 ZoneMap skip ratio <= 90%%: %.4f\n", zmStats.SkipRatio())
+		return 1
+	}
+	if err := sqlite.PersistZoneMapShadowSegment(ctx, v0170Eng, "_rawgo_v0170_zonemap_shadow", "v0170_fills.fill_ts.seg0", zmCol); err != nil {
+		_ = v0170Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.17.0 PersistZoneMapShadowSegment FAILED: %v\n", err)
+		return 1
+	}
+	reloadedZM, err := sqlite.LoadZoneMapShadowSegment(ctx, v0170Eng, "_rawgo_v0170_zonemap_shadow", "v0170_fills.fill_ts.seg0")
+	_ = v0170Eng.Close()
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.17.0 LoadZoneMapShadowSegment FAILED: %v\n", err)
+		return 1
+	}
+	relHits, relStats := reloadedZM.FilterRowIDs(sqlite.ZoneMapRangeInt64(zmLo, zmHi))
+	if len(relHits) != len(zmHits) || relStats.SkipRatio() <= 0.90 {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.17.0 reloaded ZoneMap mismatch: got %d want %d (skip=%.4f)\n", len(relHits), len(zmHits), relStats.SkipRatio())
+		return 1
+	}
+
 	rep, err := sqlite.InspectFile(dbPath)
 	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 || len(rep.Stat1Entries) == 0 || len(rep.Stat4Entries) == 0 {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test InspectFile FAILED: %+v err=%v\n", rep, err)
@@ -1409,7 +1505,7 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 
 	cliIntegrity := "skipped"
 	if bin, berr := exec.LookPath("sqlite3"); berr == nil {
-		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath, walRepPath, v0130Path, v0140Path, v0150Path, v0160Path} {
+		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath, walRepPath, v0130Path, v0140Path, v0150Path, v0160Path, v0170Path} {
 			out, cerr := exec.Command(bin, p, "PRAGMA integrity_check;").CombinedOutput()
 			if cerr != nil || strings.TrimSpace(string(out)) != "ok" {
 				fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 integrity_check (%s) FAILED: %v (%s)\n", p, cerr, string(out))
@@ -1447,6 +1543,7 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 			"v0140_dpccp_bloom_asof":          "PASS",
 			"v0150_merge_morsel_pgq":          "PASS",
 			"v0160_aqe_ivm_pivot":             "PASS",
+			"v0170_qualify_lateral_zonemap":   "PASS",
 			"vectorized_batches":              v0130Batches,
 			"window_exclude_verified":         true,
 			"row_value_seek_indexed":          true,
@@ -1459,10 +1556,12 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 			"aqe_broadcast_and_skew_verified": aqeBcast.ConvertedToBroadcast && aqeSkew.SkewDetected,
 			"ivm_delta_maintenance_verified":  true,
 			"sql_pivot_unpivot_verified":      true,
+			"qualify_and_lateral_verified":    true,
+			"zonemap_skip_ratio":              relStats.SkipRatio(),
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d v0130=PASS v0140=PASS v0150=PASS v0160=PASS integrity=%v system_sqlite3=%s\n",
+	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d v0130=PASS v0140=PASS v0150=PASS v0160=PASS v0170=PASS integrity=%v system_sqlite3=%s\n",
 		sqlite.DriverName, sqlite.Version, rep.JournalMode, rep.PageCount, len(rep.Tables), len(rep.Indexes), len(rep.Triggers), len(rep.Views), len(rep.VirtualTables), rep.IntegrityOK, cliIntegrity)
 	return 0
 }
