@@ -65,24 +65,29 @@ type Config struct {
 	PublicDeliveryWithoutToken bool
 	AllowLocalWebhooks         bool
 	WebhookTransport           http.RoundTripper
+	Locales                    []LocaleSpec
+	Assistant                  EditorialAssistant
 	SearchHooks                []SearchHook
 	MediaUploadHooks           []MediaUploadHook
 }
 
 // Panel is a self-contained, concurrent-safe Back-Office and Publishing Admin http.Handler.
 type Panel struct {
-	cfg          Config
-	prefix       string
-	store        DataStore
-	audit        AuditSink
-	media        MediaStore
-	cms          *CMSState
-	collab       CollabEngine
-	csrf         *CSRFManager
-	formLimiter  *formRateWindow
-	inFlightSem  chan struct{}
-	maxReqBytes  int64
-	maxUpBytes   int64
+	cfg             Config
+	prefix          string
+	store           DataStore
+	audit           AuditSink
+	media           MediaStore
+	cms             *CMSState
+	collab          CollabEngine
+	assistant       EditorialAssistant
+	csrf            *CSRFManager
+	formLimiter     *formRateWindow
+	inFlightSem     chan struct{}
+	maxReqBytes     int64
+	maxUpBytes      int64
+	seenVisitors    map[string]string
+	seenVisitorsDay string
 
 	mu            sync.RWMutex
 	resources     map[string]ResourceSpec
@@ -90,6 +95,7 @@ type Panel struct {
 	taxonomies    map[string]TaxonomySpec
 	customBlocks  map[string]CustomBlockSpec
 	themes        map[string]ThemeSpec
+	locales       map[string]LocaleSpec
 	activeThemeID string
 	widgets       []WidgetSpec
 	settings      map[string]SettingsGroup
@@ -199,6 +205,7 @@ func New(cfg Config) (*Panel, error) {
 		media:         mediaStore,
 		cms:           cmsState,
 		collab:        collabEngine,
+		assistant:     cfg.Assistant,
 		csrf:          NewCSRFManager(cfg.CSRFSecret, cfg.CSRFTTL),
 		formLimiter:   newFormRateWindow(),
 		inFlightSem:   make(chan struct{}, maxInFlight),
@@ -209,12 +216,19 @@ func New(cfg Config) (*Panel, error) {
 		taxonomies:    make(map[string]TaxonomySpec),
 		customBlocks:  make(map[string]CustomBlockSpec),
 		themes:        make(map[string]ThemeSpec),
+		locales:       make(map[string]LocaleSpec),
 		activeThemeID: "default-editorial",
 		settings:      make(map[string]SettingsGroup),
 		searchHooks:   slices.Clone(cfg.SearchHooks),
 		mediaHooks:    slices.Clone(cfg.MediaUploadHooks),
 	}
 
+	for _, loc := range DefaultLocales() {
+		p.RegisterLocale(loc)
+	}
+	for _, loc := range cfg.Locales {
+		p.RegisterLocale(loc)
+	}
 	for _, th := range DefaultThemes() {
 		p.RegisterTheme(th)
 	}
@@ -398,6 +412,9 @@ func (p *Panel) SyncFromClusterReplicator(ctx context.Context) (bool, error) {
 	}
 	if snap.Webhooks != nil {
 		p.cms.Webhooks = snap.Webhooks
+	}
+	if snap.Analytics != nil {
+		p.cms.Analytics = snap.Analytics
 	}
 	if p.cms.backend != nil {
 		_ = p.cms.backend.PersistCMSState(ctx, p.cms)
@@ -1538,6 +1555,7 @@ func (p *Panel) SearchGlobal(ctx context.Context, pr *Principal, query string) (
 	// 1. Navigation shortcuts
 	navItems := []SearchHit{
 		{Kind: "nav", ID: "dashboard", Title: "Dashboard", URL: p.prefix},
+		{Kind: "nav", ID: "analytics", Title: "Privacy Content Analytics", URL: p.prefix + "/analytics"},
 		{Kind: "nav", ID: "webhooks", Title: "Webhooks & Event Dispatch", URL: p.prefix + "/webhooks"},
 		{Kind: "nav", ID: "settings", Title: "Settings", URL: p.prefix + "/settings"},
 		{Kind: "nav", ID: "audit", Title: "Audit Trail", URL: p.prefix + "/audit"},
@@ -1681,6 +1699,10 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 2b. Signed Theme & Draft Preview link, Headless Delivery API, Syndication Feeds, and Public Forms
 	if rel == "/preview" && r.Method == http.MethodGet && !p.cfg.DisableCMS {
 		p.serveSignedPreview(w, r)
+		return
+	}
+	if rel == "/beacon" && !p.cfg.DisableCMS {
+		p.servePrivacyBeacon(w, r)
 		return
 	}
 	if strings.HasPrefix(rel, "/delivery/") && !p.cfg.DisableCMS {
@@ -2080,6 +2102,27 @@ func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request, pr *Principal, 
 		return
 	}
 
+	// V4 API: GET /admin/api/analytics and POST /admin/api/ai/assist
+	if len(segs) == 1 && segs[0] == "analytics" && r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, p.AnalyticsReport(effectiveTenantID(pr, true)))
+		return
+	}
+	if len(segs) == 2 && segs[0] == "ai" && segs[1] == "assist" && r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, p.maxReqBytes)
+		var req AssistRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+			return
+		}
+		res, err := p.RunEditorialAssist(ctx, pr, req)
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
 	writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "admin API endpoint not found", nil)
 }
 
@@ -2466,6 +2509,22 @@ func (p *Panel) serveCMSAPI(w http.ResponseWriter, r *http.Request, pr *Principa
 		return
 	}
 
+	if len(segs) == 4 && segs[2] == "translations" && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		r.Body = http.MaxBytesReader(w, r.Body, p.maxReqBytes)
+		var in ContentInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+			return
+		}
+		saved, err := p.SaveContentTranslation(ctx, pr, cType, id, segs[3], in)
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"item": saved})
+		return
+	}
+
 	writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "CMS endpoint not found", nil)
 }
 
@@ -2622,6 +2681,13 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 		widgets := p.resolveVisibleWidgets(ctx, pr)
 		audits, _ := p.audit.List(ctx, effectiveTenantID(pr, true), 12, "")
 		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("dashboard", "Dashboard"), renderDashboardBody(p.prefix, widgets, hits, audits, q)))
+		return
+	}
+
+	// Privacy-First Content Analytics: GET /admin/analytics
+	if len(segs) == 1 && segs[0] == "analytics" && r.Method == http.MethodGet && !p.cfg.DisableCMS {
+		rep := p.AnalyticsReport(effectiveTenantID(pr, true))
+		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("analytics", "Privacy Analytics"), renderAnalyticsBody(p.prefix, rep)))
 		return
 	}
 
@@ -3210,10 +3276,22 @@ func (p *Panel) serveCMSHTML(w http.ResponseWriter, r *http.Request, pr *Princip
 					activeDiff = &d
 				}
 			}
-			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("cms:"+ct.Slug, item.Title), renderCMSEditorBody(p.prefix, ct, item, false, revs, terms, media, nil, csrfToken, cmsEditorViewExtras{
+			activeLoc := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("locale")))
+			defLoc := p.DefaultLocaleCode()
+			if activeLoc == "" {
+				activeLoc = defLoc
+			}
+			displayItem := item
+			if activeLoc != defLoc {
+				displayItem = p.ResolveContentLocalized(item, activeLoc)
+			}
+			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("cms:"+ct.Slug, displayItem.Title), renderCMSEditorBody(p.prefix, ct, displayItem, false, revs, terms, media, nil, csrfToken, cmsEditorViewExtras{
 				CustomBlockTypes: p.CustomBlockTypes(),
 				PreviewLinks:     previewLinks,
 				ActiveDiff:       activeDiff,
+				Locales:          p.Locales(),
+				ActiveLocale:     activeLoc,
+				DefaultLocale:    defLoc,
 			})))
 			return
 		}
@@ -3221,6 +3299,16 @@ func (p *Panel) serveCMSHTML(w http.ResponseWriter, r *http.Request, pr *Princip
 			in, parseErr := extractCMSFormInput(r, ct)
 			if parseErr != nil {
 				http.Redirect(w, r, fmt.Sprintf("%s/%s?err=%s", cmsBase, url.PathEscape(id), url.QueryEscape(parseErr.Error())), http.StatusSeeOther)
+				return
+			}
+			editLoc := strings.ToLower(strings.TrimSpace(r.FormValue("_locale")))
+			defLoc := p.DefaultLocaleCode()
+			if editLoc != "" && editLoc != defLoc {
+				if _, err := p.SaveContentTranslation(ctx, pr, ct.Slug, id, editLoc, in); err != nil {
+					http.Redirect(w, r, fmt.Sprintf("%s/%s?locale=%s&err=%s", cmsBase, url.PathEscape(id), url.QueryEscape(editLoc), url.QueryEscape(err.Error())), http.StatusSeeOther)
+					return
+				}
+				http.Redirect(w, r, fmt.Sprintf("%s/%s?locale=%s&flash=%s", cmsBase, url.PathEscape(id), url.QueryEscape(editLoc), url.QueryEscape("Saved "+strings.ToUpper(editLoc)+" translation.")), http.StatusSeeOther)
 				return
 			}
 			saved, err := p.SaveContent(ctx, pr, ct.Slug, id, in)

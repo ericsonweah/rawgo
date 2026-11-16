@@ -560,6 +560,14 @@ func (b *SQLCMSBackend) LoadCMSState(ctx context.Context, dst *CMSState) error {
 				}
 				dst.Webhooks[key] = wh
 			}
+		case "analytics":
+			var am ContentAnalyticsMetric
+			if json.Unmarshal([]byte(raw), &am) == nil {
+				if dst.Analytics == nil {
+					dst.Analytics = make(map[string]ContentAnalyticsMetric)
+				}
+				dst.Analytics[key] = am
+			}
 		}
 	}
 	return kvRows.Err()
@@ -639,6 +647,12 @@ func (b *SQLCMSBackend) PersistCMSState(ctx context.Context, src *CMSState) erro
 	for k, wh := range src.Webhooks {
 		raw, _ := json.Marshal(wh)
 		if _, err := tx.ExecContext(ctx, insKV, "webhooks", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, am := range src.Analytics {
+		raw, _ := json.Marshal(am)
+		if _, err := tx.ExecContext(ctx, insKV, "analytics", k, string(raw)); err != nil {
 			return err
 		}
 	}

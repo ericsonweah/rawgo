@@ -457,3 +457,64 @@ export class AdminDeliveryClient {
     return this.#getCachedJSON(`/menus/${encodeURIComponent(location)}`);
   }
 }
+
+/**
+ * V4 Zero-Cookie Privacy-First Content Analytics Beacon Client.
+ */
+export class AdminPrivacyBeaconClient {
+  #beaconUrl;
+  #fetchFn;
+  #sendBeaconFn;
+
+  constructor({
+    beaconUrl = '/admin/beacon',
+    fetchImpl = globalThis.fetch,
+    sendBeaconImpl = globalThis.navigator?.sendBeacon?.bind(globalThis.navigator),
+  } = {}) {
+    this.#beaconUrl = String(beaconUrl || '/admin/beacon');
+    this.#fetchFn = fetchImpl;
+    this.#sendBeaconFn = sendBeaconImpl;
+  }
+
+  async trackView({ contentId = '', path = '/', title = '', tenantId = '', referrer = '' } = {}) {
+    return this.#emit({
+      tenant_id: tenantId || undefined,
+      content_id: contentId || undefined,
+      path,
+      title: title || undefined,
+      event: 'view',
+      referrer: referrer || undefined,
+    });
+  }
+
+  async trackReadComplete({ contentId = '', path = '/', readSeconds = 0, tenantId = '' } = {}) {
+    return this.#emit({
+      tenant_id: tenantId || undefined,
+      content_id: contentId || undefined,
+      path,
+      event: 'complete',
+      read_seconds: Math.max(0, Math.round(Number(readSeconds) || 0)),
+    });
+  }
+
+  async #emit(payload) {
+    const body = JSON.stringify(payload);
+    if (typeof this.#sendBeaconFn === 'function' && typeof Blob !== 'undefined') {
+      const ok = this.#sendBeaconFn(
+        this.#beaconUrl,
+        new Blob([body], { type: 'application/json' }),
+      );
+      if (ok) return { sent: true, transport: 'beacon' };
+    }
+    if (typeof this.#fetchFn === 'function') {
+      const resp = await this.#fetchFn(this.#beaconUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: true,
+      });
+      return { sent: resp.status >= 200 && resp.status < 300, transport: 'fetch' };
+    }
+    return { sent: false, transport: 'none' };
+  }
+}

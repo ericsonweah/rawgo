@@ -55,6 +55,9 @@ func renderShellHTML(ctx uiLayoutContext, bodyHTML string) string {
 
 	b.WriteString("      <div>\n        <p class=\"rg-nav-section-title\">Overview</p>\n        <ul class=\"rg-nav-list\">\n")
 	writeNavItem(&b, ctx.Prefix, "Dashboard", ctx.ActiveNav == "dashboard")
+	if ctx.EnableCMS {
+		writeNavItem(&b, ctx.Prefix+"/analytics", "Privacy Analytics", ctx.ActiveNav == "analytics")
+	}
 	b.WriteString("        </ul>\n      </div>\n")
 
 	if ctx.EnableCMS && len(ctx.ContentDefs) > 0 {
@@ -866,6 +869,9 @@ type cmsEditorViewExtras struct {
 	CustomBlockTypes []string
 	PreviewLinks     map[string]string // themeTitle -> signed /admin/preview?token=...
 	ActiveDiff       *RevisionDiff
+	Locales          []LocaleSpec
+	ActiveLocale     string
+	DefaultLocale    string
 }
 
 func renderCMSEditorBody(
@@ -907,9 +913,28 @@ func renderCMSEditorBody(
 	fmt.Fprintf(&b, "<h1 class=\"rg-page-title\">%s</h1></div>", html.EscapeString(heading))
 	fmt.Fprintf(&b, "<a class=\"rg-btn\" href=\"%s\">Back to %s</a></div>\n", cmsBase, html.EscapeString(ct.Title))
 
+	if !isCreate && len(ext.Locales) > 1 {
+		b.WriteString("<div class=\"rg-toolbar\" role=\"tablist\" aria-label=\"Content language variants\"><div class=\"rg-inline-form\"><span class=\"rg-help\">Locale Variant:</span>")
+		for _, loc := range ext.Locales {
+			cls := "rg-btn rg-btn-sm"
+			if loc.Code == ext.ActiveLocale {
+				cls += " rg-btn-primary"
+			}
+			href := actionURL
+			if !loc.IsDefault {
+				href += "?locale=" + url.QueryEscape(loc.Code)
+			}
+			fmt.Fprintf(&b, "<a class=\"%s\" href=\"%s\">%s (%s)</a>", cls, html.EscapeString(href), html.EscapeString(loc.Label), html.EscapeString(strings.ToUpper(loc.Code)))
+		}
+		b.WriteString("</div></div>\n")
+	}
+
 	b.WriteString("<div class=\"rg-grid-2col\">\n<div>\n")
 	fmt.Fprintf(&b, "<form class=\"rg-card\" method=\"post\" action=\"%s\" novalidate>\n", actionURL)
 	fmt.Fprintf(&b, "  <input type=\"hidden\" name=\"_csrf\" value=\"%s\">\n", html.EscapeString(csrfToken))
+	if ext.ActiveLocale != "" {
+		fmt.Fprintf(&b, "  <input type=\"hidden\" name=\"_locale\" value=\"%s\">\n", html.EscapeString(ext.ActiveLocale))
+	}
 
 	var titleErrs, slugErrs, blockErrs []string
 	if verr != nil && verr.Errors != nil {
@@ -1021,6 +1046,14 @@ func renderCMSEditorBody(
 		b.WriteString("</ul></section>\n")
 	}
 	if ct.SupportsBlocks {
+		b.WriteString("<section class=\"rg-card\" aria-label=\"AI editorial co-pilot\" data-rg-ai-copilot=\"true\" data-rg-ai-endpoint=\"" + escPrefix + "/api/ai/assist\" data-rg-csrf=\"" + html.EscapeString(csrfToken) + "\">")
+		b.WriteString("<h2 class=\"rg-card-title\">Editorial Co-Pilot</h2><p class=\"rg-help\">Generate summaries, SEO metadata, starter outlines, or readability diagnostics:</p>")
+		b.WriteString("<div class=\"rg-inline-form\">")
+		b.WriteString("<button type=\"button\" class=\"rg-btn rg-btn-sm\" data-rg-ai-task=\"seo_meta\">Suggest Summary &amp; SEO</button>")
+		b.WriteString("<button type=\"button\" class=\"rg-btn rg-btn-sm\" data-rg-ai-task=\"critique\">Critique Readability</button>")
+		b.WriteString("<button type=\"button\" class=\"rg-btn rg-btn-sm\" data-rg-ai-task=\"outline\">Append Outline</button>")
+		b.WriteString("</div><div class=\"rg-help\" data-rg-ai-output=\"true\"></div></section>\n")
+
 		b.WriteString("<section class=\"rg-card\" aria-label=\"Document outline\"><h2 class=\"rg-card-title\">Document Outline</h2><ul class=\"rg-nav-list\" data-rg-block-outline=\"true\">")
 		hasHeading := false
 		for _, blk := range item.Blocks {
@@ -1503,5 +1536,35 @@ func renderDeliveryConsoleBody(prefix, tenantID, mintedTok, csrfToken string) st
 	fmt.Fprintf(&b, "<li><a class=\"rg-btn rg-btn-sm\" href=\"%s/feeds/feed.json%s\" target=\"_blank\" rel=\"noopener\">JSON Feed 1.1</a></li>", escPrefix, qSuffix)
 	fmt.Fprintf(&b, "<li><a class=\"rg-btn rg-btn-sm\" href=\"%s/feeds/sitemap.xml%s\" target=\"_blank\" rel=\"noopener\">XML Sitemap 0.9</a></li>", escPrefix, qSuffix)
 	b.WriteString("</ul></section>\n</div>\n")
+	return b.String()
+}
+
+func renderAnalyticsBody(prefix string, rep AnalyticsReport) string {
+	var b strings.Builder
+	b.WriteString("<div class=\"rg-page-header\"><div><h1 class=\"rg-page-title\">Privacy-First Content Analytics</h1><p class=\"rg-subtitle\">Zero-cookie, zero-PII daily truncated SHA-256 engagement &amp; read-completion telemetry.</p></div></div>\n")
+
+	b.WriteString("<section class=\"rg-grid-kpi\" aria-label=\"Analytics KPIs\">\n")
+	fmt.Fprintf(&b, "<article class=\"rg-card\"><h2 class=\"rg-card-title\">Total Pageviews</h2><div class=\"rg-kpi-value\">%d</div><div>%s</div></article>\n",
+		rep.TotalViews, renderSparklineSVG("7-Day Pageviews", rep.DailySeries))
+	fmt.Fprintf(&b, "<article class=\"rg-card\"><h2 class=\"rg-card-title\">Unique Daily Visitors</h2><div class=\"rg-kpi-value\">%d</div><p class=\"rg-help\">Ephemeral daily SHA-256 hash (zero cookies)</p></article>\n",
+		rep.TotalUniqueVisitors)
+	fmt.Fprintf(&b, "<article class=\"rg-card\"><h2 class=\"rg-card-title\">Read Completions</h2><div class=\"rg-kpi-value\">%d</div><span class=\"rg-badge rg-badge-success\">%.1f%% completion rate</span></article>\n",
+		rep.TotalReadCompletions, rep.CompletionRatePct)
+	b.WriteString("</section>\n")
+
+	b.WriteString("<section class=\"rg-card\"><h2 class=\"rg-card-title\">Top Content &amp; Paths</h2>")
+	b.WriteString("<div class=\"rg-table-wrap\"><table class=\"rg-table\"><thead><tr><th scope=\"col\">Path</th><th scope=\"col\">Title</th><th scope=\"col\">Views</th><th scope=\"col\">Unique</th><th scope=\"col\">Completions</th><th scope=\"col\">Avg Read Time</th></tr></thead><tbody>\n")
+	if len(rep.TopPages) == 0 {
+		b.WriteString("<tr><td colspan=\"6\" class=\"rg-help\">No beacon events recorded yet.</td></tr>\n")
+	}
+	for _, pg := range rep.TopPages {
+		avgSec := int64(0)
+		if pg.Views > 0 {
+			avgSec = pg.TotalReadSeconds / pg.Views
+		}
+		fmt.Fprintf(&b, "<tr><td><code>%s</code></td><td>%s</td><td>%d</td><td>%d</td><td>%d</td><td>%ds</td></tr>\n",
+			html.EscapeString(pg.Path), html.EscapeString(pg.Title), pg.Views, pg.UniqueVisitors, pg.ReadCompletions, avgSec)
+	}
+	b.WriteString("</tbody></table></div></section>\n")
 	return b.String()
 }

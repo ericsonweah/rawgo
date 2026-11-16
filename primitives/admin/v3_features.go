@@ -1176,7 +1176,18 @@ func (p *Panel) BuildStaticSiteFiles(ctx context.Context, pr *Principal, opts St
 			relOut = Slugify(it.Type) + "/" + Slugify(it.Slug) + "/index.html"
 			cssRel = "../../assets/admin.css"
 		}
-		files[relOut] = []byte(renderStaticArticlePageHTML(base, siteTitle, tone, cssRel, primaryMenu.Items, it))
+		hreflang := p.RenderHreflangLinksHTML(base, it)
+		files[relOut] = []byte(renderStaticArticlePageHTML(base, siteTitle, tone, cssRel, primaryMenu.Items, it, hreflang))
+		for locCode := range it.Translations {
+			locItem := p.ResolveContentLocalized(it, locCode)
+			locRel := locCode + "/posts/" + Slugify(locItem.Slug) + "/index.html"
+			locCSS := "../../../assets/admin.css"
+			if it.Type == "page" {
+				locRel = locCode + "/" + Slugify(locItem.Slug) + "/index.html"
+				locCSS = "../../assets/admin.css"
+			}
+			files[locRel] = []byte(renderStaticArticlePageHTML(base, siteTitle, tone, locCSS, primaryMenu.Items, locItem, hreflang))
+		}
 	}
 
 	files["index.html"] = []byte(renderStaticIndexPageHTML(base, siteTitle, tagline, tone, primaryMenu.Items, posts))
@@ -1324,12 +1335,19 @@ func renderStaticIndexPageHTML(siteURL, siteTitle, tagline, tone string, menu []
 	return b.String()
 }
 
-func renderStaticArticlePageHTML(siteURL, siteTitle, tone, cssRel string, menu []MenuItem, item ContentItem) string {
+func renderStaticArticlePageHTML(siteURL, siteTitle, tone, cssRel string, menu []MenuItem, item ContentItem, extraHead ...string) string {
 	var b strings.Builder
 	b.WriteString("<!DOCTYPE html>\n")
-	fmt.Fprintf(&b, "<html lang=\"en\" data-rg-theme=%q>\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n", html.EscapeString(tone))
+	lang := item.Locale
+	if lang == "" {
+		lang = "en"
+	}
+	fmt.Fprintf(&b, "<html lang=%q data-rg-theme=%q>\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n", html.EscapeString(lang), html.EscapeString(tone))
 	fmt.Fprintf(&b, "  <title>%s — %s</title>\n", html.EscapeString(item.Title), html.EscapeString(siteTitle))
 	b.WriteString(RenderContentSEOHeadHTML(siteURL, siteTitle, item))
+	for _, eh := range extraHead {
+		b.WriteString(eh)
+	}
 	fmt.Fprintf(&b, "  <link rel=\"stylesheet\" href=%q>\n</head>\n", html.EscapeString(cssRel))
 	fmt.Fprintf(&b, "<body class=\"rg-admin-body\" data-rg-theme=%q>\n", html.EscapeString(tone))
 	b.WriteString("  <header class=\"rg-topbar\"><nav class=\"rg-inline-form\" aria-label=\"Primary navigation\">")
@@ -1430,10 +1448,14 @@ func (p *Panel) serveDeliveryAPI(w http.ResponseWriter, r *http.Request, subPath
 			return
 		}
 		items := p.ListContent(claims.TenantID, cType, string(StatusPublished), r.URL.Query().Get("q"))
+		reqLocale := r.URL.Query().Get("locale")
 		if len(claims.AllowedTypes) > 0 {
 			items = slices.DeleteFunc(items, func(it ContentItem) bool {
 				return !slices.Contains(claims.AllowedTypes, it.Type)
 			})
+		}
+		for i := range items {
+			items[i] = p.ResolveContentLocalized(items[i], reqLocale)
 		}
 		if len(segs) == 3 {
 			target := segs[2]

@@ -1,5 +1,11 @@
 # Changelog — `github.com/ericsonweah/rawgo/primitives/admin`
 
+## `v0.4.0` (2026-11-15)
+
+- **Multilingual `i18n` Publishing & `hreflang` SEO**: Added `LocaleSpec`, `ContentTranslation`, `SaveContentTranslation`, `ResolveContentLocalized`, `RenderHreflangLinksHTML`, in-studio Locale Variant tabs (`?locale=...`), localized Headless Delivery (`?locale=...`), and multi-locale Static Site generation (`/<locale>/posts/<slug>/index.html`).
+- **Privacy-First Content Analytics**: Added zero-cookie, daily-salted SHA-256 engagement & read-completion beacon (`POST /admin/beacon`, `RecordAnalyticsEvent`, `AnalyticsReport`), `/admin/analytics` SVG dashboard, and `@rawgo/frontend/admin` `AdminPrivacyBeaconClient`.
+- **Pluggable AI Editorial Co-Pilot**: Added `EditorialAssistant` interface, offline `HeuristicEditorialAssistant` (extractive summaries, keyword tags, SEO metadata, starter outlines, readability diagnostics), `POST /admin/api/ai/assist`, and in-studio Editorial Co-Pilot controls.
+
 ## `v0.3.0` (2026-11-15)
 
 - **Headless Content Delivery, Feeds, Sitemaps & SEO**: Added stateless HMAC-SHA256 `IssueDeliveryToken` / `VerifyDeliveryToken`, ETag-cached (`304 Not Modified`) read-only `/admin/delivery/...` API, RSS 2.0 (`RenderRSS20Feed`), Atom 1.0 (`RenderAtom10Feed`), JSON Feed 1.1 (`RenderJSONFeed11`), XML Sitemap 0.9 (`RenderXMLSitemap`), `PublicSyndicationHandler`, and OpenGraph/Twitter/JSON-LD `RenderContentSEOHeadHTML`.

@@ -8,6 +8,7 @@ import {
   AdminCollaborativeStudioSession,
   AdminCommandPaletteController,
   AdminDeliveryClient,
+  AdminPrivacyBeaconClient,
   computeBlockReadingStats,
   isSafeAdminURL,
   mountRawGoAdminEnhancements,
@@ -127,5 +128,23 @@ const secondFetch = await dlv.listPublished('post');
 assert.equal(secondFetch.fromCache, true);
 assert.equal(secondFetch.data.items[0].slug, 'headless-v3');
 assert.equal(fetchCalls, 2);
+
+// 6. V4 Zero-Cookie Privacy Beacon Client
+const capturedBeacons = [];
+const beacon = new AdminPrivacyBeaconClient({
+  beaconUrl: '/admin/beacon',
+  sendBeaconImpl: null,
+  fetchImpl: async (url, init) => {
+    capturedBeacons.push({ url, body: JSON.parse(init.body) });
+    return { status: 204 };
+  },
+});
+const bView = await beacon.trackView({ contentId: 'cnt_1', path: '/posts/v4' });
+const bDone = await beacon.trackReadComplete({ contentId: 'cnt_1', path: '/posts/v4', readSeconds: 82 });
+assert.equal(bView.sent, true);
+assert.equal(bDone.sent, true);
+assert.equal(capturedBeacons.length, 2);
+assert.equal(capturedBeacons[1].body.event, 'complete');
+assert.equal(capturedBeacons[1].body.read_seconds, 82);
 
 process.stdout.write('@rawgo/frontend/admin (#admin) contracts verified: OK\n');

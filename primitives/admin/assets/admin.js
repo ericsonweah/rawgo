@@ -808,4 +808,66 @@
 
     renderMenuBuilder();
   }
+
+  // 7. Editorial Co-Pilot in Block Studio (/admin/api/ai/assist)
+  const copilotCard = document.querySelector('[data-rg-ai-copilot]');
+  if (copilotCard) {
+    const endpoint = copilotCard.dataset.rgAiEndpoint;
+    const csrf = copilotCard.dataset.rgCsrf || '';
+    const outEl = copilotCard.querySelector('[data-rg-ai-output]');
+    for (const btn of copilotCard.querySelectorAll('[data-rg-ai-task]')) {
+      btn.addEventListener('click', async () => {
+        const task = btn.dataset.rgAiTask || 'seo_meta';
+        const titleInp = document.querySelector('input[name="title"]');
+        const excerptInp = document.querySelector('textarea[name="excerpt"]');
+        const seoTitleInp = document.querySelector('input[name="seo_title"]');
+        const seoDescInp = document.querySelector('textarea[name="seo_description"]');
+        let curBlocks = [];
+        try {
+          curBlocks = JSON.parse(blocksTextarea?.value || '[]');
+        } catch {
+          curBlocks = [];
+        }
+        if (outEl) outEl.textContent = 'Running Editorial Co-Pilot...';
+        try {
+          const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+          if (csrf) headers['X-CSRF-Token'] = csrf;
+          const resp = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            credentials: 'same-origin',
+            body: JSON.stringify({
+              task,
+              title: titleInp?.value || '',
+              excerpt: excerptInp?.value || '',
+              blocks: curBlocks,
+            }),
+          });
+          if (!resp.ok) {
+            if (outEl) outEl.textContent = `Co-Pilot returned HTTP ${resp.status}.`;
+            return;
+          }
+          const data = await resp.json();
+          if (task === 'seo_meta') {
+            if (excerptInp && !excerptInp.value && data.summary) excerptInp.value = data.summary;
+            if (seoTitleInp && !seoTitleInp.value && data.seo_title) seoTitleInp.value = data.seo_title;
+            if (seoDescInp && !seoDescInp.value && data.seo_description) seoDescInp.value = data.seo_description;
+          } else if (task === 'outline' && Array.isArray(data.draft_blocks) && blocksTextarea) {
+            const merged = curBlocks.concat(data.draft_blocks);
+            blocksTextarea.value = JSON.stringify(merged, null, 2);
+            blocksTextarea.dispatchEvent(new Event('change'));
+          }
+          if (outEl) {
+            const tagsStr = Array.isArray(data.suggested_tags) && data.suggested_tags.length > 0
+              ? `Keywords: ${data.suggested_tags.join(', ')}. `
+              : '';
+            const notesStr = Array.isArray(data.notes) ? data.notes.join(' ') : '';
+            outEl.textContent = `[${data.provider}] ${tagsStr}${notesStr}`;
+          }
+        } catch {
+          if (outEl) outEl.textContent = 'Co-Pilot unavailable offline.';
+        }
+      });
+    }
+  }
 })();

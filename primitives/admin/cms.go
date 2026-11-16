@@ -316,8 +316,10 @@ type ContentItem struct {
 	RenderedHTML    string         `json:"rendered_html"`
 	Fields          Record         `json:"fields,omitempty"`
 	TermIDs         []string       `json:"term_ids,omitempty"`
-	FeaturedMediaID string         `json:"featured_media_id,omitempty"`
-	PublishAt       *time.Time     `json:"publish_at,omitempty"`
+	FeaturedMediaID string                        `json:"featured_media_id,omitempty"`
+	Locale          string                        `json:"locale,omitempty"`
+	Translations    map[string]ContentTranslation `json:"translations,omitempty"`
+	PublishAt       *time.Time                    `json:"publish_at,omitempty"`
 	PublishedAt     *time.Time     `json:"published_at,omitempty"`
 	CurrentRevision int            `json:"current_revision"`
 	CreatedAt       time.Time      `json:"created_at"`
@@ -504,9 +506,10 @@ type CMSState struct {
 	Terms           map[string]Term              `json:"terms"`
 	Menus           map[string]NavigationMenu    `json:"menus"`
 	Settings        map[string]Record            `json:"settings"`
-	Forms           map[string]FormSpec          `json:"forms,omitempty"`
-	FormSubmissions map[string]FormSubmission    `json:"form_submissions,omitempty"`
-	Webhooks        map[string]WebhookEndpoint   `json:"webhooks,omitempty"`
+	Forms           map[string]FormSpec               `json:"forms,omitempty"`
+	FormSubmissions map[string]FormSubmission         `json:"form_submissions,omitempty"`
+	Webhooks        map[string]WebhookEndpoint        `json:"webhooks,omitempty"`
+	Analytics       map[string]ContentAnalyticsMetric `json:"analytics,omitempty"`
 }
 
 // NewCMSState creates an in-memory CMSState, optionally persisted atomically to jsonPath when non-empty.
@@ -520,6 +523,7 @@ func NewCMSState(jsonPath string) (*CMSState, error) {
 		Forms:           make(map[string]FormSpec),
 		FormSubmissions: make(map[string]FormSubmission),
 		Webhooks:        make(map[string]WebhookEndpoint),
+		Analytics:       make(map[string]ContentAnalyticsMetric),
 	}
 	if strings.TrimSpace(jsonPath) != "" {
 		clean := filepath.Clean(strings.TrimSpace(jsonPath))

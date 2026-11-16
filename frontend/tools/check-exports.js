@@ -257,6 +257,7 @@ for (const adminSymbol of [
   'AdminCommandPaletteController',
   'AdminCollaborativeStudioSession',
   'AdminDeliveryClient',
+  'AdminPrivacyBeaconClient',
   'computeBlockReadingStats',
   'mountRawGoAdminEnhancements',
   'isSafeAdminURL',
