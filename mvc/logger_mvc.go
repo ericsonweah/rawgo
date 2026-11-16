@@ -213,3 +213,18 @@ func (app *App) configureLoggerIntegration(customCfg *rawlogger.Config) error {
 
 	return nil
 }
+
+// NewTailSamplingHandler wraps downstream with trace-aware adaptive tail-based sampling (logger v0.2.0).
+func (app *App) NewTailSamplingHandler(downstream slog.Handler, cfg rawlogger.TailSamplerConfig) *rawlogger.TailSamplingHandler {
+	return rawlogger.NewTailSamplingHandler(downstream, cfg)
+}
+
+// NewStructuralPIIRedactor constructs a zero-regex linear-time PII/secret redactor (logger v0.2.0).
+func (app *App) NewStructuralPIIRedactor(cfg rawlogger.PIIRedactorConfig) *rawlogger.StructuralPIIRedactor {
+	return rawlogger.NewStructuralPIIRedactor(cfg)
+}
+
+// NewTamperEvidentAuditLog wraps dst in an HMAC-SHA256 hash-chained tamper-evident writer (logger v0.2.0).
+func (app *App) NewTamperEvidentAuditLog(dst io.Writer, secretKey []byte) (*rawlogger.TamperEvidentAuditLog, error) {
+	return rawlogger.NewTamperEvidentAuditLog(dst, secretKey)
+}

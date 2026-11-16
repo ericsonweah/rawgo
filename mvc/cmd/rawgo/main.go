@@ -221,6 +221,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdFederationCanaryInspect(args[1:], stdout, stderr)
 	case "resilience-proxy-cache-inspect":
 		return cmdResilienceProxyCacheInspect(args[1:], stdout, stderr)
+	case "concurrency-search-crypto-inspect":
+		return cmdConcurrencySearchCryptoInspect(args[1:], stdout, stderr)
 	case "completion", "__complete":
 		return buildRawGoCompletionMetaApp().Run(context.Background(), args, stdout, stderr)
 	default:
@@ -401,6 +403,8 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"release-prepare", "Stage clean distributables, rehearse namespace rewrites & emit RELEASE_MANIFEST.json"},
 		{"deploy-bundle", "Synthesize & Ed25519-verify containerless systemd/launchd/.env production ops bundles"},
 		{"federation-canary-inspect", "Run SQL v0.4.0 + IAM v0.2.0 + Access v0.3.0 + Deploy v0.7.0 + Unified v0.12.0 + Queue v0.3.0 self-test"},
+		{"resilience-proxy-cache-inspect", "Run Reconcile v0.2.0 + Resilience v0.2.0 + Proxy v0.2.0 + Session v0.2.0 + Cache v0.2.0 + Scheduler v0.2.0 self-test"},
+		{"concurrency-search-crypto-inspect", "Run Concurrency v0.2.0 + Journal v0.2.0 + Logger v0.2.0 + Redis v0.2.0 + GraphQL v0.2.0 + Search v0.2.0 + Crypto v0.2.0 + JWT v0.2.0 + Config v0.2.0 self-test"},
 		{"staging-check", "Qualify external staging endpoints (Let's Encrypt v2, OIDC/JWKS, AI, ESMTP, billing)"},
 	} {
 		cmd := console.NewCommand(spec.name, spec.desc)

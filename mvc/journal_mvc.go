@@ -366,3 +366,14 @@ func (app *App) MountJournalEndpoints(basePath string) {
 		writeJSON(w, http.StatusOK, res)
 	}), authMW).Name("journal.compact")
 }
+
+// OpenJournalIndexedSegmentReader opens a lock-free concurrent pread (os.File.ReadAt) reader
+// with sparse sequence-to-offset binary search over a journal segment file (journal v0.2.0).
+func (app *App) OpenJournalIndexedSegmentReader(segmentPath string, sparseStride int) (*journal.IndexedSegmentReader, error) {
+	return journal.OpenIndexedSegmentReader(segmentPath, sparseStride)
+}
+
+// SealJournalSegmentMerkle computes an RFC 9162 SHA-256 Merkle root and chain digest over a slice of journal records.
+func (app *App) SealJournalSegmentMerkle(segmentID uint64, records []journal.Record, prevChainHash [32]byte) journal.SegmentMerkleSeal {
+	return journal.SealSegmentMerkle(segmentID, records, prevChainHash)
+}

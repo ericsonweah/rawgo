@@ -93,7 +93,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
 		{Name: "admin", ModulePath: "github.com/ericsonweah/rawgo/primitives/admin", Version: "v0.4.0"},
 		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.16.0"},
-		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.1.0"},
+		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.2.0"},
 		{Name: "editor", ModulePath: "github.com/ericsonweah/rawgo/primitives/editor", Version: "v0.1.0"},
 		{Name: "image", ModulePath: "github.com/ericsonweah/rawgo/primitives/image", Version: "v0.1.0"},
 		{Name: "storage", ModulePath: "github.com/ericsonweah/rawgo/primitives/storage", Version: "v0.4.0"},

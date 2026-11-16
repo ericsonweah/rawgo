@@ -137,3 +137,8 @@ var (
 	_ session.KVBackend        = (*RedisSessionBackend)(nil)
 	_ session.ContextKVBackend = (*RedisSessionBackend)(nil)
 )
+
+// NewRedisClientTrackingCache constructs a RESP3 Push-invalidated L1 ClientTrackingCache (redis v0.2.0).
+func (app *App) NewRedisClientTrackingCache(client *redis.Client, capacity int, defaultTTL time.Duration) *redis.ClientTrackingCache {
+	return redis.NewClientTrackingCache(client, capacity, defaultTTL)
+}

@@ -60,10 +60,10 @@ func CorePrimitives() []PrimitiveRef {
 		ver  string
 	}{
 		{"dotenv", "v0.1.0"},
-		{"config", "v0.1.0"},
+		{"config", "v0.2.0"},
 		{"observe", "v0.2.0"},
 		{"hash", "v0.1.0"},
-		{"jwt", "v0.1.0"},
+		{"jwt", "v0.2.0"},
 		{"security", "v0.2.0"},
 		{"auth", "v0.15.0"},
 		{"access", "v0.3.0"},

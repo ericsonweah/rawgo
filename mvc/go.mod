@@ -54,13 +54,13 @@ require (
 	github.com/ericsonweah/rawgo/primitives/cmaes v0.1.0
 	github.com/ericsonweah/rawgo/primitives/colors v0.1.0
 	github.com/ericsonweah/rawgo/primitives/compliance v0.2.0
-	github.com/ericsonweah/rawgo/primitives/concurrency v0.1.0
-	github.com/ericsonweah/rawgo/primitives/config v0.1.0
+	github.com/ericsonweah/rawgo/primitives/concurrency v0.2.0
+	github.com/ericsonweah/rawgo/primitives/config v0.2.0
 	github.com/ericsonweah/rawgo/primitives/console v0.1.0
 	github.com/ericsonweah/rawgo/primitives/control v0.3.0
 	github.com/ericsonweah/rawgo/primitives/copula v0.2.0
 	github.com/ericsonweah/rawgo/primitives/crdt v0.3.0
-	github.com/ericsonweah/rawgo/primitives/crypto v0.1.0
+	github.com/ericsonweah/rawgo/primitives/crypto v0.2.0
 	github.com/ericsonweah/rawgo/primitives/csa v0.2.0
 	github.com/ericsonweah/rawgo/primitives/css v0.1.0
 	github.com/ericsonweah/rawgo/primitives/cyk v0.1.0
@@ -113,7 +113,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/gossip v0.2.0
 	github.com/ericsonweah/rawgo/primitives/gp v0.1.0
 	github.com/ericsonweah/rawgo/primitives/graph v0.1.0
-	github.com/ericsonweah/rawgo/primitives/graphql v0.1.0
+	github.com/ericsonweah/rawgo/primitives/graphql v0.2.0
 	github.com/ericsonweah/rawgo/primitives/grobner v0.2.0
 	github.com/ericsonweah/rawgo/primitives/hash v0.1.0
 	github.com/ericsonweah/rawgo/primitives/helpers v0.2.0
@@ -131,9 +131,9 @@ require (
 	github.com/ericsonweah/rawgo/primitives/infogeo v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ipa v0.2.0
 	github.com/ericsonweah/rawgo/primitives/johnson v0.1.0
-	github.com/ericsonweah/rawgo/primitives/journal v0.1.0
+	github.com/ericsonweah/rawgo/primitives/journal v0.2.0
 	github.com/ericsonweah/rawgo/primitives/js v1.0.0
-	github.com/ericsonweah/rawgo/primitives/jwt v0.1.0
+	github.com/ericsonweah/rawgo/primitives/jwt v0.2.0
 	github.com/ericsonweah/rawgo/primitives/kalmansmooth v0.1.0
 	github.com/ericsonweah/rawgo/primitives/karger v0.1.0
 	github.com/ericsonweah/rawgo/primitives/knuthbendix v0.2.0
@@ -147,7 +147,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/ledger v0.13.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/lobpcg v0.1.0
-	github.com/ericsonweah/rawgo/primitives/logger v0.1.0
+	github.com/ericsonweah/rawgo/primitives/logger v0.2.0
 	github.com/ericsonweah/rawgo/primitives/lr1 v0.2.0
 	github.com/ericsonweah/rawgo/primitives/lsm v0.2.0
 	github.com/ericsonweah/rawgo/primitives/lsp v0.2.0
@@ -219,7 +219,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/rawmongo v0.2.0
 	github.com/ericsonweah/rawgo/primitives/realtime v0.1.0
 	github.com/ericsonweah/rawgo/primitives/reconcile v0.2.0
-	github.com/ericsonweah/rawgo/primitives/redis v0.1.0
+	github.com/ericsonweah/rawgo/primitives/redis v0.2.0
 	github.com/ericsonweah/rawgo/primitives/reedsolomon v0.1.0
 	github.com/ericsonweah/rawgo/primitives/repair v0.1.0
 	github.com/ericsonweah/rawgo/primitives/resilience v0.2.0
@@ -238,7 +238,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/sde v0.4.0
 	github.com/ericsonweah/rawgo/primitives/sdp v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sdspa v0.2.0
-	github.com/ericsonweah/rawgo/primitives/search v0.1.0
+	github.com/ericsonweah/rawgo/primitives/search v0.2.0
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0
 	github.com/ericsonweah/rawgo/primitives/servicemesh v0.2.0
 	github.com/ericsonweah/rawgo/primitives/session v0.2.0

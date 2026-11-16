@@ -1046,3 +1046,13 @@ func coerceStringSlice(raw any) []string {
 	}
 	return nil
 }
+
+// NewGraphQLFederationGateway constructs an Apollo Federation v2 multi-subgraph query planner & executor (graphql v0.2.0).
+func (app *App) NewGraphQLFederationGateway(subgraphs ...*graphql.FederatedSubgraph) (*graphql.FederationGateway, error) {
+	return graphql.NewFederationGateway(subgraphs...)
+}
+
+// NewGraphQLTrustedDocumentStore constructs a SHA-256 persisted-query allowlist store (graphql v0.2.0).
+func (app *App) NewGraphQLTrustedDocumentStore(allowAdHocQueries bool, budget graphql.ASTCostBudget) *graphql.TrustedDocumentStore {
+	return graphql.NewTrustedDocumentStore(allowAdHocQueries, budget)
+}

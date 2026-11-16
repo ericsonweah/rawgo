@@ -298,3 +298,16 @@ func (app *App) ReloadConfig(ctx context.Context) (FrameworkConfig, error) {
 	}
 	return app.Settings()
 }
+
+// DiffConfigSnapshots returns a deterministic secret-redacted structural delta between two config Snapshots (config v0.2.0).
+func (app *App) DiffConfigSnapshots(oldSnap, newSnap *config.Snapshot) config.SnapshotDiff {
+	return config.DiffSnapshots(oldSnap, newSnap)
+}
+
+// NewGuardedConfigReloader constructs a pre-activation admission-guarded config reloader with atomic Rollback (config v0.2.0).
+func (app *App) NewGuardedConfigReloader(maxHistory int) *config.GuardedReloader {
+	if app == nil {
+		return nil
+	}
+	return config.NewGuardedReloader(app.Config, maxHistory)
+}

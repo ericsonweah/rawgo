@@ -62,3 +62,13 @@ func (app *App) RequireJWTScopes(requiredScopes ...string) router.Middleware {
 		return scopeMW(next)
 	}
 }
+
+// NewRotatingKeySet constructs a 4-state zero-downtime JWT RotatingKeySet (jwt v0.2.0).
+func (app *App) NewRotatingKeySet(active *jwt.Key) (*jwt.RotatingKeySet, error) {
+	return jwt.NewRotatingKeySet(active)
+}
+
+// ComputeJWKThumbprint computes the canonical RFC 7638 SHA-256 JWK thumbprint (jwt v0.2.0).
+func (app *App) ComputeJWKThumbprint(jwk jwt.JWK) (string, error) {
+	return jwt.ComputeRFC7638Thumbprint(jwk)
+}

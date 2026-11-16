@@ -39,13 +39,13 @@ func TestMVCGraphQLEngineDataLoaderEloquentAndMultiprotocolWS_TCP_UDP(t *testing
 	// 1. Verify github.com/ericsonweah/rawgo/primitives/graphql is listed in mvc.IntegratedPrimitives()
 	foundPrimitive := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "graphql" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/graphql" && p.Version == "v0.1.0" {
+		if p.Name == "graphql" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/graphql" && p.Version == "v0.2.0" {
 			foundPrimitive = true
 			break
 		}
 	}
 	if !foundPrimitive {
-		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/graphql v0.1.0 in mvc.IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/graphql v0.2.0 in mvc.IntegratedPrimitives()")
 	}
 
 	ctx := context.Background()

@@ -57,8 +57,8 @@ func TestIncrement15ManifestAndCoreVersions(t *testing.T) {
 			t.Fatalf("IntegratedPrimitives()[%q] = %q, want %q", name, got[name], want)
 		}
 	}
-	if pastV010 != 145 {
-		t.Fatalf("pastV010 = %d, want 145", pastV010)
+	if pastV010 != 154 {
+		t.Fatalf("pastV010 = %d, want 154", pastV010)
 	}
 }
 

@@ -673,3 +673,18 @@ func (app *App) configureCryptoUnifiedRoutes(srv *rawunified.Server) {
 	})
 }
 
+// EncryptStreamAEAD encrypts an unbounded io.Reader stream into dst using authenticated chunked AEAD (crypto v0.2.0).
+func (app *App) EncryptStreamAEAD(dst io.Writer, src io.Reader, key, streamAAD []byte, cfg crypto.StreamAEADConfig) (int64, error) {
+	return crypto.EncryptStreamAEAD(dst, src, key, streamAAD, cfg)
+}
+
+// DecryptStreamAEAD verifies and decrypts an authenticated chunked AEAD stream from src into dst (crypto v0.2.0).
+func (app *App) DecryptStreamAEAD(dst io.Writer, src io.Reader, key, streamAAD []byte) (int64, error) {
+	return crypto.DecryptStreamAEAD(dst, src, key, streamAAD)
+}
+
+// NewCryptoKeyHierarchy derives a tenant-, purpose-, and epoch-scoped HKDF-SHA256 KeyHierarchy (crypto v0.2.0).
+func (app *App) NewCryptoKeyHierarchy(masterKey, salt []byte) (*crypto.KeyHierarchy, error) {
+	return crypto.NewKeyHierarchy(masterKey, salt)
+}
+

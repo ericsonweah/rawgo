@@ -451,3 +451,15 @@ func writeConcurrencyJSONResponse(w http.ResponseWriter, data any, err error) {
 func (app *App) StartConcurrencyTimeouts() time.Duration {
 	return 5 * time.Second
 }
+
+// NewWorkStealingPool constructs a concurrency.WorkStealingPool with per-worker LIFO deques
+// and peer FIFO stealing using the standalone concurrency v0.2.0 public API.
+func (app *App) NewWorkStealingPool(cfg concurrency.WorkStealingConfig) (*concurrency.WorkStealingPool, error) {
+	return concurrency.NewWorkStealingPool(cfg)
+}
+
+// RunNursery executes body inside a lexically scoped concurrency.Nursery that guarantees
+// zero leaked child goroutines when RunNursery returns.
+func (app *App) RunNursery(ctx context.Context, cfg concurrency.NurseryConfig, body func(n *concurrency.Nursery) error) error {
+	return concurrency.RunNursery(ctx, cfg, body)
+}

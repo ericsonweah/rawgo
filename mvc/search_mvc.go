@@ -214,3 +214,13 @@ func (app *App) MountSearchRoutes(prefix string) {
 		_ = json.NewEncoder(w).Encode(app.Search.Stats())
 	})
 }
+
+// BuildSearchBlockMaxWANDIndex builds a Ding-Suel 64-doc block-partitioned Block-Max WAND index (search v0.2.0).
+func (app *App) BuildSearchBlockMaxWANDIndex(docs []search.Document, k1, b float64) *search.BlockMaxWANDIndex {
+	return search.BuildBlockMaxWANDIndex(docs, k1, b)
+}
+
+// NewSearchAutocompleteSuggester constructs a prefix + Damerau-Levenshtein <= 1 suggester (search v0.2.0).
+func (app *App) NewSearchAutocompleteSuggester(maxTopKPerPrefix int) *search.AutocompleteSuggester {
+	return search.NewAutocompleteSuggester(maxTopKPerPrefix)
+}
