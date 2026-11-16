@@ -10,6 +10,9 @@ import (
 	"sync"
 )
 
+// Version is the semantic version of RawGo's standalone columnar OLAP primitive.
+const Version = "v0.2.0"
+
 var (
 	ErrTableNotFound = errors.New("olap: table not found")
 	ErrInvalidQuery  = errors.New("olap: invalid OLAP query specification")

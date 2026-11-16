@@ -138,6 +138,9 @@ func (e *Engine) explainStatementInto(
 		}
 		return nil
 
+	case *MergeStmt:
+		return e.explainMergeInto(ctx, b, parentID, s, params, cteNames)
+
 	default:
 		b.add(parentID, fmt.Sprintf("UTILITY %T", stmt))
 		return nil

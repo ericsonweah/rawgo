@@ -13,8 +13,8 @@ import (
 // ============================================================================
 
 func TestV0140DPccpMultiJoinOptimizer_APIAndSQLReorderingUpTo10Tables(t *testing.T) {
-	if Version != "v0.14.0" {
-		t.Fatalf("Version = %q, want %q", Version, "v0.14.0")
+	if Version != "v0.15.0" {
+		t.Fatalf("Version = %q, want %q", Version, "v0.15.0")
 	}
 
 	// 1A. Validate PlanJoinOrderDP / OptimizeJoinOrderDP bounds and error cases.

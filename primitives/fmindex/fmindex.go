@@ -8,6 +8,9 @@ import (
 	"sort"
 )
 
+// Version is the semantic version of RawGo's standalone FM-Index & BWT primitive.
+const Version = "v0.2.0"
+
 // BWTTransform computes the reversible cyclic Burrows-Wheeler Transform of data,
 // returning the BWT byte slice and the primary index of the original rotation.
 func BWTTransform(data []byte) ([]byte, int) {

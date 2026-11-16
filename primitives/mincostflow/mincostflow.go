@@ -5,6 +5,9 @@ import (
 	"math"
 )
 
+// Version identifies the standalone release version of primitives/mincostflow.
+const Version = "v0.2.0"
+
 // Arc specifies a directed edge u -> v with integer capacity and unit cost.
 type Arc struct {
 	From     int   `json:"from"`

@@ -2,6 +2,21 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/auth` are documented in this file.
 
+## `v0.14.0` — WebAuthn Level 3 PRF Envelope Vault Hierarchy, RFC 9396 RAR + PQ-DPoP Cryptographic Transaction Binding & RFC 9470 Step-Up, OpenID `CAEP` Zero-Trust Stream Engine, & Selective-Disclosure Salted Merkle Credentials
+
+### Added
+- **WebAuthn Level 3 PRF Envelope Vault Key Hierarchy (`prf_vault_rar_dpop_caep_selective.go`, `errors.go`)**:
+  - `Version = "v0.14.0"`, `PRFVaultEnvelopeVersion` (`"prf-vault-v1"`), `PRFVaultKeySet` (redacted `String()` / `GoString()` / `MarshalJSON()` + `Zeroize()`), `WrappedPRFEnvelope`, `DeriveWebAuthnPRFVaultKeySet`, `WrapDEKWithWebAuthnPRF`, `UnwrapDEKWithWebAuthnPRF`, `RotateWebAuthnPRFEnvelope`, and `ErrPRFVaultEnvelopeInvalid`.
+  - Domain-separated `crypto/hkdf` SHA-256 derivation over `(rpID, credentialID, prfFirstOutput32, prfSecondOutput32, epoch)` producing separate AES-256-GCM Key-Encryption Key (`KEK`) and HMAC-SHA-256 commitment key material, wrapping/unwrapping per-vault Data Encryption Keys (`DEK`s) with canonical AAD and zero-plaintext-leak monotonic epoch rotation.
+- **RFC 9396 RAR + RFC 9449 PQ-DPoP Cryptographic Transaction Binding & RFC 9470 Step-Up Enforcement (`prf_vault_rar_dpop_caep_selective.go`, `errors.go`)**:
+  - `RARTypeFXSettlement` (`"urn:rawgo:fx:settlement"`), `FinancialRARTxDetail` (`instructed_amount_minor`, `currency`, `creditor_bic`, `uetr`), `CanonicalizeRARAuthorizationDetails` (RFC 8785 JCS), `ComputeRARDigestBase64URL`, `RARBoundDPoPBundle`, `IssueRARBoundPQToken`, `CreateRARBoundPQDPoPProof`, `VerifyRARBoundPQTransaction`, `EvaluateRFC9470StepUpPolicy`, `RFC9470StepUpDecision`, `RARStepUpRequiredError`, and `ErrRARTransactionBindingMismatch`.
+  - Dual-binds `rar_sha256` inside BOTH the `MLDSA65-Ed25519` composite access token (`cnf.rar_sha256` + `rar_sha256`) AND the per-request `PQ-DPoP` proof (`ath` + `rar_hash`), rejecting replay, UETR double-settlement, 1-cent amount tampering, or insufficient `acr`/`auth_time` (emitting exact RFC 9470 `WWW-Authenticate: Bearer error="insufficient_user_authentication", acr_values="...", max_age=...` challenge headers).
+- **OpenID Shared Signals `CAEP` Continuous Access Evaluation & Selective-Disclosure Salted Merkle Credentials (`prf_vault_rar_dpop_caep_selective.go`, `errors.go`)**:
+  - `CAEPEventType` (`session-revoked`, `token-claims-change`, `credential-change`, `assurance-level-change`, `device-compliance-change`), `CAEPStreamEngine` (`NewCAEPStreamEngine`, `Subscribe`, `DrainEvents`, `IngestSignedCAEPEvent`), `EmitCAEPEvent` (signing post-quantum `MLDSA65-Ed25519` RFC 8417 `secevent+jwt` SETs omitting `exp`), and `EvaluateSessionZeroTrustPosture`.
+  - `SelectiveMerkleCredential`, `SelectivePresentation`, `IssueSelectiveMerkleCredential`, `DeriveSelectiveMerklePresentation`, `VerifySelectiveMerklePresentation`, `ErrInvalidSelectiveMerkleCredential`, and `ErrInvalidSelectiveMerklePresentation` implementing `ML-DSA-65 + Ed25519`-signed salted binary Merkle-tree credentials with 128-bit CSPRNG per-leaf blinding salts, optional decoy leaves, W3C Status List revocation checks, and `kb+merkle-pq+jwt` holder key binding (`0` information leaked about undisclosed claims).
+- **Companion Browser/Node Vanilla ESM (`@rawgo/frontend@1.13.0`, `frontend/auth/prf_stepup_rar.js`, `frontend/storage/opfs_wal_sync.js`)**:
+  - Pure WebCrypto `derivePRFVaultKeys`, `wrapVaultDEKWithPRF`, `unwrapVaultDEKWithPRF`, `canonicalizeRARAuthorizationDetails`, `computeRARDigestBase64Url` (bit-for-bit compatible with Go `auth v0.14.0`), `parseRFC9470WWWAuthenticate`, and `OPFSWALJournal` (IEEE CRC32 torn-frame recovery + RFC 9162 `0x00`/`0x01` SHA-256 Merkle root).
+
 ## `v0.13.0` — IETF JOSE Composite Hybrid Post-Quantum Signatures (`MLDSA65-Ed25519`), Post-Quantum RFC 9449 DPoP, & RFC 9180 HPKE Token Envelopes
 
 ### Added

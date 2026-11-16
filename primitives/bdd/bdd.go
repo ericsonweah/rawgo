@@ -8,6 +8,9 @@ import (
 	"unicode"
 )
 
+// Version is the semantic version of primitives/bdd.
+const Version = "v0.2.0"
+
 var (
 	ErrInvalidVar     = errors.New("bdd: variable index must be >= 0")
 	ErrSyntaxError    = errors.New("bdd: boolean formula syntax error")

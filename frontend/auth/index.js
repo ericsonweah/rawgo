@@ -230,3 +230,15 @@ export {
   CompositePQJWTInspector,
   PQDPoPClientHelper,
 } from './pqc_hybrid.js';
+
+export {
+  PRF_VAULT_ENVELOPE_VERSION,
+  RAR_TYPE_FX_SETTLEMENT,
+  RFC9470_INSUFFICIENT_AUTH_ERROR,
+  derivePRFVaultKeys,
+  wrapVaultDEKWithPRF,
+  unwrapVaultDEKWithPRF,
+  canonicalizeRARAuthorizationDetails,
+  computeRARDigestBase64Url,
+  parseRFC9470WWWAuthenticate,
+} from './prf_stepup_rar.js';

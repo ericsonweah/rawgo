@@ -102,6 +102,7 @@ type WorkspaceIndex struct {
 	// Raw per-file extracts keyed by canonical DocumentURI
 	goFiles      map[DocumentURI]*goFileExtract
 	viewFiles    map[DocumentURI]ViewSymbol
+	viewTexts    map[DocumentURI]string
 	i18nFiles    map[DocumentURI][]TranslationEntry
 	manualI18n   map[string]map[string]string // locale -> key -> value
 	envExFiles   map[DocumentURI][]EnvKeySymbol
@@ -125,6 +126,7 @@ func NewWorkspaceIndex() *WorkspaceIndex {
 	idx := &WorkspaceIndex{
 		goFiles:      make(map[DocumentURI]*goFileExtract),
 		viewFiles:    make(map[DocumentURI]ViewSymbol),
+		viewTexts:    make(map[DocumentURI]string),
 		i18nFiles:    make(map[DocumentURI][]TranslationEntry),
 		manualI18n:   make(map[string]map[string]string),
 		envExFiles:   make(map[DocumentURI][]EnvKeySymbol),
@@ -166,6 +168,7 @@ func (idx *WorkspaceIndex) IndexWorkspace(rootDir string) error {
 
 	goMap := make(map[DocumentURI]*goFileExtract)
 	viewMap := make(map[DocumentURI]ViewSymbol)
+	viewTextMap := make(map[DocumentURI]string)
 	i18nMap := make(map[DocumentURI][]TranslationEntry)
 	envExMap := make(map[DocumentURI][]EnvKeySymbol)
 
@@ -195,6 +198,9 @@ func (idx *WorkspaceIndex) IndexWorkspace(rootDir string) error {
 			}
 		case isTemplateFilename(name):
 			viewMap[uri] = buildViewSymbol(absRoot, path, uri)
+			if data, err := os.ReadFile(path); err == nil {
+				viewTextMap[uri] = string(data)
+			}
 		case name == ".env.example" || name == ".env.sample" || name == ".env.template":
 			data, err := os.ReadFile(path)
 			if err == nil {
@@ -219,6 +225,7 @@ func (idx *WorkspaceIndex) IndexWorkspace(rootDir string) error {
 	idx.indexed = true
 	idx.goFiles = goMap
 	idx.viewFiles = viewMap
+	idx.viewTexts = viewTextMap
 	idx.i18nFiles = i18nMap
 	idx.envExFiles = envExMap
 	idx.rebuildLocked()
@@ -250,6 +257,7 @@ func (idx *WorkspaceIndex) IndexFile(uri DocumentURI, text string) error {
 		}
 	case isTemplateFilename(base):
 		idx.viewFiles[uri] = buildViewSymbol(root, fsPath, uri)
+		idx.viewTexts[uri] = text
 		idx.rebuildLocked()
 	case base == ".env.example" || base == ".env.sample" || base == ".env.template":
 		idx.envExFiles[uri] = parseEnvExampleSymbols(uri, text)
@@ -273,6 +281,7 @@ func (idx *WorkspaceIndex) ReloadFileFromDisk(uri DocumentURI) {
 		idx.mu.Lock()
 		delete(idx.goFiles, uri)
 		delete(idx.viewFiles, uri)
+		delete(idx.viewTexts, uri)
 		delete(idx.i18nFiles, uri)
 		delete(idx.envExFiles, uri)
 		idx.rebuildLocked()

@@ -11,7 +11,7 @@ import (
 )
 
 // Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
-const Version = "v0.14.0"
+const Version = "v0.15.0"
 
 type savepointFrame struct {
 	name     string
@@ -1189,6 +1189,9 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
 			return target.execDelete(ctx, s, params)
 		})
+
+	case *MergeStmt:
+		return e.execMergeStmt(ctx, s, params)
 
 	default:
 		return nil, fmt.Errorf("sqlite: unsupported statement %T", stmt)

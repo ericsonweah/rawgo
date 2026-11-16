@@ -207,6 +207,8 @@ func (p *parser) parseStatement() (Statement, error) {
 		return p.parseAnalyze()
 	case "VACUUM":
 		return p.parseVacuum()
+	case "MERGE":
+		return p.parseMerge()
 	case "EXPLAIN":
 		return p.parseExplain()
 	default:
@@ -1793,6 +1795,14 @@ func (p *parser) parseWithStatement() (Statement, error) {
 		}
 		upd.With = wc
 		return upd, nil
+	}
+	if p.isKeyword("MERGE") {
+		m, err := p.parseMerge()
+		if err != nil {
+			return nil, err
+		}
+		m.With = wc
+		return m, nil
 	}
 	return p.parseSelectAfterWith(wc)
 }

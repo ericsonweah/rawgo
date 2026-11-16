@@ -1,8 +1,8 @@
-# `github.com/ericsonweah/rawgo/primitives/lsp`
+# `github.com/ericsonweah/rawgo/primitives/lsp` (`v0.2.0`)
 
-**Standalone, Zero-Third-Party-Dependency Language Server Protocol (LSP 3.17) Primitive & Full-Stack Workspace Intelligence Engine for Go.**
+**Standalone, Zero-Third-Party-Dependency Language Server Protocol (LSP 3.17) Primitive, Balanced UTF-16 `TextRope`, Semantic Tokens, Cross-Layer Refactoring & Full-Stack Workspace Intelligence Engine for Go.**
 
-`github.com/ericsonweah/rawgo/primitives/lsp` (`package lsp`) implements the LSP 3.17 base wire protocol, JSON-RPC 2.0 session & request-cancellation lifecycle, exact UTF-16 <-> UTF-8 position math, incremental document synchronization, full-stack cross-language workspace indexing (Go AST + Blade/RawGo HTML templates + i18n JSON catalogs + `.env` schemas), and pluggable custom DSL intelligence interfaces using **only the Go standard library**.
+`github.com/ericsonweah/rawgo/primitives/lsp` (`package lsp`, `Version = "v0.2.0"`) implements the LSP 3.17 base wire protocol, JSON-RPC 2.0 session & request-cancellation lifecycle, $O(\log N)$ balanced UTF-16 incremental `TextRope` buffers, 5-tuple delta-encoded semantic tokens, cross-layer Go <-> Template rename refactoring, diagnostic quick-fix code actions, full-stack cross-language workspace indexing (Go AST + Blade/RawGo HTML templates + i18n JSON catalogs + `.env` schemas), and pluggable custom DSL intelligence interfaces using **only the Go standard library**.
 
 - **100% Go Standard Library Only**: Zero third-party packages, zero `golang.org/x/...` dependencies, `CGO_ENABLED=0`, and zero sibling RawGo imports.
 - **Zero Import Side Effects**: Importing `github.com/ericsonweah/rawgo/primitives/lsp` starts zero goroutines, opens zero sockets, and touches zero filesystem paths. Sessions run explicitly under caller-supplied `context.Context`.
@@ -17,8 +17,11 @@
 | `FrameReader` / `FrameWriter` | Exact `Content-Length: <N>\r\n\r\n<JSON>` wire framing over `io.Reader` / `io.Writer` with bounded headers (`8 KiB`) and configurable `MaxContentLength` DoS bound (default `16 MiB`). |
 | `Position` / `Range` / `Location` | LSP 3.17 `utf-16` code-unit <-> UTF-8 byte offset translation (`ByteOffsetToPosition`, `PositionToByteOffset`, `ByteOffsetsToRange`, `RangeToByteOffsets`, `UTF16Len`, `PathToURI`, `URIToPath`). |
 | `DocumentStore` | Thread-safe in-memory buffer store (`didOpen`, full & ranged UTF-16 `didChange`, `didSave`, `didClose`). |
+| `TextRope` (`v0.2.0`) | AVL-balanced binary tree of UTF-8 chunks maintaining $O(1)$ subtree byte length, newline count, and UTF-16 code-unit metrics for $O(\log N)$ incremental edits (`Insert`, `Delete`, `ApplyIncrementalChange`, `LineColUTF16ToByte`, `ByteToLineColUTF16`, `Slice`, `String`) with strict UTF-8 rune and CRLF seam preservation. |
+| `SemanticTokens` (`v0.2.0`) | LSP 3.17 5-tuple delta-encoded semantic tokens (`SemanticTokensLegend`, `EncodeSemanticTokensFull`, `DecodeSemanticTokens`) for `.rawgo.html` / `.blade.html` directives, routes, Live components/actions, helpers, and `.env` keys, interpolations, values, and comments. |
+| Cross-Layer Rename & Quick Fixes (`v0.2.0`) | Coordinated `WorkspaceEdit` refactoring (`PrepareRenameSymbol`, `ComputeCrossLayerRename`) across Go route/Live-action declarations and all `.rawgo.html` `{{ route "..." }}` / `rawgo:click="..."` call sites, plus `ComputeDiagnosticCodeActions` suggesting nearest Damerau-Levenshtein route/action/directive fixes and `.env.example` required key insertions. |
 | `WorkspaceIndex` | Concurrent full-stack symbol graph (`IndexWorkspace(rootDir)`, live incremental `IndexFile(uri, text)` re-indexing on unsaved edits, `RegisterTranslations`, `RegisterEnvSchemaKeys`). |
-| `Server` & `Client` | Full JSON-RPC 2.0 lifecycle (`initialize`, `initialized`, `shutdown`, `exit`), in-flight `$/cancelRequest` context cancellation, push & pull diagnostics, completion, hover, definition, document symbols, and workspace symbols. |
+| `Server` & `Client` | Full JSON-RPC 2.0 lifecycle (`initialize`, `initialized`, `shutdown`, `exit`), in-flight `$/cancelRequest` context cancellation, push & pull diagnostics, completion, hover, definition, document symbols, workspace symbols, semantic tokens, prepareRename/rename, and code actions. |
 
 ---
 

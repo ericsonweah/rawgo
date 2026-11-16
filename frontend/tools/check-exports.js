@@ -75,12 +75,24 @@ for (const symbol of [
   'Nexos',
   'CRDT',
   'Admin',
+  'Storage',
   'SCIMFilterBuilder',
   'SCIMPatchBuilder',
   'SCIMDirectoryClient',
   'SSFReceiverClient',
   'CompositePQJWTInspector',
   'PQDPoPClientHelper',
+  'derivePRFVaultKeys',
+  'wrapVaultDEKWithPRF',
+  'unwrapVaultDEKWithPRF',
+  'canonicalizeRARAuthorizationDetails',
+  'computeRARDigestBase64Url',
+  'parseRFC9470WWWAuthenticate',
+  'OPFSWALJournal',
+  'MemoryWALDriver',
+  'OPFSDirectoryWALDriver',
+  'computeIEEECRC32',
+  'computeRFC9162MerkleTreeHash',
   'ResumableIslandController',
   'ViewTransitionNavigator',
   'PeritextDoc',
@@ -92,8 +104,14 @@ for (const symbol of [
   }
 }
 
-if (rootMod.RAWGO_FRONTEND_VERSION !== '1.12.0') {
-  failures.push(`Expected RAWGO_FRONTEND_VERSION === "1.12.0", got "${rootMod.RAWGO_FRONTEND_VERSION}"`);
+if (rootMod.RAWGO_FRONTEND_VERSION !== '1.13.0') {
+  failures.push(`Expected RAWGO_FRONTEND_VERSION === "1.13.0", got "${rootMod.RAWGO_FRONTEND_VERSION}"`);
+}
+if (exportedCount !== 49) {
+  failures.push(`Expected 49 exact package entrypoints, got ${exportedCount}`);
+}
+if (importAliasCount !== 36) {
+  failures.push(`Expected 36 #imports aliases, got ${importAliasCount}`);
 }
 
 for (const authSymbol of [
@@ -187,9 +205,29 @@ for (const authSymbol of [
   'computePQDPoPATH',
   'CompositePQJWTInspector',
   'PQDPoPClientHelper',
+  'derivePRFVaultKeys',
+  'wrapVaultDEKWithPRF',
+  'unwrapVaultDEKWithPRF',
+  'canonicalizeRARAuthorizationDetails',
+  'computeRARDigestBase64Url',
+  'parseRFC9470WWWAuthenticate',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);
+  }
+}
+
+for (const storageSymbol of [
+  'OPFSWALJournal',
+  'MemoryWALDriver',
+  'OPFSDirectoryWALDriver',
+  'computeIEEECRC32',
+  'computeRFC9162MerkleTreeHash',
+  'rfc9162LeafHash',
+  'rfc9162NodeHash',
+]) {
+  if (!rootMod.Storage || typeof rootMod.Storage[storageSymbol] !== 'function') {
+    failures.push(`@rawgo/frontend/storage/opfs-wal-sync export missing: ${storageSymbol}`);
   }
 }
 
@@ -240,8 +278,18 @@ try {
   if (typeof resumableAliasMod.ResumableIslandController !== 'function' || typeof resumableAliasMod.ViewTransitionNavigator !== 'function') {
     failures.push('#nexos/resumable-transitions import alias did not expose ResumableIslandController and ViewTransitionNavigator');
   }
+  const prfAliasMod = await import('#auth/prf-stepup-rar');
+  if (typeof prfAliasMod.derivePRFVaultKeys !== 'function' || typeof prfAliasMod.parseRFC9470WWWAuthenticate !== 'function') {
+    failures.push('#auth/prf-stepup-rar import alias did not expose derivePRFVaultKeys and parseRFC9470WWWAuthenticate');
+  }
+  const walAliasMod = await import('#storage/opfs-wal-sync');
+  if (typeof walAliasMod.OPFSWALJournal !== 'function' || typeof walAliasMod.computeRFC9162MerkleTreeHash !== 'function') {
+    failures.push('#storage/opfs-wal-sync import alias did not expose OPFSWALJournal and computeRFC9162MerkleTreeHash');
+  }
+  const { runPRFStepUpAndOPFSWALTests } = await import('./test-prf-stepup-and-opfs-wal.mjs');
+  await runPRFStepUpAndOPFSWALTests();
 } catch (error) {
-  failures.push(`#imports dynamic import failed: ${error?.stack || error}`);
+  failures.push(`#imports dynamic import or v1.13.0 suite failed: ${error?.stack || error}`);
 }
 
 if (failures.length) {

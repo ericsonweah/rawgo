@@ -15,6 +15,9 @@ import (
 	"unicode"
 )
 
+// Version is the semantic version of primitives/policy.
+const Version = "v0.2.0"
+
 var (
 	// ErrParsePolicy indicates a syntax error in a Datalog/Rego policy program.
 	ErrParsePolicy = errors.New("policy: parse error")

@@ -17,6 +17,9 @@ import (
 	"time"
 )
 
+// Version is the semantic version of primitives/vault.
+const Version = "v0.2.0"
+
 var (
 	ErrVaultSealed       = errors.New("vault: vault is sealed")
 	ErrInvalidThreshold  = errors.New("vault: invalid Shamir threshold or share count")
@@ -249,6 +252,7 @@ type Vault struct {
 	secrets      map[string]map[string]string
 	leases       map[string]*SecretLease
 	scopedTokens map[string]*ScopedTokenRecord
+	rekey        *RekeyCeremony
 	audit        []AuditEntry
 }
 

@@ -7,3 +7,6 @@
 // sockets, or mutates global state. All I/O and server/client sessions run
 // explicitly under caller-supplied context.Context lifecycles.
 package lsp
+
+// Version is the semantic version of the RawGo lsp primitive.
+const Version = "v0.2.0"

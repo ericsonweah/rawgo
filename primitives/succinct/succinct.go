@@ -4,6 +4,9 @@ import (
 	"math/bits"
 )
 
+// Version is the semantic version of RawGo's standalone succinct data structures primitive.
+const Version = "v0.2.0"
+
 // RankBitVector is a succinct bitvector supporting O(1) Rank1/Rank0 and logarithmic/sampled Select1/Select0.
 type RankBitVector struct {
 	NumBits   int      `json:"num_bits"`

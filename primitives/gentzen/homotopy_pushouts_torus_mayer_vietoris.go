@@ -8,7 +8,7 @@ import (
 )
 
 // Version identifies the release version of the gentzen primitive.
-const Version = "v0.8.0"
+const Version = "v0.9.0"
 
 var (
 	// ErrInvalidCellularComplex indicates an invalid CW/cellular chain complex (e.g., d_{k-1} o d_k != 0 or unknown boundary cell).

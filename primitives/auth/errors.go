@@ -487,6 +487,30 @@ var (
 
 	// ErrInvalidHPKEEnvelope indicates an RFC 9180 HPKE token/assertion envelope is malformed, tampered, or failed AAD/AEAD decryption.
 	ErrInvalidHPKEEnvelope = errors.New("auth: invalid, tampered, or undecryptable RFC 9180 HPKE token envelope")
+
+	// ErrPRFVaultEnvelopeInvalid indicates a WebAuthn Level 3 PRF vault DEK envelope failed commitment, AAD, epoch, or AES-256-GCM verification.
+	// Unwraps to ErrWebAuthnPRFInvalid.
+	ErrPRFVaultEnvelopeInvalid error = &wrappedSentinelError{
+		msg:   "auth: WebAuthn PRF vault envelope commitment, metadata, or AES-256-GCM verification failed",
+		cause: ErrWebAuthnPRFInvalid,
+	}
+
+	// ErrRARTransactionBindingMismatch indicates an RFC 9396 RAR + RFC 9449 PQ-DPoP transaction digest binding failed or was tampered.
+	// Unwraps to ErrInvalidDPoPProof.
+	ErrRARTransactionBindingMismatch error = &wrappedSentinelError{
+		msg:   "auth: RFC 9396 RAR + PQ-DPoP cryptographic transaction binding mismatch",
+		cause: ErrInvalidDPoPProof,
+	}
+
+	// ErrInvalidSelectiveMerkleCredential indicates a signed MLDSA65-Ed25519 salted Merkle-tree credential is malformed, expired, or failed signature verification.
+	ErrInvalidSelectiveMerkleCredential = errors.New("auth: invalid, expired, or tampered selective-disclosure Merkle credential")
+
+	// ErrInvalidSelectiveMerklePresentation indicates a selective-disclosure Merkle presentation failed root inclusion, salt, or holder key-binding verification.
+	// Unwraps to ErrInvalidSelectiveMerkleCredential.
+	ErrInvalidSelectiveMerklePresentation error = &wrappedSentinelError{
+		msg:   "auth: invalid, incomplete, or tampered selective-disclosure Merkle presentation",
+		cause: ErrInvalidSelectiveMerkleCredential,
+	}
 )
 
 type wrappedSentinelError struct {

@@ -26,6 +26,7 @@ import * as Feature from './feature/index.js';
 import * as Nexos from './nexos/index.js';
 import * as CRDT from './crdt/index.js';
 import * as Admin from './admin/index.js';
+import * as Storage from './storage/opfs_wal_sync.js';
 import {
   SCIMFilterBuilder,
   SCIMPatchBuilder,
@@ -37,6 +38,21 @@ import {
   PQDPoPClientHelper,
 } from './auth/pqc_hybrid.js';
 import {
+  derivePRFVaultKeys,
+  wrapVaultDEKWithPRF,
+  unwrapVaultDEKWithPRF,
+  canonicalizeRARAuthorizationDetails,
+  computeRARDigestBase64Url,
+  parseRFC9470WWWAuthenticate,
+} from './auth/prf_stepup_rar.js';
+import {
+  OPFSWALJournal,
+  MemoryWALDriver,
+  OPFSDirectoryWALDriver,
+  computeIEEECRC32,
+  computeRFC9162MerkleTreeHash,
+} from './storage/opfs_wal_sync.js';
+import {
   ResumableIslandController,
   ViewTransitionNavigator,
 } from './nexos/resumable_transitions.js';
@@ -45,7 +61,7 @@ import {
   MoveTree,
 } from './crdt/index.js';
 
-export const RAWGO_FRONTEND_VERSION = '1.12.0';
+export const RAWGO_FRONTEND_VERSION = '1.13.0';
 export const FRONTEND_VERSION = RAWGO_FRONTEND_VERSION;
 
 export {
@@ -75,12 +91,24 @@ export {
   Nexos,
   CRDT,
   Admin,
+  Storage,
   SCIMFilterBuilder,
   SCIMPatchBuilder,
   SCIMDirectoryClient,
   SSFReceiverClient,
   CompositePQJWTInspector,
   PQDPoPClientHelper,
+  derivePRFVaultKeys,
+  wrapVaultDEKWithPRF,
+  unwrapVaultDEKWithPRF,
+  canonicalizeRARAuthorizationDetails,
+  computeRARDigestBase64Url,
+  parseRFC9470WWWAuthenticate,
+  OPFSWALJournal,
+  MemoryWALDriver,
+  OPFSDirectoryWALDriver,
+  computeIEEECRC32,
+  computeRFC9162MerkleTreeHash,
   ResumableIslandController,
   ViewTransitionNavigator,
   PeritextDoc,
@@ -117,6 +145,7 @@ export function installRawGoFrontendGlobals(target = globalThis) {
     Nexos,
     CRDT,
     Admin,
+    Storage,
     ...(target.RawGo || {}),
     ...(target.RawNode || {}),
   };
@@ -156,5 +185,7 @@ export default {
   Feature,
   Nexos,
   CRDT,
+  Admin,
+  Storage,
   installRawGoFrontendGlobals,
 };

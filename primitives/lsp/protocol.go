@@ -344,14 +344,17 @@ type InitializeParams struct {
 
 // ServerCapabilities describes the features supported by the LSP server.
 type ServerCapabilities struct {
-	PositionEncoding       string                   `json:"positionEncoding,omitempty"`
-	TextDocumentSync       *TextDocumentSyncOptions `json:"textDocumentSync,omitempty"`
-	CompletionProvider     *CompletionOptions       `json:"completionProvider,omitempty"`
-	HoverProvider          bool                     `json:"hoverProvider,omitempty"`
-	DefinitionProvider     bool                     `json:"definitionProvider,omitempty"`
-	DocumentSymbolProvider bool                     `json:"documentSymbolProvider,omitempty"`
-	WorkspaceSymbolProvider bool                    `json:"workspaceSymbolProvider,omitempty"`
-	DiagnosticProvider     *DiagnosticOptions       `json:"diagnosticProvider,omitempty"`
+	PositionEncoding        string                   `json:"positionEncoding,omitempty"`
+	TextDocumentSync        *TextDocumentSyncOptions `json:"textDocumentSync,omitempty"`
+	CompletionProvider      *CompletionOptions       `json:"completionProvider,omitempty"`
+	HoverProvider           bool                     `json:"hoverProvider,omitempty"`
+	DefinitionProvider      bool                     `json:"definitionProvider,omitempty"`
+	DocumentSymbolProvider  bool                     `json:"documentSymbolProvider,omitempty"`
+	WorkspaceSymbolProvider bool                     `json:"workspaceSymbolProvider,omitempty"`
+	CodeActionProvider      bool                     `json:"codeActionProvider,omitempty"`
+	RenameProvider          *RenameOptions           `json:"renameProvider,omitempty"`
+	SemanticTokensProvider  *SemanticTokensOptions   `json:"semanticTokensProvider,omitempty"`
+	DiagnosticProvider      *DiagnosticOptions       `json:"diagnosticProvider,omitempty"`
 }
 
 // ServerInfo identifies the LSP server name and version.

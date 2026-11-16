@@ -548,8 +548,8 @@ func TestV030SQLite3BinaryInteropWithWALTriggersViewsAndFTS5(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectFile: %v", err)
 	}
-	if Version != "v0.14.0" {
-		t.Fatalf("Version = %q, want v0.14.0", Version)
+	if Version != "v0.15.0" {
+		t.Fatalf("Version = %q, want v0.15.0", Version)
 	}
 	if !rep.IntegrityOK {
 		t.Fatalf("InspectFile IntegrityOK = false: %v", rep.IntegrityMessages)

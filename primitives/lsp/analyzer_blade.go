@@ -953,8 +953,9 @@ func scanHTMLLiveAttributes(text string, res *bladeScanResult) ([]liveCompScope,
 		pendingActions = pendingActions[:0]
 
 		for _, attr := range attrs {
-			switch strings.ToLower(attr.name) {
-			case "data-live-component":
+			lowerAttr := strings.ToLower(attr.name)
+			switch {
+			case lowerAttr == "data-live-component" || lowerAttr == "rawgo:component" || lowerAttr == "rawgo:live":
 				thisTagComp = attr.value
 				if firstComp == "" {
 					firstComp = attr.value
@@ -969,22 +970,22 @@ func scanHTMLLiveAttributes(text string, res *bladeScanResult) ([]liveCompScope,
 					tokenEnd:   attr.quoteEnd,
 				})
 				res.symbols = append(res.symbols, DocumentSymbol{
-					Name:           fmt.Sprintf("<%s data-live-component=%q>", tagName, attr.value),
+					Name:           fmt.Sprintf("<%s %s=%q>", tagName, attr.name, attr.value),
 					Detail:         "live component boundary",
 					Kind:           SymbolKindStruct,
 					Range:          ByteOffsetsToRange(text, tagStart, tagEnd),
 					SelectionRange: ByteOffsetsToRange(text, attr.valStart, attr.valEnd),
 				})
-			case "data-live-action":
-				actName := cleanActionIdentifier(attr.value)
+			case isLiveActionAttrName(lowerAttr):
+				actName, idRelStart, idRelEnd := parseActionIdentifierSpan(attr.value)
 				enclosing := currentStackLiveComponent(elemStack)
 				refIdx := len(res.refs)
 				res.refs = append(res.refs, bladeRef{
 					kind:          refLiveAction,
 					value:         actName,
 					enclosingComp: enclosing,
-					valueStart:    attr.valStart,
-					valueEnd:      attr.valEnd,
+					valueStart:    attr.valStart + idRelStart,
+					valueEnd:      attr.valStart + idRelEnd,
 					tokenStart:    attr.quoteStart,
 					tokenEnd:      attr.quoteEnd,
 				})
@@ -1073,6 +1074,30 @@ func enclosingLiveComponentAtOffset(scopes []liveCompScope, offset int) string {
 		}
 	}
 	return best
+}
+
+func isLiveActionAttrName(lowerAttr string) bool {
+	switch lowerAttr {
+	case "data-live-action", "rawgo:action", "rawgo:click", "rawgo:submit",
+		"rawgo:change", "rawgo:input", "rawgo:keydown", "rawgo:keyup", "rawgo:blur", "rawgo:focus":
+		return true
+	}
+	return false
+}
+
+func parseActionIdentifierSpan(raw string) (name string, start, end int) {
+	start = 0
+	for start < len(raw) && unicode.IsSpace(rune(raw[start])) {
+		start++
+	}
+	end = len(raw)
+	if paren := strings.IndexByte(raw[start:], '('); paren > 0 {
+		end = start + paren
+	}
+	for end > start && unicode.IsSpace(rune(raw[end-1])) {
+		end--
+	}
+	return raw[start:end], start, end
 }
 
 func cleanActionIdentifier(raw string) string {
@@ -1593,15 +1618,19 @@ func detectBladeCompletionContext(text string, offset int) (ctxKind, prefix, com
 	}
 	before := text[lineStart:offset]
 
-	// 1. Check HTML attributes: data-live-component="... or data-live-action="...
-	if pfx, ok := matchOpenAttributePrefix(before, "data-live-component"); ok {
-		return "live-component", pfx, ""
+	// 1. Check HTML attributes: data-live-component="..., rawgo:component="..., data-live-action="..., rawgo:click="...
+	for _, compAttr := range []string{"data-live-component", "rawgo:component", "rawgo:live"} {
+		if pfx, ok := matchOpenAttributePrefix(before, compAttr); ok {
+			return "live-component", pfx, ""
+		}
 	}
-	if pfx, ok := matchOpenAttributePrefix(before, "data-live-action"); ok {
-		var dummy bladeScanResult
-		scopes, _ := scanHTMLLiveAttributes(text, &dummy)
-		enclosing := enclosingLiveComponentAtOffset(scopes, offset)
-		return "live-action", pfx, enclosing
+	for _, actAttr := range []string{"data-live-action", "rawgo:action", "rawgo:click", "rawgo:submit", "rawgo:change", "rawgo:input", "rawgo:keydown"} {
+		if pfx, ok := matchOpenAttributePrefix(before, actAttr); ok {
+			var dummy bladeScanResult
+			scopes, _ := scanHTMLLiveAttributes(text, &dummy)
+			enclosing := enclosingLiveComponentAtOffset(scopes, offset)
+			return "live-action", pfx, enclosing
+		}
 	}
 
 	// 2. Check function/directive string call prefixes: route('..., url('..., t('..., @lang('..., @include('..., @extends('..., @live('...

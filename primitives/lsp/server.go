@@ -442,6 +442,12 @@ func (s *Server) handleLifecycleRequest(_ context.Context, method string, rawPar
 				DefinitionProvider:      true,
 				DocumentSymbolProvider:  true,
 				WorkspaceSymbolProvider: true,
+				CodeActionProvider:      true,
+				RenameProvider:          &RenameOptions{PrepareProvider: true},
+				SemanticTokensProvider: &SemanticTokensOptions{
+					Legend: DefaultSemanticTokensLegend(),
+					Full:   true,
+				},
 				DiagnosticProvider: &DiagnosticOptions{
 					Identifier:            s.opts.Name,
 					InterFileDependencies: true,
@@ -806,6 +812,75 @@ func (s *Server) dispatchRequest(ctx context.Context, method string, rawParams j
 			}
 		}
 		return s.queryWorkspaceSymbols(params.Query), nil
+
+	case "textDocument/semanticTokens/full":
+		var params SemanticTokensParams
+		if err := json.Unmarshal(rawParams, &params); err != nil {
+			return nil, &ResponseError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		doc, err := s.resolveDocumentSnapshot(params.TextDocument.URI)
+		if err != nil {
+			return nil, &ResponseError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, &ResponseError{Code: CodeRequestCancelled, Message: "request cancelled"}
+		}
+		return EncodeSemanticTokensFull(doc, s.index), nil
+
+	case "textDocument/prepareRename":
+		var params PrepareRenameParams
+		if err := json.Unmarshal(rawParams, &params); err != nil {
+			return nil, &ResponseError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		doc, err := s.resolveDocumentSnapshot(params.TextDocument.URI)
+		if err != nil {
+			return nil, &ResponseError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		res, prepErr := PrepareRenameSymbol(doc, params.Position, s.index)
+		if prepErr != nil {
+			return nil, &ResponseError{Code: CodeRequestFailed, Message: prepErr.Error()}
+		}
+		return res, nil
+
+	case "textDocument/rename":
+		var params RenameParams
+		if err := json.Unmarshal(rawParams, &params); err != nil {
+			return nil, &ResponseError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		doc, err := s.resolveDocumentSnapshot(params.TextDocument.URI)
+		if err != nil {
+			return nil, &ResponseError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		edit, renErr := ComputeCrossLayerRename(doc, params.Position, params.NewName, s.index, s.store)
+		if renErr != nil {
+			return nil, &ResponseError{Code: CodeRequestFailed, Message: renErr.Error()}
+		}
+		return edit, nil
+
+	case "textDocument/codeAction":
+		var params CodeActionParams
+		if err := json.Unmarshal(rawParams, &params); err != nil {
+			return nil, &ResponseError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		doc, err := s.resolveDocumentSnapshot(params.TextDocument.URI)
+		if err != nil {
+			return nil, &ResponseError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		diags := params.Context.Diagnostics
+		if len(diags) == 0 {
+			if computed, aErr := s.AnalyzeDocument(ctx, doc); aErr == nil {
+				for _, d := range computed {
+					if rangesOverlapOrTouch(d.Range, params.Range) {
+						diags = append(diags, d)
+					}
+				}
+			}
+		}
+		actions := ComputeDiagnosticCodeActionsWithStore(doc, diags, s.index, s.store)
+		if actions == nil {
+			actions = []CodeAction{}
+		}
+		return actions, nil
 	}
 
 	s.mu.RLock()

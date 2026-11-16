@@ -79,7 +79,7 @@ async function signCompactJWS(header, payload, privateKey, alg = 'ES256') {
   return `${input}.${bytesToBase64URL(new Uint8Array(sig))}`;
 }
 
-assert.equal(RAWGO_FRONTEND_VERSION, '1.12.0', '@rawgo/frontend version must be 1.12.0');
+assert.equal(RAWGO_FRONTEND_VERSION, '1.13.0', '@rawgo/frontend version must be 1.13.0');
 
 // ============================================================================
 // 1. RFC 8949 CBOR Tag 24 (`0xd8 0x18`), Tag 0 / 1004 & Deterministic COSE Maps

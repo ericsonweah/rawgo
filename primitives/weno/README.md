@@ -1,9 +1,14 @@
-# github.com/ericsonweah/rawgo/primitives/weno
+# `github.com/ericsonweah/rawgo/primitives/weno` (`v0.2.0`)
 
-Zero-third-party-dependency standalone **Guang-Shan Jiang & Chi-Wang Shu (1996) 5th-Order Weighted Essentially Non-Oscillatory (`WENO5-JS` & `WENO5-Z`) Hyperbolic Conservation-Law Solver**, **Lax-Friedrichs Flux Splitting**, **Shu-Osher 3rd-Order Strong-Stability-Preserving Runge-Kutta (`SSP-RK3`)**, and **5th-Order Convergence & Shock-Capturing Conservation Verifier** primitive.
+Zero-third-party-dependency standalone **5th-Order Weighted Essentially Non-Oscillatory (`WENO5-Z` & `WENO5-JS`) Hyperbolic Conservation-Law & Compressible 1D Euler (`HLLC` + `SSP-RK3`) Solver** primitive.
 
-## Highlights
+## Highlights (`v0.2.0`)
 
-- **`WENO5-JS` & `WENO5-Z` Reconstruction**: Implements Jiang-Shu quadratic smoothness indicators $(\beta_0, \beta_1, \beta_2)$ and Borges-Carmona-Costa-Don global smoothness indicator $\tau_5 = |\beta_0 - \beta_2|$ with Lax-Friedrichs positive/negative flux splitting $f^\pm(u) = \frac{1}{2}(f(u) \pm \alpha u)$.
-- **Equations & Boundaries**: Supports linear advection ($f(u) = a u$), inviscid Burgers ($f(u) = \frac{1}{2} u^2$), and non-convex Buckley-Leverett ($f(u) = \frac{u^2}{u^2 + m(1-u)^2}$) with periodic or outflow ghost boundaries.
-- **Verification**: Certifies nonlinear weight partition of unity ($\sum_k \omega_k = 1$), exact conservative finite-difference mass preservation, non-oscillatory shock capture, and 5th-order spatial convergence ($p \ge 4.8$) under $\Delta t \propto \Delta x^{5/3}$ grid refinement.
+- **5th-Order Borges–Carmona–Costa–Don `WENO-Z` Reconstruction (`ReconstructWENOZ5`)**:
+  - Global smoothness indicator $\tau_5 = |\beta_0 - \beta_2|$ with nonlinear weights $\alpha_k = d_k (1 + (\tau_5 / (\beta_k + \varepsilon))^2)$, retaining strictly lower numerical dissipation near smooth extrema/critical points than classic Jiang–Shu `WENO-JS` (`ReconstructWENOJS5`) while achieving $O(\Delta x^5)$ convergence.
+- **Compressible 1D Euler Conservation Laws with Toro `HLLC` & `SSP-RK3` (`EulerState`, `HLLCEulerFlux`, `SolveEuler1DWENOZ`, `ExactSodRiemannSolution`)**:
+  - Characteristic-wise (Roe-averaged left/right eigenvectors) and component-wise 5th-order `WENO-Z` reconstruction with strict density/pressure positivity preservation.
+  - Toro's three-wave (`S_L, S_*, S_R`) `HLLC` Riemann solver preserving stationary contact discontinuities to machine precision, paired with CFL-adaptive 3rd-order TVD Shu–Osher `SSP-RK3` time stepping.
+  - Analytical Newton–Raphson exact 1D Euler & Sod shock-tube Riemann solver (`ExactEulerRiemann1D`, `ExactSodRiemannSolution`) certifying `< 2%` L1 error across rarefaction, contact discontinuity, and shock wave and `< 1e-12` interior mass, momentum, and energy conservation.
+- **Scalar Conservation Laws (`Simulate`, `RunWENO5ConvergenceAndShockBenchmark`)**:
+  - Supports linear advection, inviscid Burgers, and non-convex Buckley–Leverett equations with Lax–Friedrichs flux splitting and periodic/outflow boundaries.

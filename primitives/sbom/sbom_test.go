@@ -10,11 +10,11 @@ import (
 
 func TestSPDX23CycloneDX15DSSESLSAProvenanceAndAdmissionGate(t *testing.T) {
 	// 1. Parse Go module and Frontend package.json into SBOM Components
-	primComp, err := ParseGoModComponent([]byte("module github.com/ericsonweah/rawgo/primitives/nexosjs\n\ngo 1.27\n"), "v0.1.0", "Apache-2.0", "aaaa1111", "rawgo.local/")
+	primComp, err := ParseGoModComponent([]byte("module github.com/ericsonweah/rawgo/primitives/nexosjs\n\ngo 1.27\n"), "v0.1.0", "Apache-2.0", "aaaa1111", "github.com/ericsonweah/rawgo/")
 	if err != nil || !primComp.ZeroThirdPartyDeps {
 		t.Fatalf("ParseGoModComponent(nexosjs): err=%v comp=%+v", err, primComp)
 	}
-	mvcComp, err := ParseGoModComponent([]byte("module github.com/ericsonweah/rawgo/mvc\n\ngo 1.27\n\nrequire (\n\tgithub.com/ericsonweah/rawgo/primitives/nexosjs v0.1.0\n)\n"), "v0.1.0", "Apache-2.0", "bbbb2222", "rawgo.local/")
+	mvcComp, err := ParseGoModComponent([]byte("module github.com/ericsonweah/rawgo/mvc\n\ngo 1.27\n\nrequire (\n\tgithub.com/ericsonweah/rawgo/primitives/nexosjs v0.1.0\n)\n"), "v0.1.0", "Apache-2.0", "bbbb2222", "github.com/ericsonweah/rawgo/")
 	if err != nil || !mvcComp.ZeroThirdPartyDeps {
 		t.Fatalf("ParseGoModComponent(mvc): err=%v comp=%+v", err, mvcComp)
 	}

@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// Version is the semantic version of primitives/sbom.
+const Version = "v0.2.0"
+
 var (
 	ErrForbiddenThirdPartyDep = errors.New("sbom: forbidden third-party dependency detected in component")
 	ErrInvalidDSSEEnvelope    = errors.New("sbom: invalid DSSE signature or envelope")
@@ -59,7 +62,7 @@ func ParseGoModComponent(goModBytes []byte, version, license, treeSHA256, firstP
 		license = "Apache-2.0"
 	}
 	if strings.TrimSpace(firstPartyPrefix) == "" {
-		firstPartyPrefix = "rawgo.local/"
+		firstPartyPrefix = "github.com/ericsonweah/rawgo/"
 	}
 	var modulePath string
 	var deps []string

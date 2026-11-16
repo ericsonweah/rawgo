@@ -1,6 +1,6 @@
-# `github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.14.0`)
+# `github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.15.0`)
 
-Pure-Go, zero-third-party-dependency SQLite3 storage engine, SQL processor, Cost-Based `DPccp` Connected-Subgraph Multi-Join Optimizer (`PlanJoinOrderDP`, `OptimizeJoinOrderDP`, `sqlite_stat1`/`sqlite_stat4` selectivity cost model for $k \in [2, 10]$ relations, `JOIN ORDER FIXED` hint & `PRAGMA join_order_fixed`), Runtime 64-byte Split-Block Bloom Filter Pushdown on Vectorized Hash-Join (`RuntimeBloomFilter`, `ExecuteVectorizedBloomHashJoin`, `BloomJoinStats`, `USING VECTORIZED HASH JOIN (... AND BLOOM FILTER)`), SQL `ASOF JOIN` & `LEFT ASOF JOIN` Point-in-Time Temporal Alignment engine (`ON l.key = r.key AND l.ts >= r.ts` with `>=`, `>`, `<=`, `<` inequality predicates & `ExecuteVectorizedAsofJoin`), Vectorized Columnar Batch Scan, Linear-Probing Hash Aggregation & Hash-Join engine (`VectorizedBatch`, `ScanTableVectorized`, `ScanTableVectorizedStream`, `ExecuteVectorizedAggregate`, `ExecuteVectorizedGroupBy`, `ExecuteVectorizedHashJoin`, `PRAGMA vectorized_execution`, `VectorizedBatchesLastQuery`), SQL:2011 Window Frame `EXCLUDE` engine (`ROWS` / `RANGE` / `GROUPS` with `EXCLUDE CURRENT ROW`, `EXCLUDE GROUP`, `EXCLUDE TIES`, `EXCLUDE NO OTHERS` across `SUM`, `COUNT`, `AVG`, `MIN`, `MAX`, `TOTAL`, `GROUP_CONCAT`, `STRING_AGG`, `ARRAY_AGG`, `JSON_GROUP_ARRAY`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`), Multi-Column Row-Value Comparison & Composite B-Tree Range/Keyset Seek engine (`(a, b) = / != / < / <= / > / >= / IS / IS NOT / BETWEEN / IN ((x1, y1), ...)`, `WHERE (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT k`), True Expression Index & Optimizer Pushdown engine (`CREATE [UNIQUE] INDEX idx ON tbl((expr), ... [WHERE ...])`, covering index-only scans with `TableLookupsLastQuery() == 0`), SQLite 3.37+ `STRICT` & `WITHOUT ROWID, STRICT` Type-Enforced Table runtime (`INT`, `INTEGER`, `REAL`, `TEXT`, `BLOB`, `ANY`), SQL:2003 Ordered-Set & Statistical Quantile Aggregate engine (`PERCENTILE_CONT`, `PERCENTILE_DISC`, `MEDIAN`, `MODE` with `WITHIN GROUP (ORDER BY ...)`, `FILTER (WHERE ...)`, and `GROUPING SETS` / `ROLLUP` / `CUBE`), Online Physical WAL-Frame Streaming Replication engine (`RGW1` wire protocol, `SnapshotWithPosition`, `ExportWALFramesSince`, `ApplyWALStreamBatch`, `EncodeWALFrameBatch`, `DecodeWALFrameBatch`), SQLite 3.24+ Multi-D `R*-Tree` Spatial Engine (`+aux` auxiliary columns, Beckmann-Kriegel-Schneider-Seeger overlap-minimizing splits, priority-queue best-first $k$-NN via `QueryRTreeKNN` & `rtree_knn()`, custom geometry callbacks via `RegisterRTreeGeometry` + built-in `rtree_circle` / `rtree_polygon` `MATCH`), SQL:1999 Analytical `GROUPING SETS` / `ROLLUP` / `CUBE` & `GROUPING(...)` bitmask single-scan aggregation engine, Binary Session `changeset` / `patchset` replication engine (`RGC1` / `RGP1`, `StartSession`, `ApplyChangeset`, `InvertChangeset`, `ConcatChangesets`, `InspectChangeset`), Authenticated At-Rest Page & WAL Encryption engine (`AES-256-GCM` + RFC 5869 `HKDF-SHA-256`, `OpenEncrypted`, `PRAGMA hexkey` / `rekey` / `cipher_status`), PostgreSQL / SQLite 3.33+ `UPDATE ... FROM` Join & `RETURNING` executor, Streaming Two-Pointer Sort-Merge Equi-Join engine (`MERGE JOIN`), 64-bit Split-Block Bloom-Filter + Hash Semi-Join & Null-Aware Anti-Join decorrelation planner (`USING BLOOM HASH SEMI JOIN` / `USING BLOOM HASH ANTI JOIN`), SQLite 3.45+ Binary `JSONB` Format & Zero-Parse Header-Skipping Path runtime (`EncodeJSONB`, `DecodeJSONB`, `jsonb*()`), Incremental & Full Auto-Vacuum Pointer-Map engine (`PRAGMA auto_vacuum = NONE | FULL | INCREMENTAL`, `PRAGMA incremental_vacuum[(N)]`), `sqlite_dbpage` raw page virtual table & SHA-256 Merkle + CRC32C page checksum verifier (`VerifyPageChecksums`), Multi-Column Histogram & Skew Selectivity Planner (`sqlite_stat4`), Automatic Transient Join Lookup Index engine (`USING AUTOMATIC COVERING INDEX`), Cost-Based Multi-Table Join Optimizer, `INDEXED BY <idx>` / `NOT INDEXED` query planner hints, Partial & Covering Index-Only Scan planner (`USING COVERING INDEX`), `ANALYZE` (`sqlite_stat1` & `sqlite_stat4`) planner, `GENERATED ALWAYS AS (...) [VIRTUAL | STORED]` computed column runtime, online consistent hot snapshot engine (`BackupTo` / `VACUUM INTO`), `WITHOUT ROWID` clustered Index B-Tree engine, Full-Text Search (`FTS5`) virtual table engine, Write-Ahead Log (`WAL`) engine, Triggers & Views runtime, multi-database `ATTACH` coordinator, binary file inspector, and `database/sql` driver (`"rawgo-sqlite"`) implementing the **SQLite3 Binary File Format v3** (`4096`-byte pages, `CGO_ENABLED=0`).
+Pure-Go, zero-third-party-dependency SQLite3 storage engine, SQL processor, Native SQL:2016 `MERGE INTO` Statement Executor (`MERGE INTO <target> [AS t] USING <source_or_subquery> [AS s] ON <join_expr> WHEN MATCHED [AND <cond>] THEN UPDATE SET ... | DELETE WHEN NOT MATCHED [AND <cond>] THEN INSERT (...) VALUES (...) [RETURNING ...]`), Adaptive Morsel-Driven Parallel Scan & Hash-Aggregate Executor (`MorselParallelConfig`, `MorselAggSpec`, `MorselAggResult`, `ExecuteMorselParallelScanAgg`, `ExecuteMorselParallelBatchesAgg`), SQL/PGQ-Inspired Bounded Graph-Path `MATCH` Engine (`GraphEdgeSpec`, `GraphPathQuery`, `GraphPathMatch`, `GraphPathReport`, `ExecuteGraphPathMatch`), Cost-Based `DPccp` Connected-Subgraph Multi-Join Optimizer (`PlanJoinOrderDP`, `OptimizeJoinOrderDP`, `sqlite_stat1`/`sqlite_stat4` selectivity cost model for $k \in [2, 10]$ relations, `JOIN ORDER FIXED` hint & `PRAGMA join_order_fixed`), Runtime 64-byte Split-Block Bloom Filter Pushdown on Vectorized Hash-Join (`RuntimeBloomFilter`, `ExecuteVectorizedBloomHashJoin`, `BloomJoinStats`, `USING VECTORIZED HASH JOIN (... AND BLOOM FILTER)`), SQL `ASOF JOIN` & `LEFT ASOF JOIN` Point-in-Time Temporal Alignment engine (`ON l.key = r.key AND l.ts >= r.ts` with `>=`, `>`, `<=`, `<` inequality predicates & `ExecuteVectorizedAsofJoin`), Vectorized Columnar Batch Scan, Linear-Probing Hash Aggregation & Hash-Join engine (`VectorizedBatch`, `ScanTableVectorized`, `ScanTableVectorizedStream`, `ExecuteVectorizedAggregate`, `ExecuteVectorizedGroupBy`, `ExecuteVectorizedHashJoin`, `PRAGMA vectorized_execution`, `VectorizedBatchesLastQuery`), SQL:2011 Window Frame `EXCLUDE` engine (`ROWS` / `RANGE` / `GROUPS` with `EXCLUDE CURRENT ROW`, `EXCLUDE GROUP`, `EXCLUDE TIES`, `EXCLUDE NO OTHERS` across `SUM`, `COUNT`, `AVG`, `MIN`, `MAX`, `TOTAL`, `GROUP_CONCAT`, `STRING_AGG`, `ARRAY_AGG`, `JSON_GROUP_ARRAY`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`), Multi-Column Row-Value Comparison & Composite B-Tree Range/Keyset Seek engine (`(a, b) = / != / < / <= / > / >= / IS / IS NOT / BETWEEN / IN ((x1, y1), ...)`, `WHERE (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT k`), True Expression Index & Optimizer Pushdown engine (`CREATE [UNIQUE] INDEX idx ON tbl((expr), ... [WHERE ...])`, covering index-only scans with `TableLookupsLastQuery() == 0`), SQLite 3.37+ `STRICT` & `WITHOUT ROWID, STRICT` Type-Enforced Table runtime (`INT`, `INTEGER`, `REAL`, `TEXT`, `BLOB`, `ANY`), SQL:2003 Ordered-Set & Statistical Quantile Aggregate engine (`PERCENTILE_CONT`, `PERCENTILE_DISC`, `MEDIAN`, `MODE` with `WITHIN GROUP (ORDER BY ...)`, `FILTER (WHERE ...)`, and `GROUPING SETS` / `ROLLUP` / `CUBE`), Online Physical WAL-Frame Streaming Replication engine (`RGW1` wire protocol, `SnapshotWithPosition`, `ExportWALFramesSince`, `ApplyWALStreamBatch`, `EncodeWALFrameBatch`, `DecodeWALFrameBatch`), SQLite 3.24+ Multi-D `R*-Tree` Spatial Engine (`+aux` auxiliary columns, Beckmann-Kriegel-Schneider-Seeger overlap-minimizing splits, priority-queue best-first $k$-NN via `QueryRTreeKNN` & `rtree_knn()`, custom geometry callbacks via `RegisterRTreeGeometry` + built-in `rtree_circle` / `rtree_polygon` `MATCH`), SQL:1999 Analytical `GROUPING SETS` / `ROLLUP` / `CUBE` & `GROUPING(...)` bitmask single-scan aggregation engine, Binary Session `changeset` / `patchset` replication engine (`RGC1` / `RGP1`, `StartSession`, `ApplyChangeset`, `InvertChangeset`, `ConcatChangesets`, `InspectChangeset`), Authenticated At-Rest Page & WAL Encryption engine (`AES-256-GCM` + RFC 5869 `HKDF-SHA-256`, `OpenEncrypted`, `PRAGMA hexkey` / `rekey` / `cipher_status`), PostgreSQL / SQLite 3.33+ `UPDATE ... FROM` Join & `RETURNING` executor, Streaming Two-Pointer Sort-Merge Equi-Join engine (`MERGE JOIN`), 64-bit Split-Block Bloom-Filter + Hash Semi-Join & Null-Aware Anti-Join decorrelation planner (`USING BLOOM HASH SEMI JOIN` / `USING BLOOM HASH ANTI JOIN`), SQLite 3.45+ Binary `JSONB` Format & Zero-Parse Header-Skipping Path runtime (`EncodeJSONB`, `DecodeJSONB`, `jsonb*()`), Incremental & Full Auto-Vacuum Pointer-Map engine (`PRAGMA auto_vacuum = NONE | FULL | INCREMENTAL`, `PRAGMA incremental_vacuum[(N)]`), `sqlite_dbpage` raw page virtual table & SHA-256 Merkle + CRC32C page checksum verifier (`VerifyPageChecksums`), Multi-Column Histogram & Skew Selectivity Planner (`sqlite_stat4`), Automatic Transient Join Lookup Index engine (`USING AUTOMATIC COVERING INDEX`), Cost-Based Multi-Table Join Optimizer, `INDEXED BY <idx>` / `NOT INDEXED` query planner hints, Partial & Covering Index-Only Scan planner (`USING COVERING INDEX`), `ANALYZE` (`sqlite_stat1` & `sqlite_stat4`) planner, `GENERATED ALWAYS AS (...) [VIRTUAL | STORED]` computed column runtime, online consistent hot snapshot engine (`BackupTo` / `VACUUM INTO`), `WITHOUT ROWID` clustered Index B-Tree engine, Full-Text Search (`FTS5`) virtual table engine, Write-Ahead Log (`WAL`) engine, Triggers & Views runtime, multi-database `ATTACH` coordinator, binary file inspector, and `database/sql` driver (`"rawgo-sqlite"`) implementing the **SQLite3 Binary File Format v3** (`4096`-byte pages, `CGO_ENABLED=0`).
 
 Unencrypted database and `<db>-wal` files created by `primitives/sqlite` — including `STRICT` tables, `WITHOUT ROWID, STRICT` tables, composite indexes, and Expression Indexes, as well as encrypted databases rekeyed back to plaintext via `PRAGMA rekey = ''` — remain **100% byte-for-byte standard SQLite3 format**, passing `/usr/bin/sqlite3 <file> "PRAGMA integrity_check;"` (`ok`) and interoperating bidirectionally with standard SQLite3 (`v3.28+` / `v3.37+` / `v3.45+` / `v3.51+`) without shelling out to any external binary or C library.
 
@@ -11,6 +11,7 @@ Unencrypted database and `<db>-wal` files created by `primitives/sqlite` — inc
 | Component | File | Responsibilities |
 |---|---|---|
 | Binary Format & Serial Records | `format.go` | Exact 100-byte SQLite3 v3 header on Page 1 (`LargestRootPage` at `[52:56]`, `IncrementalVacuum` at `[64:68]`), big-endian 1–9 byte varints (`PutVarint`, `GetVarint`), Serial Type Record encoder/decoder (`0..9`, `>=12` BLOB, `>=13` UTF-8 TEXT), `UndefinedValue()` changeset column marker, JSON subtype propagation, storage-class ordering, and column type affinities |
+| SQL:2016 `MERGE INTO`, Morsel-Driven Parallel Scan-Agg & SQL/PGQ Graph `MATCH` | `v0150_merge_morsel_pgq.go` | Native SQL:2016 `[WITH ...] MERGE INTO <target> [AS t] USING <source_table_or_subquery> [AS s] ON <join_expr> WHEN MATCHED [AND <cond>] THEN UPDATE SET ... \| DELETE WHEN NOT MATCHED [AND <cond>] THEN INSERT (...) VALUES (...) [RETURNING ...]` transactional B-Tree executor (supporting `WITHOUT ROWID`, `STRICT`, triggers, FKs, secondary indexes, and SQL:2016 duplicate-mutation cardinality checks), Adaptive Morsel-Driven Parallel Scan & Hash-Aggregate Executor (`MorselParallelConfig`, `MorselAggSpec`, `MorselAggResult`, `ExecuteMorselParallelScanAgg`, `ExecuteMorselParallelBatchesAgg`) with lock-free atomic cursor work-stealing + deterministic SQL `GROUP BY` parity verification, and SQL/PGQ-Inspired Bounded Graph-Path `MATCH` Engine (`GraphEdgeSpec`, `GraphPathQuery`, `GraphPathMatch`, `GraphPathReport`, `ExecuteGraphPathMatch`) for cycle-free bounded-hop `(src)-[e*1..MaxHops]->(dst)` reachability, bottleneck capacity, and shortest/minimum-fee settlement chains |
 | `DPccp` Multi-Join Optimizer, Split-Block Bloom Hash-Join & Temporal `ASOF JOIN` | `v0140_dpccp_bloom_asof.go` | Moerkotte-Neumann `DPccp` connected-subgraph & complement-pair bitmask dynamic programming optimizer (`PlanJoinOrderDP`, `OptimizeJoinOrderDP`, $k \in [2, 10]$ relations, `JOIN ORDER FIXED` SQL hint & `PRAGMA join_order_fixed`), 64-byte cache-line Split-Block `RuntimeBloomFilter` (`[8]uint64` per block) + `ExecuteVectorizedBloomHashJoin` returning `BloomJoinStats` (`USING VECTORIZED HASH JOIN (... AND BLOOM FILTER)`), and SQL `ASOF JOIN` / `LEFT ASOF JOIN` (`>=`, `>`, `<=`, `<` point-in-time matching without future lookahead, `SEARCH ... USING [LEFT] ASOF JOIN`) + `ExecuteVectorizedAsofJoin` |
 | Vectorized Columnar Engine, SQL:2011 Window `EXCLUDE` & Row-Value B-Tree Seeks | `v0130_vectorized_window_rowvalue.go` | Zero-copy Table/Covering-Index B-Tree page decode into contiguous typed `VectorizedBatch` columns (`[]int64`, `[]float64`, `[]string`, 64-bit `ValidBitmap` popcount), open-addressing linear-probing `uint64` hash `ExecuteVectorizedGroupBy` & `ExecuteVectorizedHashJoin` (`0` inner-loop `any` boxing), automatic SQL planner acceleration (`USE VECTORIZED COLUMNAR HASH AGGREGATE FOR GROUP BY`, `USING VECTORIZED HASH JOIN`, `VectorizedBatchesLastQuery`), SQL 3-valued multi-column row-value comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IS`, `IS NOT`, `BETWEEN`, `IN`), and composite B-Tree range/multi-point cursor seeks (`rowid` & `WITHOUT ROWID` early `LIMIT` stop) |
 | Expression Index Pushdown, `STRICT` Tables & Ordered-Set Quantile Aggregates | `v0120_expr_index_strict_percentile.go` | Arbitrary deterministic SQL Expression Indexes (`LOWER(email)`, `json_extract(doc, '$.tier')` / `doc ->> '$.tier'`, `price * qty`, `COALESCE(...)`) persisted in `sqlite_schema` with standard Index B-Tree `(eval_col1, ..., rowid)` / `(eval_col1, ..., pk_cols)` keys, `=` / `IN (...)` / `<` / `<=` / `>` / `>=` / `BETWEEN` / `ORDER BY <expr>` pushdown + zero-heap-lookup covering expression projection, SQLite 3.37+ `STRICT` & `WITHOUT ROWID, STRICT` DDL + runtime `INT`/`INTEGER`/`REAL`/`TEXT`/`BLOB`/`ANY` validation, and SQL:2003 `PERCENTILE_CONT` / `PERCENTILE_DISC` / `MEDIAN` / `MODE` (`WITHIN GROUP (ORDER BY ...)`, `FILTER`, `GROUPING SETS` / `ROLLUP` / `CUBE`) |
@@ -29,13 +30,66 @@ Unencrypted database and `<db>-wal` files created by `primitives/sqlite` — inc
 | `ANALYZE`, Generated Columns & Hot Backup | `v050_analyze_gen_backup.go` | `ANALYZE [target]` B-Tree distinct-prefix (`sqlite_stat1`) & sample histogram (`sqlite_stat4`) collector, topological `GENERATED ALWAYS AS (<expr>) [VIRTUAL \| STORED]` evaluator, and atomic compacted `Engine.BackupTo(ctx, dst)` / `VACUUM INTO` hot snapshot materializer |
 | Catalog, `ALTER TABLE`, Triggers, Views & `ATTACH` | `schema.go`, `alter_fk.go`, `triggers.go`, `attach.go` | Page 1 `sqlite_schema` (including `STRICT` & `WITHOUT ROWID` table options and SQLite3-canonical Expression Index DDL), `ALTER TABLE`, enforced Foreign Keys (`RESTRICT`, `NO ACTION`, `CASCADE`, `SET NULL`, `SET DEFAULT`), `BEFORE`/`AFTER`/`INSTEAD OF` triggers with `RAISE(...)`, `CREATE/DROP VIEW`, multi-database `ATTACH`/`DETACH`, and `IntegrityCheck()` (including pointer-map verification) |
 | SQL Lexer, AST, Parser, Planner, `EXPLAIN` & Evaluator | `lexer.go`, `ast.go`, `parser.go`, `planner.go`, `explain.go`, `cte_window.go`, `eval.go` | Recursive-descent SQL parser (`ASOF JOIN` / `LEFT ASOF JOIN`, `JOIN ORDER FIXED` hints, row-value tuples `(a, b)`, `STRICT` tables, `WITHIN GROUP (ORDER BY ...)`, `GROUPING SETS` / `ROLLUP` / `CUBE`, `ROWS`/`RANGE`/`GROUPS` `EXCLUDE` windows), `EXPLAIN` / `EXPLAIN QUERY PLAN` tree inspector, CTEs (`WITH` / `WITH RECURSIVE`), compound queries, SQL:2011 Window Functions, Ordered-Set Quantile Aggregates, `PRINTF`/`FORMAT`, `ARRAY_AGG`/`STRING_AGG`, `UPDATE ... FROM`, upserts, `RETURNING`, and parameter binding |
-| Public Engine, Inspector & `database/sql` Driver | `engine.go`, `inspect.go`, `driver.go` | `*Engine` (`Version = "v0.14.0"`, `LastBloomJoinStats`, `JoinOrderFixed`, `SetJoinOrderFixed`, `ScanTableVectorized`, `ScanTableVectorizedStream`, `VectorizedBatchesLastQuery`, `SetVectorizedExecutionEnabled`, `SnapshotWithPosition`, `ExportWALFramesSince`, `ApplyWALStreamBatch`, `QueryRTreeKNN`, `RegisterRTreeGeometry`, `StartSession`, `ApplyChangeset`, `VerifyPageChecksums`, `BackupTo`, `TableLookupsLastQuery`), `PlanJoinOrderDP`, `OptimizeJoinOrderDP`, `NewRuntimeBloomFilter`, `ExecuteVectorizedBloomHashJoin`, `ExecuteVectorizedAsofJoin`, `ExecuteVectorizedAggregate`, `ExecuteVectorizedGroupBy`, `ExecuteVectorizedHashJoin`, `OpenEncrypted`, `OpenEngine`, `EncodeJSONB`, `DecodeJSONB`, `Open`, `NewConnector`, and `"rawgo-sqlite"` `database/sql/driver` |
+| Public Engine, Inspector & `database/sql` Driver | `engine.go`, `inspect.go`, `driver.go` | `*Engine` (`Version = "v0.15.0"`, `LastBloomJoinStats`, `JoinOrderFixed`, `SetJoinOrderFixed`, `ScanTableVectorized`, `ScanTableVectorizedStream`, `VectorizedBatchesLastQuery`, `SetVectorizedExecutionEnabled`, `SnapshotWithPosition`, `ExportWALFramesSince`, `ApplyWALStreamBatch`, `QueryRTreeKNN`, `RegisterRTreeGeometry`, `StartSession`, `ApplyChangeset`, `VerifyPageChecksums`, `BackupTo`, `TableLookupsLastQuery`), `ExecuteMorselParallelScanAgg`, `ExecuteMorselParallelBatchesAgg`, `ExecuteGraphPathMatch`, `PlanJoinOrderDP`, `OptimizeJoinOrderDP`, `NewRuntimeBloomFilter`, `ExecuteVectorizedBloomHashJoin`, `ExecuteVectorizedAsofJoin`, `ExecuteVectorizedAggregate`, `ExecuteVectorizedGroupBy`, `ExecuteVectorizedHashJoin`, `OpenEncrypted`, `OpenEngine`, `EncodeJSONB`, `DecodeJSONB`, `Open`, `NewConnector`, and `"rawgo-sqlite"` `database/sql/driver` |
 
 ---
 
 ## Public Go API
 
-### 1. `DPccp` Multi-Join Optimizer, Split-Block Bloom Hash-Join & Temporal `ASOF JOIN` (`v0.14.0`)
+### 1. Native SQL:2016 `MERGE INTO`, Morsel-Driven Parallel Scan-Agg & SQL/PGQ Graph `MATCH` (`v0.15.0`)
+
+```go
+// 1. Native SQL:2016 MERGE INTO via database/sql or *Engine (100% SQLite3 on-disk B-Tree compatible)
+res, err := db.ExecContext(ctx, `
+    MERGE INTO accounts AS t
+    USING staging_deltas AS s
+    ON t.code = s.code
+    WHEN MATCHED AND s.close_account = 1 THEN DELETE
+    WHEN MATCHED THEN UPDATE SET balance_minor = t.balance_minor + s.delta_minor, status = 'UPDATED'
+    WHEN NOT MATCHED AND s.delta_minor > 0 THEN INSERT (code, balance_minor, status) VALUES (s.code, s.delta_minor, 'NEW')
+`)
+if err != nil {
+    return err
+}
+
+// 2. Adaptive Morsel-Driven Parallel Scan & Hash-Aggregate Executor
+morselRes, err := sqlite.ExecuteMorselParallelScanAgg(ctx, eng, sqlite.MorselParallelConfig{
+    Table:        "ledger_postings",
+    GroupColumns: []string{"region", "bucket"},
+    MorselSize:   1024,
+    Workers:      8,
+}, []sqlite.MorselAggSpec{
+    {Op: "COUNT", Column: "*", Alias: "row_cnt"},
+    {Op: "SUM", Column: "amount_minor", Alias: "amt_sum"},
+    {Op: "MIN", Column: "amount_minor", Alias: "amt_min"},
+    {Op: "MAX", Column: "amount_minor", Alias: "amt_max"},
+})
+if err != nil {
+    return err
+}
+
+// 3. SQL/PGQ-Inspired Bounded Graph-Path MATCH Engine
+pgqRep, err := sqlite.ExecuteGraphPathMatch(ctx, eng, sqlite.GraphEdgeSpec{
+    VertexTable:    "settlement_accounts",
+    VertexIDColumn: "acct_id",
+    VertexWhere:    "active = 1",
+    EdgeTable:      "settlement_obligations",
+    EdgeIDColumn:   "id",
+    SrcColumn:      "src_account",
+    DstColumn:      "dst_account",
+    AmountColumn:   "amount_minor",
+    FeeBpsColumn:   "fee_bps",
+}, sqlite.GraphPathQuery{
+    SrcVertex:          "BANK_NYC",
+    DstVertex:          "BANK_SGP",
+    MinHops:            1,
+    MaxHops:            4,
+    MinBottleneckMinor: 250_000,
+})
+_, _, _ = res, morselRes, pgqRep
+```
+
+### 2. `DPccp` Multi-Join Optimizer, Split-Block Bloom Hash-Join & Temporal `ASOF JOIN` (`v0.14.0`)
 
 ```go
 // 1. Selinger / Moerkotte-Neumann DPccp Multi-Join Optimizer (k in [2, 10])
@@ -73,7 +127,7 @@ vecAsof, err := sqlite.ExecuteVectorizedAsofJoin(tradeBatches, quoteBatches, 0, 
 _, _, _, _, _ = plan, joinedBatches, bloomStats, ticksQuotes, vecAsof
 ```
 
-### 2. Vectorized Columnar Analytics, SQL:2011 Window `EXCLUDE` & Composite Row-Value Cursor Pagination (`v0.13.0`)
+### 3. Vectorized Columnar Analytics, SQL:2011 Window `EXCLUDE` & Composite Row-Value Cursor Pagination (`v0.13.0`)
 
 ```go
 // 1. Explicit Columnar Batch Scan + Linear-Probing Vectorized GroupBy & Hash-Join (zero inner-loop boxing)
@@ -118,7 +172,7 @@ winRows, err := eng.Query(ctx, `
 _, _, _ = summary, page, winRows
 ```
 
-### 3. True Expression Indexes, SQLite 3.37+ `STRICT` Tables & `WITHIN GROUP` Quantile Aggregates (`v0.12.0`)
+### 4. True Expression Indexes, SQLite 3.37+ `STRICT` Tables & `WITHIN GROUP` Quantile Aggregates (`v0.12.0`)
 
 ```go
 _, err := eng.Exec(ctx, `
@@ -134,7 +188,7 @@ _, err := eng.Exec(ctx, `
 `)
 ```
 
-### 4. Standard `database/sql` Driver (`"rawgo-sqlite"`) with `JSONB`, `WITHOUT ROWID` & `WAL`
+### 5. Standard `database/sql` Driver (`"rawgo-sqlite"`) with `JSONB`, `WITHOUT ROWID` & `WAL`
 
 ```go
 db, err := sqlite.Open("/path/to/app.sqlite?_journal_mode=WAL&_foreign_keys=on")
@@ -146,8 +200,15 @@ defer db.Close()
 
 ---
 
-## SQL Support Matrix (`v0.14.0`)
+## SQL Support Matrix (`v0.15.0`)
 
+- **Native SQL:2016 `MERGE INTO` Statement Execution (`v0.15.0`)**:
+  - Full `[WITH [RECURSIVE] ...] MERGE INTO <target> [[AS] t] USING <source_table_or_subquery> [[AS] s] ON <join_expr> { WHEN MATCHED [AND <cond>] THEN UPDATE SET ... | DELETE | DO NOTHING | WHEN NOT MATCHED [BY TARGET] [AND <cond>] THEN INSERT [(...)] { VALUES (...) | DEFAULT VALUES } | DO NOTHING }+ [RETURNING ...]` wired directly into the SQL parser, `EXPLAIN QUERY PLAN`, `*Engine.Exec`/`*Engine.Query`, and `database/sql` `DB.ExecContext`/`DB.QueryContext`.
+  - Executes inside an atomic internal savepoint across `rowid`, `WITHOUT ROWID`, and `STRICT` tables while firing `BEFORE`/`AFTER` `INSERT`/`UPDATE`/`DELETE` triggers, enforcing Foreign Keys & secondary/expression indexes, enforcing SQL:2016 cardinality errors (`ErrConstraint`) when multiple source rows mutate the same target row, and preserving **100% `/usr/bin/sqlite3 PRAGMA integrity_check == "ok"`** binary format compatibility on disk (`PRAGMA prefer_merge_join` / `MERGE JOIN` remains 100% intact).
+- **Adaptive Morsel-Driven Parallel Scan & Hash-Aggregate Executor (`v0.15.0`)**:
+  - Partition table scans or `VectorizedBatch` slices into fixed-size morsels (`MorselParallelConfig`, `MorselAggSpec`, `MorselAggResult`, `ExecuteMorselParallelScanAgg`, `ExecuteMorselParallelBatchesAgg`), dispatch across bounded `Workers` goroutines claiming morsels via a lock-free atomic cursor (`atomic.Int64`) with immediate `context.Context` cancellation, accumulate per-worker local hash aggregates (`COUNT(*)`, `COUNT(col)`, `SUM`, `MIN`, `MAX` preserving exact `int64` / `float64` storage classes), and deterministically merge in canonical SQLite group-key order (`ParityVerified == true` against SQL `GROUP BY`).
+- **SQL/PGQ-Inspired Bounded Graph-Path `MATCH` Engine (`v0.15.0`)**:
+  - Evaluates bounded-hop `(src)-[e*MinHops..MaxHops]->(dst)` simple-path graph queries (`GraphEdgeSpec`, `GraphPathQuery`, `GraphPathMatch`, `GraphPathReport`, `ExecuteGraphPathMatch`) over any SQLite vertex and directed edge tables (e.g., interbank settlement obligations `(src_account, dst_account, amount_minor, fee_bps)`), enforcing cycle-free simple paths (`CyclesPruned`), computing path bottleneck capacity (`min(amount_minor)`), cumulative fee basis points (`sum(fee_bps)`), and net settled proceeds, and surfacing `ShortestPath`, `MinFeePath`, and `MaxBottleneckPath`.
 - **Cost-Based `DPccp` Connected-Subgraph Multi-Join Optimizer (`v0.14.0`)**:
   - Selinger / Moerkotte-Neumann `DPccp` connected-subgraph & complement-pair bitmask dynamic programming (`PlanJoinOrderDP`, `OptimizeJoinOrderDP`, `JoinRelationStats`, `JoinEdgeSpec`, `JoinPlanNode`) over $k \in [2, 10]$ relations (`MaxDPJoinRelations = 10`), evaluating only connected join subgraphs (`55` vs `1,023` naive states on a 10-table chain) and smoothly connecting multi-component graphs when needed.
   - Integrated into SQL multi-way inner `JOIN` optimization (`sqlite_stat1` / `sqlite_stat4` row counts + index selectivity), reordering selective dimension tables declared last in lexical `FROM` order to lead execution and surfacing the chosen order in `EXPLAIN QUERY PLAN`, while honoring `CROSS JOIN`, `SELECT JOIN ORDER FIXED ...`, `OPTION (JOIN ORDER FIXED)`, `/*+ JOIN ORDER FIXED */`, and `PRAGMA join_order_fixed = ON | OFF`.
@@ -169,9 +230,18 @@ defer db.Close()
 
 ---
 
-## Representative Benchmarks (`v0.14.0` & `v0.13.0`)
+## Representative Benchmarks (`v0.15.0`, `v0.14.0` & `v0.13.0`)
 
 Measured with `CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -run=^$ -bench=. -benchmem -count=3 ./...` on `darwin/amd64` (`Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz`; medians of 3 runs):
+
+### `v0.15.0` SQL:2016 `MERGE INTO`, Morsel-Driven Parallel Scan-Agg & SQL/PGQ Graph `MATCH`
+
+| Benchmark | Latency (`ns/op`) | Memory (`B/op`) | Allocations (`allocs/op`) | Notes |
+|---|---:|---:|---:|---|
+| `BenchmarkV0150MergeInto_500RowsUpsertAndDelete-16` | `115,017,612` (`115.02 ms`) | `151,036,815` | `2,155,793` | Atomic SQL:2016 `MERGE INTO` (`500` staging fills merged against `1,000`-symbol B-Tree table) |
+| `BenchmarkV0150MorselParallelBatchesAgg_1Worker_64KRows-16` | `5,837,870` (`5.84 ms`) | `50,320` | `134` | `ExecuteMorselParallelBatchesAgg` (`65,536` rows in `64` morsels of `1,024`, `1` worker, `5` aggregates) |
+| `BenchmarkV0150MorselParallelBatchesAgg_8Workers_64KRows-16` | `1,361,152` (`1.36 ms`) | `206,800` | `625` | `ExecuteMorselParallelBatchesAgg` (`8` work-stealing workers) — **4.29x parallel speedup** over 1 worker |
+| `BenchmarkV0150GraphPathMatch_Settlement4Hops-16` | `166,348` (`0.17 ms`) | `223,128` | `1,224` | `ExecuteGraphPathMatch` (`*1..4` simple-path reachability, bottleneck & min-fee over 24-bank / 72-edge mesh) |
 
 ### `v0.14.0` `DPccp` Optimizer, Split-Block Bloom Hash-Join & Temporal `ASOF JOIN`
 

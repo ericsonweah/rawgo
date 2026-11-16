@@ -479,3 +479,66 @@ func (c *Client) WorkspaceSymbols(ctx context.Context, query string) ([]SymbolIn
 	err := c.Call(ctx, "workspace/symbol", WorkspaceSymbolParams{Query: query}, &syms)
 	return syms, err
 }
+
+// SemanticTokensFull calls "textDocument/semanticTokens/full".
+func (c *Client) SemanticTokensFull(ctx context.Context, uri DocumentURI) (SemanticTokens, error) {
+	var tok SemanticTokens
+	err := c.Call(ctx, "textDocument/semanticTokens/full", SemanticTokensParams{
+		TextDocument: TextDocumentIdentifier{URI: uri},
+	}, &tok)
+	return tok, err
+}
+
+// PrepareRename calls "textDocument/prepareRename".
+func (c *Client) PrepareRename(ctx context.Context, uri DocumentURI, pos Position) (*PrepareRenameResult, error) {
+	var raw json.RawMessage
+	if err := c.Call(ctx, "textDocument/prepareRename", PrepareRenameParams{
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: uri},
+			Position:     pos,
+		},
+	}, &raw); err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var res PrepareRenameResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// Rename calls "textDocument/rename".
+func (c *Client) Rename(ctx context.Context, uri DocumentURI, pos Position, newName string) (*WorkspaceEdit, error) {
+	var raw json.RawMessage
+	if err := c.Call(ctx, "textDocument/rename", RenameParams{
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: uri},
+			Position:     pos,
+		},
+		NewName: newName,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var edit WorkspaceEdit
+	if err := json.Unmarshal(raw, &edit); err != nil {
+		return nil, err
+	}
+	return &edit, nil
+}
+
+// CodeActions calls "textDocument/codeAction".
+func (c *Client) CodeActions(ctx context.Context, uri DocumentURI, rng Range, diagnostics []Diagnostic) ([]CodeAction, error) {
+	var actions []CodeAction
+	err := c.Call(ctx, "textDocument/codeAction", CodeActionParams{
+		TextDocument: TextDocumentIdentifier{URI: uri},
+		Range:        rng,
+		Context:      CodeActionContext{Diagnostics: diagnostics},
+	}, &actions)
+	return actions, err
+}

@@ -674,3 +674,44 @@ type SubqueryExpr struct {
 }
 
 func (*SubqueryExpr) exprNode() {}
+
+type MergeMatchKind uint8
+
+const (
+	MergeWhenMatched MergeMatchKind = iota + 1
+	MergeWhenNotMatchedByTarget
+	MergeWhenNotMatchedBySource
+)
+
+type MergeActionKind uint8
+
+const (
+	MergeActionUpdate MergeActionKind = iota + 1
+	MergeActionDelete
+	MergeActionInsert
+	MergeActionDoNothing
+)
+
+type MergeWhenClause struct {
+	MatchKind     MergeMatchKind
+	AndCond       Expr
+	Action        MergeActionKind
+	Assignments   []Assignment // UPDATE SET ...
+	InsertColumns []string     // INSERT (cols...)
+	InsertValues  []Expr       // VALUES (exprs...)
+	DefaultValues bool         // INSERT DEFAULT VALUES
+}
+
+type MergeStmt struct {
+	With              *WithClause
+	Schema            string
+	Table             string
+	Alias             string
+	Using             TableRef
+	UsingColumnRename []string
+	On                Expr
+	WhenClauses       []MergeWhenClause
+	Returning         []SelectItem
+}
+
+func (*MergeStmt) stmtNode() {}
