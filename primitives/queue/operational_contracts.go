@@ -957,7 +957,13 @@ func (q *Queue) ReconcileUncertainJobs(ctx context.Context) (int, error) {
 			q.syncJobIndexesLocked(j)
 			q.appendJobEventLocked(j, "job.reconciled.resumed", "Uncertain external effect reconciled; job re-queued for safe continuation", "", j.Progress, nil)
 		}
-		ticket, _ := q.preparePersistJobsLocked(j)
+		persistJobs := []*Job{j}
+		if isTerminalStatus(j.Status) {
+			if depMut := q.resolveDependentsOnTerminalLocked(j, now); len(depMut) > 0 {
+				persistJobs = append(persistJobs, depMut...)
+			}
+		}
+		ticket, _ := q.preparePersistJobsLocked(persistJobs...)
 		q.mu.Unlock()
 		_ = q.commitPersistTicket(ticket)
 		select {
@@ -1054,6 +1060,16 @@ func (q *Queue) ReapStaleRunningJobs(ctx context.Context, staleAfter time.Durati
 	}
 	var ticket persistTicket
 	if reaped > 0 {
+		if len(q.dependents) > 0 {
+			origLen := len(mutated)
+			for i := 0; i < origLen; i++ {
+				if isTerminalStatus(mutated[i].Status) {
+					if depMut := q.resolveDependentsOnTerminalLocked(mutated[i], now); len(depMut) > 0 {
+						mutated = append(mutated, depMut...)
+					}
+				}
+			}
+		}
 		ticket, _ = q.preparePersistJobsLocked(mutated...)
 	}
 	q.mu.Unlock()

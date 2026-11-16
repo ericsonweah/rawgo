@@ -627,24 +627,38 @@ func (q *Queue) sweepExpiredLeasesAndPendingLocked(now time.Time) ([]*Job, []con
 		mutated = append(mutated, j)
 	}
 
-	// 2. Sweep pending jobs whose ExpiresAt deadline has elapsed before execution.
-	for _, j := range q.pendingSet {
-		if j == nil || j.Status != StatusPending {
-			continue
+	// 2. Sweep pending (and dependency-blocked) jobs whose ExpiresAt deadline has elapsed before execution.
+	for _, set := range []map[string]*Job{q.pendingSet, q.blockedSet} {
+		for _, j := range set {
+			if j == nil || j.Status != StatusPending {
+				continue
+			}
+			if j.ExpiresAt.IsZero() || now.Before(j.ExpiresAt) {
+				continue
+			}
+			j.Status = StatusExpired
+			j.BlockedByDependencies = false
+			j.ExpiredAt = now
+			j.UpdatedAt = now
+			if j.LastError == "" {
+				j.LastError = ErrJobExpired.Error()
+			}
+			q.totalExpired.Add(1)
+			q.syncJobIndexesLocked(j)
+			q.appendJobEventLocked(j, "job.expired", "Job expired before execution started", "", j.Progress, nil)
+			mutated = append(mutated, j)
 		}
-		if j.ExpiresAt.IsZero() || now.Before(j.ExpiresAt) {
-			continue
+	}
+
+	if len(mutated) > 0 && len(q.dependents) > 0 {
+		origLen := len(mutated)
+		for i := 0; i < origLen; i++ {
+			if isTerminalStatus(mutated[i].Status) {
+				if depMut := q.resolveDependentsOnTerminalLocked(mutated[i], now); len(depMut) > 0 {
+					mutated = append(mutated, depMut...)
+				}
+			}
 		}
-		j.Status = StatusExpired
-		j.ExpiredAt = now
-		j.UpdatedAt = now
-		if j.LastError == "" {
-			j.LastError = ErrJobExpired.Error()
-		}
-		q.totalExpired.Add(1)
-		q.syncJobIndexesLocked(j)
-		q.appendJobEventLocked(j, "job.expired", "Job expired before execution started", "", j.Progress, nil)
-		mutated = append(mutated, j)
 	}
 
 	return mutated, cancels
@@ -723,9 +737,11 @@ func (q *Queue) selectCandidateJobLocked(now time.Time, allowed map[string]bool)
 	var bestOverall *Job
 	var bestLower *Job
 	var bestStarved *Job
+	var minRateWait time.Duration
+	rateNow := q.rateClockNowLocked()
 
 	for _, j := range q.pendingSet {
-		if j == nil || j.Status != StatusPending || now.Before(j.RunAt) {
+		if j == nil || j.Status != StatusPending || j.BlockedByDependencies || now.Before(j.RunAt) {
 			continue
 		}
 		qName := j.Queue
@@ -756,6 +772,14 @@ func (q *Queue) selectCandidateJobLocked(now time.Time, allowed map[string]bool)
 				continue
 			}
 		}
+		if len(q.queueRateLimits) > 0 {
+			if ok, wait := q.canClaimFromRateLimitedQueueLocked(qName, rateNow); !ok {
+				if wait > 0 && (minRateWait == 0 || wait < minRateWait) {
+					minRateWait = wait
+				}
+				continue
+			}
+		}
 
 		if q.maxStarvationWait > 0 && !j.RunAt.IsZero() && now.Sub(j.RunAt) >= q.maxStarvationWait {
 			if bestStarved == nil || isEarlierReadyCandidate(j, bestStarved) {
@@ -773,6 +797,9 @@ func (q *Queue) selectCandidateJobLocked(now time.Time, allowed map[string]bool)
 	}
 
 	if bestOverall == nil {
+		if minRateWait > 0 {
+			q.armRateWakeTimerLocked(minRateWait)
+		}
 		return nil
 	}
 	if bestStarved != nil {
@@ -885,6 +912,8 @@ func (q *Queue) ReserveBatch(ctx context.Context, maxItems int, queues ...string
 		preSnapshot       Job
 		resourceScope     string
 		prevResourceEpoch uint64
+		rateUndo          queueRateUndo
+		hadRate           bool
 	}
 	var (
 		undolist     []claimUndo
@@ -892,14 +921,18 @@ func (q *Queue) ReserveBatch(ctx context.Context, maxItems int, queues ...string
 		persistJobs  = append([]*Job(nil), sweptMutated...)
 	)
 
+	rateNow := q.rateClockNowLocked()
 	for len(reservations) < maxItems {
 		claimed := q.selectCandidateJobLocked(now, allowed)
 		if claimed == nil {
 			break
 		}
+		rUndo, hadR := q.consumeQueueRateTokenLocked(claimed.Queue, rateNow)
 		undo := claimUndo{
 			job:         claimed,
 			preSnapshot: claimed.Clone(),
+			rateUndo:    rUndo,
+			hadRate:     hadR,
 		}
 		claimed.Status = StatusRunning
 		claimed.Attempts++
@@ -957,6 +990,7 @@ func (q *Queue) ReserveBatch(ctx context.Context, maxItems int, queues ...string
 		for i := len(undolist) - 1; i >= 0; i-- {
 			u := undolist[i]
 			*u.job = u.preSnapshot
+			q.restoreQueueRateTokenLocked(u.preSnapshot.Queue, u.rateUndo, u.hadRate)
 			if u.resourceScope != "" {
 				if u.prevResourceEpoch == 0 {
 					delete(q.resourceEpochs, u.resourceScope)
@@ -983,6 +1017,7 @@ func (q *Queue) ReserveBatch(ctx context.Context, maxItems int, queues ...string
 			u := undolist[i]
 			if cur, ok := q.jobs[u.preSnapshot.ID]; ok && cur.LeaseEpoch == u.preSnapshot.LeaseEpoch+1 {
 				*cur = u.preSnapshot
+				q.restoreQueueRateTokenLocked(u.preSnapshot.Queue, u.rateUndo, u.hadRate)
 				if u.resourceScope != "" {
 					if u.prevResourceEpoch == 0 {
 						delete(q.resourceEpochs, u.resourceScope)
@@ -1179,11 +1214,16 @@ func (q *Queue) Ack(ctx context.Context, receipt AttemptReceipt) (AckResult, err
 	if j.BatchID != "" {
 		batchCallbackFn = q.recordBatchJobOutcomeLocked(ctx, j.BatchID, j.Clone(), true)
 	}
+	depMut, depPriors := q.resolveDependentsWithPriorsLocked(j, now)
+	if len(depMut) > 0 {
+		mutatedJobs = append(mutatedJobs, depMut...)
+	}
 
 	ticket, prepErr := q.preparePersistJobsLocked(mutatedJobs...)
 	if prepErr != nil {
 		*j = prevSnapshot
 		q.syncJobIndexesLocked(j)
+		q.restorePriorSnapshotsLocked(depPriors)
 		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return AckResult{}, prepErr
@@ -1199,6 +1239,7 @@ func (q *Queue) Ack(ctx context.Context, receipt AttemptReceipt) (AckResult, err
 				*cur = prevSnapshot
 				q.syncJobIndexesLocked(cur)
 			}
+			q.restorePriorSnapshotsLocked(depPriors)
 			q.mu.Unlock()
 		}
 		return AckResult{}, err
@@ -1384,10 +1425,21 @@ func (q *Queue) Nack(ctx context.Context, receipt AttemptReceipt, opts NackOptio
 		}
 	}
 
-	ticket, prepErr := q.preparePersistJobsLocked(j)
+	nackPersist := []*Job{j}
+	var depPriors []Job
+	if isTerminalStatus(j.Status) {
+		var depMut []*Job
+		depMut, depPriors = q.resolveDependentsWithPriorsLocked(j, now)
+		if len(depMut) > 0 {
+			nackPersist = append(nackPersist, depMut...)
+		}
+	}
+
+	ticket, prepErr := q.preparePersistJobsLocked(nackPersist...)
 	if prepErr != nil {
 		*j = prevSnapshot
 		q.syncJobIndexesLocked(j)
+		q.restorePriorSnapshotsLocked(depPriors)
 		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return Job{}, prepErr
@@ -1403,6 +1455,7 @@ func (q *Queue) Nack(ctx context.Context, receipt AttemptReceipt, opts NackOptio
 				*cur = prevSnapshot
 				q.syncJobIndexesLocked(cur)
 			}
+			q.restorePriorSnapshotsLocked(depPriors)
 			q.mu.Unlock()
 		}
 		return Job{}, err

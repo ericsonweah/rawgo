@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // RewriteOp identifies a Zanzibar userset rewrite operator.
@@ -351,9 +350,13 @@ func (t RelationshipTuple) SubjectRef() string {
 }
 
 // TupleString formats the RelationshipTuple in canonical Zanzibar notation:
-// "resourceType:resourceID#relation@subjectType:subjectID[#subjectRelation]".
+// "resourceType:resourceID#relation@subjectType:subjectID[#subjectRelation][caveatName]".
 func (t RelationshipTuple) TupleString() string {
-	return t.ObjectRef() + "#" + strings.TrimSpace(t.Relation) + "@" + t.SubjectRef()
+	s := t.ObjectRef() + "#" + strings.TrimSpace(t.Relation) + "@" + t.SubjectRef()
+	if cv := strings.TrimSpace(t.CaveatName); cv != "" {
+		s += "[" + cv + "]"
+	}
+	return s
 }
 
 // ParseTupleString parses a canonical Zanzibar tuple string such as:
@@ -371,6 +374,29 @@ func ParseTupleString(tenantID, tupleStr string) (RelationshipTuple, error) {
 	objPart := strings.TrimSpace(raw[:hashIdx])
 	relPart := strings.TrimSpace(raw[hashIdx+1 : atIdx])
 	subjPart := strings.TrimSpace(raw[atIdx+1:])
+
+	var caveatName string
+	var caveatCtx map[string]any
+	if bracketIdx := strings.IndexByte(subjPart, '['); bracketIdx > 0 {
+		if !strings.HasSuffix(subjPart, "]") {
+			return RelationshipTuple{}, fmt.Errorf("%w: unclosed caveat bracket in %q", ErrPolicyMalformed, tupleStr)
+		}
+		inside := strings.TrimSpace(subjPart[bracketIdx+1 : len(subjPart)-1])
+		subjPart = strings.TrimSpace(subjPart[:bracketIdx])
+		if cname, rawCtxJSON, hasJSON := strings.Cut(inside, ":"); hasJSON {
+			caveatName = strings.TrimSpace(cname)
+			var err error
+			caveatCtx, err = parseCaveatContextJSON(rawCtxJSON)
+			if err != nil || caveatName == "" {
+				return RelationshipTuple{}, fmt.Errorf("%w: invalid caveat context in %q", ErrPolicyMalformed, tupleStr)
+			}
+		} else {
+			caveatName = inside
+			if caveatName == "" {
+				return RelationshipTuple{}, fmt.Errorf("%w: empty caveat name in %q", ErrPolicyMalformed, tupleStr)
+			}
+		}
+	}
 
 	resType, resID, ok := strings.Cut(objPart, ":")
 	if !ok || strings.TrimSpace(resType) == "" || strings.TrimSpace(resID) == "" {
@@ -399,6 +425,8 @@ func ParseTupleString(tenantID, tupleStr string) (RelationshipTuple, error) {
 		SubjectType:     strings.TrimSpace(subjType),
 		SubjectID:       strings.TrimSpace(subjID),
 		SubjectRelation: subjRel,
+		CaveatName:      caveatName,
+		CaveatContext:   caveatCtx,
 	}
 	if err := tuple.Validate(); err != nil {
 		return RelationshipTuple{}, err
@@ -548,102 +576,46 @@ func matchTupleFilter(t RelationshipTuple, f TupleFilter) bool {
 // Does Subject (SubjectType:SubjectID[#SubjectRelation]) have Relation (or computed permission)
 // on Resource (ResourceType:ResourceID) within TenantID?
 type CheckRequest struct {
-	TenantID          string            `json:"tenant_id,omitempty"`
-	ResourceType      string            `json:"resource_type"`
-	ResourceID        string            `json:"resource_id"`
-	Relation          string            `json:"relation"`
-	SubjectType       string            `json:"subject_type,omitempty"`
-	SubjectID         string            `json:"subject_id"`
-	SubjectRelation   string            `json:"subject_relation,omitempty"`
-	EffectiveRoles    []string          `json:"effective_roles,omitempty"`
-	ContextualTuples  []RelationshipTuple `json:"contextual_tuples,omitempty"`
-	MinZookie         string            `json:"min_zookie,omitempty"`
+	TenantID         string              `json:"tenant_id,omitempty"`
+	ResourceType     string              `json:"resource_type"`
+	ResourceID       string              `json:"resource_id"`
+	Relation         string              `json:"relation"`
+	SubjectType      string              `json:"subject_type,omitempty"`
+	SubjectID        string              `json:"subject_id"`
+	SubjectRelation  string              `json:"subject_relation,omitempty"`
+	EffectiveRoles   []string            `json:"effective_roles,omitempty"`
+	Context          map[string]any      `json:"context,omitempty"`
+	ContextualTuples []RelationshipTuple `json:"contextual_tuples,omitempty"`
+	MinZookie        string              `json:"min_zookie,omitempty"`
 }
 
 // CheckResult holds the outcome and resolution proof path of a Zanzibar Check query.
 type CheckResult struct {
-	Allowed        bool     `json:"allowed"`
-	MatchedRule    string   `json:"matched_rule,omitempty"`
-	ResolutionPath []string `json:"resolution_path,omitempty"`
-	Zookie         string   `json:"zookie"`
-	Epoch          uint64   `json:"epoch"`
+	Allowed        bool         `json:"allowed"`
+	CaveatStatus   CaveatStatus `json:"caveat_status,omitempty"`
+	MissingParams  []string     `json:"missing_params,omitempty"`
+	MatchedRule    string       `json:"matched_rule,omitempty"`
+	ResolutionPath []string     `json:"resolution_path,omitempty"`
+	Zookie         string       `json:"zookie"`
+	Epoch          uint64       `json:"epoch"`
 }
 
-// Check executes a Zanzibar graph reachability & computed-permission rewrite check.
+// Check executes a Zanzibar graph reachability, computed-permission rewrite, caveat, and Leopard-accelerated check.
 func (e *Engine) Check(ctx context.Context, req CheckRequest) (CheckResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
+	dec, err := e.EvaluateCaveatedZanzibar(ctx, req)
+	if err != nil {
 		return CheckResult{}, err
 	}
-	tenantID := NormalizeTenant(req.TenantID)
-	resType := strings.TrimSpace(req.ResourceType)
-	resID := strings.TrimSpace(req.ResourceID)
-	rel := strings.TrimSpace(req.Relation)
-	subjType := strings.TrimSpace(req.SubjectType)
-	if subjType == "" {
-		subjType = "user"
-	}
-	subjID := strings.TrimSpace(req.SubjectID)
-	subjRel := strings.TrimSpace(req.SubjectRelation)
-	if resType == "" || resID == "" || rel == "" || subjID == "" {
-		return CheckResult{}, ErrInvalidInput
-	}
-
-	if req.MinZookie != "" {
-		zTenant, minEpoch, err := ParseZookie(req.MinZookie)
-		if err != nil {
-			return CheckResult{}, err
-		}
-		if zTenant != tenantID {
-			return CheckResult{}, ErrTenantMismatch
-		}
-		curEpoch, err := e.store.Epoch(ctx)
-		if err != nil {
-			return CheckResult{}, err
-		}
-		if curEpoch < minEpoch {
-			return CheckResult{}, fmt.Errorf("%w: store epoch %d < required zookie epoch %d", ErrStoreUnavailable, curEpoch, minEpoch)
-		}
-	}
-
-	snap, epoch, err := e.store.Snapshot(ctx, tenantID)
-	if err != nil || snap == nil {
-		return CheckResult{}, fmt.Errorf("%w: %v", ErrStoreUnavailable, err)
-	}
-
-	effectiveRoles := slices.Clone(req.EffectiveRoles)
-	if subjType == "user" {
-		roles, rErr := collectEffectiveRoles(snap, Subject{ID: subjID, TenantID: tenantID, Roles: effectiveRoles}, "", e.now(time.Time{}), e.cfg.MaxHierarchyDepth)
-		if rErr == nil {
-			effectiveRoles = roles
-		}
-	}
-
-	eval := &zanzibarEvaluator{
-		snap:            snap,
-		contextualByObj: indexContextualTuples(req.ContextualTuples),
-		subjType:        subjType,
-		subjID:          subjID,
-		subjRel:         subjRel,
-		effectiveRoles:  effectiveRoles,
-		maxSteps:        e.cfg.MaxTraversalSteps,
-		visited:         make(map[string]bool, 16),
-	}
-
-	allowed, path, evalErr := eval.checkObjectRelation(resType, resID, rel)
-	if evalErr != nil {
-		return CheckResult{}, evalErr
-	}
 	res := CheckResult{
-		Allowed:        allowed,
-		ResolutionPath: path,
-		Zookie:         FormatZookie(tenantID, epoch),
-		Epoch:          epoch,
+		Allowed:        dec.Status == CaveatTrue,
+		CaveatStatus:   dec.Status,
+		MissingParams:  dec.MissingParams,
+		ResolutionPath: dec.ResolutionPath,
+		Zookie:         dec.Zookie,
+		Epoch:          dec.Epoch,
 	}
-	if allowed && len(path) > 0 {
-		res.MatchedRule = "rebac:" + strings.Join(path, " -> ")
+	if res.Allowed && len(dec.ResolutionPath) > 0 {
+		res.MatchedRule = "rebac:" + strings.Join(dec.ResolutionPath, " -> ")
 	}
 	return res, nil
 }
@@ -818,245 +790,8 @@ func expandDirectThisNode(snap *TenantSnapshot, resType, resID, rel string, visi
 	return node, nil
 }
 
-// LookupResourcesRequest queries all resources of ResourceType on which Subject holds Relation (or permission).
-type LookupResourcesRequest struct {
-	TenantID         string              `json:"tenant_id,omitempty"`
-	ResourceType     string              `json:"resource_type"`
-	Relation         string              `json:"relation"`
-	SubjectType      string              `json:"subject_type,omitempty"`
-	SubjectID        string              `json:"subject_id"`
-	SubjectRelation  string              `json:"subject_relation,omitempty"`
-	EffectiveRoles   []string            `json:"effective_roles,omitempty"`
-	CandidateIDs     []string            `json:"candidate_ids,omitempty"`
-	ContextualTuples []RelationshipTuple `json:"contextual_tuples,omitempty"`
-}
-
-// LookupResourcesResult contains the authorized ResourceIDs and proof paths.
-type LookupResourcesResult struct {
-	ResourceType string              `json:"resource_type"`
-	Relation     string              `json:"relation"`
-	Subject      string              `json:"subject"`
-	ResourceIDs  []string            `json:"resource_ids"`
-	Proofs       map[string][]string `json:"proofs,omitempty"`
-	Zookie       string              `json:"zookie"`
-	Epoch        uint64              `json:"epoch"`
-}
-
-// LookupResources finds all resource IDs of ResourceType on which Subject possesses Relation (or computed permission).
-func (e *Engine) LookupResources(ctx context.Context, req LookupResourcesRequest) (LookupResourcesResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return LookupResourcesResult{}, err
-	}
-	tenantID := NormalizeTenant(req.TenantID)
-	resType := strings.TrimSpace(req.ResourceType)
-	rel := strings.TrimSpace(req.Relation)
-	subjType := strings.TrimSpace(req.SubjectType)
-	if subjType == "" {
-		subjType = "user"
-	}
-	subjID := strings.TrimSpace(req.SubjectID)
-	subjRel := strings.TrimSpace(req.SubjectRelation)
-	if resType == "" || rel == "" || subjID == "" {
-		return LookupResourcesResult{}, ErrInvalidInput
-	}
-
-	snap, epoch, err := e.store.Snapshot(ctx, tenantID)
-	if err != nil || snap == nil {
-		return LookupResourcesResult{}, fmt.Errorf("%w: %v", ErrStoreUnavailable, err)
-	}
-
-	effectiveRoles := slices.Clone(req.EffectiveRoles)
-	if subjType == "user" {
-		roles, rErr := collectEffectiveRoles(snap, Subject{ID: subjID, TenantID: tenantID, Roles: effectiveRoles}, "", e.cfg.Clock().UTC(), e.cfg.MaxHierarchyDepth)
-		if rErr == nil {
-			effectiveRoles = roles
-		}
-	}
-
-	ctxByObj := indexContextualTuples(req.ContextualTuples)
-
-	// Collect candidate resource IDs for ResourceType
-	candidateSet := make(map[string]struct{})
-	if len(req.CandidateIDs) > 0 {
-		for _, id := range req.CandidateIDs {
-			if clean := strings.TrimSpace(id); clean != "" {
-				candidateSet[clean] = struct{}{}
-			}
-		}
-	} else {
-		prefix := resType + ":"
-		for objKey := range snap.TuplesByObj {
-			if strings.HasPrefix(objKey, prefix) {
-				id := strings.TrimPrefix(objKey, prefix)
-				if id != "" {
-					candidateSet[id] = struct{}{}
-				}
-			}
-		}
-		for objKey := range ctxByObj {
-			if strings.HasPrefix(objKey, prefix) {
-				id := strings.TrimPrefix(objKey, prefix)
-				if id != "" {
-					candidateSet[id] = struct{}{}
-				}
-			}
-		}
-	}
-
-	var authorizedIDs []string
-	proofs := make(map[string][]string)
-
-	for id := range candidateSet {
-		eval := &zanzibarEvaluator{
-			snap:            snap,
-			contextualByObj: ctxByObj,
-			subjType:        subjType,
-			subjID:          subjID,
-			subjRel:         subjRel,
-			effectiveRoles:  effectiveRoles,
-			maxSteps:        e.cfg.MaxTraversalSteps,
-			visited:         make(map[string]bool, 16),
-		}
-		ok, path, evalErr := eval.checkObjectRelation(resType, id, rel)
-		if evalErr != nil {
-			return LookupResourcesResult{}, evalErr
-		}
-		if ok {
-			authorizedIDs = append(authorizedIDs, id)
-			proofs[id] = path
-		}
-	}
-	sort.Strings(authorizedIDs)
-
-	subjRef := subjType + ":" + subjID
-	if subjRel != "" {
-		subjRef += "#" + subjRel
-	}
-	return LookupResourcesResult{
-		ResourceType: resType,
-		Relation:     rel,
-		Subject:      subjRef,
-		ResourceIDs:  authorizedIDs,
-		Proofs:       proofs,
-		Zookie:       FormatZookie(tenantID, epoch),
-		Epoch:        epoch,
-	}, nil
-}
-
-// LookupSubjectsRequest queries all subjects of SubjectType that hold Relation (or computed permission)
-// on ResourceType:ResourceID.
-type LookupSubjectsRequest struct {
-	TenantID         string              `json:"tenant_id,omitempty"`
-	ResourceType     string              `json:"resource_type"`
-	ResourceID       string              `json:"resource_id"`
-	Relation         string              `json:"relation"`
-	SubjectType      string              `json:"subject_type,omitempty"`
-	ContextualTuples []RelationshipTuple `json:"contextual_tuples,omitempty"`
-}
-
-// LookupSubjectsResult contains all SubjectIDs of SubjectType authorized for Relation on ResourceType:ResourceID.
-type LookupSubjectsResult struct {
-	ResourceType string              `json:"resource_type"`
-	ResourceID   string              `json:"resource_id"`
-	Relation     string              `json:"relation"`
-	SubjectType  string              `json:"subject_type"`
-	SubjectIDs   []string            `json:"subject_ids"`
-	Proofs       map[string][]string `json:"proofs,omitempty"`
-	Zookie       string              `json:"zookie"`
-	Epoch        uint64              `json:"epoch"`
-}
-
-// LookupSubjects finds all subjects of SubjectType (default "user") that possess Relation on ResourceType:ResourceID.
-func (e *Engine) LookupSubjects(ctx context.Context, req LookupSubjectsRequest) (LookupSubjectsResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return LookupSubjectsResult{}, err
-	}
-	tenantID := NormalizeTenant(req.TenantID)
-	resType := strings.TrimSpace(req.ResourceType)
-	resID := strings.TrimSpace(req.ResourceID)
-	rel := strings.TrimSpace(req.Relation)
-	subjType := strings.TrimSpace(req.SubjectType)
-	if subjType == "" {
-		subjType = "user"
-	}
-	if resType == "" || resID == "" || rel == "" {
-		return LookupSubjectsResult{}, ErrInvalidInput
-	}
-
-	snap, epoch, err := e.store.Snapshot(ctx, tenantID)
-	if err != nil || snap == nil {
-		return LookupSubjectsResult{}, fmt.Errorf("%w: %v", ErrStoreUnavailable, err)
-	}
-	ctxByObj := indexContextualTuples(req.ContextualTuples)
-
-	// Discover candidate subject IDs of subjType across tuples and role assignments
-	candidates := make(map[string]struct{})
-	for _, list := range snap.TuplesByObj {
-		for _, t := range list {
-			if t.SubjectType == subjType && t.SubjectID != "" {
-				candidates[t.SubjectID] = struct{}{}
-			}
-		}
-	}
-	for _, list := range ctxByObj {
-		for _, t := range list {
-			if t.SubjectType == subjType && t.SubjectID != "" {
-				candidates[t.SubjectID] = struct{}{}
-			}
-		}
-	}
-	if subjType == "user" {
-		for uid := range snap.Assignments {
-			if uid != "" {
-				candidates[uid] = struct{}{}
-			}
-		}
-	}
-
-	var matched []string
-	proofs := make(map[string][]string)
-	for cid := range candidates {
-		var roles []string
-		if subjType == "user" {
-			roles, _ = collectEffectiveRoles(snap, Subject{ID: cid, TenantID: tenantID}, "", e.cfg.Clock().UTC(), e.cfg.MaxHierarchyDepth)
-		}
-		eval := &zanzibarEvaluator{
-			snap:            snap,
-			contextualByObj: ctxByObj,
-			subjType:        subjType,
-			subjID:          cid,
-			effectiveRoles:  roles,
-			maxSteps:        e.cfg.MaxTraversalSteps,
-			visited:         make(map[string]bool, 16),
-		}
-		ok, path, evalErr := eval.checkObjectRelation(resType, resID, rel)
-		if evalErr != nil {
-			return LookupSubjectsResult{}, evalErr
-		}
-		if ok {
-			matched = append(matched, cid)
-			proofs[cid] = path
-		}
-	}
-	sort.Strings(matched)
-
-	return LookupSubjectsResult{
-		ResourceType: resType,
-		ResourceID:   resID,
-		Relation:     rel,
-		SubjectType:  subjType,
-		SubjectIDs:   matched,
-		Proofs:       proofs,
-		Zookie:       FormatZookie(tenantID, epoch),
-		Epoch:        epoch,
-	}, nil
-}
+// LookupResources and LookupSubjects are implemented in zanzibar_caveats_lookup_leopard.go
+// with 3-valued Caveat evaluation, Reverse Graph Reachability Indexing, and LeopardGroupIndex acceleration.
 
 // -----------------------------------------------------------------------------
 // Internal Recursive Zanzibar Graph & Rewrite Evaluator

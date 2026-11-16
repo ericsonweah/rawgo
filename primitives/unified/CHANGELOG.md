@@ -2,6 +2,14 @@
 
 All notable changes to `rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`) are documented in this file.
 
+## [v0.12.0] — 2026-11-16
+
+### Added
+- **Nichols–Jacobson `CoDel` + Adaptive FIFO/LIFO Burst Admission (`CoDelLifoAdmissionController`)**:
+  - Bounded concurrency bulkhead (`MaxConcurrency`) + bounded O(1) burst deque (`MaxQueueDepth`) with zero background goroutines and injectable `Now` clock, serving fair `FIFO` when sojourn `< TargetDelay` (`5ms`) and switching to `LIFO` + inverse-sqrt `Interval / sqrt(count)` head shedding (`ErrCoDelQueueShed`, HTTP `503 Service Unavailable` + `Retry-After`) under persistent standing-queue congestion.
+- **Multi-Dimensional Cost-Weighted Token Admission (`CostWeightedTokenLimiter`)**:
+  - Combines per-tenant cost-unit token buckets (`TokensPerSecond`, `BurstTokens`) with bounded LRU tenant tracking, global `MaxInFlightCost` concurrency budgets, `InteractiveReserveCost` interactive headroom protection, and HTTP `Middleware(costClassifier)` honoring `X-RawGo-Cost` when configured.
+
 ## [v0.11.0] — 2026-11-15
 
 ### Added

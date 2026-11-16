@@ -33,6 +33,7 @@ type Config struct {
 	EnableCache                    bool
 	CacheMaxEntries                int
 	CacheTTL                       time.Duration
+	DisableLeopardIndex            bool
 	AuditHook                      AuditHook
 	Clock                          func() time.Time
 }
@@ -181,6 +182,7 @@ type Engine struct {
 	mu           sync.RWMutex
 	policies     map[string]PolicyFunc          // "resourceType|action" -> PolicyFunc
 	ownerActions map[string]map[string]struct{} // resourceType -> set of action patterns
+	caveats      map[string]CaveatDefinition    // caveatName -> compiled CaveatDefinition
 }
 
 // NewEngine constructs an Engine from cfg.
@@ -210,6 +212,7 @@ func NewEngine(cfg Config) *Engine {
 		cache:        dc,
 		policies:     make(map[string]PolicyFunc),
 		ownerActions: make(map[string]map[string]struct{}),
+		caveats:      make(map[string]CaveatDefinition),
 	}
 }
 
@@ -770,9 +773,9 @@ func (e *Engine) evaluateInternal(ctx context.Context, req Request, delegationDe
 		}
 	}
 
-	// 9. Relationship-Based Access Control (ReBAC) & Resource Parent Hierarchy.
+	// 9. Relationship-Based Access Control (ReBAC) & Resource Parent Hierarchy (with Caveats & Leopard index).
 	if baseDec.ResourceType != "" && baseDec.ResourceID != "" {
-		rebacRule, rebacErr := evaluateReBAC(snap, subjID, effectiveRoles, req.Resource, act, e.cfg.MaxTraversalSteps)
+		rebacRule, rebacErr := e.evaluateReBACWithCaveats(snap, req, subjID, effectiveRoles, act, now)
 		if rebacErr != nil {
 			baseDec.Effect = EffectError
 			baseDec.Reason = ReasonEvaluationError
@@ -854,7 +857,10 @@ func (e *Engine) buildCacheKey(req Request, snap *TenantSnapshot, epoch uint64, 
 	if e.cache == nil || delegationDepth > 0 {
 		return "", false
 	}
-	if req.Resource.Value != nil || len(req.Subject.Attributes) > 0 || len(req.Resource.Attributes) > 0 || len(req.Context) > 0 {
+	if req.Resource.Value != nil || len(req.Subject.Attributes) > 0 || len(req.Resource.Attributes) > 0 || len(req.Context) > 0 || len(req.Environment) > 0 {
+		return "", false
+	}
+	if len(snap.Caveats) > 0 || e.hasRegisteredCaveats() {
 		return "", false
 	}
 	rt := strings.TrimSpace(req.Resource.Type)

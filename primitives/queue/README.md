@@ -1,6 +1,6 @@
-# `rawgo-queue` (`github.com/ericsonweah/rawgo/primitives/queue`)
+# `rawgo-queue` (`github.com/ericsonweah/rawgo/primitives/queue`, `v0.3.0`)
 
-`rawgo-queue` is RawGo's self-contained, zero-third-party-dependency background job queue, pull-based reservation engine, workflow orchestrator, and periodic cron scheduler. It uses only the Go standard library and imports zero sibling RawGo primitives or MVC packages.
+`rawgo-queue` is RawGo's self-contained, zero-third-party-dependency background job queue, pull-based reservation engine, durable diamond/DAG workflow orchestrator, per-queue outbound rate pacer, and periodic cron scheduler. It uses only the Go standard library and imports zero sibling RawGo primitives or MVC packages.
 
 ---
 
@@ -102,6 +102,27 @@ queue.RegisterTyped(q, "email.welcome", func(ctx context.Context, p WelcomeEmail
 })
 
 q.StartWorkers(ctx, 4)
+```
+
+### Durable Diamond/DAG Job Dependencies & Per-Queue Outbound Rate Pacing (`v0.3.0`)
+
+- **Durable Multi-Stage DAG Workflows (`EnqueueDAG`, `DAGNodeSpec`, `Job.DependsOn`, `DependencyFailurePolicy`)**:
+  - Validates referential integrity and topological acyclicity via Kahn's algorithm + 3-color DFS (`ErrDependencyCycle`, `ErrInvalidDependency`) *before* committing any job, assigns deterministic node IDs, enqueues root nodes as immediately eligible `StatusPending`, and holds downstream child nodes out of worker reservation (`BlockedByDependencies == true`) until every parent in `DependsOn` reaches `StatusCompleted`.
+  - Parent `Ack` / handler completion atomically decrements unmet parent counts, unblocks ready children, persists to the CRC32 WAL / compacted snapshots, and wakes waiting workers; terminal parent failure/cancellation/expiry (`StatusFailed`, `StatusCancelled`, `StatusExpired`) transitively cascades `StatusCancelled` (`"dependency_failed:<parentID>"`) under default `DependencyFailCancel` (`"cancel"`), or unblocks compensation/cleanup children configured with `DependencyAllowFailedParent` (`"allow_failed_parent"`).
+- **Per-Queue Token-Bucket Outbound Rate Pacing (`SetQueueRateLimit`, `QueueRateLimit`, `NextReadyIn`)**:
+  - `q.SetQueueRateLimit("webhooks", 25.0, 5)` paces `Reserve`, `ReserveBatch`, and `ProcessNext` claims on rate-limited outbound queues without head-of-line blocking unthrottled queues, exposes exact replenishment delays via `q.NextReadyIn("webhooks")`, and wakes background workers via event-driven timers with zero busy-spin.
+
+```go
+q.SetQueueRateLimit("webhooks", 25.0, 5) // 25 dispatches/sec, burst 5
+
+nodes, err := q.EnqueueDAG(ctx, []queue.DAGNodeSpec{
+	{NodeKey: "extract", Job: queue.Job{Type: "etl.extract"}},
+	{NodeKey: "transform-a", Job: queue.Job{Type: "etl.transform"}, DependsOn: []string{"extract"}},
+	{NodeKey: "transform-b", Job: queue.Job{Type: "etl.transform"}, DependsOn: []string{"extract"}},
+	{NodeKey: "load", Job: queue.Job{Type: "etl.load"}, DependsOn: []string{"transform-a", "transform-b"}},
+	{NodeKey: "webhook", Job: queue.Job{Type: "webhook.notify", Queue: "webhooks"}, DependsOn: []string{"load"}},
+})
+_, _ = nodes, err
 ```
 
 ### MVC Composition vs. Standalone Mode

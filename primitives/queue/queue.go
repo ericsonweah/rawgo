@@ -238,15 +238,20 @@ type Job struct {
 	Effects              []ExternalEffectRecord `json:"effects,omitempty"`
 	Events               []JobEvent             `json:"events,omitempty"`
 	EventSeq             uint64                 `json:"event_seq,omitempty"`
-	BatchID              string                 `json:"batch_id,omitempty"`
-	ChainID              string                 `json:"chain_id,omitempty"`
-	ChainSteps           []Job                  `json:"chain_steps,omitempty"`
-	Seq                  uint64                 `json:"seq,omitempty"`
-	RunAt                time.Time              `json:"run_at"`
-	HeartbeatAt          time.Time              `json:"heartbeat_at,omitempty"`
-	CreatedAt            time.Time              `json:"created_at"`
-	UpdatedAt            time.Time              `json:"updated_at"`
-	CompletedAt          time.Time              `json:"completed_at,omitempty"`
+	BatchID               string                  `json:"batch_id,omitempty"`
+	ChainID               string                  `json:"chain_id,omitempty"`
+	ChainSteps            []Job                   `json:"chain_steps,omitempty"`
+	DAGID                 string                  `json:"dag_id,omitempty"`
+	DependsOn             []string                `json:"depends_on,omitempty"`
+	OnDependencyFailure   DependencyFailurePolicy `json:"on_dependency_failure,omitempty"`
+	BlockedByDependencies bool                    `json:"blocked_by_dependencies,omitempty"`
+	UnmetDependencies     int                     `json:"unmet_dependencies,omitempty"`
+	Seq                   uint64                  `json:"seq,omitempty"`
+	RunAt                 time.Time               `json:"run_at"`
+	HeartbeatAt           time.Time               `json:"heartbeat_at,omitempty"`
+	CreatedAt             time.Time               `json:"created_at"`
+	UpdatedAt             time.Time               `json:"updated_at"`
+	CompletedAt           time.Time               `json:"completed_at,omitempty"`
 }
 
 // Clone returns a deep copy of Job.
@@ -295,6 +300,10 @@ func (j Job) Clone() Job {
 		for i, step := range j.ChainSteps {
 			cp.ChainSteps[i] = step.Clone()
 		}
+	}
+	if len(j.DependsOn) > 0 {
+		cp.DependsOn = make([]string, len(j.DependsOn))
+		copy(cp.DependsOn, j.DependsOn)
 	}
 	return cp
 }
@@ -412,6 +421,7 @@ type Options struct {
 	MaxConcurrentPerTenant        int
 	MaxPendingPerTenant           int
 	TenantQuotas                  map[string]TenantQuota
+	QueueRateLimits               map[string]QueueRateLimit
 }
 
 // ObserverFunc receives lifecycle and telemetry notifications from a Queue instance.
@@ -590,13 +600,19 @@ type Queue struct {
 	schemaVersions          map[string]map[int]bool
 	reconcilers             map[string]ReconcileFunc
 	middlewares             []JobMiddleware
-	jobs                    map[string]*Job
-	pendingSet              map[string]*Job
-	activeSet               map[string]*Job
-	dedupActive             map[string]string
-	idempotencyIndex        map[string]string
-	resourceEpochs          map[string]uint64
+	jobs                  map[string]*Job
+	pendingSet            map[string]*Job
+	blockedSet            map[string]*Job
+	dependents            map[string][]string
+	activeSet             map[string]*Job
+	dedupActive           map[string]string
+	idempotencyIndex      map[string]string
+	resourceEpochs        map[string]uint64
 	activeCancels         map[string]context.CancelCauseFunc
+	queueRateLimits       map[string]*queueRateBucket
+	rateClockFn           func() time.Time
+	rateWakeTimer         *time.Timer
+	dagSeq                atomic.Uint64
 	inFlightHandlers      atomic.Int64
 	uncooperativeHandlers atomic.Int64
 	highPriorityStreak    int
@@ -753,11 +769,18 @@ func (q *Queue) syncJobIndexesLocked(j *Job) {
 	if j == nil || j.ID == "" {
 		return
 	}
-	wasPending := q.pendingSet[j.ID] != nil
+	wasPending := q.pendingSet[j.ID] != nil || q.blockedSet[j.ID] != nil
 	if j.Status == StatusPending {
-		q.pendingSet[j.ID] = j
+		if j.BlockedByDependencies {
+			delete(q.pendingSet, j.ID)
+			q.blockedSet[j.ID] = j
+		} else {
+			delete(q.blockedSet, j.ID)
+			q.pendingSet[j.ID] = j
+		}
 	} else {
 		delete(q.pendingSet, j.ID)
+		delete(q.blockedSet, j.ID)
 		if wasPending {
 			q.notifyCapacityFreed()
 		}
@@ -910,16 +933,28 @@ func New(opts Options) (*Queue, error) {
 		reconcilers:              make(map[string]ReconcileFunc),
 		jobs:                     make(map[string]*Job),
 		pendingSet:               make(map[string]*Job),
+		blockedSet:               make(map[string]*Job),
+		dependents:               make(map[string][]string),
 		activeSet:                make(map[string]*Job),
 		dedupActive:              make(map[string]string),
 		idempotencyIndex:         make(map[string]string),
 		resourceEpochs:           make(map[string]uint64),
 		activeCancels:            make(map[string]context.CancelCauseFunc),
+		queueRateLimits:          make(map[string]*queueRateBucket),
 		paused:                   make(map[string]bool),
 		batches:                  make(map[string]*batchRecord),
 		subscribers:              make(map[string]map[string]*JobSubscription),
 		capacityCh:               make(chan struct{}, 1),
 		wakeCh:                   make(chan struct{}, 1),
+	}
+	for qn, rl := range opts.QueueRateLimits {
+		targetQ := qn
+		if strings.TrimSpace(targetQ) == "" {
+			targetQ = rl.Queue
+		}
+		if rl.RatePerSec > 0 {
+			q.SetQueueRateLimit(targetQ, rl.RatePerSec, rl.Burst)
+		}
 	}
 
 	if q.storagePath != "" {
@@ -1348,6 +1383,10 @@ func (q *Queue) loadFromDiskLocked() error {
 		q.jobs[j.ID] = j
 		q.order = append(q.order, j.ID)
 		q.syncJobIndexesLocked(j)
+	}
+	if dagMutated := q.rebuildAndReconcileDAGDependenciesLocked(now); len(dagMutated) > 0 {
+		recovered = true
+		recoveredJobs = append(recoveredJobs, dagMutated...)
 	}
 	if recovered || (!q.disableAutoCompaction && q.compactionThreshold > 0 && q.walRecordsSinceCompact >= q.compactionThreshold) {
 		if err := q.compactSnapshotLocked(); err != nil {
@@ -1917,7 +1956,7 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 	if ticket.deferredPendingID != "" {
 		q.mu.Lock()
 		if j, ok := q.jobs[ticket.deferredPendingID]; ok && j.Status == StatusPending {
-			q.pendingSet[j.ID] = j
+			q.syncJobIndexesLocked(j)
 		}
 		q.mu.Unlock()
 	}
@@ -1961,9 +2000,11 @@ func (q *Queue) rollbackEnqueuedJobLocked(jobID, dedupKey string) {
 				delete(q.idempotencyIndex, iKey)
 			}
 		}
+		q.unregisterJobDependenciesLocked(jobID)
 	}
 	delete(q.jobs, jobID)
 	delete(q.pendingSet, jobID)
+	delete(q.blockedSet, jobID)
 	delete(q.activeSet, jobID)
 	dScope := dedupScopeKey(tenantID, dedupKey)
 	if dScope != "" && q.dedupActive[dScope] == jobID {
@@ -2049,6 +2090,24 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 		job.ID = newJobID()
 	}
 
+	var failedDepParentID string
+	if len(job.DependsOn) > 0 || job.OnDependencyFailure != "" {
+		normDeps, normPol, unmet, failedPID, depErr := q.validateAndEvaluateJobDepsLocked(job.ID, job.DependsOn, job.OnDependencyFailure)
+		if depErr != nil {
+			return Job{}, persistTicket{}, nil, depErr
+		}
+		job.DependsOn = normDeps
+		if len(normDeps) > 0 || job.OnDependencyFailure != "" {
+			job.OnDependencyFailure = normPol
+		}
+		job.UnmetDependencies = unmet
+		job.BlockedByDependencies = unmet > 0 && failedPID == ""
+		failedDepParentID = failedPID
+	} else {
+		job.UnmetDependencies = 0
+		job.BlockedByDependencies = false
+	}
+
 	var cancelledRunningCancels []context.CancelCauseFunc
 	var mutatedJobs []*Job
 	var priorSnapshots []Job
@@ -2088,6 +2147,9 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 					q.syncJobIndexesLocked(existing)
 					q.appendJobEventLocked(existing, "job.cancelled", reason, "", existing.Progress, nil)
 					mutatedJobs = append(mutatedJobs, existing)
+					if depMut := q.resolveDependentsOnTerminalLocked(existing, now); len(depMut) > 0 {
+						mutatedJobs = append(mutatedJobs, depMut...)
+					}
 				} else if existing.Status == StatusRunning {
 					priorSnapshots = append(priorSnapshots, existing.Clone())
 					existing.Status = StatusCancelling
@@ -2125,16 +2187,43 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 	job.Seq = q.seq.Add(1)
 	job.CreatedAt = now
 	job.UpdatedAt = now
+	if failedDepParentID != "" {
+		reason := "dependency_failed:" + failedDepParentID
+		job.Status = StatusCancelled
+		job.BlockedByDependencies = false
+		job.CancelRequestedAt = now
+		job.CancelledAt = now
+		job.CancelReason = reason
+		job.CancelAcknowledged = true
+		job.LastError = reason
+		q.totalCancelled.Add(1)
+	}
 
 	stored := job.Clone()
-	q.appendJobEventLocked(&stored, "job.enqueued", "Job accepted into queue "+queueName, "", 0, nil)
-	q.jobs[stored.ID] = &stored
-	q.activeSet[stored.ID] = &stored
-	holdPending := deferPendingUntilSync && q.storagePath != "" && !q.legacyFullSnapshot
-	if !holdPending {
-		q.pendingSet[stored.ID] = &stored
+	if stored.Status == StatusCancelled {
+		q.appendJobEventLocked(&stored, "job.cancelled", stored.CancelReason, "", 0, map[string]string{
+			"reason":           stored.CancelReason,
+			"failed_parent_id": failedDepParentID,
+		})
+	} else {
+		q.appendJobEventLocked(&stored, "job.enqueued", "Job accepted into queue "+queueName, "", 0, nil)
 	}
-	if stored.DedupKey != "" {
+	q.jobs[stored.ID] = &stored
+	if isJobActiveForResource(stored.Status) {
+		q.activeSet[stored.ID] = &stored
+	}
+	if len(stored.DependsOn) > 0 {
+		q.registerJobDependenciesLocked(stored.ID, stored.DependsOn)
+	}
+	holdPending := stored.Status == StatusPending && deferPendingUntilSync && q.storagePath != "" && !q.legacyFullSnapshot
+	if !holdPending && stored.Status == StatusPending {
+		if stored.BlockedByDependencies {
+			q.blockedSet[stored.ID] = &stored
+		} else {
+			q.pendingSet[stored.ID] = &stored
+		}
+	}
+	if isJobActiveForDedup(stored.Status) && stored.DedupKey != "" {
 		q.dedupActive[dedupScopeKey(stored.TenantID, stored.DedupKey)] = stored.ID
 	}
 	if stored.IdempotencyKey != "" {
@@ -2315,6 +2404,8 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 	}
 
 	preClaimSnapshot := claimed.Clone()
+	rateNow := q.rateClockNowLocked()
+	rateUndo, hadRate := q.consumeQueueRateTokenLocked(claimed.Queue, rateNow)
 	var prevResourceEpoch uint64
 	var claimedResourceScope string
 	claimed.Status = StatusRunning
@@ -2362,6 +2453,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		cancelJobCause(nil)
 		delete(q.activeCancels, claimed.ID)
 		*claimed = preClaimSnapshot
+		q.restoreQueueRateTokenLocked(preClaimSnapshot.Queue, rateUndo, hadRate)
 		if claimedResourceScope != "" {
 			if prevResourceEpoch == 0 {
 				delete(q.resourceEpochs, claimedResourceScope)
@@ -2385,6 +2477,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		delete(q.activeCancels, jobSnapshot.ID)
 		if cur, ok := q.jobs[jobSnapshot.ID]; ok && cur.LeaseEpoch == jobSnapshot.LeaseEpoch {
 			*cur = preClaimSnapshot
+			q.restoreQueueRateTokenLocked(preClaimSnapshot.Queue, rateUndo, hadRate)
 			if claimedResourceScope != "" && q.resourceEpochs[claimedResourceScope] == jobSnapshot.ResourceEpoch {
 				if prevResourceEpoch == 0 {
 					delete(q.resourceEpochs, claimedResourceScope)
@@ -2676,7 +2769,18 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 			}
 		}
 	}
-	finishTicket, finishPrepErr := q.preparePersistJobsLocked(current)
+	finishPersist := []*Job{current}
+	if nextChainStep != nil {
+		if ncj := q.jobs[nextChainStep.ID]; ncj != nil {
+			finishPersist = append(finishPersist, ncj)
+		}
+	}
+	if isTerminalStatus(current.Status) {
+		if depMut := q.resolveDependentsOnTerminalLocked(current, finishTime); len(depMut) > 0 {
+			finishPersist = append(finishPersist, depMut...)
+		}
+	}
+	finishTicket, finishPrepErr := q.preparePersistJobsLocked(finishPersist...)
 	q.statsMutexHoldNanos.Add(time.Since(tFinishLock).Nanoseconds())
 	q.mu.Unlock()
 	if finishPrepErr != nil && errors.Is(finishPrepErr, ErrStorageSyncAmbiguous) {
@@ -2837,6 +2941,7 @@ func (q *Queue) StartWorkers(ctx context.Context, n int) {
 func (q *Queue) Shutdown(ctx context.Context) error {
 	q.mu.Lock()
 	q.closed = true
+	q.stopRateWakeTimerLocked()
 	q.notifyCapacityFreed()
 	var shutdownCancels []context.CancelCauseFunc
 	if q.shutdownCancelInFlight {
@@ -3482,6 +3587,7 @@ func (q *Queue) CancelJobWithReason(ctx context.Context, jobID, reason string) e
 	switch j.Status {
 	case StatusPending:
 		j.Status = StatusCancelled
+		j.BlockedByDependencies = false
 		j.CancelRequestedAt = now
 		j.CancelledAt = now
 		j.CancelReason = reason
@@ -3490,10 +3596,18 @@ func (q *Queue) CancelJobWithReason(ctx context.Context, jobID, reason string) e
 		q.totalCancelled.Add(1)
 		q.syncJobIndexesLocked(j)
 		q.appendJobEventLocked(j, "job.cancelled", reason, "", j.Progress, map[string]string{"reason": reason})
-		ticket, _ := q.preparePersistJobsLocked(j)
+		persistJobs := []*Job{j}
+		if depMut := q.resolveDependentsOnTerminalLocked(j, now); len(depMut) > 0 {
+			persistJobs = append(persistJobs, depMut...)
+		}
+		ticket, _ := q.preparePersistJobsLocked(persistJobs...)
 		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		_ = q.commitPersistTicket(ticket)
+		select {
+		case q.wakeCh <- struct{}{}:
+		default:
+		}
 
 		q.emitEvent(ctx, "queue.job.cancelled", map[string]any{
 			"job_id": jobID,
@@ -3549,7 +3663,7 @@ func (q *Queue) PurgeCompleted(ctx context.Context, olderThan time.Duration) (in
 		if j == nil {
 			continue
 		}
-		if j.Status == StatusCompleted && (olderThan <= 0 || !j.CompletedAt.After(cutoff)) {
+		if j.Status == StatusCompleted && (olderThan <= 0 || !j.CompletedAt.After(cutoff)) && !q.hasNonTerminalDependentLocked(id) {
 			if j.IdempotencyKey != "" {
 				iKey := idempotencyScopeKey(j.TenantID, j.Queue, j.IdempotencyKey)
 				if q.idempotencyIndex[iKey] == id {
@@ -3559,9 +3673,11 @@ func (q *Queue) PurgeCompleted(ctx context.Context, olderThan time.Duration) (in
 			if j.DedupKey != "" && q.dedupActive[dedupScopeKey(j.TenantID, j.DedupKey)] == id {
 				delete(q.dedupActive, dedupScopeKey(j.TenantID, j.DedupKey))
 			}
+			q.unregisterJobDependenciesLocked(id)
 			delete(q.jobs, id)
 			delete(q.activeSet, id)
 			delete(q.pendingSet, id)
+			delete(q.blockedSet, id)
 			purgedIDs = append(purgedIDs, id)
 			purged++
 			continue
@@ -3605,7 +3721,7 @@ func (q *Queue) PurgeDeadLetters(ctx context.Context, olderThan time.Duration) (
 		if j == nil {
 			continue
 		}
-		if j.Status == StatusFailed && (olderThan <= 0 || !j.UpdatedAt.After(cutoff)) {
+		if j.Status == StatusFailed && (olderThan <= 0 || !j.UpdatedAt.After(cutoff)) && !q.hasNonTerminalDependentLocked(id) {
 			if j.IdempotencyKey != "" {
 				iKey := idempotencyScopeKey(j.TenantID, j.Queue, j.IdempotencyKey)
 				if q.idempotencyIndex[iKey] == id {
@@ -3615,9 +3731,11 @@ func (q *Queue) PurgeDeadLetters(ctx context.Context, olderThan time.Duration) (
 			if j.DedupKey != "" && q.dedupActive[dedupScopeKey(j.TenantID, j.DedupKey)] == id {
 				delete(q.dedupActive, dedupScopeKey(j.TenantID, j.DedupKey))
 			}
+			q.unregisterJobDependenciesLocked(id)
 			delete(q.jobs, id)
 			delete(q.activeSet, id)
 			delete(q.pendingSet, id)
+			delete(q.blockedSet, id)
 			purgedIDs = append(purgedIDs, id)
 			purged++
 			continue
@@ -3804,7 +3922,7 @@ func (q *Queue) StealPending(ctx context.Context, max int, queues ...string) ([]
 
 	var candidates []*Job
 	for _, j := range q.pendingSet {
-		if j == nil || j.Status != StatusPending {
+		if j == nil || j.Status != StatusPending || j.BlockedByDependencies {
 			continue
 		}
 		qName := j.Queue
@@ -3812,6 +3930,9 @@ func (q *Queue) StealPending(ctx context.Context, max int, queues ...string) ([]
 			qName = "default"
 		}
 		if q.paused[qName] {
+			continue
+		}
+		if len(q.queueRateLimits) > 0 && q.queueRateLimits[qName] != nil {
 			continue
 		}
 		if len(allowed) > 0 && !allowed[qName] {

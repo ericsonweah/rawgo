@@ -106,8 +106,8 @@ func healthySamples(count int, latency time.Duration) []CanaryRequestSample {
 }
 
 func TestQuorumRolloutCoordinator5Shards3WavesHappyPath(t *testing.T) {
-	if Version != "0.6.0" {
-		t.Fatalf("expected deploy.Version == %q, got %q", "0.6.0", Version)
+	if Version != "0.7.0" {
+		t.Fatalf("expected deploy.Version == %q, got %q", "0.7.0", Version)
 	}
 
 	bundleDir, pubKey, _ := synthesizeSignedTestBundle(t, "rawgo-quorum-fleet")

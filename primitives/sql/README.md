@@ -1,6 +1,6 @@
-# `rawgo-sql` (`github.com/ericsonweah/rawgo/primitives/sql`)
+# `rawgo-sql` (`github.com/ericsonweah/rawgo/primitives/sql`) — `v0.4.0`
 
-`rawgo-sql` is RawGo's self-contained, **100% zero-third-party-dependency** SQL persistence primitive (`CGO_ENABLED=0`, Go standard library only). It extends `database/sql` and `database/sql/driver` with pure-Go database wire drivers, dialect-honest composable querying, strict reflection-cached mapping with exact `Decimal` support, outcome-aware transactions and savepoints, session-locked schema migrations, and redacted diagnostics.
+`rawgo-sql` is RawGo's self-contained, **100% zero-third-party-dependency** SQL persistence primitive (`CGO_ENABLED=0`, Go standard library only). It extends `database/sql` and `database/sql/driver` with pure-Go database wire drivers (including PostgreSQL 14+ Wire Protocol v3 Pipeline Mode and Logical Replication `pgoutput` v1/v2 binary streaming codecs), causal Read-Your-Writes Primary/Replica routing, dialect-honest composable querying, strict reflection-cached mapping with exact `Decimal` support, outcome-aware transactions and savepoints, session-locked schema migrations, and redacted diagnostics.
 
 - **Standalone First**:Zero imports of any sibling RawGo primitive, shared runtime, or MVC package. Importing `github.com/ericsonweah/rawgo/primitives/sql` opens zero connections, starts zero goroutines, and runs zero migrations.
 - **Two-Way Standard Library Interop**: Use RawGo's drivers (`rawgo-mysql`, `rawgo-pg`) directly through `database/sql`, or wrap any consumer-supplied `*sql.DB` / `*sql.Conn` / `*sql.Tx` via `rawsql.FromSQL`, `rawsql.FromConn`, and `rawsql.FromTx`.
@@ -216,10 +216,67 @@ err := rawsql.WithTx(ctx, db, rawsql.TxOptions{}, func(tx *rawsql.Tx) error {
   payload, err := postgres.EncodeBinaryCopyRows([]uint32{postgres.OIDInt8, postgres.OIDNumeric}, rows)
   decoded, err := postgres.DecodeBinaryCopyRows(payload, []uint32{postgres.OIDInt8, postgres.OIDNumeric})
   ```
+- **PostgreSQL 14+ Wire Protocol v3 Extended-Query Pipeline Mode (`v0.4.0`)**:
+  Queue `K` Extended-Query operations (`QueueExec`, `QueueQuery`, optional `QueueFlush`) back-to-back onto a buffered writer (reusing cached prepared statements and `formatCode = 1` binary codecs) and execute them in **1 single terminal `Sync` (`'S'`) round-trip**, draining all `K` `PipelineResult` responses in exact FIFO order up to `ReadyForQuery` (`'Z'`). If operation `i` returns an `ErrorResponse` (`'E'`), result `i` records that `*DriverError`, operations `i+1..K-1` are marked with `postgres.ErrPipelineAborted`, and the wire session cleanly resynchronizes at `ReadyForQuery` (`'Z'`) for subsequent pipelines:
+  ```go
+  pipe, err := postgres.DialPipeline(ctx, dsn) // or postgres.ExecutePipeline(ctx, sqlConnOrDB, ...)
+  if err != nil {
+      return err
+  }
+  defer pipe.Close()
+
+  pipe.QueueExec("INSERT INTO ledger_entries (id, amount) VALUES ($1, $2)", int64(101), "250.00")
+  pipe.QueueQuery("SELECT id, amount FROM ledger_entries WHERE id = $1", int64(101))
+  results, err := pipe.Sync(ctx)
+  ```
+- **Logical Replication `pgoutput` v1/v2 Binary Stream Codec (`v0.4.0`)**:
+  Pure-Go encoder, decoder, and stateful `PGOutputStreamDecoder` for PostgreSQL logical replication CDC streams:
+  - Replication CopyData wrappers: `XLogDataFrame` (`'w'`), `StandbyStatusUpdate` (`'r'`), `PrimaryKeepaliveMessage` (`'k'`), and canonical `FormatLSN` (`"0/16B3748"`) / `ParseLSN` with microsecond-exact PostgreSQL `2000-01-01T00:00:00Z` epoch conversion.
+  - Full `pgoutput` v1/v2 messages: `PGOutputBegin` (`'B'`), `PGOutputRelation` (`'R'`), `PGOutputInsert` (`'I'`), `PGOutputUpdate` (`'U'` with optional `'K'`/`'O'` old tuple + `'N'` new tuple), `PGOutputDelete` (`'D'`), `PGOutputTruncate` (`'T'`), `PGOutputCommit` (`'C'`), v2 streamed-transaction frames (`'S'`, `'E'`, `'c'`, `'A'`), and `TupleData` column kinds (`'n'` NULL, `'u'` unchanged TOASTed, `'t'` text, `'b'` binary).
+  - `PGOutputStreamDecoder` maintains a bounded LRU `RelationID -> PGOutputRelation` schema cache (`DefaultMaxPGOutputRelations = 4096`) to emit schema-hydrated `DecodedChangeEvent` records with column names and typed Go values while rejecting truncated or malformed frames without panicking.
 
 ---
 
-## 5. Standalone Migration CLI (`cmd/rawgo-sql`)
+## 5. Causal Read-Your-Writes Primary/Replica Router (`*rawsql.ReplicaRouter`, `v0.4.0`)
+
+`*rawsql.ReplicaRouter` implements `rawsql.Executor` and `rawsql.TxStarter` across a Primary `*DB` and `1..N` read-replica `*DB` pools with zero import side effects or background goroutines:
+
+```go
+router, err := rawsql.NewReplicaRouter(rawsql.ReplicaRouterConfig{
+	Primary: primaryDB,
+	Replicas: []rawsql.ReplicaEndpoint{
+		{Name: "replica-eu-1", DB: rep1DB, Weight: 3, AppliedLSN: 0x16B3700},
+		{Name: "replica-eu-2", DB: rep2DB, Weight: 1, AppliedLSN: 0x16B3600},
+	},
+	FailureThreshold:       3,
+	Cooldown:               5 * time.Second,
+	FallbackOnReplicaError: true,
+})
+
+// 1. Writes, BeginTx, WithForcePrimary(ctx), SELECT ... FOR UPDATE, and write CTEs ALWAYS route to Primary:
+_, err = router.Exec(ctx, "UPDATE accounts SET balance = ? WHERE id = ?", newBal, acctID)
+tok := router.LastPrimaryWriteToken() // or router.AdvancePrimaryToken() / router.AdvancePrimaryTokenTo(lsn)
+
+// 2. Causal Read-Your-Writes fencing: selects ONLY healthy replicas with AppliedToken >= tok,
+//    or transparently falls back to Primary (incrementing FallbackToPrimaryCount) for zero stale reads!
+acct, err := rawsql.SelectOne[Account](
+	rawsql.WithCausalToken(ctx, tok),
+	router,
+	"SELECT id, email, balance, nickname, updated_at FROM accounts WHERE id = ?",
+	acctID,
+)
+
+// 3. Feed asynchronous WAL replay progress from replicas and inspect live circuit-breaker telemetry:
+router.UpdateReplicaToken("replica-eu-1", tok)
+snap := router.Snapshot()
+```
+
+- **Smooth Weighted Round-Robin + Lowest In-Flight**: Eligible healthy replicas are selected using GCD-normalized smooth weighted round-robin combined with lock-free normalized in-flight load (`inFlight / weight`).
+- **Per-Replica Circuit Breaker**: Consecutive replica failures trip that replica's circuit (`ReplicaCircuitClosed` -> `ReplicaCircuitOpen` -> `ReplicaCircuitHalfOpen` single-flight recovery probe), optionally retrying idempotent read queries once on Primary when `FallbackOnReplicaError: true`.
+
+---
+
+## 6. Standalone Migration CLI (`cmd/rawgo-sql`)
 
 `cmd/rawgo-sql` uses only Go's standard `flag` package and `rawsql.Migrator`:
 
@@ -232,10 +289,11 @@ GOWORK=off GOPROXY=off CGO_ENABLED=0 go run ./cmd/rawgo-sql down   --dsn "$DSN" 
 
 ---
 
-## 6. Standalone Verification Commands
+## 7. Standalone Verification Commands
 
 ```bash
 cd primitives/sql
-GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOTOOLCHAIN=local go vet ./...
-GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOTOOLCHAIN=local go test -race -count=1 ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go vet ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -count=1 ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -run='^$' -bench='Benchmark(PGPipeline|PGOutput|ReplicaRouter)' -benchmem -benchtime=100ms -count=3 ./...
 ```

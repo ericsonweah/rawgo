@@ -98,6 +98,15 @@ func (s *FileStore) loadFromDisk() error {
 		if ts.Delegations == nil {
 			ts.Delegations = make(map[string][]DelegationGrant)
 		}
+		if ts.Caveats == nil {
+			ts.Caveats = make(map[string]CaveatDefinition)
+		} else {
+			for cname, cdef := range ts.Caveats {
+				if compiled, err := cdef.Compile(); err == nil {
+					ts.Caveats[cname] = compiled
+				}
+			}
+		}
 		s.mem.tenants[norm] = ts
 	}
 	return nil

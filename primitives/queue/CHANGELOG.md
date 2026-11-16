@@ -2,9 +2,11 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/queue` are documented in this file.
 
-## [v0.3.0] — 2026-11-06
+## [v0.3.0] — 2026-11-16
 
 ### Added
+- **Durable Multi-Stage Diamond/DAG Job Dependencies (`EnqueueDAG`, `DAGNodeSpec`, `DependsOn`, `DependencyFailurePolicy`)**: Added Kahn + DFS pre-commit cycle detection (`ErrDependencyCycle`), referential validation (`ErrInvalidDependency`), deterministic DAG job IDs, `BlockedByDependencies` / `UnmetDependencies` reservation gating persisted across CRC32 WAL replay and compacted snapshots, atomic child unblocking on parent `Ack`/completion, and transitive failure cascade (`"dependency_failed:<parentID>"` under `DependencyFailCancel` vs `DependencyAllowFailedParent`).
+- **Per-Queue Token-Bucket Outbound Rate Pacing (`SetQueueRateLimit`, `GetQueueRateLimit`, `ClearQueueRateLimit`, `NextReadyIn`)**: Added non-blocking outbound rate pacing across `Reserve`, `ReserveBatch`, `ProcessNext`, and timer-driven `StartWorkers` with zero busy-spin.
 - **Pull-Based Atomic Reservation & Visibility Leases**: Added `Reserve`, `ReserveBatch`, `RenewLease`, `RenewLeaseInHandler`, `Ack`, `Nack`, `ReapExpiredLeases`, `AttemptReceipt`, `Reservation`, `AckResult`, and `NackOptions` alongside existing handler-based `ProcessNext` and `StartWorkers`.
 - **Producer Idempotency Keys & Uncertain Commit Reconciliation**: Added `WithIdempotencyKey`, `WithIdempotencyWindow`, `LookupByIdempotencyKey`, `DeterministicSlotIdempotencyKey`, `UncertainCommitError`, `IsCommitUncertain`, and `IsDefiniteRejection` with SHA-256 payload fingerprinting (`ErrIdempotencyConflict` on conflicting payload reuse).
 - **Batch Enqueue API**: Added `EnqueueBatch` supporting `BatchAtomic` and `BatchBestEffort` modes with per-item `BatchItemOutcome` reporting.

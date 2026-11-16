@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -149,14 +150,44 @@ func (g PermissionGrant) Validate() error {
 //   - ("acme", "document", "spec-1", "parent", "folder", "eng")
 //   - ("acme", "group", "sre", "member", "user", "bob")
 type RelationshipTuple struct {
-	TenantID        string `json:"tenant_id"`
-	ResourceType    string `json:"resource_type"`
-	ResourceID      string `json:"resource_id"`
-	Relation        string `json:"relation"`
-	SubjectType     string `json:"subject_type"`
-	SubjectID       string `json:"subject_id"`
-	SubjectRelation string `json:"subject_relation,omitempty"`
-	Condition       string `json:"condition,omitempty"`
+	TenantID        string         `json:"tenant_id"`
+	ResourceType    string         `json:"resource_type"`
+	ResourceID      string         `json:"resource_id"`
+	Relation        string         `json:"relation"`
+	SubjectType     string         `json:"subject_type"`
+	SubjectID       string         `json:"subject_id"`
+	SubjectRelation string         `json:"subject_relation,omitempty"`
+	Condition       string         `json:"condition,omitempty"`
+	CaveatName      string         `json:"caveat_name,omitempty"`
+	CaveatContext   map[string]any `json:"caveat_context,omitempty"`
+}
+
+// Clone returns a deep copy of RelationshipTuple including CaveatContext.
+func (t RelationshipTuple) Clone() RelationshipTuple {
+	cp := t
+	if t.CaveatContext != nil {
+		cp.CaveatContext = cloneCaveatMap(t.CaveatContext)
+	}
+	return cp
+}
+
+// SameEdge reports whether two tuples describe the same (TenantID, Object, Relation, Subject) edge.
+func (t RelationshipTuple) SameEdge(other RelationshipTuple) bool {
+	return t.TenantID == other.TenantID &&
+		t.ResourceType == other.ResourceType &&
+		t.ResourceID == other.ResourceID &&
+		t.Relation == other.Relation &&
+		t.SubjectType == other.SubjectType &&
+		t.SubjectID == other.SubjectID &&
+		t.SubjectRelation == other.SubjectRelation
+}
+
+// Equal reports whether two RelationshipTuples are identical, including Condition, CaveatName, and CaveatContext.
+func (t RelationshipTuple) Equal(other RelationshipTuple) bool {
+	return t.SameEdge(other) &&
+		t.Condition == other.Condition &&
+		t.CaveatName == other.CaveatName &&
+		caveatMapsEqual(t.CaveatContext, other.CaveatContext)
 }
 
 // Validate checks that all required fields of RelationshipTuple are non-empty.
@@ -463,7 +494,10 @@ type TenantSnapshot struct {
 	Schemas     map[string]RelationSchema      // resourceType -> schema
 	TuplesByObj map[string][]RelationshipTuple // "resourceType:resourceID" -> tuples
 	Delegations map[string][]DelegationGrant   // delegateeID -> delegations
+	Caveats     map[string]CaveatDefinition    // caveatName -> definition
 	Documents   []PolicyDocument
+
+	graphIdx atomic.Pointer[snapshotGraphIndex] `json:"-"`
 }
 
 // Store defines the persistence contract for rawgo-access policy state.
@@ -502,6 +536,7 @@ func newEmptyTenantSnapshot(tenantID string, epoch uint64) *TenantSnapshot {
 		Schemas:     make(map[string]RelationSchema),
 		TuplesByObj: make(map[string][]RelationshipTuple),
 		Delegations: make(map[string][]DelegationGrant),
+		Caveats:     make(map[string]CaveatDefinition),
 	}
 }
 
@@ -523,10 +558,17 @@ func cloneTenantSnapshot(src *TenantSnapshot, newEpoch uint64) *TenantSnapshot {
 		dst.Schemas[k] = v.Clone()
 	}
 	for k, v := range src.TuplesByObj {
-		dst.TuplesByObj[k] = slices.Clone(v)
+		clonedList := make([]RelationshipTuple, len(v))
+		for i := range v {
+			clonedList[i] = v[i].Clone()
+		}
+		dst.TuplesByObj[k] = clonedList
 	}
 	for k, v := range src.Delegations {
 		dst.Delegations[k] = slices.Clone(v)
+	}
+	for k, v := range src.Caveats {
+		dst.Caveats[k] = v.Clone()
 	}
 	dst.Documents = slices.Clone(src.Documents)
 	return dst
@@ -716,17 +758,24 @@ func (tx *MutationTx) WriteTuple(t RelationshipTuple) error {
 		return err
 	}
 	t.TenantID = NormalizeTenant(t.TenantID)
-	snap := tx.tenant(t.TenantID)
-	objKey := t.ResourceType + ":" + t.ResourceID
+	t.CaveatName = strings.TrimSpace(t.CaveatName)
+	cp := t.Clone()
+	snap := tx.tenant(cp.TenantID)
+	objKey := cp.ResourceType + ":" + cp.ResourceID
 	list := snap.TuplesByObj[objKey]
-	for _, existing := range list {
-		if existing == t {
+	for i, existing := range list {
+		if existing.Equal(cp) {
+			return nil
+		}
+		if existing.SameEdge(cp) {
+			list[i] = cp
+			snap.TuplesByObj[objKey] = list
 			return nil
 		}
 	}
-	snap.TuplesByObj[objKey] = append(list, t)
-	if t.Relation == "parent" {
-		if err := detectParentCycle(snap.TuplesByObj, t.ResourceType, t.ResourceID, DefaultMaxTraversalSteps); err != nil {
+	snap.TuplesByObj[objKey] = append(list, cp)
+	if cp.Relation == "parent" {
+		if err := detectParentCycle(snap.TuplesByObj, cp.ResourceType, cp.ResourceID, DefaultMaxTraversalSteps); err != nil {
 			return err
 		}
 	}
@@ -736,13 +785,14 @@ func (tx *MutationTx) WriteTuple(t RelationshipTuple) error {
 // DeleteTuple removes a RelationshipTuple.
 func (tx *MutationTx) DeleteTuple(t RelationshipTuple) int {
 	t.TenantID = NormalizeTenant(t.TenantID)
+	t.CaveatName = strings.TrimSpace(t.CaveatName)
 	snap := tx.tenant(t.TenantID)
 	objKey := t.ResourceType + ":" + t.ResourceID
 	list := snap.TuplesByObj[objKey]
 	removed := 0
 	filtered := list[:0]
 	for _, existing := range list {
-		if existing == t {
+		if existing.SameEdge(t) && (t.CaveatName == "" || existing.CaveatName == t.CaveatName) && (t.Condition == "" || existing.Condition == t.Condition) {
 			removed++
 			continue
 		}

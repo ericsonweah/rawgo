@@ -20,7 +20,7 @@ import (
 )
 
 // Version is the semantic version of the standalone rawgo-unified primitive.
-const Version = "0.11.0"
+const Version = "0.12.0"
 
 // ErrorCode classifies unified server startup, binding, classification, security, and lifecycle errors.
 type ErrorCode string
@@ -62,6 +62,9 @@ const (
 	ErrCodeTenantFairQueueOverloaded     ErrorCode = "TENANT_FAIR_QUEUE_OVERLOADED"
 	ErrCodeDeadlineBudgetExceeded        ErrorCode = "DEADLINE_BUDGET_EXCEEDED"
 	ErrCodeCircuitOpen                   ErrorCode = "CIRCUIT_OPEN"
+	ErrCodeCoDelQueueShed                ErrorCode = "CODEL_QUEUE_SHED"
+	ErrCodeCoDelQueueFull                ErrorCode = "CODEL_QUEUE_FULL"
+	ErrCodeCostLimitExceeded             ErrorCode = "COST_LIMIT_EXCEEDED"
 )
 
 // UnifiedError is an inspectable, structured error returned by rawgo-unified.
@@ -119,7 +122,7 @@ func (e *UnifiedError) Is(target error) bool {
 		if t.Code != "" && e.Code == t.Code {
 			return true
 		}
-		if t.Code == ErrCodeOverloaded && (e.Code == ErrCodeCPUExecutionOverloaded || e.Code == ErrCodeSubprocessOverloaded || e.Code == ErrCodeAdaptiveConcurrencyOverloaded || e.Code == ErrCodeTenantFairQueueOverloaded || e.Code == ErrCodeCircuitOpen) {
+		if t.Code == ErrCodeOverloaded && (e.Code == ErrCodeCPUExecutionOverloaded || e.Code == ErrCodeSubprocessOverloaded || e.Code == ErrCodeAdaptiveConcurrencyOverloaded || e.Code == ErrCodeTenantFairQueueOverloaded || e.Code == ErrCodeCircuitOpen || e.Code == ErrCodeCoDelQueueShed || e.Code == ErrCodeCoDelQueueFull || e.Code == ErrCodeCostLimitExceeded) {
 			return true
 		}
 	}

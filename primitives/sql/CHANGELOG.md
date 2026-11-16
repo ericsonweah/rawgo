@@ -2,6 +2,19 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/sql` are documented in this file.
 
+## [v0.4.0] — 2026-11-16 (PostgreSQL v3 Pipeline Mode, `pgoutput` v1/v2 CDC Codec & Causal Replica Router)
+
+### Added
+- **PostgreSQL 14+ Wire Protocol v3 Extended-Query Pipeline Mode (`postgres/pipeline_and_pgoutput.go`)**:
+  - Added `*Pipeline`, `PipelineResult`, `PipelineOp`, `DialPipeline`, `DialPipelineConfig`, `NewPipeline` (for `Conn.Raw`), `WithPipeline`, `ExecutePipeline`, `ExecutePipelineOps`, and `FirstPipelineError`.
+  - Queues `K` Extended-Query operations (`QueueExec`, `QueueQuery`, optional `QueueFlush`) onto a buffered writer (reusing cached prepared statements and binary `formatCode = 1` codecs) with a single terminal `Sync` (`'S'`) round-trip, draining FIFO results up to `ReadyForQuery` (`'Z'`) and implementing PostgreSQL pipeline-abort (`ErrPipelineAborted`) recovery without polluting cached statement state.
+- **PostgreSQL Logical Replication `pgoutput` v1/v2 Binary Stream Codec (`postgres/pipeline_and_pgoutput.go`)**:
+  - Added pure-Go encoders and decoders for `PGOutputBegin` (`'B'`), `PGOutputRelation` (`'R'`), `PGOutputInsert` (`'I'`), `PGOutputUpdate` (`'U'` with optional `'K'`/`'O'` old tuple + `'N'` new tuple), `PGOutputDelete` (`'D'`), `PGOutputTruncate` (`'T'`), `PGOutputCommit` (`'C'`), v2 streamed-transaction frames (`'S'`, `'E'`, `'c'`, `'A'`), `TupleData` (`'n'`, `'u'`, `'t'`, `'b'`), `XLogDataFrame` (`'w'`), `StandbyStatusUpdate` (`'r'`), `PrimaryKeepaliveMessage` (`'k'`), and `FormatLSN` / `ParseLSN`.
+  - Added stateful `PGOutputStreamDecoder` maintaining a bounded LRU `RelationID -> PGOutputRelation` schema map (`DecodedChangeEvent`).
+- **Causal Read-Your-Writes Primary/Replica Router (`replica_router_and_causal.go`)**:
+  - Added `*ReplicaRouter` implementing `Executor` and `TxStarter` (`NewReplicaRouter`, `WithForcePrimary`, `WithCausalToken`, `AdvancePrimaryToken`, `AdvancePrimaryTokenTo`, `LastPrimaryWriteToken`, `UpdateReplicaToken`, `Snapshot`).
+  - Enforces Primary routing for `Exec`, `BeginTx`, `WithForcePrimary`, locking `SELECT ... FOR UPDATE`/`FOR SHARE`, and write CTEs; enforces causal `AppliedToken >= tok` Read-Your-Writes fencing with automatic Primary fallback (`FallbackToPrimaryCount`), smooth WRR + lowest weighted in-flight selection, and per-replica circuit breakers (`FailureThreshold`, `Cooldown`, `FallbackOnReplicaError`).
+
 ## [v0.2.0] — 2026-11-12 (PostgreSQL v3 Graduation & Parity Release)
 
 ### Added & Graduated

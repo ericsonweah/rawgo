@@ -168,6 +168,10 @@ func lookupHandleModelObserver[T any](exec Executor) (ModelObserver[T], bool) {
 		if e != nil && e.parent != nil && e.parent.settings.modelObservers != nil {
 			obsMap = e.parent.settings.modelObservers
 		}
+	case *ReplicaRouter:
+		if e != nil && e.primary != nil && e.primary.settings.modelObservers != nil {
+			obsMap = e.primary.settings.modelObservers
+		}
 	}
 	if obsMap == nil {
 		return ModelObserver[T]{}, false

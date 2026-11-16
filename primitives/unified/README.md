@@ -2,7 +2,7 @@
 
 **Complete, Independent, Zero-Dependency Multiprotocol Server & Client System for Go**
 
-`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.11.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
+`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.12.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
 
 - **100% Zero Third-Party or Sibling Dependencies**: `go.mod` contains zero `require` or `replace` directives. Built exclusively on Go's standard library (`net`, `net/http`, `crypto/tls`, `crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha256`, `compress/flate`) and RawGo-owned code.
 - **Coordinated Single-Address Architecture**: Binds one TCP listener (`net.Listener`) and one UDP packet endpoint (`net.PacketConn`) to the identical local IP and port (including coordinated `:0` ephemeral port discovery and atomic rollback).Accepted TCP connections create per-connection OS sockets as normal.
@@ -309,6 +309,31 @@ transport, breaker := unified.NewResilientOutboundTransport(
 )
 httpClient := &http.Client{Transport: transport}
 _, _ = httpClient, breaker
+```
+
+### 9. Nichols–Jacobson `CoDel` Adaptive FIFO/LIFO Burst Queue & Cost-Weighted Token Admission (`v0.12.0`)
+- **`CoDelLifoAdmissionController` (`codel_lifo_and_cost_admission.go`)**:
+  - Bounded concurrency bulkhead (`MaxConcurrency`) + bounded O(1) intrusive doubly-linked burst queue (`MaxQueueDepth`) with an injectable `Now` clock and **zero idle goroutines**:
+    - **Normal Regime (`FIFO`)**: When queue sojourn delay `now - enqueuedAt` stays below `TargetDelay` (default `5ms`), waiters are served in fair `FIFO` order.
+    - **Standing-Queue Congestion Regime (`CoDel + Adaptive LIFO`)**: When minimum sojourn remains `>= TargetDelay` continuously across `Interval` (default `100ms`), switches handoff order to **LIFO** (serving the freshest arrival with intact deadline budget first) while actively shedding stale head-of-queue waiters according to CoDel's inverse-sqrt schedule (`Interval / sqrt(count)`), failing shed waiters fast with `ErrCoDelQueueShed` (`503 Service Unavailable` + `Retry-After` in `Middleware`).
+- **`CostWeightedTokenLimiter`**:
+  - Admits heterogeneous requests by integer `cost >= 1` (`AcquireCost(ctx, tenantID, cost)` / `ReleaseCost(cost)`), combining per-tenant cost-rate token buckets (`TokensPerSecond`, `BurstTokens`) with a global `MaxInFlightCost` ceiling (and optional `InteractiveReserveCost` headroom) so expensive `cost=50` analytical/export requests cannot starve `cost=1` interactive traffic, plus HTTP `Middleware(costClassifier)` honoring `X-RawGo-Cost` when `HonorCostHeader: true`.
+
+```go
+codel := unified.NewCoDelLifoAdmissionController(unified.DefaultCoDelLifoConfig())
+costLimiter := unified.NewCostWeightedTokenLimiter(unified.CostWeightedLimiterConfig{
+	TokensPerSecond:        100,
+	BurstTokens:            200,
+	MaxInFlightCost:        500,
+	InteractiveReserveCost: 100,
+	HonorCostHeader:        true,
+})
+srv.HandleHTTP("/api/", codel.Middleware(costLimiter.WrapHTTP(apiHandler, func(r *http.Request) int {
+	if r.URL.Path == "/api/export" {
+		return 50
+	}
+	return 1
+})))
 ```
 
 ---

@@ -98,13 +98,14 @@ func (r Resource) GoString() string {
 
 // Request encapsulates a complete authorization query.
 type Request struct {
-	Subject  Subject           `json:"subject"`
-	Action   string            `json:"action"`
-	Resource Resource          `json:"resource"`
-	TenantID string            `json:"tenant_id,omitempty"`
-	Scope    string            `json:"scope,omitempty"`
-	Context  map[string]string `json:"context,omitempty"`
-	At       time.Time         `json:"at,omitempty"`
+	Subject     Subject           `json:"subject"`
+	Action      string            `json:"action"`
+	Resource    Resource          `json:"resource"`
+	TenantID    string            `json:"tenant_id,omitempty"`
+	Scope       string            `json:"scope,omitempty"`
+	Context     map[string]string `json:"context,omitempty"`
+	Environment map[string]any    `json:"environment,omitempty"`
+	At          time.Time         `json:"at,omitempty"`
 }
 
 // TargetTenant resolves the authoritative target tenant for the Request.
