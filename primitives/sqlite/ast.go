@@ -295,9 +295,11 @@ type TableRef struct {
 	Schema        string
 	Name          string
 	Alias         string
+	ColumnAliases []string
 	IndexedBy     string
 	NotIndexed    bool
 	Subquery      *SelectStmt
+	Lateral       bool
 	IsTableFunc   bool
 	TableFuncArgs []Expr
 	Source        *TableRef
@@ -376,6 +378,7 @@ type SelectStmt struct {
 	HasGroupingSets bool
 	Having          Expr
 	NamedWindows    []NamedWindowDef
+	Qualify         Expr
 	Compounds       []CompoundBranch
 	OrderBy         []OrderByItem
 	Limit           Expr

@@ -39,8 +39,8 @@ func runExternalSQLite3Integrity(t *testing.T, dbPath string) {
 // ============================================================================
 
 func TestV0100SessionChangesetAndPatchset_RoundtripCompactnessAndPKLayouts(t *testing.T) {
-	if Version != "v0.16.0" {
-		t.Fatalf("Version = %q, want %q", Version, "v0.16.0")
+	if Version != "v0.17.0" {
+		t.Fatalf("Version = %q, want %q", Version, "v0.17.0")
 	}
 
 	ctx := context.Background()

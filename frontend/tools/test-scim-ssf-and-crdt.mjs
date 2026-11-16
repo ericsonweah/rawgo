@@ -68,7 +68,7 @@ function deterministicShuffle(items, seed) {
 // Suite 1: SCIM 2.0 FilterBuilder, PatchBuilder & SCIMDirectoryClient
 // ============================================================================
 async function testSCIMClientSuite() {
-  assert.equal(RAWGO_FRONTEND_VERSION, '1.14.0');
+  assert.equal(RAWGO_FRONTEND_VERSION, '1.15.0');
   assert.equal(typeof Auth.SCIMDirectoryClient, 'function');
   assert.equal(typeof CRDT.PeritextDoc, 'function');
 

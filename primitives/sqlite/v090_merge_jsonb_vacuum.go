@@ -4415,7 +4415,7 @@ func (e *Engine) tryBuildBloomSemiAntiPlan(
 		return nil
 	}
 	sub := sq.Select
-	if len(sub.Compounds) > 0 || len(sub.GroupBy) > 0 || sub.HasGroupingSets || sub.Having != nil || sub.Limit != nil || sub.Offset != nil || sub.From == nil {
+	if len(sub.Compounds) > 0 || len(sub.GroupBy) > 0 || sub.HasGroupingSets || sub.Having != nil || sub.Qualify != nil || sub.Limit != nil || sub.Offset != nil || sub.From == nil {
 		return nil
 	}
 	if sub.With != nil {
@@ -4691,6 +4691,11 @@ func selectHasOuterRefs(ctx context.Context, sub *SelectStmt, subBindings, outer
 	}
 	if sub.Having != nil {
 		if _, uo, vol := exprScopeUsage(ctx, sub.Having, subBindings, outerBindings); uo || vol {
+			return true
+		}
+	}
+	if sub.Qualify != nil {
+		if _, uo, vol := exprScopeUsage(ctx, sub.Qualify, subBindings, outerBindings); uo || vol {
 			return true
 		}
 	}

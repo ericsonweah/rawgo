@@ -8,8 +8,8 @@ import (
 )
 
 func TestSyntheticFreudenthalSuspensionAndStableSphereRange(t *testing.T) {
-	if Version != "v0.10.0" {
-		t.Fatalf("expected gentzen Version v0.10.0, got %q", Version)
+	if Version != "v0.11.0" {
+		t.Fatalf("expected gentzen Version v0.11.0, got %q", Version)
 	}
 
 	ctx := NewCubicalContext()
@@ -309,7 +309,7 @@ func TestVerifyFreudenthalAndCupRingSuiteAndConcurrentSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyFreudenthalAndCupRingSuite failed: %v", err)
 	}
-	if rep.Version != "v0.10.0" || !rep.AllChecksPassed ||
+	if rep.Version != "v0.11.0" || !rep.AllChecksPassed ||
 		!rep.CP2VsWedgeS2S4SeparatedByCupRing || !rep.TorusExteriorAlgebraVerified ||
 		rep.CP2CupSquareCoeff != 1 || rep.WedgeS2S4CupSquareCoeff != 0 ||
 		rep.TorusAlphaCupBeta != 1 || rep.TorusBetaCupAlpha != -1 {

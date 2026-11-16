@@ -37,10 +37,12 @@ const (
 	TypeString  FieldType = "string"
 	TypeInt32   FieldType = "int"
 	TypeInt64   FieldType = "long"
+	TypeFloat32 FieldType = "float"
 	TypeFloat64 FieldType = "double"
 	TypeBool    FieldType = "boolean"
 	TypeBytes   FieldType = "bytes"
 	TypeEnum    FieldType = "enum"
+	TypeUnion   FieldType = "union"
 )
 
 // CompatibilityMode governs schema evolution rules within a subject.
@@ -58,34 +60,52 @@ const (
 
 // FieldDef describes a single typed field in a SchemaDef.
 type FieldDef struct {
-	Name         string    `json:"name"`
-	Type         FieldType `json:"type"`
-	Required     bool      `json:"required"`
-	HasDefault   bool      `json:"has_default"`
-	DefaultValue any       `json:"default_value,omitempty"`
-	Aliases      []string  `json:"aliases,omitempty"`
-	EnumSymbols  []string  `json:"enum_symbols,omitempty"`
+	Name         string      `json:"name"`
+	Tag          int         `json:"tag,omitempty"`
+	Type         FieldType   `json:"type"`
+	Nullable     bool        `json:"nullable,omitempty"`
+	UnionTypes   []FieldType `json:"union_types,omitempty"`
+	Required     bool        `json:"required"`
+	HasDefault   bool        `json:"has_default"`
+	DefaultValue any         `json:"default_value,omitempty"`
+	Aliases      []string    `json:"aliases,omitempty"`
+	EnumSymbols  []string    `json:"enum_symbols,omitempty"`
+	Doc          string      `json:"doc,omitempty"`
 }
 
 // SchemaDef represents a structured schema definition for a subject version.
 type SchemaDef struct {
-	Name      string       `json:"name"`
-	Namespace string       `json:"namespace,omitempty"`
-	Format    SchemaFormat `json:"format"`
-	Fields    []FieldDef   `json:"fields"`
+	Name         string       `json:"name"`
+	Namespace    string       `json:"namespace,omitempty"`
+	Format       SchemaFormat `json:"format"`
+	Doc          string       `json:"doc,omitempty"`
+	ReservedTags []int        `json:"reserved_tags,omitempty"`
+	Fields       []FieldDef   `json:"fields"`
 }
 
-// CanonicalFingerprint computes a deterministic SHA-256 fingerprint of the normalized schema definition.
+// CanonicalFingerprint computes a deterministic SHA-256 fingerprint of the normalized schema definition
+// (invariant under field order, alias order, union branch order, reserved tag order, and Doc comments).
 func (s SchemaDef) CanonicalFingerprint() string {
 	fields := make([]FieldDef, len(s.Fields))
 	copy(fields, s.Fields)
 	sort.Slice(fields, func(i, j int) bool {
 		return fields[i].Name < fields[j].Name
 	})
+	resTags := append([]int(nil), s.ReservedTags...)
+	sort.Ints(resTags)
+
 	h := sha256.New()
-	h.Write([]byte(strings.TrimSpace(s.FormatString()) + "|" + strings.TrimSpace(s.Namespace) + "." + strings.TrimSpace(s.Name) + ":"))
+	h.Write([]byte(strings.TrimSpace(s.FormatString()) + "|" + strings.TrimSpace(s.Namespace) + "." + strings.TrimSpace(s.Name) + "|res=" + fmt.Sprintf("%v", resTags) + ":"))
 	for _, f := range fields {
-		h.Write([]byte(fmt.Sprintf("%s:%s:req=%t:def=%t:%v;", f.Name, f.Type, f.Required, f.HasDefault, f.DefaultValue)))
+		aliases := append([]string(nil), f.Aliases...)
+		sort.Strings(aliases)
+		unions := make([]string, len(f.UnionTypes))
+		for i, ut := range f.UnionTypes {
+			unions[i] = string(ut)
+		}
+		sort.Strings(unions)
+		h.Write([]byte(fmt.Sprintf("%s:tag=%d:%s:null=%t:union=%v:req=%t:def=%t:%v:alias=%v:enum=%v;",
+			strings.TrimSpace(f.Name), f.Tag, f.Type, f.Nullable, unions, f.Required, f.HasDefault, f.DefaultValue, aliases, f.EnumSymbols)))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -110,115 +130,50 @@ type RegisteredSchema struct {
 
 // CheckPairCompatibility verifies whether readerSchema can safely read data written by writerSchema.
 func CheckPairCompatibility(readerSchema, writerSchema SchemaDef, allowTypeWidening bool) error {
-	writerByName := make(map[string]FieldDef, len(writerSchema.Fields))
-	for _, wf := range writerSchema.Fields {
-		writerByName[wf.Name] = wf
+	violations := evaluatePairViolations(readerSchema, writerSchema, allowTypeWidening, 0, "pair")
+	if len(violations) == 0 {
+		return nil
 	}
-
-	for _, rf := range readerSchema.Fields {
-		wf, found := writerByName[rf.Name]
-		if !found {
-			// Try alias lookup in writer
-			for _, alias := range rf.Aliases {
-				if candidate, ok := writerByName[alias]; ok {
-					wf = candidate
-					found = true
-					break
-				}
-			}
-		}
-		if !found {
-			// Field exists in reader but not in writer: reader MUST have a default or be optional
-			if rf.Required && !rf.HasDefault {
-				return fmt.Errorf("%w: reader field %q added as required without a default value", ErrIncompatibleSchema, rf.Name)
-			}
-			continue
-		}
-
-		// Field exists in both: check type compatibility
-		if rf.Type != wf.Type {
-			if !allowTypeWidening || !isWideningAllowed(wf.Type, rf.Type) {
-				return fmt.Errorf("%w: field %q changed type from %q to %q", ErrIncompatibleSchema, rf.Name, wf.Type, rf.Type)
-			}
-		}
-		if rf.Type == TypeEnum && len(wf.EnumSymbols) > 0 {
-			readerSyms := make(map[string]bool, len(rf.EnumSymbols))
-			for _, sym := range rf.EnumSymbols {
-				readerSyms[sym] = true
-			}
-			for _, wsym := range wf.EnumSymbols {
-				if !readerSyms[wsym] {
-					return fmt.Errorf("%w: enum field %q in reader is missing writer symbol %q", ErrIncompatibleSchema, rf.Name, wsym)
-				}
-			}
-		}
+	return &CompatibilityReport{
+		Mode:       CompatBackward,
+		Compatible: false,
+		Violations: violations,
 	}
-	return nil
 }
 
 func isWideningAllowed(writerType, readerType FieldType) bool {
-	if writerType == TypeInt32 && (readerType == TypeInt64 || readerType == TypeFloat64) {
-		return true
+	switch writerType {
+	case TypeInt32:
+		return readerType == TypeInt64 || readerType == TypeFloat32 || readerType == TypeFloat64
+	case TypeInt64:
+		return readerType == TypeFloat32 || readerType == TypeFloat64
+	case TypeFloat32:
+		return readerType == TypeFloat64
+	default:
+		return false
 	}
-	if writerType == TypeInt64 && readerType == TypeFloat64 {
-		return true
-	}
-	return false
 }
 
-// CheckCompatibility evaluates candidate against history according to mode.
+// CheckCompatibility evaluates candidate against history according to mode, returning a
+// *CompatibilityReport (which wraps ErrIncompatibleSchema) when any violation occurs.
 func CheckCompatibility(mode CompatibilityMode, history []SchemaDef, candidate SchemaDef) error {
-	if len(history) == 0 || mode == CompatNone {
-		return nil
-	}
-	latest := history[len(history)-1]
-
-	switch mode {
-	case CompatBackward:
-		return CheckPairCompatibility(candidate, latest, true)
-	case CompatBackwardTransitive:
-		for i, old := range history {
-			if err := CheckPairCompatibility(candidate, old, true); err != nil {
-				return fmt.Errorf("backward-transitive check failed against v%d: %w", i+1, err)
-			}
-		}
-		return nil
-	case CompatForward:
-		return CheckPairCompatibility(latest, candidate, true)
-	case CompatForwardTransitive:
-		for i, old := range history {
-			if err := CheckPairCompatibility(old, candidate, true); err != nil {
-				return fmt.Errorf("forward-transitive check failed against v%d: %w", i+1, err)
-			}
-		}
-		return nil
-	case CompatFull:
-		if err := CheckPairCompatibility(candidate, latest, false); err != nil {
-			return err
-		}
-		return CheckPairCompatibility(latest, candidate, false)
-	case CompatFullTransitive:
-		for i, old := range history {
-			if err := CheckPairCompatibility(candidate, old, false); err != nil {
-				return fmt.Errorf("full-transitive backward check failed against v%d: %w", i+1, err)
-			}
-			if err := CheckPairCompatibility(old, candidate, false); err != nil {
-				return fmt.Errorf("full-transitive forward check failed against v%d: %w", i+1, err)
-			}
-		}
-		return nil
-	default:
-		return CheckPairCompatibility(candidate, latest, true)
-	}
+	_, err := EvaluateCompatibility(mode, history, candidate)
+	return err
 }
 
 // ValidatePayload verifies that payload satisfies all required fields and types of schema.
 func ValidatePayload(schema SchemaDef, payload map[string]any) error {
 	for _, f := range schema.Fields {
 		val, exists := payload[f.Name]
-		if !exists || val == nil {
-			if f.Required && !f.HasDefault {
+		if !exists {
+			if f.Required && !f.HasDefault && !f.Nullable {
 				return fmt.Errorf("%w: missing required field %q", ErrPayloadValidationFailed, f.Name)
+			}
+			continue
+		}
+		if val == nil {
+			if !f.Nullable && f.Required && !f.HasDefault {
+				return fmt.Errorf("%w: null value disallowed for non-nullable required field %q", ErrPayloadValidationFailed, f.Name)
 			}
 			continue
 		}
@@ -237,6 +192,13 @@ func matchesFieldType(f FieldDef, val any) bool {
 	case TypeBool:
 		_, ok := val.(bool)
 		return ok
+	case TypeBytes:
+		_, ok := val.([]byte)
+		if ok {
+			return true
+		}
+		_, okStr := val.(string)
+		return okStr
 	case TypeInt32, TypeInt64:
 		switch val.(type) {
 		case int, int32, int64, float64:
@@ -244,7 +206,7 @@ func matchesFieldType(f FieldDef, val any) bool {
 		default:
 			return false
 		}
-	case TypeFloat64:
+	case TypeFloat32, TypeFloat64:
 		switch val.(type) {
 		case float32, float64, int, int32, int64:
 			return true
@@ -261,6 +223,16 @@ func matchesFieldType(f FieldDef, val any) bool {
 		}
 		for _, sym := range f.EnumSymbols {
 			if sym == s {
+				return true
+			}
+		}
+		return false
+	case TypeUnion:
+		if len(f.UnionTypes) == 0 {
+			return true
+		}
+		for _, ut := range f.UnionTypes {
+			if matchesFieldType(FieldDef{Name: f.Name, Type: ut, EnumSymbols: f.EnumSymbols}, val) {
 				return true
 			}
 		}

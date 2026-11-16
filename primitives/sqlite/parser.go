@@ -130,7 +130,7 @@ var reservedClauseKeywords = map[string]bool{
 	"OR": true, "NOT": true, "NULL": true, "IS": true, "IN": true, "BETWEEN": true,
 	"LIKE": true, "MATCH": true, "CASE": true, "WHEN": true, "THEN": true,
 	"ELSE": true, "END": true, "BEGIN": true, "ASOF": true, "OPTION": true,
-	"PIVOT": true, "UNPIVOT": true,
+	"PIVOT": true, "UNPIVOT": true, "QUALIFY": true, "LATERAL": true,
 }
 
 func (p *parser) parseOptionalAlias() string {
@@ -2026,23 +2026,34 @@ func (p *parser) parseSelectCore() (*SelectStmt, error) {
 		stmt.Having = h
 	}
 
-	if p.matchKeyword("WINDOW") {
-		for {
-			wName, err := p.expectIdent()
+	for p.isKeyword("WINDOW") || p.isKeyword("QUALIFY") {
+		if p.matchKeyword("WINDOW") {
+			for {
+				wName, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				if err := p.expectKeyword("AS"); err != nil {
+					return nil, err
+				}
+				wSpec, err := p.parseWindowSpecParens()
+				if err != nil {
+					return nil, err
+				}
+				stmt.NamedWindows = append(stmt.NamedWindows, NamedWindowDef{Name: wName, Spec: wSpec})
+				if !p.matchKind(tokComma) {
+					break
+				}
+			}
+		} else if p.matchKeyword("QUALIFY") {
+			if stmt.Qualify != nil {
+				return nil, fmt.Errorf("%w: duplicate QUALIFY clause", ErrSyntax)
+			}
+			q, err := p.parseExpr()
 			if err != nil {
 				return nil, err
 			}
-			if err := p.expectKeyword("AS"); err != nil {
-				return nil, err
-			}
-			wSpec, err := p.parseWindowSpecParens()
-			if err != nil {
-				return nil, err
-			}
-			stmt.NamedWindows = append(stmt.NamedWindows, NamedWindowDef{Name: wName, Spec: wSpec})
-			if !p.matchKind(tokComma) {
-				break
-			}
+			stmt.Qualify = q
 		}
 	}
 
@@ -2158,6 +2169,10 @@ func (p *parser) parseTableRef() (TableRef, error) {
 }
 
 func (p *parser) parseBaseTableRef() (TableRef, error) {
+	isLateral := p.matchKeyword("LATERAL")
+	if isLateral && p.peek().kind != tokLParen {
+		return TableRef{}, fmt.Errorf("%w: expected '(' after LATERAL", ErrSyntax)
+	}
 	if p.matchKind(tokLParen) {
 		sub, err := p.parseSelect()
 		if err != nil {
@@ -2167,12 +2182,28 @@ func (p *parser) parseBaseTableRef() (TableRef, error) {
 			return TableRef{}, err
 		}
 		alias := p.parseOptionalAlias()
+		var colAliases []string
+		if alias != "" && p.matchKind(tokLParen) {
+			for !p.atEOF() && p.peek().kind != tokRParen {
+				cn, err := p.expectIdent()
+				if err != nil {
+					return TableRef{}, err
+				}
+				colAliases = append(colAliases, cn)
+				if !p.matchKind(tokComma) {
+					break
+				}
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return TableRef{}, err
+			}
+		}
 		if idxBy, notIdx, err := p.parseOptionalIndexHint(); err != nil {
 			return TableRef{}, err
 		} else if idxBy != "" || notIdx {
 			return TableRef{}, fmt.Errorf("%w: INDEXED BY or NOT INDEXED cannot be used on a subquery", ErrSyntax)
 		}
-		return TableRef{Subquery: sub, Alias: alias}, nil
+		return TableRef{Subquery: sub, Alias: alias, Lateral: isLateral, ColumnAliases: colAliases}, nil
 	}
 	schema, name, err := p.parseQualifiedName()
 	if err != nil {
@@ -2279,7 +2310,7 @@ func (p *parser) parseFromAndJoinClauses() (*TableRef, []JoinClause, error) {
 			if err != nil {
 				return nil, nil, err
 			}
-			joins = append(joins, JoinClause{Type: JoinInner, Right: right})
+			joins = append(joins, JoinClause{Type: JoinInner, PinnedOrder: right.Lateral, Right: right})
 			continue
 		}
 		jt, ok, err := p.matchJoinType()
@@ -2305,7 +2336,7 @@ func (p *parser) parseFromAndJoinClauses() (*TableRef, []JoinClause, error) {
 		}
 		joins = append(joins, JoinClause{
 			Type:        jt,
-			PinnedOrder: jt == JoinCross || jt == JoinAsof || jt == JoinLeftAsof,
+			PinnedOrder: right.Lateral || jt == JoinCross || jt == JoinAsof || jt == JoinLeftAsof,
 			Right:       right,
 			On:          onExpr,
 		})

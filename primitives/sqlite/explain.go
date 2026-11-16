@@ -359,6 +359,9 @@ func (e *Engine) explainSelectIntoWithCols(
 	if err := e.explainExprSubqueries(ctx, b, parentID, stmt.Having, params, cteScope); err != nil {
 		return err
 	}
+	if err := e.explainExprSubqueries(ctx, b, parentID, stmt.Qualify, params, cteScope); err != nil {
+		return err
+	}
 
 	if stmt.HasGroupingSets {
 		b.add(parentID, fmt.Sprintf("USE TEMP B-TREE FOR GROUPING SETS (%d sets)", len(stmt.GroupingSets)))
@@ -400,7 +403,11 @@ func (e *Engine) explainTableRefInto(
 		if subLabel == "" {
 			subLabel = "subquery"
 		}
-		matID := b.add(parentID, fmt.Sprintf("MATERIALIZE %s", subLabel))
+		header := fmt.Sprintf("MATERIALIZE %s", subLabel)
+		if ref.Lateral {
+			header = fmt.Sprintf("CORRELATED LATERAL SUBQUERY %s", subLabel)
+		}
+		matID := b.add(parentID, header)
 		if err := e.explainSelectInto(ctx, b, matID, ref.Subquery, params, cteScope); err != nil {
 			return false, err
 		}

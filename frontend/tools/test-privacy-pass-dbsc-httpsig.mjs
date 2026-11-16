@@ -63,8 +63,8 @@ async function sha256Hex(str) {
 // 1. RFC 9380 J.1.1, RFC 9497 VOPRF & Go v0.15.0 Privacy Pass Parity
 // ============================================================================
 async function testVOPRFAndPrivacyPassWallet() {
-  assert.equal(RAWGO_FRONTEND_VERSION, '1.14.0');
-  assert.equal(FRONTEND_VERSION, '1.14.0');
+  assert.equal(RAWGO_FRONTEND_VERSION, '1.15.0');
+  assert.equal(FRONTEND_VERSION, '1.15.0');
   assert.equal(Auth.PrivacyPassWallet, PrivacyPassWallet);
   assert.equal(Auth.DBSCClient, DBSCClient);
   assert.equal(ppAliasMod.PrivacyPassWallet, PrivacyPassWallet);

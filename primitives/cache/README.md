@@ -1,14 +1,19 @@
-# RawGo Cache (`github.com/ericsonweah/rawgo/primitives/cache`) — `v0.2.0`
+# RawGo Cache (`github.com/ericsonweah/rawgo/primitives/cache`) — `v0.3.0`
 
-**100% Zero-Third-Party-Dependency, 64-Shard Multi-Tier L1/L2 Caching Engine for Go.**
+**100% Zero-Third-Party-Dependency, 64-Shard Multi-Tier L1/L2 Caching Engine, Caffeine-Style Generic `WTinyLFUCache[K, V]`, and Stampede-Coalescing `SingleflightGroup[K, V]` for Go.**
 
-`rawgo-cache` (`cache.Version == "0.2.0"`) is a standalone, self-contained Go caching primitive engineered for sub-100ns L1 reads (`0 B/op`, `0 allocs/op`), segmented **Window-TinyLFU (`PolicyWTinyLFU` & `WTinyLFUCache[K, V]`)** eviction, **Vattani–Chierichetti–Lowenstein `XFetch`** probabilistic early expiration, **4-slot Cuckoo Filter** negative L2 miss short-circuiting, single-lock atomic conditional mutations, stampede-safe Stale-While-Revalidate (`SWR`), crash-safe disk persistence, authenticated AES-GCM envelope encryption, multi-node Pub/Sub L1 coherence, and Web-Cache-Deception-safe `net/http` middleware.
+`rawgo-cache` (`cache.Version == "0.3.0"`) is a standalone, self-contained Go caching primitive engineered for sub-100ns L1 reads (`0 B/op`, `0 allocs/op`), segmented **Window-TinyLFU (`PolicyWTinyLFU`, `WTinyLFUCache[K, V]`, & `SWRWTinyLFUCache[K, V]`)** eviction, **Vattani–Chierichetti–Lowenstein `XFetch`** probabilistic early expiration, **4-slot Cuckoo Filter** negative L2 miss short-circuiting, generic stampede-coalescing **`SingleflightGroup[K, V]` & `SWRLoader[K, V]`**, single-lock atomic conditional mutations, crash-safe disk persistence, authenticated AES-GCM envelope encryption, multi-node Pub/Sub L1 coherence, and Web-Cache-Deception-safe `net/http` middleware.
 
 It requires **zero RawGo MVC bootstrap, zero sibling primitives, zero `golang.org/x/...` packages, and zero CGo libraries**. Use it directly in any standard `net/http` service, gRPC server, CLI tool, background worker, third-party framework, or RawGo MVC application.
 
 ---
 
 ## Core Capabilities
+
+- **Caffeine-Style Generic `SWRWTinyLFUCache[K comparable, V any]` (`NewSWRWTinyLFUCache`)** (`v0.3.0`):
+  - `1%` Admission Window LRU + `99%` Segmented LRU (`20%` Probationary + `80%` Protected) + 1-bit Doorkeeper Bloom filter + **4-bit Count-Min Sketch** (`16` 4-bit counters packed per `uint64` with periodic SWAR `(w >> 1) & 0x7777777777777777` `0.5x` sample-window aging), optional per-entry TTL expiration, and `GetOrLoad` / `GetOrLoadSWR`.
+- **Generic Stampede-Coalescing `SingleflightGroup[K comparable, V any]` & `SWRLoader[K, V]`** (`v0.3.0`):
+  - Coalesces $N$ concurrent callers for the same comparable missing key into **exactly 1** underlying loader invocation, with per-caller context-cancellation isolation (a cancelled waiter returns `ctx.Err()` immediately without aborting healthy peers unless all waiters cancel), panic-safe `*SingleflightPanicError[K]` propagation, and `Forget(key)`.
 
 - **64 Cache-Line-Padded Shards & Zero-Allocation Hot Path**: FNV-1a lock-partitioned segments with per-shard hit counters, `int64` nanosecond deadlines (skipping `time.Now()` on non-expiring hits), and saturating frequency counters (`0` cache-line dirtying `LOCK` writes on hot keys).
 - **6 Configurable Eviction Policies + Segmented Window-TinyLFU (`v0.2.0`)**:

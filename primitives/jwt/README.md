@@ -1,8 +1,8 @@
-# `rawgo-jwt` (`github.com/ericsonweah/rawgo/primitives/jwt`)
+# `rawgo-jwt` (`github.com/ericsonweah/rawgo/primitives/jwt` `v0.3.0`)
 
-**Production-Grade, 100% Zero-Third-Party-Dependency JWT, JWS, and JWK/JWKS Primitive for Go**
+**Production-Grade, 100% Zero-Third-Party-Dependency JWT, JWS, JWK/JWKS, Deterministic CBOR, COSE, and CWT Primitive for Go**
 
-`rawgo-jwt` extends Go's native `crypto/*` and `encoding/*` standard library foundations into a complete, security-hardened JSON Web Token (RFC 7519), JSON Web Signature (RFC 7515), JSON Web Algorithms (RFC 7518 / RFC 8037 / RFC 9864), and JSON Web Key Set (RFC 7517 / RFC 7638) module.
+`rawgo-jwt` extends Go's native `crypto/*` and `encoding/*` standard library foundations into a complete, security-hardened JSON Web Token (RFC 7519), JSON Web Signature (RFC 7515), JSON Web Algorithms (RFC 7518 / RFC 8037 / RFC 9864), JSON Web Key Set (RFC 7517 / RFC 7638), Deterministic CBOR (RFC 8949), COSE (RFC 9052 / RFC 9053 / RFC 9679), and CBOR Web Token (RFC 8392 / RFC 8747) module.
 
 It has **zero third-party or `golang.org/x` dependencies**, **zero dependencies on other RawGo primitives**, starts **zero background goroutines on import or construction**, and works identically in standalone Go services and inside RawGo MVC.
 
@@ -21,6 +21,9 @@ It has **zero third-party or `golang.org/x` dependencies**, **zero dependencies 
 | **RFC 8037 & RFC 9864** | Edwards-curve Digital Signature Algorithm over Ed25519: supports both fully-specified `Ed25519` (RFC 9864) and `EdDSA` (RFC 8037) with configurable `AllowEdDSAAlias`. |
 | **RFC 8725 (JWT BCP)** | Unconditional `"none"` rejection, algorithm-to-key binding, duplicate JSON key rejection (including Unicode escapes), embedded key header (`jwk`/`jku`/`x5c`/`x5u`) rejection, and explicit `typ` / `tu` purpose isolation. |
 | **RFC 9068** | OAuth 2.0 JWT Access Token profile via `NewAccessTokenPolicy` and `SignOptions{Typ: "at+jwt"}`. |
+| **RFC 8949 (v0.2.0)** | Core Deterministic CBOR Codec (`MarshalDeterministicCBOR`, `UnmarshalCBOR`, `ValidateDeterministicCBOR`) supporting major types `0..7`, shortest-length integers/floats, canonical bytewise lexicographic map key sorting (§4.2.1), and strict rejection of indefinite-length or non-canonical CBOR. |
+| **RFC 9052 / 9053 / 9679 (v0.2.0)** | `COSE_Sign1` (`SignCOSESign1` / `VerifyCOSESign1` for `EdDSA` `-8`, `ES256` `-7` IEEE P1363 `r\|\|s`, `HMAC 256/256` `5`), `COSE_Encrypt0` (`EncryptCOSEEncrypt0` / `DecryptCOSEEncrypt0` for `A256GCM` `3`), `COSEKey` (`OKP`, `EC2`, `Symmetric`), and RFC 9679 `COSEKeyThumbprint`. |
+| **RFC 8392 / 8747 (v0.2.0)** | CBOR Web Token (`IssueCWT` / `VerifyAndValidateCWT`) supporting integer claims `1..8` (`iss`, `sub`, `aud`, `exp`, `nbf`, `iat`, `cti`, `cnf` Proof-of-Possession keys), custom claims, and clock-skew-aware validation. |
 
 ### Explicit Non-Goals & Unsupported Formats
 - **Unsecured JWTs (`"alg": "none"`)**: Permanently disallowed during both signing and verification (`ErrNoneAlgorithmDisallowed`).

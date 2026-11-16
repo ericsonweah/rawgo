@@ -174,6 +174,7 @@ func setupV080AutoJoinBenchEngine(b *testing.B) *Engine {
 	if _, err := eng.Exec(ctx, `COMMIT; ANALYZE;`); err != nil {
 		b.Fatalf("COMMIT/ANALYZE: %v", err)
 	}
+	eng.SetVectorizedExecutionEnabled(false)
 	return eng
 }
 

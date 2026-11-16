@@ -1098,6 +1098,7 @@ const (
 	jtCTE
 	jtVTab
 	jtTableFunc
+	jtLateralSubquery
 )
 
 type joinTableMeta struct {
@@ -1320,10 +1321,28 @@ func (e *Engine) buildJoinTableMetas(
 			if err := validateNonTableIndexHint(hint); err != nil {
 				return nil, err
 			}
-			m.kind = jtSubquery
 			m.relEng = e
+			if ref.Lateral {
+				m.kind = jtLateralSubquery
+				m.pinnedOrder = true
+				cols, err := e.inferLateralSubqueryColumns(ref, bindings[:origIdx], cteScope, explainCTECols)
+				if err != nil {
+					return nil, err
+				}
+				m.binding = tableBinding{
+					tableName: ref.Alias,
+					alias:     ref.Alias,
+					colNames:  cols,
+					colIndex:  makeColIndexMap(cols),
+				}
+				return m, nil
+			}
+			m.kind = jtSubquery
 			if forExplain {
-				cols := e.inferSelectColumnsReadOnly(ref.Subquery, explainCTECols, 0)
+				cols, err := applySubqueryColumnAliases(e.inferSelectColumnsReadOnly(ref.Subquery, explainCTECols, 0), ref.ColumnAliases, ref.Alias)
+				if err != nil {
+					return nil, err
+				}
 				m.binding = tableBinding{
 					tableName: ref.Alias,
 					alias:     ref.Alias,
@@ -1336,11 +1355,15 @@ func (e *Engine) buildJoinTableMetas(
 			if err != nil {
 				return nil, err
 			}
+			outCols, err := applySubqueryColumnAliases(qr.Columns, ref.ColumnAliases, ref.Alias)
+			if err != nil {
+				return nil, err
+			}
 			m.binding = tableBinding{
 				tableName: ref.Alias,
 				alias:     ref.Alias,
-				colNames:  qr.Columns,
-				colIndex:  makeColIndexMap(qr.Columns),
+				colNames:  outCols,
+				colIndex:  makeColIndexMap(outCols),
 			}
 			slices := make([]rowSlice, len(qr.Rows))
 			for i, r := range qr.Rows {
@@ -1682,6 +1705,9 @@ func analyzeExprTableRefs(ctx context.Context, bindings []tableBinding, ex Expr)
 		case *IdentExpr:
 			slot, isTrig, ok := resolveBindingSlotForIdent(ctx, bindings, n)
 			if !ok {
+				if _, _, okOut, oerr := resolveIdentFromOuterScope(ctx, n); okOut && oerr == nil {
+					return
+				}
 				res.volatile = true
 				return
 			}
@@ -2797,13 +2823,13 @@ func (e *Engine) planSelectJoinSegments(
 		})
 	}
 
-	// Build raw segments respecting JoinLeft, JoinCross/PinnedOrder, and jtTableFunc barriers.
+	// Build raw segments respecting JoinLeft, JoinCross/PinnedOrder, jtLateralSubquery, and jtTableFunc barriers.
 	var rawSegs []joinSegmentPlan
 	for i := 0; i < total; i++ {
 		m := metas[i]
-		isBarrier := m.kind == jtTableFunc || (i > 0 && (m.joinType != JoinInner || m.pinnedOrder))
+		isBarrier := m.kind == jtTableFunc || m.kind == jtLateralSubquery || (i > 0 && (m.joinType != JoinInner || m.pinnedOrder))
 		if i == 0 {
-			if m.kind == jtTableFunc {
+			if m.kind == jtTableFunc || m.kind == jtLateralSubquery {
 				rawSegs = append(rawSegs, joinSegmentPlan{kind: segPinnedStep, origSlots: []int{0}, physOrder: []int{0}})
 			} else {
 				rawSegs = append(rawSegs, joinSegmentPlan{kind: segInnerGroup, origSlots: []int{0}})
@@ -3226,6 +3252,15 @@ func (e *Engine) execSelectFromAndJoins(
 				continue
 			}
 
+			if m.kind == jtLateralSubquery {
+				workingRows, err = e.execLateralJoinPinnedStep(ctx, m, slot, total, bindings, boundMask, workingRows, params, cteScope)
+				if err != nil {
+					return nil, nil, err
+				}
+				boundMask[slot] = true
+				continue
+			}
+
 			if m.joinType == JoinAsof || m.joinType == JoinLeftAsof {
 				workingRows, err = e.execAsofJoinPinnedStep(ctx, m, slot, total, bindings, boundMask, workingRows, params, cteScope)
 				if err != nil {
@@ -3600,6 +3635,18 @@ func (e *Engine) explainSelectFromAndJoins(
 			}
 			matID := b.add(parentID, fmt.Sprintf("MATERIALIZE %s", subLabel))
 			if err := e.explainSelectIntoWithCols(ctx, b, matID, m.ref.Subquery, params, cteScope, cteCols); err != nil {
+				return err
+			}
+			b.add(parentID, fmt.Sprintf("SCAN %s", subLabel))
+			return nil
+
+		case jtLateralSubquery:
+			subLabel := m.ref.Alias
+			if subLabel == "" {
+				subLabel = "subquery"
+			}
+			corID := b.add(parentID, fmt.Sprintf("CORRELATED LATERAL SUBQUERY %s", subLabel))
+			if err := e.explainSelectIntoWithCols(ctx, b, corID, m.ref.Subquery, params, cteScope, cteCols); err != nil {
 				return err
 			}
 			b.add(parentID, fmt.Sprintf("SCAN %s", subLabel))

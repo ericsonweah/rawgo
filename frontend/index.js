@@ -28,6 +28,7 @@ import * as CRDT from './crdt/index.js';
 import * as Admin from './admin/index.js';
 import * as Storage from './storage/opfs_wal_sync.js';
 import * as Security from './security/http_sig_content_digest.js';
+import * as Crypto from './crypto/mls_treekem_ratchet.js';
 import {
   SCIMFilterBuilder,
   SCIMPatchBuilder,
@@ -83,8 +84,24 @@ import {
   PeritextDoc,
   MoveTree,
 } from './crdt/index.js';
+import {
+  encodeDeterministicCBOR,
+  computeCOSEKeyThumbprint,
+  signCOSESign1ES256,
+  verifyCOSESign1ES256,
+  createCWTPoPPresentation,
+  extractJARMTokenFromLocation,
+  verifyJARMResponseJWT,
+  JARMReplayCache,
+} from './auth/cose_cwt_jarm.js';
+import {
+  treeKEMDirectPath,
+  treeKEMCopath,
+  deriveMLSEpochSecrets,
+  DoubleRatchetClient,
+} from './crypto/mls_treekem_ratchet.js';
 
-export const RAWGO_FRONTEND_VERSION = '1.14.0';
+export const RAWGO_FRONTEND_VERSION = '1.15.0';
 export const FRONTEND_VERSION = RAWGO_FRONTEND_VERSION;
 
 export {
@@ -116,6 +133,7 @@ export {
   Admin,
   Storage,
   Security,
+  Crypto,
   SCIMFilterBuilder,
   SCIMPatchBuilder,
   SCIMDirectoryClient,
@@ -134,6 +152,18 @@ export {
   voprfFinalize,
   PrivacyPassWallet,
   DBSCClient,
+  encodeDeterministicCBOR,
+  computeCOSEKeyThumbprint,
+  signCOSESign1ES256,
+  verifyCOSESign1ES256,
+  createCWTPoPPresentation,
+  extractJARMTokenFromLocation,
+  verifyJARMResponseJWT,
+  JARMReplayCache,
+  treeKEMDirectPath,
+  treeKEMCopath,
+  deriveMLSEpochSecrets,
+  DoubleRatchetClient,
   computeContentDigestHeader,
   verifyContentDigestHeader,
   buildCanonicalHTTPMessageSignatureBase,
@@ -189,6 +219,7 @@ export function installRawGoFrontendGlobals(target = globalThis) {
     Admin,
     Storage,
     Security,
+    Crypto,
     ...(target.RawGo || {}),
     ...(target.RawNode || {}),
   };
@@ -231,5 +262,6 @@ export default {
   Admin,
   Storage,
   Security,
+  Crypto,
   installRawGoFrontendGlobals,
 };

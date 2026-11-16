@@ -2153,7 +2153,7 @@ func (e *Engine) compileIVMDefinition(name string, selectSQL string) (*Increment
 	if !ok {
 		return nil, fmt.Errorf("%w: CREATE INCREMENTAL VIEW requires a SELECT query", ErrSyntax)
 	}
-	if sel.With != nil || len(sel.Compounds) > 0 || sel.HasGroupingSets || sel.From == nil {
+	if sel.With != nil || len(sel.Compounds) > 0 || sel.HasGroupingSets || sel.Qualify != nil || sel.From == nil {
 		return nil, fmt.Errorf("%w: unsupported clause in incremental view query", ErrSyntax)
 	}
 	if sel.From.Subquery != nil || sel.From.IsTableFunc || sel.From.HasPivotOrUnpivot() {

@@ -1370,7 +1370,7 @@ func selectHasAggregatesOrWindows(stmt *SelectStmt) bool {
 	if stmt == nil {
 		return false
 	}
-	if len(stmt.GroupBy) > 0 || stmt.HasGroupingSets || stmt.Having != nil || len(stmt.NamedWindows) > 0 {
+	if len(stmt.GroupBy) > 0 || stmt.HasGroupingSets || stmt.Having != nil || stmt.Qualify != nil || len(stmt.NamedWindows) > 0 {
 		return true
 	}
 	var wins []*WindowExpr
@@ -1761,11 +1761,18 @@ func selectCoveredByExprIndex(
 		if sel.From != nil && sel.From.Subquery != nil {
 			walkSelect(sel.From.Subquery, false)
 		}
+		for _, jc := range sel.Joins {
+			if jc.Right.Subquery != nil {
+				walkSelect(jc.Right.Subquery, false)
+			}
+			walkExpr(jc.On, inTopScope)
+		}
 		walkExpr(sel.Where, inTopScope)
 		for _, gb := range sel.GroupBy {
 			walkExpr(gb, inTopScope)
 		}
 		walkExpr(sel.Having, inTopScope)
+		walkExpr(sel.Qualify, inTopScope)
 		for _, nw := range sel.NamedWindows {
 			walkWindowSpec(nw.Spec, inTopScope)
 		}

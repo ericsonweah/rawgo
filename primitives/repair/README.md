@@ -1,7 +1,15 @@
 # github.com/ericsonweah/rawgo/primitives/repair
 
-Zero-dependency standalone Go implementation of **N. Jesper Larsson & Alistair Moffat's `Re-Pair` (1999) Recursive Digram Pairing Straight-Line Grammar (`SLG`) Compressor** & Compressed Grammar Query Engine:
+Zero-dependency standalone Go implementation of **N. Jesper Larsson, Alistair Moffat & Kunihiko Sadakane's Linear-Time Bucket-Queue `Re-Pair` Straight-Line Program (`SLP`) Compressor & Compressed Random-Access Grammar Index** (`v0.2.0`).
 
-- **Iterative Max-Frequency Digram Substitution**: Replaces non-overlapping occurrences of the most frequent adjacent symbol pair $(a, b)$ with fresh nonterminals $X_r \to a \, b$ until every remaining digram in the root sequence has frequency $\le 1$.
-- **Compressed Random-Access Slicing (`ExtractRange`)**: Extracts arbitrary substrings `text[offset : offset+length]` in $O(\log |S| + \text{depth} + \text{length})$ time via prefix-sum binary search and length-guided DAG descent without full decompression.
-- **Grammar-Space Pattern Counting (`CountPattern`)**: Counts exact substring occurrences directly on the compressed Straight-Line Grammar in $O((|R| + |S|) \cdot |P|)$ time via KMP boundary-straddling dynamic programming (`pref`/`suff` windows of width $|P|-1$).
+## Capabilities
+
+- **Larsson–Sadakane Linear-Time Bucket-Queue `Re-Pair` & `SLPIndex` (`BuildSLPIndex`, `BuildSLPIndexWithMaxRules`, `NewSLPIndexFromRules`)**:
+  - Doubly-linked active symbol sequence + deterministic hash-indexed digram occurrence threads + bucketed priority queue (`O(N)` digram replacement on repetitive corpora such as Fibonacci strings, Thue–Morse sequences, pan-genome haplotypes, and structured JSON/SQL logs).
+  - Precomputes subtree expansion lengths `Len[X]` and DAG heights for every production `X -> Left Right` with 3-color DFS cycle-free DAG verification (`VerifyDAG`, `ErrCyclicGrammar`).
+  - **`ExtractSubstring(offset, length int) ([]byte, error)`**: $O(h + \text{length})$ random-access byte slice extraction directly from the compressed grammar without decompressing the full text.
+  - **`ByteAt(offset int) (byte, error)`**: Zero-allocation $O(h)$ random-access single-byte lookup.
+  - **`MarshalBinary() ([]byte, error)` & `UnmarshalSLPIndex([]byte) (*SLPIndex, error)`**: Self-contained deterministic binary serialization using uvarint-encoded productions, root sequence, and trailing IEEE CRC32 integrity verification.
+  - **`CompressionStats() SLPCompressionStats`**: Reports `OriginalBytes`, `SerializedBytes`, `RuleCount`, `GrammarHeight`, and `CompressionRatio`.
+- **Rune-Level Straight-Line Grammar & Compressed KMP Pattern Counting (`Compress`, `Grammar`, `Analyze`)**:
+  - `ExtractRange(offset, length)` and `CountPattern(pattern)` in $O((|R| + |S|) \cdot |P|)$ time via KMP boundary-straddling dynamic programming without full decompression.

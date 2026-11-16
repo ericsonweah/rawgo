@@ -1,6 +1,12 @@
-# rawgo-reconcile (`github.com/ericsonweah/rawgo/primitives/reconcile`) — `v0.2.0`
+# rawgo-reconcile (`github.com/ericsonweah/rawgo/primitives/reconcile`) — `v0.3.0`
 
-`rawgo-reconcile` (`reconcile.Version == "0.2.0"`) is RawGo's standalone, 100% zero-third-party-dependency state-convergence control loop, durable WAL-backed saga coordinator, and Merkle anti-entropy drift-detection primitive. It drives observed state toward desired state through repeatable, level-triggered operations with per-key single-flight serialization, trigger coalescing, incarnation fencing, bounded exponential backoff, retry budgets, external side-effect uncertainty barriers, durable CRC32C WAL saga quarantine & oracle sweeping, hierarchical SHA-256 Merkle tree anti-entropy diffing, and crash recovery.
+`rawgo-reconcile` (`reconcile.Version == "0.3.0"`) is RawGo's standalone, 100% zero-third-party-dependency state-convergence control loop, durable WAL-backed saga coordinator, Merkle anti-entropy drift-detection engine, and Kubernetes-style desired-state `ResourceStore` & `DesiredStateController` runtime (`ResourceVersion` CAS, `Generation` vs. `ObservedGeneration`, lifecycle `Finalizers`, `OwnerReference` cascading garbage collection, and deduplicating `RateLimitingWorkQueue[K]`).
+
+## What's New in `v0.3.0`
+
+- **Kubernetes-Style `ResourceObject` & `ResourceStore` (`NewResourceStore`)**: Optimistic `ResourceVersion` CAS (`ErrConflictResourceVersion`), `Generation` vs. `Status.ObservedGeneration`, and lifecycle `Finalizers` (`DeletionTimestamp` retention until `len(Finalizers) == 0`).
+- **Cascading `OwnerReference` Garbage Collection (`RunGarbageCollector`)**: `PropagationBackground`, `PropagationForeground`, multi-owner reference retention, and `PropagationOrphan`.
+- **Deduplicating `RateLimitingWorkQueue[K comparable]` & `DesiredStateController`**: Strict `dirty` / `processing` two-set serialization (`maxConcurrentWorkersPerKey == 1`) with bounded exponential backoff (`AddRateLimited`, `Forget`, `NumRequeues`).
 
 ## Distinction Within the RawGo Ecosystem
 

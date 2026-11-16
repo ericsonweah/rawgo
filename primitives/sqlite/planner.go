@@ -1835,8 +1835,12 @@ func (e *Engine) loadTableRef(
 		if err != nil {
 			return tableBinding{}, nil, err
 		}
-		colIdx := make(map[string]int, len(qr.Columns))
-		for i, c := range qr.Columns {
+		outCols, err := applySubqueryColumnAliases(qr.Columns, ref.ColumnAliases, ref.Alias)
+		if err != nil {
+			return tableBinding{}, nil, err
+		}
+		colIdx := make(map[string]int, len(outCols))
+		for i, c := range outCols {
 			low := strings.ToLower(c)
 			if _, exists := colIdx[low]; !exists {
 				colIdx[low] = i
@@ -1845,7 +1849,7 @@ func (e *Engine) loadTableRef(
 		b := tableBinding{
 			tableName: ref.Alias,
 			alias:     ref.Alias,
-			colNames:  qr.Columns,
+			colNames:  outCols,
 			colIndex:  colIdx,
 		}
 		slices := make([]rowSlice, len(qr.Rows))
@@ -2228,6 +2232,9 @@ func (e *Engine) execSingleSelectQuery(
 			})
 		}
 	}
+	if stmt.Qualify != nil {
+		collectWindowExprs(stmt.Qualify, &allWindowExprs)
+	}
 	for _, ob := range stmt.OrderBy {
 		collectWindowExprs(ob.Expr, &allWindowExprs)
 	}
@@ -2240,6 +2247,13 @@ func (e *Engine) execSingleSelectQuery(
 	}
 
 	if len(bindings) > 0 && len(workingRows) == 0 {
+		checkAliases := make(map[string]Value, len(expItems)*2)
+		for _, ei := range expItems {
+			if ei.alias != "" {
+				checkAliases[strings.ToLower(ei.alias)] = NullValue()
+			}
+			checkAliases[strings.ToLower(ei.label)] = NullValue()
+		}
 		checkEC := &evalContext{
 			ctx:      ctx,
 			engine:   e,
@@ -2259,6 +2273,12 @@ func (e *Engine) execSingleSelectQuery(
 				return nil, err
 			}
 		}
+		if stmt.Qualify != nil {
+			checkEC.aliases = checkAliases
+			if err := validateSelectExprIdents(checkEC, stmt.Qualify); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	// Determine whether query uses grouping/aggregation
@@ -2270,6 +2290,9 @@ func (e *Engine) execSingleSelectQuery(
 				break
 			}
 		}
+	}
+	if !isAggQuery && stmt.Qualify != nil && exprContainsAggregate(stmt.Qualify) {
+		isAggQuery = true
 	}
 	if !isAggQuery {
 		for _, ob := range stmt.OrderBy {
@@ -2436,6 +2459,17 @@ func (e *Engine) execSingleSelectQuery(
 	if len(allWindowExprs) > 0 && len(preWindowRows) > 0 {
 		var err error
 		winValsPerRow, err = e.evaluateWindowFunctions(ctx, allWindowExprs, stmt.NamedWindows, preWindowRows, bindings, params, cteScope)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Post-window QUALIFY filtering (prior to SELECT projection finalization, DISTINCT, ORDER BY, and LIMIT/OFFSET).
+	if stmt.Qualify != nil && len(preWindowRows) > 0 {
+		var err error
+		preWindowRows, winValsPerRow, err = e.applyQualifyPostWindowFilter(
+			ctx, stmt.Qualify, expItems, preWindowRows, winValsPerRow, bindings, params, cteScope,
+		)
 		if err != nil {
 			return nil, err
 		}

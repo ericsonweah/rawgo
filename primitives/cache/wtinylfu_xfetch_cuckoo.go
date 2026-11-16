@@ -12,7 +12,7 @@ import (
 )
 
 // Version is the semantic version of the rawgo-cache primitive module.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 // ============================================================================
 // 1. Window-TinyLFU (1% Window LRU + 99% SLRU [20% Probation + 80% Protected])

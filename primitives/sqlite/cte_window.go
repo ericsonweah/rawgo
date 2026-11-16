@@ -47,7 +47,7 @@ func selectReferencesTable(stmt *SelectStmt, targetName string) bool {
 			}
 		}
 	}
-	if exprReferencesTable(stmt.Where, targetName) || exprReferencesTable(stmt.Having, targetName) {
+	if exprReferencesTable(stmt.Where, targetName) || exprReferencesTable(stmt.Having, targetName) || exprReferencesTable(stmt.Qualify, targetName) {
 		return true
 	}
 	for _, ge := range stmt.GroupBy {

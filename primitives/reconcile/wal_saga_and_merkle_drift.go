@@ -22,7 +22,7 @@ import (
 )
 
 // Version is the semantic version of the rawgo-reconcile module.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 // ErrEffectUncertain indicates that a step action failed after dispatch (for example,
 // due to a network timeout, connection reset, or ambiguous transport error) leaving

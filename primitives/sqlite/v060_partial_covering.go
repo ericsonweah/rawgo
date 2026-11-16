@@ -1083,7 +1083,7 @@ func (e *Engine) extractTableIndexPredicates(
 	}
 
 	evalConst := func(ex Expr) (Value, bool) {
-		if exprReferencesIdentCtx(ctx, ex) {
+		if exprReferencesIdentCtx(ctx, ex) && !exprResolvesOnlyParamsOrOuterScope(ctx, ts, alias, ex) {
 			return Value{}, false
 		}
 		ec := &evalContext{ctx: ctx, engine: e, params: params}
@@ -1492,6 +1492,7 @@ func buildSelectTableCoveringSpec(stmt *SelectStmt, schName string, ts *tableSch
 			walkExpr(gb)
 		}
 		walkExpr(sel.Having)
+		walkExpr(sel.Qualify)
 		for _, nw := range sel.NamedWindows {
 			walkWindowSpec(nw.Spec)
 		}

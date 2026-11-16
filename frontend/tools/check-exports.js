@@ -77,6 +77,7 @@ for (const symbol of [
   'Admin',
   'Storage',
   'Security',
+  'Crypto',
   'SCIMFilterBuilder',
   'SCIMPatchBuilder',
   'SCIMDirectoryClient',
@@ -95,6 +96,18 @@ for (const symbol of [
   'voprfFinalize',
   'PrivacyPassWallet',
   'DBSCClient',
+  'encodeDeterministicCBOR',
+  'computeCOSEKeyThumbprint',
+  'signCOSESign1ES256',
+  'verifyCOSESign1ES256',
+  'createCWTPoPPresentation',
+  'extractJARMTokenFromLocation',
+  'verifyJARMResponseJWT',
+  'JARMReplayCache',
+  'treeKEMDirectPath',
+  'treeKEMCopath',
+  'deriveMLSEpochSecrets',
+  'DoubleRatchetClient',
   'computeContentDigestHeader',
   'verifyContentDigestHeader',
   'buildCanonicalHTTPMessageSignatureBase',
@@ -123,14 +136,14 @@ for (const symbol of [
   }
 }
 
-if (rootMod.RAWGO_FRONTEND_VERSION !== '1.14.0') {
-  failures.push(`Expected RAWGO_FRONTEND_VERSION === "1.14.0", got "${rootMod.RAWGO_FRONTEND_VERSION}"`);
+if (rootMod.RAWGO_FRONTEND_VERSION !== '1.15.0') {
+  failures.push(`Expected RAWGO_FRONTEND_VERSION === "1.15.0", got "${rootMod.RAWGO_FRONTEND_VERSION}"`);
 }
-if (exportedCount !== 51) {
-  failures.push(`Expected 51 exact package entrypoints, got ${exportedCount}`);
+if (exportedCount !== 53) {
+  failures.push(`Expected 53 exact package entrypoints, got ${exportedCount}`);
 }
-if (importAliasCount !== 38) {
-  failures.push(`Expected 38 #imports aliases, got ${importAliasCount}`);
+if (importAliasCount !== 40) {
+  failures.push(`Expected 40 #imports aliases, got ${importAliasCount}`);
 }
 
 for (const authSymbol of [
@@ -236,6 +249,14 @@ for (const authSymbol of [
   'voprfFinalize',
   'PrivacyPassWallet',
   'DBSCClient',
+  'encodeDeterministicCBOR',
+  'computeCOSEKeyThumbprint',
+  'signCOSESign1ES256',
+  'verifyCOSESign1ES256',
+  'createCWTPoPPresentation',
+  'extractJARMTokenFromLocation',
+  'verifyJARMResponseJWT',
+  'JARMReplayCache',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);
@@ -347,10 +368,26 @@ try {
   ) {
     failures.push('#security/http-sig-content-digest import alias did not expose computeContentDigestHeader and installRawGoTrustedTypesPolicy');
   }
+  const coseAliasMod = await import('#auth/cose-cwt-jarm');
+  if (
+    typeof coseAliasMod.encodeDeterministicCBOR !== 'function'
+    || typeof coseAliasMod.createCWTPoPPresentation !== 'function'
+    || typeof coseAliasMod.verifyJARMResponseJWT !== 'function'
+  ) {
+    failures.push('#auth/cose-cwt-jarm import alias did not expose encodeDeterministicCBOR, createCWTPoPPresentation, and verifyJARMResponseJWT');
+  }
+  const mlsAliasMod = await import('#crypto/mls-treekem-ratchet');
+  if (
+    typeof mlsAliasMod.treeKEMDirectPath !== 'function'
+    || typeof mlsAliasMod.deriveMLSEpochSecrets !== 'function'
+    || typeof mlsAliasMod.DoubleRatchetClient !== 'function'
+  ) {
+    failures.push('#crypto/mls-treekem-ratchet import alias did not expose treeKEMDirectPath, deriveMLSEpochSecrets, and DoubleRatchetClient');
+  }
   const { runPRFStepUpAndOPFSWALTests } = await import('./test-prf-stepup-and-opfs-wal.mjs');
   await runPRFStepUpAndOPFSWALTests();
 } catch (error) {
-  failures.push(`#imports dynamic import or v1.14.0 suite failed: ${error?.stack || error}`);
+  failures.push(`#imports dynamic import or v1.15.0 suite failed: ${error?.stack || error}`);
 }
 
 if (failures.length) {

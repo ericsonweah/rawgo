@@ -12,8 +12,8 @@ import (
 )
 
 func TestV0150MergeInto_SQL2016UpsertDeleteSubqueryCTEWithoutRowIDAndSQLite3Integrity(t *testing.T) {
-	if Version != "v0.16.0" {
-		t.Fatalf("Version = %q, want %q", Version, "v0.16.0")
+	if Version != "v0.17.0" {
+		t.Fatalf("Version = %q, want %q", Version, "v0.17.0")
 	}
 
 	tmpDir := t.TempDir()

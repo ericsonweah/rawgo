@@ -2585,7 +2585,7 @@ func parseSupportedVectorAggExpr(ts *tableSchema, alias string, ex Expr) (op Vec
 }
 
 func (e *Engine) canExplainVectorizedGroupBy(ctx context.Context, stmt *SelectStmt, cteScope map[string]bool) bool {
-	if !e.VectorizedExecutionEnabled() || stmt == nil || stmt.From == nil || stmt.HasGroupingSets || stmt.Having != nil || stmt.Distinct || len(stmt.NamedWindows) > 0 {
+	if !e.VectorizedExecutionEnabled() || stmt == nil || stmt.From == nil || stmt.HasGroupingSets || stmt.Having != nil || stmt.Qualify != nil || stmt.Distinct || len(stmt.NamedWindows) > 0 {
 		return false
 	}
 	if len(stmt.GroupBy) == 0 {
@@ -2634,7 +2634,7 @@ func buildSingleTableVectorAggPlan(
 	itemMappings []vecSQLSelectItemMapping,
 	ok bool,
 ) {
-	if stmt == nil || len(stmt.Items) == 0 || stmt.Distinct || stmt.HasGroupingSets || stmt.Having != nil || len(stmt.NamedWindows) > 0 {
+	if stmt == nil || len(stmt.Items) == 0 || stmt.Distinct || stmt.HasGroupingSets || stmt.Having != nil || stmt.Qualify != nil || len(stmt.NamedWindows) > 0 {
 		return nil, nil, nil, nil, false
 	}
 
@@ -3006,7 +3006,7 @@ func (e *Engine) matchVectorizedJoinSQLPlan(
 	if !e.VectorizedExecutionEnabled() || stmt == nil || stmt.From == nil || len(stmt.Joins) != 1 {
 		return nil, false
 	}
-	if stmt.Distinct || stmt.HasGroupingSets || stmt.Having != nil || len(stmt.NamedWindows) > 0 {
+	if stmt.Distinct || stmt.HasGroupingSets || stmt.Having != nil || stmt.Qualify != nil || len(stmt.NamedWindows) > 0 {
 		return nil, false
 	}
 	jc := stmt.Joins[0]
@@ -3481,7 +3481,10 @@ func (e *Engine) tryExecVectorizedSelect(
 	params []NamedParam,
 	cteScope map[string]*materializedCTE,
 ) (*QueryResult, bool, error) {
-	if !e.VectorizedExecutionEnabled() || stmt == nil || stmt.From == nil || stmt.Distinct || stmt.HasGroupingSets || stmt.Having != nil || len(stmt.NamedWindows) > 0 {
+	if !e.VectorizedExecutionEnabled() || stmt == nil || stmt.From == nil || stmt.Distinct || stmt.HasGroupingSets || stmt.Having != nil || stmt.Qualify != nil || len(stmt.NamedWindows) > 0 {
+		return nil, false, nil
+	}
+	if ctx != nil && ctx.Value(outerQueryScopeKey{}) != nil {
 		return nil, false, nil
 	}
 

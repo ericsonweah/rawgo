@@ -16,8 +16,8 @@ import (
 )
 
 func TestCacheVersionV020(t *testing.T) {
-	if cache.Version != "0.2.0" {
-		t.Fatalf("expected cache.Version = %q, got %q", "0.2.0", cache.Version)
+	if cache.Version != "0.3.0" {
+		t.Fatalf("expected cache.Version = %q, got %q", "0.3.0", cache.Version)
 	}
 }
 
