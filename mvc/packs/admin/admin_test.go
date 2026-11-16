@@ -20,6 +20,7 @@ import (
 	rawadmin "github.com/ericsonweah/rawgo/primitives/admin"
 	"github.com/ericsonweah/rawgo/primitives/config"
 	"github.com/ericsonweah/rawgo/primitives/editor"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
 	"github.com/ericsonweah/rawgo/primitives/raft"
 	"github.com/ericsonweah/rawgo/primitives/security"
 	"github.com/ericsonweah/rawgo/primitives/wasm"
@@ -397,5 +398,158 @@ func TestAdminPackV2RaftClusterSQLiteCMSCRDTAndWASISandbox(t *testing.T) {
 	reloaded, revs, err := reopenPack.Panel.GetContent("t_cluster", "post", "post_wasi_raft")
 	if err != nil || reloaded.Title != "Distributed WASI Block Bulletin" || len(revs) != 1 {
 		t.Fatalf("SQLite CMSBackend reopen mismatch: err=%v post=%+v revs=%d", err, reloaded, len(revs))
+	}
+}
+
+func TestAdminPackV4MultilingualPrivacyAnalyticsAICopilotAndMCP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cfg := config.New()
+	cfg.Set("APP_NAME", "AdminV4Studio")
+	cfg.Set("APP_SECRET", "admin-v4-studio-secret-key-2026")
+	cfg.Set("DATA_DIR", t.TempDir())
+
+	pack := adminpack.New(adminpack.Options{
+		AllowUnauthenticated: true,
+		Locales: []rawadmin.LocaleSpec{
+			{Code: "en", Label: "English", IsDefault: true},
+			{Code: "es", Label: "Español"},
+			{Code: "ar", Label: "العربية"},
+		},
+	})
+	app, err := core.New(core.Options{Config: cfg, Extensions: []core.Extension{pack}})
+	if err != nil {
+		t.Fatalf("core.New: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	// Verify RTL directionality auto-detected via primitives/i18n
+	foundRTL := false
+	for _, loc := range pack.Panel.Locales() {
+		if loc.Code == "ar" && loc.Direction == "rtl" {
+			foundRTL = true
+		}
+	}
+	if !foundRTL {
+		t.Fatalf("expected Arabic locale direction=rtl via primitives/i18n, got %+v", pack.Panel.Locales())
+	}
+
+	op := &rawadmin.Principal{ID: "editor_chief", TenantID: "t_v4", IsSuperAdmin: true}
+	post1, err := pack.Panel.SaveContent(ctx, op, "post", "", rawadmin.ContentInput{
+		ID:      "post_consensus",
+		Title:   "Linearizable Raft ReadIndex Architecture",
+		Excerpt: "Zero-dependency quorum consensus without lease drift.",
+		Blocks: []rawadmin.ContentBlock{
+			{ID: "b1", Type: "paragraph", Text: "Raft ReadIndex guarantees linearizable reads across sovereign Go clusters."},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveContent: %v", err)
+	}
+	_, _ = pack.Panel.TransitionContent(ctx, op, "post", post1.ID, rawadmin.StatusPublished, nil)
+	if err := pack.IndexContentForSearch(ctx, post1); err != nil {
+		t.Fatalf("IndexContentForSearch: %v", err)
+	}
+
+	// 1. Save Spanish translation and verify Accept-Language negotiation + Headless Delivery ?locale=es
+	_, err = pack.Panel.SaveContentTranslation(ctx, op, "post", post1.ID, "es", rawadmin.ContentInput{
+		Title:   "Arquitectura ReadIndex Linealizable en Raft",
+		Slug:    "arquitectura-readindex-raft",
+		Excerpt: "Consenso de quórum sin dependencias externas.",
+		Blocks: []rawadmin.ContentBlock{
+			{ID: "b1_es", Type: "paragraph", Text: "ReadIndex garantiza lecturas linealizables en clústeres Go soberanos."},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveContentTranslation es: %v", err)
+	}
+
+	langReq := httptest.NewRequest(http.MethodGet, "/posts", nil)
+	langReq.Header.Set("Accept-Language", "es-MX,es;q=0.9,en;q=0.7")
+	if gotLoc := adminpack.NegotiateRequestLocale(langReq, pack.Panel); gotLoc != "es" {
+		t.Fatalf("expected NegotiateRequestLocale='es', got %q", gotLoc)
+	}
+
+	dlvTok, err := pack.Panel.IssueDeliveryToken(op, "v4-edge", []string{"post"}, time.Hour)
+	if err != nil {
+		t.Fatalf("IssueDeliveryToken: %v", err)
+	}
+	dlvReq := httptest.NewRequest(http.MethodGet, "/admin/delivery/content/post?locale=es", nil)
+	dlvReq.Header.Set("Authorization", "Bearer "+dlvTok)
+	dlvRec := httptest.NewRecorder()
+	app.ServeHTTP(dlvRec, dlvReq)
+	if dlvRec.Code != http.StatusOK || !strings.Contains(dlvRec.Body.String(), "Arquitectura ReadIndex Linealizable") {
+		t.Fatalf("localized delivery failed (%d): %s", dlvRec.Code, dlvRec.Body.String())
+	}
+
+	// 2. Record cookie-free Privacy Analytics beacon (view + read completion)
+	beaconView := httptest.NewRequest(http.MethodPost, "/admin/beacon", strings.NewReader(`{"tenant_id":"t_v4","content_id":"post_consensus","path":"/posts/linearizable-raft","event":"view"}`))
+	beaconView.Header.Set("Content-Type", "application/json")
+	beaconView.Header.Set("User-Agent", "RawGoReader/1.0")
+	beaconViewRec := httptest.NewRecorder()
+	app.ServeHTTP(beaconViewRec, beaconView)
+	if beaconViewRec.Code != http.StatusNoContent {
+		t.Fatalf("POST /admin/beacon view expected 204, got %d", beaconViewRec.Code)
+	}
+
+	beaconReq := httptest.NewRequest(http.MethodPost, "/admin/beacon", strings.NewReader(`{"tenant_id":"t_v4","content_id":"post_consensus","path":"/posts/linearizable-raft","event":"complete","read_seconds":42}`))
+	beaconReq.Header.Set("Content-Type", "application/json")
+	beaconReq.Header.Set("User-Agent", "RawGoReader/1.0")
+	beaconRec := httptest.NewRecorder()
+	app.ServeHTTP(beaconRec, beaconReq)
+	if beaconRec.Code != http.StatusNoContent {
+		t.Fatalf("POST /admin/beacon expected 204, got %d", beaconRec.Code)
+	}
+
+	// 3. Verify AI + Vector Editorial Co-Pilot returns AI synthesis + HNSW related-content recommendation
+	assistRes, err := pack.Panel.RunEditorialAssist(ctx, op, rawadmin.AssistRequest{
+		Task:    "seo_meta",
+		Title:   "Scaling Quorum Consensus Reads in Go",
+		Excerpt: "Comparing ReadIndex and Raft quorum latency.",
+		Blocks: []rawadmin.ContentBlock{
+			{ID: "d1", Type: "paragraph", Text: "Linearizable Raft clusters avoid clock skew bugs."},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunEditorialAssist: %v", err)
+	}
+	joinedNotes := strings.Join(assistRes.Notes, " | ")
+	if !strings.Contains(assistRes.Provider, "rawgo-ai") || !strings.Contains(joinedNotes, "Related content match") {
+		t.Fatalf("expected rawgo-ai+vector provider and semantic match note, got provider=%q notes=%v", assistRes.Provider, assistRes.Notes)
+	}
+
+	// 4. Verify Model Context Protocol (MCP) tools over HTTP (/ _packs/admin/mcp)
+	ts := httptest.NewServer(app)
+	defer ts.Close()
+
+	mcpCli, err := mcp.DialHTTP(ctx, ts.URL+"/_packs/admin/mcp", mcp.HTTPClientConfig{
+		HTTPClient: ts.Client(),
+	})
+	if err != nil {
+		t.Fatalf("mcp.DialHTTP: %v", err)
+	}
+	defer func() { _ = mcpCli.Close() }()
+
+	cmsListOut, err := mcp.CallTypedTool[map[string]any](ctx, mcpCli, "admin.cms.list", map[string]any{
+		"tenant_id": "t_v4",
+		"locale":    "es",
+	})
+	if err != nil {
+		t.Fatalf("MCP admin.cms.list: %v", err)
+	}
+	rawListJSON, _ := json.Marshal(cmsListOut)
+	if !strings.Contains(string(rawListJSON), "Arquitectura ReadIndex Linealizable") {
+		t.Fatalf("expected Spanish localized post in MCP admin.cms.list output, got %s", string(rawListJSON))
+	}
+
+	analyticsOut, err := mcp.CallTypedTool[rawadmin.AnalyticsReport](ctx, mcpCli, "admin.analytics.report", map[string]any{
+		"tenant_id": "t_v4",
+	})
+	if err != nil || analyticsOut.TotalViews != 1 || analyticsOut.TotalReadCompletions != 1 {
+		t.Fatalf("MCP admin.analytics.report mismatch: err=%v report=%+v", err, analyticsOut)
 	}
 }

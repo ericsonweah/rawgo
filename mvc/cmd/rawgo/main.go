@@ -800,7 +800,7 @@ type scaffoldBuildOptions struct {
 }
 
 var supportedCorePackPrimitives = map[string][]string{
-	"admin":         {"admin", "sqlite", "search", "editor", "image", "storage", "crdt", "raft", "wasm", "wasi"},
+	"admin":         {"admin", "sqlite", "search", "editor", "image", "storage", "crdt", "raft", "wasm", "wasi", "ai", "mcp", "vector", "i18n"},
 	"ai":            {"ai", "vector", "search"},
 	"commerce":      {"payment", "pdf", "i18n", "feature"},
 	"data":          {"sql", "sqlite", "rawmongo", "bson"},
@@ -819,7 +819,7 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 	modulePrefix := fs.String("module-prefix", defaultModulePrefix, "Module namespace prefix for generated imports and requires")
 	mvcVersion := fs.String("mvc-version", "v0.1.0", "Target rawgo mvc module version in generated go.mod")
 	stripReplaces := fs.Bool("strip-local-replaces", false, "Omit local replace directives in generated go.mod (post-tag published mode)")
-	packsFlag := fs.String("packs", "", "Optional comma-separated domain packs for --profile core (ai,commerce,data,observability,ops,protocol)")
+	packsFlag := fs.String("packs", "", "Optional comma-separated domain packs for --profile core (admin,ai,commerce,data,observability,ops,protocol)")
 	force := fs.Bool("force", false, "Allow overwriting existing scaffold files")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -855,7 +855,7 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 				continue
 			}
 			if _, ok := supportedCorePackPrimitives[p]; !ok {
-				fmt.Fprintf(stderr, "scaffold error: unknown domain pack %q (expected ai, commerce, data, observability, ops, or protocol)\n", p)
+				fmt.Fprintf(stderr, "scaffold error: unknown domain pack %q (expected admin, ai, commerce, data, observability, ops, or protocol)\n", p)
 				return 2
 			}
 			if !seen[p] {
@@ -1069,14 +1069,37 @@ func TestGeneratedStarterApp(t *testing.T) {
 	if profile == "core" {
 		var packImports strings.Builder
 		var packExprs []string
+		hasAdminPack := false
 		for _, pk := range opts.Packs {
 			alias := pk + "pack"
 			fmt.Fprintf(&packImports, "\t%s %q\n", alias, modPrefix+"/mvc/packs/"+pk)
-			packExprs = append(packExprs, alias+".New()")
+			if pk == "admin" {
+				hasAdminPack = true
+				packExprs = append(packExprs, alias+`.New(`+alias+`.Options{BrandTitle: `+fmt.Sprintf("%q", cleanName)+`, AllowUnauthenticated: os.Getenv("APP_ENV") != "production"})`)
+			} else {
+				packExprs = append(packExprs, alias+".New()")
+			}
 		}
 		coreOptsBody := "Config: cfg"
 		if len(packExprs) > 0 {
 			coreOptsBody = fmt.Sprintf("Config: cfg, Extensions: []core.Extension{%s}", strings.Join(packExprs, ", "))
+		}
+		homeBody := fmt.Sprintf("<h1>%s (Core Kernel)</h1>", cleanName)
+		var adminTestBlock string
+		if hasAdminPack {
+			homeBody = fmt.Sprintf("<h1>%s (Core Kernel + Admin Studio)</h1><p><a href=\"/admin\">Open Admin &amp; Block Studio</a></p>", cleanName)
+			adminTestBlock = `
+	aRec := httptest.NewRecorder()
+	app.ServeHTTP(aRec, httptest.NewRequest(http.MethodGet, "/_packs/admin/status", nil))
+	if aRec.Code != http.StatusOK || !strings.Contains(aRec.Body.String(), "\"pack\":\"admin\"") {
+		t.Fatalf("GET /_packs/admin/status status=%d body=%s", aRec.Code, aRec.Body.String())
+	}
+	uRec := httptest.NewRecorder()
+	app.ServeHTTP(uRec, httptest.NewRequest(http.MethodGet, "/admin", nil))
+	if uRec.Code != http.StatusOK || !strings.Contains(uRec.Body.String(), "Command Palette") {
+		t.Fatalf("GET /admin status=%d body=%s", uRec.Code, uRec.Body.String())
+	}
+`
 		}
 
 		mainGo := fmt.Sprintf(`package main
@@ -1101,7 +1124,7 @@ func NewCoreApp(dataDir string) (*core.App, error) {
 	}
 	app.Router.Get("/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte("<h1>" + %q + " (Core Kernel)</h1>"))
+		_, _ = w.Write([]byte(%q))
 	}).Name("home")
 	return app, nil
 }
@@ -1122,7 +1145,7 @@ func main() {
 	defer app.Shutdown(ctx)
 	_ = http.ListenAndServe("127.0.0.1:8080", app.Handler())
 }
-`, modPrefix+"/mvc/core", packImports.String(), modPrefix+"/primitives/config", cleanName, coreOptsBody, cleanName)
+`, modPrefix+"/mvc/core", packImports.String(), modPrefix+"/primitives/config", cleanName, coreOptsBody, homeBody)
 
 		mainTestGo := fmt.Sprintf(`package main
 
@@ -1154,9 +1177,9 @@ func TestGeneratedCoreStarterApp(t *testing.T) {
 	app.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/_core/manifest", nil))
 	if mRec.Code != http.StatusOK || !strings.Contains(mRec.Body.String(), "\"core_primitives\":20") {
 		t.Fatalf("GET /_core/manifest status=%%d body=%%s", mRec.Code, mRec.Body.String())
-	}
+	}%s
 }
-`, cleanName)
+`, cleanName, adminTestBlock)
 		return modBuf.String(), mainGo, mainTestGo
 	}
 

@@ -22,16 +22,16 @@ import (
 )
 
 func TestMVCAdminPanelUnifiedBackOfficeAndCMSStudioEndToEnd(t *testing.T) {
-	// 1. Verify "admin" v0.3.0 is listed in mvc.IntegratedPrimitives().
+	// 1. Verify "admin" v0.4.0 is listed in mvc.IntegratedPrimitives().
 	foundAdmin := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "admin" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/admin" && p.Version == "v0.3.0" {
+		if p.Name == "admin" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/admin" && p.Version == "v0.4.0" {
 			foundAdmin = true
 			break
 		}
 	}
 	if !foundAdmin {
-		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/admin v0.3.0 in mvc.IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/admin v0.4.0 in mvc.IntegratedPrimitives()")
 	}
 
 	cfg := config.New()
@@ -257,7 +257,39 @@ func TestMVCAdminPanelUnifiedBackOfficeAndCMSStudioEndToEnd(t *testing.T) {
 		t.Fatalf("expected StaticExportManifest PublishedCount=1, got %+v", expRes)
 	}
 
-	// 6. Verify GET /admin Dashboard renders KPIs & Audit Trail
+	// 6. Verify V4 Multilingual Translation, Cookie-Free Privacy Analytics Beacon, and AI Editorial Co-Pilot
+	trEsReq := httptest.NewRequest(http.MethodPost, "/admin/api/cms/post/post_mvc_1/translations/es", strings.NewReader(`{
+		"title": "Go Full-Stack Sin Dependencias",
+		"slug": "go-fullstack-sin-dependencias",
+		"excerpt": "Compuesto por primitivas independientes.",
+		"blocks": [{"id": "b1_es", "type": "paragraph", "text": "Renderizado en servidor con mejora progresiva."}]
+	}`))
+	trEsReq.Header.Set("Authorization", "Bearer "+tok)
+	trEsReq.Header.Set("Content-Type", "application/json")
+	trEsRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(trEsRec, trEsReq)
+	if trEsRec.Code != http.StatusOK || !strings.Contains(trEsRec.Body.String(), "Go Full-Stack Sin Dependencias") {
+		t.Fatalf("POST /admin/api/cms/post/post_mvc_1/translations/es failed (%d): %s", trEsRec.Code, trEsRec.Body.String())
+	}
+
+	beaconReq := httptest.NewRequest(http.MethodPost, "/admin/beacon", strings.NewReader(`{"tenant_id":"tenant_mvc","content_id":"post_mvc_1","path":"/posts/post-mvc-1","event":"complete","read_seconds":35}`))
+	beaconReq.Header.Set("Content-Type", "application/json")
+	beaconRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(beaconRec, beaconReq)
+	if beaconRec.Code != http.StatusNoContent {
+		t.Fatalf("POST /admin/beacon expected 204, got %d", beaconRec.Code)
+	}
+
+	aiReq := httptest.NewRequest(http.MethodPost, "/admin/api/ai/assist", strings.NewReader(`{"task":"seo_meta","title":"Full-Stack Go Architecture","blocks":[{"type":"paragraph","text":"Zero third-party dependencies across HTTP, SQLite, and CMS."}]}`))
+	aiReq.Header.Set("Authorization", "Bearer "+tok)
+	aiReq.Header.Set("Content-Type", "application/json")
+	aiRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(aiRec, aiReq)
+	if aiRec.Code != http.StatusOK || !strings.Contains(aiRec.Body.String(), "rawgo-ai") {
+		t.Fatalf("POST /admin/api/ai/assist failed (%d): %s", aiRec.Code, aiRec.Body.String())
+	}
+
+	// 7. Verify GET /admin Dashboard renders KPIs & Audit Trail
 	dashReq := httptest.NewRequest(http.MethodGet, "/admin", nil)
 	dashReq.Header.Set("Authorization", "Bearer "+tok)
 	dashRec := httptest.NewRecorder()

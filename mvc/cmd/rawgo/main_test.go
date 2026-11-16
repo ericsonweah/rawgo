@@ -432,4 +432,42 @@ func TestRawGoCLIGoStrengthsInspectAndBoundaryAudits(t *testing.T) {
 	}
 }
 
+func TestScaffoldCoreProfileWithAdminPack(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	targetDir := filepath.Join(t.TempDir(), "my-press")
+	repoRoot, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := Run([]string{
+		"scaffold",
+		"--dir", targetDir,
+		"--name", "mypress",
+		"--profile", "core",
+		"--packs", "admin",
+		"--rawgo-root", repoRoot,
+	}, &out, &errBuf); code != 0 {
+		t.Fatalf("scaffold --profile core --packs admin exited %d: %s", code, errBuf.String())
+	}
+
+	tidyCmd := exec.Command("go", "mod", "tidy")
+	tidyCmd.Dir = targetDir
+	tidyCmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local")
+	if tidyOut, tErr := tidyCmd.CombinedOutput(); tErr != nil {
+		t.Fatalf("generated core+admin starter failed 'go mod tidy': %v\n%s", tErr, string(tidyOut))
+	}
+
+	testCmd := exec.Command("go", "test", "-v", "./...")
+	testCmd.Dir = targetDir
+	testCmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local")
+	testOut, err := testCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("generated core+admin starter failed 'go test ./...': %v\n%s", err, string(testOut))
+	}
+	if !strings.Contains(string(testOut), "PASS") {
+		t.Fatalf("expected PASS in generated core+admin starter tests: %s", string(testOut))
+	}
+}
+
+
 

@@ -62,6 +62,8 @@ func (app *App) configureAdminPanelIntegration(secretBytes []byte) error {
 		Store:      &mvcStoreDataStore{app: app},
 		Collab:     adminpack.NewCRDTCollabEngine("mvc-admin", 2*time.Minute),
 		Audit:      &mvcPanelAuditSink{app: app, inner: localAudit},
+		Assistant:  adminpack.NewAIVectorEditorialAssistant(app.AI),
+		Locales:    adminpack.NormalizeLocaleSpecs(nil),
 		CSRFSecret: csrfKey,
 		Authenticator: rawadmin.AuthenticatorFunc(func(r *http.Request) (*rawadmin.Principal, error) {
 			return app.resolveMVCAdminPrincipal(r)

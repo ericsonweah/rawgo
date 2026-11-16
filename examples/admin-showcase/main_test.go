@@ -187,4 +187,21 @@ func TestStandaloneAdminShowcaseEndToEndWithoutMVC(t *testing.T) {
 	if formRec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 submitting /forms/contact, got %d: %s", formRec.Code, formRec.Body.String())
 	}
+
+	// Verify V4 Privacy Analytics Beacon + Analytics UI + Editorial Co-Pilot without MVC
+	beaconReq := httptest.NewRequest(http.MethodPost, "/admin/beacon", strings.NewReader(`{"tenant_id":"tenant_studio","path":"/posts/why-single-binary-admin-matters","event":"complete","read_seconds":60}`))
+	beaconReq.Header.Set("Content-Type", "application/json")
+	beaconRec := httptest.NewRecorder()
+	mux.ServeHTTP(beaconRec, beaconReq)
+	if beaconRec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 on /admin/beacon, got %d", beaconRec.Code)
+	}
+
+	analyticsPage := httptest.NewRequest(http.MethodGet, "/admin/analytics", nil)
+	analyticsPage.Header.Set("X-Demo-User", "admin")
+	analyticsRec := httptest.NewRecorder()
+	mux.ServeHTTP(analyticsRec, analyticsPage)
+	if analyticsRec.Code != http.StatusOK || !strings.Contains(analyticsRec.Body.String(), "Privacy Analytics") {
+		t.Fatalf("GET /admin/analytics failed (%d)", analyticsRec.Code)
+	}
 }

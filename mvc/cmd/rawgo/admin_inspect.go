@@ -123,6 +123,30 @@ func cmdAdminInspect(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "admin-inspect FAILED GET /admin/delivery/content/post status=%d\n", dlvRec.Code)
 			return 1
 		}
+		// Verify V4 Multilingual Translation, Privacy Analytics & AI Editorial Co-Pilot
+		if _, err := pack.Panel.SaveContentTranslation(ctx, op, "post", post.ID, "es", rawadmin.ContentInput{
+			Title:   "Boletín de Preparación Operativa",
+			Slug:    "boletin-preparacion-operativa",
+			Excerpt: "SQLite + Estudio CMS verificado.",
+			Blocks:  []rawadmin.ContentBlock{{Type: "paragraph", Text: "Verificado sin dependencias externas."}},
+		}); err != nil {
+			fmt.Fprintf(stderr, "admin-inspect FAILED SaveContentTranslation: %v\n", err)
+			return 1
+		}
+		pack.Panel.RecordAnalyticsEvent(ctx, "inspect-visitor", rawadmin.AnalyticsEventInput{
+			ContentID:   post.ID,
+			Path:        "/posts/operational-readiness-bulletin",
+			Event:       "complete",
+			ReadSeconds: 45,
+		})
+		if _, err := pack.Panel.RunEditorialAssist(ctx, op, rawadmin.AssistRequest{
+			Task:  "seo_meta",
+			Title: "Operational Readiness Bulletin",
+		}); err != nil {
+			fmt.Fprintf(stderr, "admin-inspect FAILED RunEditorialAssist: %v\n", err)
+			return 1
+		}
+
 		staticMan, err := pack.Panel.ExportStaticSite(ctx, op, rawadmin.StaticExportOptions{
 			SiteURL:   "https://inspect.rawgo.example",
 			OutputDir: filepath.Join(tmpDir, "static-site"),

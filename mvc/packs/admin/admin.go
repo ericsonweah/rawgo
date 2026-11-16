@@ -25,10 +25,12 @@ import (
 	"github.com/ericsonweah/rawgo/mvc/core"
 	"github.com/ericsonweah/rawgo/primitives/access"
 	rawadmin "github.com/ericsonweah/rawgo/primitives/admin"
+	rawai "github.com/ericsonweah/rawgo/primitives/ai"
 	"github.com/ericsonweah/rawgo/primitives/editor"
 	"github.com/ericsonweah/rawgo/primitives/event"
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 	rawimage "github.com/ericsonweah/rawgo/primitives/image"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
 	"github.com/ericsonweah/rawgo/primitives/raft"
 	"github.com/ericsonweah/rawgo/primitives/router"
 	"github.com/ericsonweah/rawgo/primitives/search"
@@ -36,6 +38,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/sqlite"
 	"github.com/ericsonweah/rawgo/primitives/storage"
 	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/vector"
 )
 
 // Options configures the opt-in Admin & Publishing Extension pack.
@@ -50,9 +53,12 @@ type Options struct {
 	ThumbnailMaxDim      int // Defaults to 320px
 	ReplicaID            string
 	RaftNode             *raft.Node
+	Locales              []rawadmin.LocaleSpec
+	AIClient             *rawai.Client
+	MCPHTTPConfig        mcp.HTTPConfig
 }
 
-// Pack attaches primitives/admin plus SQLite, Search, Editor, Image, Storage, CRDT, Raft, and Wasm/WASI onto core.App.
+// Pack attaches primitives/admin plus SQLite, Search, Editor, Image, Storage, CRDT, Raft, Wasm/WASI, AI, Vector, i18n, and MCP onto core.App.
 type Pack struct {
 	opts          Options
 	app           *core.App
@@ -66,6 +72,10 @@ type Pack struct {
 	Search        *search.Engine
 	MediaDisk     *storage.Storage
 	ImageProc     *rawimage.Processor
+	Assistant     *AIVectorEditorialAssistant
+	Vectors       *vector.Index
+	MCPServer     *mcp.Server
+	MCPHandler    *mcp.HTTPHandler
 }
 
 // New creates an opt-in Admin & Publishing Extension pack for core.App.
@@ -81,7 +91,7 @@ func (p *Pack) Name() string { return "admin" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "admin", ModulePath: "github.com/ericsonweah/rawgo/primitives/admin", Version: "v0.3.0"},
+		{Name: "admin", ModulePath: "github.com/ericsonweah/rawgo/primitives/admin", Version: "v0.4.0"},
 		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.15.0"},
 		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.1.0"},
 		{Name: "editor", ModulePath: "github.com/ericsonweah/rawgo/primitives/editor", Version: "v0.1.0"},
@@ -91,6 +101,10 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "raft", ModulePath: "github.com/ericsonweah/rawgo/primitives/raft", Version: "v0.3.0"},
 		{Name: "wasm", ModulePath: "github.com/ericsonweah/rawgo/primitives/wasm", Version: "v0.2.0"},
 		{Name: "wasi", ModulePath: "github.com/ericsonweah/rawgo/primitives/wasi", Version: "v0.2.0"},
+		{Name: "ai", ModulePath: "github.com/ericsonweah/rawgo/primitives/ai", Version: "v0.1.0"},
+		{Name: "mcp", ModulePath: "github.com/ericsonweah/rawgo/primitives/mcp", Version: "v0.2.0"},
+		{Name: "vector", ModulePath: "github.com/ericsonweah/rawgo/primitives/vector", Version: "v0.2.0"},
+		{Name: "i18n", ModulePath: "github.com/ericsonweah/rawgo/primitives/i18n", Version: "v0.1.0"},
 	}
 }
 
@@ -182,6 +196,9 @@ func (p *Pack) Attach(app *core.App) error {
 		thumbDim = 320
 	}
 
+	assistant := NewAIVectorEditorialAssistant(p.opts.AIClient)
+	normLocales := NormalizeLocaleSpecs(p.opts.Locales)
+
 	panel, err := rawadmin.New(rawadmin.Config{
 		BrandTitle:           brand,
 		Prefix:               prefix,
@@ -192,6 +209,8 @@ func (p *Pack) Attach(app *core.App) error {
 		ClusterReplicator:    clusterRepl,
 		Collab:               crdtCollab,
 		Audit:                bridgedAudit,
+		Assistant:            assistant,
+		Locales:              normLocales,
 		AllowUnauthenticated: p.opts.AllowUnauthenticated,
 		DisableCMS:           p.opts.DisableCMS,
 		CSRFSecret:           secretBytes,
@@ -320,10 +339,12 @@ func (p *Pack) Attach(app *core.App) error {
 				Value:    val,
 				Delta:    fmt.Sprintf("%d BM25 docs indexed", bm25.Stats().Documents),
 				Tone:     tone,
-				Subtitle: "Zero-CGo SQLite v0.14.0 + Search",
+				Subtitle: "Zero-CGo SQLite v0.15.0 + Search",
 			}, nil
 		},
 	})
+
+	mcpSrv, mcpHandler := NewAdminMCPServer(panel, p.opts.MCPHTTPConfig)
 
 	p.Panel = panel
 	p.SQLitePath = dbFile
@@ -335,6 +356,10 @@ func (p *Pack) Attach(app *core.App) error {
 	p.Search = bm25
 	p.MediaDisk = mediaStorage
 	p.ImageProc = imgProc
+	p.Assistant = assistant
+	p.Vectors = assistant.Vectors
+	p.MCPServer = mcpSrv
+	p.MCPHandler = mcpHandler
 
 	// Register default WASI-sandboxed custom block renderer ("wasi_metric_card")
 	if wasiRenderer, wErr := NewWASISandboxedBlockRenderer(
@@ -354,6 +379,8 @@ func (p *Pack) Attach(app *core.App) error {
 	// Mount Admin Panel & delegate CSRF under prefix to Panel's principal-bound HMAC-SHA256 manager
 	app.DelegateCSRFForPrefix(prefix)
 	app.Router.Mount(prefix, panel)
+	app.DelegateCSRFForPrefix("/_packs/admin/mcp")
+	app.Router.Mount("/_packs/admin/mcp", mcpHandler)
 
 	app.Router.Handle(http.MethodGet, "/_packs/admin/thumbs/:id", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc, meta, oErr := mediaStorage.OpenByID(r.Context(), router.Param(r, "id"))
@@ -370,10 +397,13 @@ func (p *Pack) Attach(app *core.App) error {
 	app.Router.Handle(http.MethodGet, "/_packs/admin/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"pack":          "admin",
+			"version":       rawadmin.Version,
 			"prefix":        panel.Prefix(),
 			"resources":     len(panel.Resources()),
 			"content_types": len(panel.ContentTypes()),
+			"locales":       len(panel.Locales()),
 			"bm25_docs":     bm25.Stats().Documents,
+			"vector_docs":   assistant.Vectors.Stats().Count,
 		})
 	}))
 
@@ -452,8 +482,11 @@ func (p *Pack) RegisterSQLResource(ctx context.Context, spec rawadmin.ResourceSp
 	return p.Panel.RegisterResource(spec)
 }
 
-// IndexContentForSearch indexes a CMS ContentItem into the pack's BM25F search.Engine.
+// IndexContentForSearch indexes a CMS ContentItem into both the pack's BM25F search.Engine and HNSW vector.Index.
 func (p *Pack) IndexContentForSearch(ctx context.Context, item rawadmin.ContentItem) error {
+	if p.Assistant != nil {
+		_ = p.Assistant.IndexContentItem(item)
+	}
 	if p.Search == nil {
 		return nil
 	}

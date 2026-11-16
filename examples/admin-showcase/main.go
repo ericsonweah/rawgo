@@ -75,6 +75,10 @@ func BuildShowcaseMux(dataDir string) (*http.ServeMux, *admin.Panel, error) {
 		LoginURL:   "/login",
 		DataDir:    dataDir,
 		CSRFSecret: []byte("standalone-admin-showcase-csrf-key-2026"),
+		Locales: []admin.LocaleSpec{
+			{Code: "en", Label: "English", Direction: "ltr", IsDefault: true},
+			{Code: "es", Label: "Español", Direction: "ltr"},
+		},
 		Authenticator: admin.AuthenticatorFunc(func(r *http.Request) (*admin.Principal, error) {
 			if hdr := strings.TrimSpace(r.Header.Get("X-Demo-User")); hdr != "" {
 				return principalForRole(hdr), nil
@@ -338,9 +342,19 @@ func BuildShowcaseMux(dataDir string) (*http.ServeMux, *admin.Panel, error) {
 		maint := general != nil && general["maintenance_mode"] == true
 
 		published := panel.ListContent("tenant_studio", "post", string(admin.StatusPublished), "")
+		lang := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lang")))
+		if lang == "" {
+			lang = "en"
+		}
+		panel.RecordAnalyticsEvent(r.Context(), r.RemoteAddr+"|"+r.Header.Get("User-Agent"), admin.AnalyticsEventInput{
+			TenantID: "tenant_studio",
+			Path:     "/",
+			Title:    siteTitle,
+			Event:    "view",
+		})
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprintf(w, `<!DOCTYPE html>
-<html lang="en" data-rg-theme="%s">
+<html lang="%s" data-rg-theme="%s">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -350,7 +364,7 @@ func BuildShowcaseMux(dataDir string) (*http.ServeMux, *admin.Panel, error) {
 <body class="rg-admin-body" data-rg-theme="%s">
   <header class="rg-topbar">
     <nav class="rg-inline-form" aria-label="Primary site navigation">
-`, html.EscapeString(tone), html.EscapeString(siteTitle), html.EscapeString(tone))
+`, html.EscapeString(lang), html.EscapeString(tone), html.EscapeString(siteTitle), html.EscapeString(tone))
 		if mn, ok := panel.GetMenu("tenant_studio", "primary"); ok && len(mn.Items) > 0 {
 			for _, it := range mn.Items {
 				if admin.IsSafeHrefOrSrc(it.URL) {
@@ -380,7 +394,8 @@ func BuildShowcaseMux(dataDir string) (*http.ServeMux, *admin.Panel, error) {
       </div>
     </div>
 `, html.EscapeString(siteTitle), len(published), html.EscapeString(tagline))
-		for _, p := range published {
+		for _, rawP := range published {
+			p := panel.ResolveContentLocalized(rawP, lang)
 			words, mins := admin.CountContentWords(p.Blocks)
 			_, _ = fmt.Fprintf(w, "    <article class=\"rg-card\"><div class=\"rg-toolbar\"><h2 class=\"rg-card-title\">%s</h2><span class=\"rg-badge\">%d words · ~%d min read</span></div>%s</article>\n",
 				html.EscapeString(p.Title), words, mins, p.RenderedHTML)
@@ -433,6 +448,25 @@ func seedShowcaseData(panel *admin.Panel) {
 	})
 	if err == nil {
 		_, _ = panel.TransitionContent(ctx, op, "post", p1.ID, admin.StatusPublished, nil)
+		_, _ = panel.SaveContentTranslation(ctx, op, "post", p1.ID, "es", admin.ContentInput{
+			Title:   "Bienvenido a RawGo Admin V4",
+			Slug:    "bienvenido-a-rawgo-admin-v4",
+			Excerpt: "Back-Office unificado, publicación multilingüe, analítica privada sin cookies y copiloto editorial.",
+			Blocks: []admin.ContentBlock{
+				{Type: "heading", Level: 2, Text: "Back-Office + Publicación Multilingüe en un Solo Binario"},
+				{Type: "paragraph", Text: "Administra recursos tipados, traduce bloques estructurados sin dependencias externas y mide lecturas sin cookies."},
+			},
+		})
+		for i := range 3 {
+			panel.RecordAnalyticsEvent(ctx, fmt.Sprintf("seed-visitor-%d", i), admin.AnalyticsEventInput{
+				TenantID:    "tenant_studio",
+				ContentID:   p1.ID,
+				Path:        "/posts/" + p1.Slug,
+				Title:       p1.Title,
+				Event:       "complete",
+				ReadSeconds: 75,
+			})
+		}
 	}
 
 	_, _ = panel.SaveContent(ctx, op, "post", "", admin.ContentInput{
@@ -447,11 +481,11 @@ func seedShowcaseData(panel *admin.Panel) {
 	})
 
 	_, _ = panel.SaveContent(ctx, op, "changelog", "", admin.ContentInput{
-		Title:   "primitives/admin v0.3.0 Released",
-		Excerpt: "V3 Headless Content Delivery, RSS/Atom/JSON Feeds, Sitemaps, Relational BelongsTo/HasMany, Form Builder, Signed Webhooks, and Static Site Exporter.",
-		Fields:  map[string]any{"semver": "v0.3.0"},
+		Title:   "primitives/admin v0.4.0 Released",
+		Excerpt: "V4 Multilingual i18n Content Translations, Cookie-Free Privacy Analytics, and Editorial Co-Pilot Studio.",
+		Fields:  map[string]any{"semver": "v0.4.0"},
 		Blocks: []admin.ContentBlock{
-			{Type: "paragraph", Text: "Delivered ETag-cached Headless Delivery API, RSS 2.0 / Atom 1.0 / JSON Feed 1.1 / XML Sitemap, OpenGraph + JSON-LD SEO, BelongsTo/HasMany relational admin, Form Builder with honeypot & rate limiting, HMAC-SHA256 webhooks, and tar.gz static site exports."},
+			{Type: "paragraph", Text: "Delivered multilingual ContentTranslation variants, hreflang SEO, cookie-free SHA-256 Privacy Analytics (/admin/analytics + /admin/beacon), and EditorialAssistant co-pilot (/admin/api/ai/assist)."},
 		},
 	})
 
@@ -469,7 +503,8 @@ func seedShowcaseData(panel *admin.Panel) {
 	})
 
 	_, _ = panel.SaveMenu(ctx, op, "primary", "Primary Header Navigation", []admin.MenuItem{
-		{Label: "Home", URL: "/"},
+		{Label: "Home (EN)", URL: "/"},
+		{Label: "Español", URL: "/?lang=es"},
 		{Label: "Contact Form", URL: "/forms/contact"},
 		{Label: "RSS Feed", URL: "/feed.xml"},
 		{Label: "JSON Feed", URL: "/feed.json"},
