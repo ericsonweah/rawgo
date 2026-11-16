@@ -219,6 +219,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdAdminInspect(args[1:], stdout, stderr)
 	case "federation-canary-inspect":
 		return cmdFederationCanaryInspect(args[1:], stdout, stderr)
+	case "resilience-proxy-cache-inspect":
+		return cmdResilienceProxyCacheInspect(args[1:], stdout, stderr)
 	case "completion", "__complete":
 		return buildRawGoCompletionMetaApp().Run(context.Background(), args, stdout, stderr)
 	default:
@@ -298,6 +300,8 @@ Commands:
   acme-waf-provenance-inspect Run v1.12.0 ACME v0.2.0 + WAF v0.2.0 + SLSA Provenance + OSCAL Compliance + Auth v0.15.0 PrivacyPass/DBSC/PQ9421 self-test (--self-test | --json)
   twopc-netcalc-lr1-inspect Run v1.12.0 Durable 2PC/3PC/Wound-Wait + Min-Plus NetCalc PBOO + WebRTC DataChannel + LALR(1)/Incremental LR(1) + ProcessMine self-test (--self-test | --json)
   freudenthal-sdp-fvm-inspect Run v1.12.0 Gentzen v0.10.0 Freudenthal/CupRing + Knuth-Bendix + SDP/SOS + rPDHG + 2D FVM Euler/SWE + Benders/IRB/DvP self-test (--self-test | --json)
+  federation-canary-inspect Run v1.12.0 SQL v0.4.0 pgoutput/ReplicaRouter + IAM v0.2.0 OpenID Fed + Access v0.3.0 Leopard + Deploy v0.7.0 Canary + Unified v0.12.0 CoDel + Queue v0.3.0 DAG self-test (--self-test | --json)
+  resilience-proxy-cache-inspect Run v1.14.0 Reconcile v0.2.0 WAL Saga/Merkle + Resilience v0.2.0 SRE Throttle/AIMD/Hedge + Proxy v0.2.0 Maglev/Outlier/Mirror + Session v0.2.0 Epoch/Anomaly + Cache v0.2.0 W-TinyLFU/XFetch/Cuckoo + Scheduler v0.2.0 Fenced/Calendar/DAG self-test (--self-test | --json)
   lsp             Start LSP 3.17 language server over stdio, check workspace templates/.env, or self-test (--stdio | --check <dir> | --self-test)
   typegen         Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts (--dir <path> | --self-test)
   dev             Run native OS file watcher (kqueue/stat), incremental builder, and SSE/CSS live reload server (--dir <path> | --self-test)

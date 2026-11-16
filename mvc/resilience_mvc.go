@@ -396,3 +396,58 @@ func (app *App) MountResilienceInspector(basePath string) {
 	})).Name("resilience.snapshot")
 	_ = fmt.Sprintf("mounted %s/snapshot", prefix)
 }
+
+// NewAdaptiveThrottle constructs a Google SRE Chapter 21 client-side resilience.AdaptiveThrottle
+// wired to MVC's admission-rejected metrics and event bus when Hooks are not already supplied.
+func (app *App) NewAdaptiveThrottle(cfg resilience.AdaptiveThrottleConfig) (*resilience.AdaptiveThrottle, error) {
+	if app != nil && cfg.Hooks.OnAdmissionRejected == nil {
+		cfg.Hooks.OnAdmissionRejected = func(ev resilience.AdmissionRejectedEvent) {
+			if app.Metrics != nil {
+				app.Metrics.Counter("rawgo_resilience_adaptive_throttle_rejects_total").Inc()
+			}
+			if app.Events != nil {
+				_ = app.Events.Publish(context.Background(), event.Event{
+					Name:   "resilience.adaptive_throttle.rejected",
+					Source: "resilience",
+					Payload: map[string]any{
+						"policy_name": ev.PolicyName,
+						"reason":      errorString(ev.Reason),
+					},
+				})
+			}
+		}
+	}
+	return resilience.NewAdaptiveThrottle(cfg)
+}
+
+// NewAIMDBulkhead constructs an RTT-gradient / congestion-aware resilience.AIMDBulkhead
+// wired to MVC's admission-rejected metrics when Hooks are not already supplied.
+func (app *App) NewAIMDBulkhead(cfg resilience.AIMDBulkheadConfig) (*resilience.AIMDBulkhead, error) {
+	if app != nil && cfg.Hooks.OnAdmissionRejected == nil {
+		cfg.Hooks.OnAdmissionRejected = func(ev resilience.AdmissionRejectedEvent) {
+			if app.Metrics != nil {
+				app.Metrics.Counter("rawgo_resilience_aimd_bulkhead_rejects_total").Inc()
+			}
+		}
+	}
+	return resilience.NewAIMDBulkhead(cfg)
+}
+
+// ExecuteHedged executes fn with replay-safe speculative tail-latency hedging via resilience.ExecuteHedged.
+func ExecuteHedged[T any](
+	app *App,
+	ctx context.Context,
+	cfg resilience.HedgedCallConfig,
+	fn func(ctx context.Context, leg int) (T, error),
+) (T, error) {
+	if app != nil && app.Metrics != nil {
+		userLaunched := cfg.OnHedgeLaunched
+		cfg.OnHedgeLaunched = func(delay time.Duration) {
+			app.Metrics.Counter("rawgo_resilience_hedges_launched_total").Inc()
+			if userLaunched != nil {
+				userLaunched(delay)
+			}
+		}
+	}
+	return resilience.ExecuteHedged(ctx, cfg, fn)
+}

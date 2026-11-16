@@ -299,3 +299,21 @@ func (app *App) SyncDiscoveryToProxyPool(ctx context.Context, namespace, service
 	}
 	return len(backends), nil
 }
+
+// BuildMaglevTable constructs an immutable O(1) Google Maglev consistent-hash lookup table
+// (defaulting tableSize to proxy.DefaultMaglevTableSize = 65537 when tableSize <= 0).
+func (app *App) BuildMaglevTable(backends []proxy.MaglevBackend, tableSize int) (*proxy.MaglevTable, error) {
+	return proxy.BuildMaglevTable(backends, tableSize)
+}
+
+// NewProxyOutlierDetector creates a passive statistical Z-score + consecutive-5xx
+// proxy.OutlierDetector with panic-threshold protection.
+func (app *App) NewProxyOutlierDetector(cfg proxy.OutlierDetectionConfig, initialBackendIDs ...string) *proxy.OutlierDetector {
+	return proxy.NewOutlierDetector(cfg, initialBackendIDs...)
+}
+
+// NewProxyShadowMirror creates a bounded non-blocking dark-launch proxy.ShadowMirror
+// using proxy.DefaultDestinationPolicy() in production when DestinationPolicy is unset.
+func (app *App) NewProxyShadowMirror(cfg proxy.ShadowMirrorConfig) (*proxy.ShadowMirror, error) {
+	return proxy.NewShadowMirror(cfg)
+}

@@ -111,7 +111,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "stream" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "event" || n == "formula" || n == "gaussquad" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "telemetry" || n == "view" || n == "belief" || n == "causal" || n == "evt" || n == "copula" || n == "sessiontype" || n == "workflow" || n == "mtl" || n == "symplectic" || n == "lattice" || n == "ot" || n == "infogeo" || n == "pdr" || n == "bft" || n == "eikonal" || n == "zkp" || n == "wasm" || n == "wasi" || n == "cdc" || n == "dkg" || n == "mpc" || n == "fhe" || n == "ipa" || n == "mcp" || n == "vector" || n == "absinterp" || n == "buchi" || n == "dg" || n == "parareal" || n == "parquet" || n == "roaring" || n == "orderbook" || n == "auction" || n == "pqc" || n == "oram" || n == "privacy" || n == "datalog" || n == "nexosjs" || n == "erasure" || n == "timedauto" || n == "fmm" || n == "etdrk4" || n == "tucker" || n == "olap" || n == "fmindex" || n == "succinct" || n == "mincostflow" || n == "policy" || n == "bdd" || n == "sbom" || n == "disruptor" || n == "stm" || n == "fountain" || n == "cdcl" || n == "lsp" || n == "petri" || n == "multigrid" || n == "weno" || n == "grobner" || n == "fst" || n == "sais" || n == "csa" || n == "benders" || n == "acme" || n == "waf" || n == "provenance" || n == "compliance" || n == "twopc" || n == "sharding" || n == "netcalc" || n == "webrtc" || n == "lr1" || n == "knuthbendix" || n == "processmine" || n == "sdp" || n == "pdhg" || n == "fvm" || n == "iam" {
+		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "stream" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "event" || n == "formula" || n == "gaussquad" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "telemetry" || n == "view" || n == "belief" || n == "causal" || n == "evt" || n == "copula" || n == "sessiontype" || n == "workflow" || n == "mtl" || n == "symplectic" || n == "lattice" || n == "ot" || n == "infogeo" || n == "pdr" || n == "bft" || n == "eikonal" || n == "zkp" || n == "wasm" || n == "wasi" || n == "cdc" || n == "dkg" || n == "mpc" || n == "fhe" || n == "ipa" || n == "mcp" || n == "vector" || n == "absinterp" || n == "buchi" || n == "dg" || n == "parareal" || n == "parquet" || n == "roaring" || n == "orderbook" || n == "auction" || n == "pqc" || n == "oram" || n == "privacy" || n == "datalog" || n == "nexosjs" || n == "erasure" || n == "timedauto" || n == "fmm" || n == "etdrk4" || n == "tucker" || n == "olap" || n == "fmindex" || n == "succinct" || n == "mincostflow" || n == "policy" || n == "bdd" || n == "sbom" || n == "disruptor" || n == "stm" || n == "fountain" || n == "cdcl" || n == "lsp" || n == "petri" || n == "multigrid" || n == "weno" || n == "grobner" || n == "fst" || n == "sais" || n == "csa" || n == "benders" || n == "acme" || n == "waf" || n == "provenance" || n == "compliance" || n == "twopc" || n == "sharding" || n == "netcalc" || n == "webrtc" || n == "lr1" || n == "knuthbendix" || n == "processmine" || n == "sdp" || n == "pdhg" || n == "fvm" || n == "iam" || n == "reconcile" || n == "resilience" || n == "proxy" || n == "session" || n == "cache" || n == "scheduler" {
 			ver = "v0.2.0"
 		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sim" || n == "tensor" || n == "sinkhorn" || n == "tda" || n == "control" || n == "raft" || n == "smt" || n == "fem" || n == "quic" || n == "crdt" || n == "egraph" {
 			ver = "v0.3.0"
@@ -4231,5 +4231,31 @@ func (app *App) SetQueueRateLimit(queueName string, ratePerSec float64, burst in
 		return
 	}
 	app.Queue.SetQueueRateLimit(queueName, ratePerSec, burst)
+}
+
+// RememberCacheXFetch executes Vattani-Chierichetti-Lowenstein XFetch probabilistic early
+// expiration + single-flight stampede prevention on app.Cache.
+func (app *App) RememberCacheXFetch(
+	ctx context.Context,
+	key string,
+	ttl time.Duration,
+	beta float64,
+	loader func(context.Context) (any, error),
+	tags ...string,
+) (any, error) {
+	if app == nil || app.Cache == nil {
+		return loader(ctx)
+	}
+	return app.Cache.RememberXFetch(ctx, key, ttl, beta, loader, tags...)
+}
+
+// NewCacheCuckooFilter creates and optionally attaches a deletable 4-slot bucket cache.CuckooFilter
+// to app.Cache for O(1) negative-lookup / cache-penetration shielding.
+func (app *App) NewCacheCuckooFilter(capacity uint64, attachToAppCache bool) *cache.CuckooFilter {
+	cf := cache.NewCuckooFilter(capacity)
+	if attachToAppCache && app != nil && app.Cache != nil {
+		app.Cache.AttachCuckooFilter(cf)
+	}
+	return cf
 }
 

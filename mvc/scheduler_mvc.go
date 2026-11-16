@@ -105,8 +105,32 @@ func (app *App) ScheduleOperation(def scheduler.Definition, operationName string
 		input["_occurrence_id"] = exec.OccurrenceID
 		input["_sequence"] = exec.Sequence
 		input["_idempotency_key"] = exec.IdempotencyKey
+		input["_fencing_token"] = exec.FencingToken
 		_, err := app.ExecuteOperation(ctx, operationName, input)
 		return err
 	}
 	return app.Scheduler.Register(def)
+}
+
+// RegisterSchedulerCalendar registers a business-day / holiday exclusion calendar on app.Scheduler.
+func (app *App) RegisterSchedulerCalendar(name string, cal *scheduler.HolidayCalendar) error {
+	if app == nil || app.Scheduler == nil {
+		return errors.New("mvc: scheduler is not initialized")
+	}
+	return app.Scheduler.RegisterCalendar(name, cal)
+}
+
+// RegisterSchedulerDependency wires a DAG schedule completion trigger (parentID -> childID)
+// with cycle detection on app.Scheduler.
+func (app *App) RegisterSchedulerDependency(parentID, childID string) error {
+	if app == nil || app.Scheduler == nil {
+		return errors.New("mvc: scheduler is not initialized")
+	}
+	return app.Scheduler.RegisterDependency(parentID, childID)
+}
+
+// NewSchedulerFencedTaskGuard constructs a monotonic-epoch scheduler.FencedTaskGuard
+// that permanently rejects stale dispatches from superseded leaders (ErrStaleFencingToken).
+func (app *App) NewSchedulerFencedTaskGuard() *scheduler.FencedTaskGuard {
+	return scheduler.NewFencedTaskGuard()
 }

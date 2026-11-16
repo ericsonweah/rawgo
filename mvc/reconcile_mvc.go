@@ -578,3 +578,34 @@ func writeReconcileJSONResponse(w http.ResponseWriter, data any, err error) {
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(data)
 }
+
+// OpenDurableSagaCoordinator opens a crash-safe CRC32C WAL-backed reconcile.DurableSagaCoordinator
+// defaulting StoragePath into filepath.Join(app.DataDir, "reconcile", "sagas.wal") when
+// cfg.StoragePath is empty and app.DataDir is configured.
+func (app *App) OpenDurableSagaCoordinator(cfg reconcile.DurableSagaConfig) (*reconcile.DurableSagaCoordinator, error) {
+	if strings.TrimSpace(cfg.StoragePath) == "" && app != nil && strings.TrimSpace(app.DataDir) != "" {
+		cfg.StoragePath = filepath.Join(app.DataDir, "reconcile", "sagas.wal")
+	}
+	return reconcile.OpenDurableSagaCoordinator(cfg)
+}
+
+// NewMerkleDriftTree constructs a 2-level SHA-256 reconcile.MerkleDriftTree for O(k log N)
+// desired-vs-observed anti-entropy reconciliation.
+func (app *App) NewMerkleDriftTree(fanout int) *reconcile.MerkleDriftTree {
+	return reconcile.NewMerkleDriftTree(fanout)
+}
+
+// TriggerReconcileMerkleDiff diffs desired and observed MerkleDriftTrees and triggers
+// reconciliation on app.Reconcile strictly for drifted, missing, or extra keys.
+func (app *App) TriggerReconcileMerkleDiff(
+	ctx context.Context,
+	desired, observed *reconcile.MerkleDriftTree,
+	opts ...reconcile.TriggerOption,
+) (reconcile.DriftDiffResult, int, error) {
+	diff := reconcile.DiffMerkleTrees(desired, observed)
+	if app == nil || app.Reconcile == nil || diff.InSync() {
+		return diff, 0, nil
+	}
+	triggered, err := app.Reconcile.TriggerMerkleDiff(ctx, desired, observed, opts...)
+	return diff, triggered, err
+}

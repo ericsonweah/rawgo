@@ -38,7 +38,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/bson v0.1.0
 	github.com/ericsonweah/rawgo/primitives/buchi v0.2.0
 	github.com/ericsonweah/rawgo/primitives/bwt v0.1.0
-	github.com/ericsonweah/rawgo/primitives/cache v0.1.0
+	github.com/ericsonweah/rawgo/primitives/cache v0.2.0
 	github.com/ericsonweah/rawgo/primitives/cas v0.1.0
 	github.com/ericsonweah/rawgo/primitives/causal v0.2.0
 	github.com/ericsonweah/rawgo/primitives/cca v0.1.0
@@ -206,7 +206,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/privacy v0.2.0
 	github.com/ericsonweah/rawgo/primitives/processmine v0.2.0
 	github.com/ericsonweah/rawgo/primitives/provenance v0.2.0
-	github.com/ericsonweah/rawgo/primitives/proxy v0.1.0
+	github.com/ericsonweah/rawgo/primitives/proxy v0.2.0
 	github.com/ericsonweah/rawgo/primitives/push v0.1.0
 	github.com/ericsonweah/rawgo/primitives/pushrelabel v0.1.0
 	github.com/ericsonweah/rawgo/primitives/pwa v0.1.0
@@ -218,11 +218,11 @@ require (
 	github.com/ericsonweah/rawgo/primitives/raft v0.3.0
 	github.com/ericsonweah/rawgo/primitives/rawmongo v0.2.0
 	github.com/ericsonweah/rawgo/primitives/realtime v0.1.0
-	github.com/ericsonweah/rawgo/primitives/reconcile v0.1.0
+	github.com/ericsonweah/rawgo/primitives/reconcile v0.2.0
 	github.com/ericsonweah/rawgo/primitives/redis v0.1.0
 	github.com/ericsonweah/rawgo/primitives/reedsolomon v0.1.0
 	github.com/ericsonweah/rawgo/primitives/repair v0.1.0
-	github.com/ericsonweah/rawgo/primitives/resilience v0.1.0
+	github.com/ericsonweah/rawgo/primitives/resilience v0.2.0
 	github.com/ericsonweah/rawgo/primitives/riccati v0.1.0
 	github.com/ericsonweah/rawgo/primitives/rk45 v0.1.0
 	github.com/ericsonweah/rawgo/primitives/rkc v0.1.0
@@ -233,7 +233,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/rpca v0.1.0
 	github.com/ericsonweah/rawgo/primitives/sais v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sbom v0.2.0
-	github.com/ericsonweah/rawgo/primitives/scheduler v0.1.0
+	github.com/ericsonweah/rawgo/primitives/scheduler v0.2.0
 	github.com/ericsonweah/rawgo/primitives/schemareg v0.1.0
 	github.com/ericsonweah/rawgo/primitives/sde v0.4.0
 	github.com/ericsonweah/rawgo/primitives/sdp v0.2.0
@@ -241,7 +241,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/search v0.1.0
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0
 	github.com/ericsonweah/rawgo/primitives/servicemesh v0.2.0
-	github.com/ericsonweah/rawgo/primitives/session v0.1.0
+	github.com/ericsonweah/rawgo/primitives/session v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sessiontype v0.2.0
 	github.com/ericsonweah/rawgo/primitives/shapley v0.1.0
 	github.com/ericsonweah/rawgo/primitives/sharding v0.2.0
