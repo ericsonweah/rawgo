@@ -122,6 +122,7 @@ if [ "${RAWGO_SKIP_NODE:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
     node tools/test-i18n.mjs
     node tools/test-feature.mjs
     node tools/test-nexos.mjs
+    node tools/test-admin.mjs
   )
 fi
 

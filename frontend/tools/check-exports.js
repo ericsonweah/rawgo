@@ -74,6 +74,7 @@ for (const symbol of [
   'Feature',
   'Nexos',
   'CRDT',
+  'Admin',
   'SCIMFilterBuilder',
   'SCIMPatchBuilder',
   'SCIMDirectoryClient',
@@ -209,6 +210,18 @@ for (const nexosSymbol of [
 for (const crdtSymbol of ['PeritextDoc', 'MoveTree', 'parseCRDTOpId', 'compareCRDTOpId']) {
   if (!rootMod.CRDT || typeof rootMod.CRDT[crdtSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/crdt export missing: ${crdtSymbol}`);
+  }
+}
+
+for (const adminSymbol of [
+  'AdminBlockComposerState',
+  'AdminBulkSelectionModel',
+  'AdminCommandPaletteController',
+  'mountRawGoAdminEnhancements',
+  'isSafeAdminURL',
+]) {
+  if (!rootMod.Admin || typeof rootMod.Admin[adminSymbol] !== 'function') {
+    failures.push(`@rawgo/frontend/admin export missing: ${adminSymbol}`);
   }
 }
 

@@ -25,6 +25,7 @@ import * as I18n from './i18n/index.js';
 import * as Feature from './feature/index.js';
 import * as Nexos from './nexos/index.js';
 import * as CRDT from './crdt/index.js';
+import * as Admin from './admin/index.js';
 import {
   SCIMFilterBuilder,
   SCIMPatchBuilder,
@@ -73,6 +74,7 @@ export {
   Feature,
   Nexos,
   CRDT,
+  Admin,
   SCIMFilterBuilder,
   SCIMPatchBuilder,
   SCIMDirectoryClient,
@@ -114,6 +116,7 @@ export function installRawGoFrontendGlobals(target = globalThis) {
     Feature,
     Nexos,
     CRDT,
+    Admin,
     ...(target.RawGo || {}),
     ...(target.RawNode || {}),
   };

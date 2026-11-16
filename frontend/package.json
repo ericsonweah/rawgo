@@ -46,6 +46,7 @@
     "./auth/pqc-hybrid": "./auth/pqc_hybrid.js",
     "./crdt": "./crdt/index.js",
     "./crdt/peritext_movetree.js": "./crdt/peritext_movetree.js",
+    "./admin": "./admin/index.js",
     "./ai": "./ai/index.js",
     "./i18n": "./i18n/index.js",
     "./feature": "./feature/index.js",
@@ -57,6 +58,7 @@
   "imports": {
     "#auth": "./auth/index.js",
     "#auth/pqc-hybrid": "./auth/pqc_hybrid.js",
+    "#admin": "./admin/index.js",
     "#crdt": "./crdt/index.js",
     "#ai": "./ai/index.js",
     "#i18n": "./i18n/index.js",
