@@ -2,6 +2,17 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/proxy` are documented in this file.
 
+## [v0.2.0] - 2026-11-16
+
+### Added
+- **Google Maglev $O(1)$ Consistent-Hashing Lookup Table (`MaglevTable`, `BuildMaglevTable`, `BalanceMaglev`)**:
+  - Implemented Eisenbud et al. (NSDI 2016) Maglev consistent hashing over prime table size $M$ (`DefaultMaglevTableSize = 65537`, configurable via `PoolConfig.MaglevTableSize`), dual independent 64-bit hashes `(offset, skip)`, weighted round-robin `[]uint16` slot population, and zero-allocation $O(1)$ `Lookup(key)` (`< 20 ns/op`, `0 B/op`, `0 allocs/op`, $\le 2\%$ skew, $< 1/N + \varepsilon$ disruption).
+  - Wired `BalanceMaglev` with `HashKeyHeader`, `HashKeyCookie`, and client IP fallback directly into `PoolConfig` and dynamic pool selection.
+- **Envoy-Style Statistical Passive Outlier Detection & Panic Protection (`OutlierDetector`, `OutlierDetectionConfig`)**:
+  - Rolling per-backend outcome window (`RecordOutcome`) supporting consecutive-5xx (`Consecutive5xxThreshold`) and statistical Z-score (`rate < mean - SuccessRateStdevFactor * stdev`) ejection, escalating penalty `k * BaseEjectionTime` capped at `MaxEjectionTime`, strict `MaxEjectionPercent` panic-threshold protection, and automatic recovery upon penalty expiry.
+- **Bounded Non-Blocking Shadow Traffic Mirror (`ShadowMirror`, `ShadowMirrorConfig`)**:
+  - Equidistributed basis-point sampled (`SampleRateBps` `0..10000`) asynchronous HTTP mirroring (`WrapHandler`, `RouteConfig.ShadowMirror`, `Config.ShadowMirror`) with bounded request body replay (`MaxBodyBytes`) that preserves full primary `r.Body` streams, optional credential stripping (`RedactCredentials`), non-blocking drop telemetry (`DroppedFullCount`), and clean worker pool `Shutdown(ctx)`.
+
 ## [v0.1.0] - 2026-11-06
 
 ### Added

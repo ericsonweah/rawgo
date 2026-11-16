@@ -44,15 +44,17 @@ const (
 
 // PipelineConfig configures a composed resilience Pipeline.
 type PipelineConfig struct {
-	Name           string
-	Order          PipelineOrder
-	TotalBudget    time.Duration
-	AttemptTimeout time.Duration
-	Retryer        *Retryer
-	CircuitBreaker *CircuitBreaker
-	RateLimiter    *RateLimiter
-	Bulkhead       *Bulkhead
-	Clock          Clock
+	Name             string
+	Order            PipelineOrder
+	TotalBudget      time.Duration
+	AttemptTimeout   time.Duration
+	Retryer          *Retryer
+	AdaptiveThrottle *AdaptiveThrottle
+	CircuitBreaker   *CircuitBreaker
+	RateLimiter      *RateLimiter
+	Bulkhead         *Bulkhead
+	AIMDBulkhead     *AIMDBulkhead
+	Clock            Clock
 }
 
 // Validate checks PipelineConfig and returns an error wrapping ErrInvalidConfig if invalid.
@@ -80,12 +82,16 @@ func (cfg *PipelineConfig) Validate() error {
 	if cfg.Clock == nil {
 		if cfg.Retryer != nil && cfg.Retryer.cfg.Clock != nil {
 			cfg.Clock = cfg.Retryer.cfg.Clock
+		} else if cfg.AdaptiveThrottle != nil && cfg.AdaptiveThrottle.cfg.Clock != nil {
+			cfg.Clock = cfg.AdaptiveThrottle.cfg.Clock
 		} else if cfg.CircuitBreaker != nil && cfg.CircuitBreaker.cfg.Clock != nil {
 			cfg.Clock = cfg.CircuitBreaker.cfg.Clock
 		} else if cfg.RateLimiter != nil && cfg.RateLimiter.cfg.Clock != nil {
 			cfg.Clock = cfg.RateLimiter.cfg.Clock
 		} else if cfg.Bulkhead != nil && cfg.Bulkhead.cfg.Clock != nil {
 			cfg.Clock = cfg.Bulkhead.cfg.Clock
+		} else if cfg.AIMDBulkhead != nil && cfg.AIMDBulkhead.cfg.Clock != nil {
+			cfg.Clock = cfg.AIMDBulkhead.cfg.Clock
 		} else {
 			cfg.Clock = SystemClock()
 		}
@@ -98,12 +104,14 @@ func (cfg *PipelineConfig) Validate() error {
 
 // PipelineSnapshot captures the snapshots of all policies composed in a Pipeline.
 type PipelineSnapshot struct {
-	Name           string               `json:"name"`
-	Order          PipelineOrder        `json:"order"`
-	Retry          *RetrySnapshot       `json:"retry,omitempty"`
-	CircuitBreaker *BreakerSnapshot     `json:"circuit_breaker,omitempty"`
-	RateLimiter    *RateLimiterSnapshot `json:"rate_limiter,omitempty"`
-	Bulkhead       *BulkheadSnapshot    `json:"bulkhead,omitempty"`
+	Name             string                    `json:"name"`
+	Order            PipelineOrder             `json:"order"`
+	Retry            *RetrySnapshot            `json:"retry,omitempty"`
+	AdaptiveThrottle *AdaptiveThrottleSnapshot `json:"adaptive_throttle,omitempty"`
+	CircuitBreaker   *BreakerSnapshot          `json:"circuit_breaker,omitempty"`
+	RateLimiter      *RateLimiterSnapshot      `json:"rate_limiter,omitempty"`
+	Bulkhead         *BulkheadSnapshot         `json:"bulkhead,omitempty"`
+	AIMDBulkhead     *AIMDBulkheadSnapshot     `json:"aimd_bulkhead,omitempty"`
 }
 
 // Pipeline coordinates multiple resilience policies in an explicit, deterministic order.
@@ -173,9 +181,22 @@ func executePipelineStandard[T any](
 ) (T, error) {
 	var zero T
 
-	// Inner per-attempt stage: CircuitBreaker -> RateLimiter -> Bulkhead -> fn
+	// Inner per-attempt stage: AdaptiveThrottle -> CircuitBreaker -> RateLimiter -> AIMDBulkhead/Bulkhead -> fn
 	runAttempt := func(attemptCtx context.Context) (T, error) {
 		RecordAttemptNotStarted(attemptCtx)
+
+		// 0. Client-side AdaptiveThrottle check (sheds locally with EffectNotStarted before touching breaker/permits)
+		if p.cfg.AdaptiveThrottle != nil {
+			if !p.cfg.AdaptiveThrottle.Allow() {
+				return zero, MarkNotStarted(ErrAdaptiveThrottled)
+			}
+		}
+		var throttleRecorded bool
+		defer func() {
+			if p.cfg.AdaptiveThrottle != nil && !throttleRecorded {
+				p.cfg.AdaptiveThrottle.releaseNeutralPending()
+			}
+		}()
 
 		// 1. CircuitBreaker check
 		var lease *BreakerLease
@@ -208,22 +229,43 @@ func executePipelineStandard[T any](
 			}
 		}
 
-		// 3. Bulkhead concurrency slot acquisition (acquired immediately before fn and
+		// 3. Bulkhead / AIMDBulkhead concurrency slot acquisition (acquired immediately before fn and
 		// released as soon as fn returns — never held during retry backoff sleeps!).
+		execInner := func(innerCtx context.Context) (T, error) {
+			if p.cfg.AIMDBulkhead != nil {
+				return ExecuteAIMDBulkheadValue(p.cfg.AIMDBulkhead, innerCtx, func(aimdCtx context.Context) (T, error) {
+					RecordAttemptDispatched(aimdCtx, "")
+					return fn(aimdCtx)
+				})
+			}
+			RecordAttemptDispatched(innerCtx, "")
+			return fn(innerCtx)
+		}
+
 		var val T
 		var callErr error
 		if p.cfg.Bulkhead != nil {
-			val, callErr = ExecuteBulkheadValue(p.cfg.Bulkhead, attemptCtx, func(bhCtx context.Context) (T, error) {
-				RecordAttemptDispatched(bhCtx, "")
-				return fn(bhCtx)
-			})
+			val, callErr = ExecuteBulkheadValue(p.cfg.Bulkhead, attemptCtx, execInner)
 			// If Bulkhead rejected admission before invoking fn, mark EffectNotStarted.
 			if errors.Is(callErr, ErrBulkheadFull) || errors.Is(callErr, ErrAdmissionTimeout) {
 				callErr = MarkNotStarted(callErr)
 			}
 		} else {
-			RecordAttemptDispatched(attemptCtx, "")
-			val, callErr = fn(attemptCtx)
+			val, callErr = execInner(attemptCtx)
+		}
+
+		if p.cfg.AdaptiveThrottle != nil {
+			throttleRecorded = true
+			if callErr == nil || (p.cfg.AdaptiveThrottle.cfg.IsAccept != nil && p.cfg.AdaptiveThrottle.cfg.IsAccept(callErr)) {
+				p.cfg.AdaptiveThrottle.RecordAccept()
+			} else if errors.Is(callErr, context.Canceled) && ctx.Err() == context.Canceled {
+				p.cfg.AdaptiveThrottle.releaseNeutralPending()
+			} else if errors.Is(callErr, ErrBulkheadFull) || errors.Is(callErr, ErrAdmissionTimeout) {
+				// Rejected locally before leaving client
+				p.cfg.AdaptiveThrottle.releaseNeutralPending()
+			} else {
+				p.cfg.AdaptiveThrottle.RecordReject()
+			}
 		}
 
 		if lease != nil {
@@ -318,8 +360,18 @@ func (p *Pipeline) Shutdown(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
+	if p.cfg.AdaptiveThrottle != nil {
+		if err := p.cfg.AdaptiveThrottle.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if p.cfg.Bulkhead != nil {
 		if _, err := p.cfg.Bulkhead.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if p.cfg.AIMDBulkhead != nil {
+		if err := p.cfg.AIMDBulkhead.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -346,6 +398,10 @@ func (p *Pipeline) Snapshot() PipelineSnapshot {
 		rSnap := p.cfg.Retryer.Snapshot()
 		snap.Retry = &rSnap
 	}
+	if p.cfg.AdaptiveThrottle != nil {
+		atSnap := p.cfg.AdaptiveThrottle.Snapshot()
+		snap.AdaptiveThrottle = &atSnap
+	}
 	if p.cfg.CircuitBreaker != nil {
 		cbSnap := p.cfg.CircuitBreaker.Snapshot()
 		snap.CircuitBreaker = &cbSnap
@@ -357,6 +413,10 @@ func (p *Pipeline) Snapshot() PipelineSnapshot {
 	if p.cfg.Bulkhead != nil {
 		bhSnap := p.cfg.Bulkhead.Snapshot()
 		snap.Bulkhead = &bhSnap
+	}
+	if p.cfg.AIMDBulkhead != nil {
+		aimdSnap := p.cfg.AIMDBulkhead.Snapshot()
+		snap.AIMDBulkhead = &aimdSnap
 	}
 	return snap
 }
@@ -860,11 +920,12 @@ func DoHTTP(ctx context.Context, rt *HTTPRoundTripper, req *http.Request) (*http
 //     invoking the downstream http.Handler.
 //   - It NEVER retries inbound handlers or replays partially committed HTTP responses.
 type HTTPAdmissionConfig struct {
-	RateLimiter      *RateLimiter
-	KeyedRateLimiter *KeyedRateLimiter
-	Bulkhead         *Bulkhead
-	KeyedBulkheads   *KeyedBulkheads
-	KeyExtractor     func(r *http.Request) string
+	RateLimiter       *RateLimiter
+	KeyedRateLimiter  *KeyedRateLimiter
+	Bulkhead          *Bulkhead
+	KeyedBulkheads    *KeyedBulkheads
+	AIMDBulkhead      *AIMDBulkhead
+	KeyExtractor      func(r *http.Request) string
 	RetryAfterSeconds int
 }
 
@@ -879,6 +940,9 @@ func HTTPAdmissionMiddleware(cfg HTTPAdmissionConfig) func(http.Handler) http.Ha
 		}
 	}
 	return func(next http.Handler) http.Handler {
+		if cfg.AIMDBulkhead != nil {
+			next = cfg.AIMDBulkhead.HTTPMiddleware(cfg.RetryAfterSeconds)(next)
+		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
 			key := extractKey(r)

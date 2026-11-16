@@ -1,6 +1,9 @@
 package session
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Sentinel errors returned by rawgo-session operations. Error messages never
 // include raw session IDs, cookie payloads, or cryptographic secrets.
@@ -14,6 +17,11 @@ var (
 	// ErrSessionRevoked indicates an attempt to save or use a session ID that has
 	// been invalidated by logout, regeneration, or administrative revocation.
 	ErrSessionRevoked = errors.New("session: session has been revoked or invalidated")
+
+	// ErrSessionEpochRevoked indicates a session was rejected because its stamped
+	// UserSecurityEpoch is older than the user's current monotonic SecurityEpoch
+	// (e.g. after a password reset or credential-compromise fleet invalidation).
+	ErrSessionEpochRevoked = fmt.Errorf("%w: security epoch revoked", ErrSessionRevoked)
 
 	// ErrSessionConflict indicates a concurrent modification conflict when using
 	// ConcurrencyStrictVersion.

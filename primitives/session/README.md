@@ -4,6 +4,7 @@
 
 - **Module Path**: `github.com/ericsonweah/rawgo/primitives/session` (local pre-publication module path; publication candidate: `github.com/<owner>/rawgo-session`)
 - **Package Name**: `session`
+- **Version**: `0.2.0` (`session.Version == "0.2.0"`)
 - **Go Toolchain**: Go 1.27.3 (`stdlib` only; zero external or `golang.org/x` dependencies; zero sibling RawGo primitive imports)
 
 ---
@@ -30,6 +31,13 @@
 4. **Session-Bound BREACH-Resistant CSRF & Step-Up Auth**:
    - `Session.CSRFToken()` / `Session.VerifyCSRFToken(token)` / `Manager.CSRFMiddleware(onError)` provide per-response XOR-masked 128-hex-char tokens bound to the session's 256-bit `CSRFSecret`.
    - `Session.MarkAuthenticatedNow()`, `Session.IsRecentlyAuthenticated(maxAge)`, and `Manager.RequireRecentAuthMiddleware(maxAge, onStepUp)` enforce step-up ("sudo mode") re-verification.
+5. **Monotonic Per-User `SecurityEpoch` Instant Fleet Invalidation (`v0.2.0`)**:
+   - `SecurityEpochStore` (`MemoryStore`, `FileStore`, `KVStore`) maintains a monotonic per-user `UserSecurityEpoch uint64` via `Manager.BumpUserSecurityEpoch(ctx, userID)` and `Manager.UserSecurityEpoch(ctx, userID)`.
+   - Newly authenticated sessions automatically stamp the user's current `SecurityEpoch`; `LoadRequest`, `Middleware`, and `Commit` reject older-epoch sessions in $O(1)$ with `ErrSessionEpochRevoked` and clear the client cookie.
+   - `Manager.RotatePasswordAndPreserveCurrent(ctx, currentSess)` bumps the user's `SecurityEpoch` while atomically regenerating and restamping `currentSess` at the new epoch so all other sessions are invalidated while the active user stays seamlessly signed in.
+6. **Device Fleet Inventory, Selective Revocation & Mid-Session Anomaly Guard (`v0.2.0`)**:
+   - Structured `DeviceMetadata` (`SetDeviceMetadata`, `DeviceMetadata`) and `DeviceSessionInfo` (`IsCurrent`) via `Manager.ListUserDeviceSessions(ctx, userID, currentSessionID)` and `Manager.RevokeOtherUserSessions(ctx, userID, keepSessionID)`.
+   - `SessionAnomalyPolicy` / `EvaluateSessionRisk(prev, curr)` and `Manager.AnomalyGuardMiddleware(policy)` enforce `RiskActionAllow`, `RiskActionRequireStepUp`, and `RiskActionRevokeSession` on sudden IP-prefix + User-Agent family drift, device ID mismatch, or authentication assurance downgrades (`aal3 -> aal2 -> aal1`).
 
 ---
 

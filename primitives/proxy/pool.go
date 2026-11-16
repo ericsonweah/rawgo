@@ -552,6 +552,13 @@ type backendPool struct {
 	swrrMu      sync.Mutex
 	swrrCurrent map[string]int64
 
+	// Google Maglev O(1) consistent-hash lookup snapshot & rebuild mutex
+	maglevSnap    atomic.Pointer[maglevPoolSnapshot]
+	maglevBuildMu sync.Mutex
+
+	// Optional Envoy-style statistical passive outlier detector
+	outlierDetector *OutlierDetector
+
 	// Passive health config
 	passiveEnabled   bool
 	passiveThreshold int
@@ -723,6 +730,24 @@ func newBackendPool(
 		}
 	}
 
+	if poolCfg.OutlierDetection != nil {
+		ids := make([]string, len(bp.backends))
+		for i, b := range bp.backends {
+			ids[i] = b.id
+		}
+		bp.outlierDetector = NewOutlierDetector(*poolCfg.OutlierDetection, ids...)
+	}
+
+	if bal == BalanceMaglev {
+		eligibleInit := make([]*backend, 0, len(bp.backends))
+		for _, b := range bp.backends {
+			if b.isEligible(false) {
+				eligibleInit = append(eligibleInit, b)
+			}
+		}
+		bp.ensureMaglevSnapshot(eligibleInit)
+	}
+
 	return bp, nil
 }
 
@@ -861,6 +886,9 @@ func (bp *backendPool) attemptSelectionPass(
 		if _, skip := excludedIDs[b.id]; skip {
 			continue
 		}
+		if !allowUnhealthy && bp.outlierDetector != nil && bp.outlierDetector.IsEjected(b.id) {
+			continue
+		}
 		if b.isEligible(allowUnhealthy) {
 			eligible = append(eligible, b)
 		}
@@ -870,6 +898,9 @@ func (bp *backendPool) attemptSelectionPass(
 	}
 
 	switch bp.balancer {
+	case BalanceMaglev:
+		return bp.selectMaglevAndAdmit(r, clientIP, cancel, eligible, allowUnhealthy), nil
+
 	case BalancerRoundRobin:
 		n := uint64(len(eligible))
 		startIdx := (bp.rrCounter.Add(1) - 1) % n

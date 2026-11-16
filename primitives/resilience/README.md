@@ -1,6 +1,6 @@
-# `rawgo-resilience` (`github.com/ericsonweah/rawgo/primitives/resilience`)
+# `rawgo-resilience` (`github.com/ericsonweah/rawgo/primitives/resilience`) — `v0.2.0`
 
-`rawgo-resilience` is a zero-third-party-dependency Go resilience primitive providing **context-aware retries with explicit uncertain-outcome policies, generation-fenced circuit breakers, concurrency isolation (bulkheads), local/keyed token-bucket rate control, deliberate policy composition, and standard-library `net/http` integration**.
+`rawgo-resilience` (`resilience.Version == "0.2.0"`) is a zero-third-party-dependency Go resilience primitive providing **context-aware retries with explicit uncertain-outcome policies, Google SRE Chapter 21 client-side adaptive throttling, live congestion-aware AIMD bulkheads, speculative tail-latency hedging (`ExecuteHedged[T]`), generation-fenced circuit breakers, concurrency isolation (bulkheads), local/keyed token-bucket rate control, deliberate policy composition, and standard-library `net/http` integration**.
 
 It is completely self-contained (`0` external dependencies, `0` sibling RawGo primitive dependencies, `0` background goroutines started on import) and works directly in any standard Go application or composed through RawGo MVC.
 
@@ -188,22 +188,50 @@ Wraps an inbound `http.Handler` with an optional `KeyedRateLimiter` / `RateLimit
 
 ---
 
-## 6. Troubleshooting Guide
+## 6. v0.2.0 Adaptive Overload, AIMD Congestion & Speculative Hedging
+
+### 6.1 Google SRE Chapter 21 Client-Side `AdaptiveThrottle`
+
+`NewAdaptiveThrottle(cfg)` tracks client `requests` and backend `accepts` across a pre-allocated $O(1)$ sliding ring-buffer window (default 120 buckets $\times$ 1s = 120s, injectable `Clock`, deterministic seedable/atomic SplitMix64 jitter):
+
+$$P_{\text{reject}} = \max\!\left(0, \frac{\text{requests} - K \cdot \text{accepts}}{\text{requests} + 1}\right)$$
+
+- Default $K = 2.0$ (`Multiplier`) with configurable `MinRequests` floor before probabilistic shedding activates.
+- `Allow() bool`, `RecordAccept()`, `RecordReject()`, `Execute`, `ExecuteAdaptiveThrottleValue[T]`, and `Snapshot()`.
+- Locally shed calls fail immediately with `MarkNotStarted(ErrAdaptiveThrottled)` (`EffectNotStarted`, `LocalRejection: true`), guaranteeing outer policies know zero bytes left the client while preserving probe traffic ($P_{\text{reject}} < 1.0$) for automatic recovery.
+
+### 6.2 Live Congestion-Aware `AIMDBulkhead`
+
+`NewAIMDBulkhead(cfg)` dynamically adjusts `CurrentLimit` in `[MinLimit, MaxLimit]` based on observed RTT and overload signals:
+- **Additive-Increase**: `+StepUp` at most once per `TargetRTT` window when `sampleRTT <= TargetRTT` and concurrency utilization `>= 0.5`.
+- **Multiplicative-Decrease**: `floor(CurrentLimit * BackoffFactor)` immediately on overload error, timeout, or latency bloat (`sampleRTT > 2 * TargetRTT`).
+- Usable standalone (`Acquire(ctx)` / `Release()`), inside `PipelineConfig.AIMDBulkhead`, or attached to inbound HTTP handlers via `AIMDBulkhead.HTTPMiddleware` / `HTTPAdmissionConfig.AIMDBulkhead`.
+
+### 6.3 Speculative Tail-Latency Hedging (`ExecuteHedged[T]`, `LatencyQuantileTracker`, `HedgeBudget`)
+
+`ExecuteHedged[T](ctx, HedgedCallConfig, fn func(ctx context.Context, leg int) (T, error))` bounds tail latency without violating mutation safety:
+- **Replay-Safety Gate**: Launches a speculative second leg **only** when `ReplayMode == ReplayIdempotent` or `ReplayMode == ReplayDeduplicated` with `VerifiedServerContract: true`; otherwise runs single-leg (`leg == 1`) synchronously without speculative duplication.
+- **Dynamic P95 & Budget Control**: Launches leg 1 immediately; if leg 1 has not finished within `HedgeDelay` (fixed or dynamically estimated by `LatencyQuantileTracker`) and `HedgeBudget` (`MaxHedgeRatio`, e.g. `0.10` + `BurstHedges`) permits, launches leg 2 concurrently, returns the first winning result, and immediately cancels the slower leg's `context.Context`.
+
+---
+
+## 7. Troubleshooting Guide
 
 | Symptom / Error | Cause | Resolution |
 |---|---|---|
 | `ErrUnsafeReplay` + `ErrUncertainOutcome` on `POST` or RPC | Attempt failed after dispatch (`io.ErrUnexpectedEOF`, timeout) under `ReplayOnlyIfNotStarted` or with an unverified `DeduplicationContract`. | Reconcile remote state using `OutcomeError.ReconciliationHint`, or supply `WithDeduplicationContract(DeduplicationContract{Key: k, Scope: s, VerifiedServerContract: true})` once server-side idempotency is verified. |
+| `ErrAdaptiveThrottled` | Client-side `AdaptiveThrottle` locally shed the request because backend acceptance rate fell below $1/K$. | Inspect downstream health via `throttle.Snapshot()`; because `ErrAdaptiveThrottled` carries `EffectNotStarted`, zero bytes left the client. |
 | `ErrBodyNotReplayable` | Outbound HTTP retry attempted on a request with a non-nil `Body` and `GetBody == nil`. | Construct the request with `bytes.NewReader`, `strings.NewReader`, or set `req.GetBody` explicitly. |
 | `ErrRetryAfterExceedsBudget` | Upstream returned `Retry-After` longer than the remaining `TotalBudget` or `ctx` deadline. | Increase `TotalBudget` if waiting is acceptable, or surface the rate-limit error to the upstream caller. |
 | `ErrUncooperativeCallback` | A callback inside a `Bulkhead` configured with `BulkheadEarlyReturnOnCancel` ignored `ctx.Done()`. | Fix the callback to honor `ctx.Done()`; check `bulkhead.Snapshot().OrphanedInFlight` to monitor leaked callback duration. |
 
 ---
 
-## 7. Verification Commands
+## 8. Verification Commands
 
 ```sh
 cd primitives/resilience
-GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -race -v ./...
-GOWORK=off GOPROXY=off GOTOOLCHAIN=local go vet ./...
-GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -run=^$ -bench=. -benchmem .
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go vet ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -count=1 ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -run=^$ -bench=. -count=3 -benchtime=100ms -benchmem ./...
 ```

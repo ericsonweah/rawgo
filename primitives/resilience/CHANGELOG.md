@@ -2,6 +2,20 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/resilience` are documented in this file.
 
+## [v0.2.0] - 2026-11-16
+
+### Added
+- **Bumped Module Version**: `const Version = "0.2.0"`.
+- **Google SRE Chapter 21 Client-Side `AdaptiveThrottle` (`adaptive_throttle_aimd_hedge.go`)**:
+  - Pre-allocated $O(1)$ sliding ring-buffer window (default 120 buckets x 1s = 120s) with injectable `Clock` and deterministic seedable/atomic SplitMix64 jitter evaluating $P_{\text{reject}} = \max(0, (\text{requests} - K \cdot \text{accepts}) / (\text{requests} + 1))$ (default $K = 2.0$, configurable `MinRequests` floor).
+  - `Allow() bool`, `RecordAccept()`, `RecordReject()`, `Execute`, `ExecuteAdaptiveThrottleValue[T]`, and `Snapshot()`, failing locally shed calls with `MarkNotStarted(ErrAdaptiveThrottled)` so outer policies know zero bytes left the client.
+- **Live Congestion-Aware `AIMDBulkhead` (`adaptive_throttle_aimd_hedge.go`)**:
+  - Dynamic concurrency limiter adjusting `CurrentLimit` in `[MinLimit, MaxLimit]` via Additive-Increase (`+StepUp` once per `TargetRTT` window when `sampleRTT <= TargetRTT` and utilization `>= 0.5`) and Multiplicative-Decrease (`floor(limit * BackoffFactor)` on overload error, timeout, or `sampleRTT > 2 * TargetRTT`).
+  - Standalone `Acquire(ctx)` / `Release()`, `PipelineConfig.AIMDBulkhead`, and inbound HTTP integration via `AIMDBulkhead.HTTPMiddleware` and `HTTPAdmissionConfig.AIMDBulkhead`.
+- **Speculative Tail-Latency Hedging (`ExecuteHedged[T]`, `LatencyQuantileTracker`, `HedgeBudget`)**:
+  - Enforces RawGo's replay-safety contract (`ReplayIdempotent` or `ReplayDeduplicated` with `VerifiedServerContract: true`), falling back to single-leg execution without speculative duplication for non-idempotent calls.
+  - Supports fixed `HedgeDelay` or rolling P95 `LatencyQuantileTracker` gated by token-bucket `HedgeBudget`, returning the first winning leg and immediately canceling the slower leg's `context.Context`.
+
 ## [v0.1.0] - 2026-11-06
 
 ### Added

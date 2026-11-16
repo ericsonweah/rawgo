@@ -225,6 +225,12 @@ func rebaseData(latest *Data, incoming *Data) Data {
 		if incoming.DeviceName == base.DeviceName && latest.DeviceName != "" {
 			merged.DeviceName = latest.DeviceName
 		}
+		if incoming.UserSecurityEpoch == base.UserSecurityEpoch && latest.UserSecurityEpoch > merged.UserSecurityEpoch {
+			merged.UserSecurityEpoch = latest.UserSecurityEpoch
+		}
+		if incoming.DeviceMeta == base.DeviceMeta && latest.DeviceMeta != (DeviceMetadata{}) {
+			merged.DeviceMeta = latest.DeviceMeta
+		}
 	}
 
 	return merged
@@ -247,6 +253,8 @@ type MemoryStore struct {
 	maxPerShard int
 	userMu      sync.RWMutex
 	userIndex   map[string]map[string]struct{}
+	epochMu     sync.RWMutex
+	userEpochs  map[string]uint64
 	nowFn       func() time.Time
 }
 
@@ -269,6 +277,7 @@ func NewBoundedMemoryStore(maxSessions int) *MemoryStore {
 	m := &MemoryStore{
 		maxPerShard: perShard,
 		userIndex:   make(map[string]map[string]struct{}),
+		userEpochs:  make(map[string]uint64),
 		nowFn:       func() time.Time { return time.Now().UTC() },
 	}
 	for i := 0; i < numMemoryShards; i++ {

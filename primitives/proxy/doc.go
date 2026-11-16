@@ -12,12 +12,13 @@
 //     concurrent traffic and live updates.
 //   - Load-balancing strategies: deterministic round-robin, Nginx-style smooth weighted
 //     round-robin (SWRR), least-in-flight (measuring active requests, long-lived streams,
-//     and upgraded tunnels), consistent key hashing / cookie affinity, and focused custom
-//     selector callbacks.
+//     and upgraded tunnels), consistent key hashing / cookie affinity, Google Maglev O(1)
+//     consistent hashing (BalanceMaglev), and focused custom selector callbacks.
 //   - Active health probing (bounded concurrency, bounded body reads, anti-flapping
-//     thresholds, jitter, redirect blocking, and stale-probe generation fencing) and
-//     passive failure observation that distinguishes backend transport failures from
-//     client disconnects, policy rejections, and ordinary application HTTP responses.
+//     thresholds, jitter, redirect blocking, and stale-probe generation fencing), passive
+//     transport failure observation, Envoy-style statistical passive outlier detection
+//     with panic-threshold protection (OutlierDetector), and bounded non-blocking shadow
+//     traffic mirroring (ShadowMirror).
 //   - Atomic runtime configuration updates and connection draining that stops new
 //     admissions (including retries and requests on existing keep-alive sockets) while
 //     tracking admitted response bodies, Server-Sent Events (SSE) streams, and hijacked
@@ -67,4 +68,4 @@
 package proxy
 
 // Version is the semantic version of the github.com/ericsonweah/rawgo/primitives/proxy module.
-const Version = "v0.1.0"
+const Version = "0.2.0"

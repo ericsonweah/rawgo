@@ -19,12 +19,24 @@ import (
 // recordPassiveOutcome updates passive health state for backend b based on a live proxied request outcome.
 // Client cancellations, policy rejections, and local overload never penalize backend health.
 func (bp *backendPool) recordPassiveOutcome(b *backend, outcome Outcome, statusCode int, reason string) {
-	if !bp.passiveEnabled || b == nil {
+	if b == nil {
 		return
 	}
 	// Never penalize a backend for client disconnect, policy rejection, or local overload
 	switch outcome {
 	case OutcomeClientDisconnect, OutcomePolicyRejected, OutcomeLocalOverload, OutcomeRouteNotFound, OutcomeNoEligibleBackend:
+		return
+	}
+
+	if bp.outlierDetector != nil {
+		odCode := statusCode
+		if outcome == OutcomeUpstreamFailure || outcome == OutcomeTimeout {
+			odCode = http.StatusServiceUnavailable
+		}
+		bp.outlierDetector.RecordOutcome(b.id, odCode)
+	}
+
+	if !bp.passiveEnabled {
 		return
 	}
 

@@ -1,6 +1,6 @@
-# `rawgo-scheduler` (`github.com/ericsonweah/rawgo/primitives/scheduler`)
+# `rawgo-scheduler` (`github.com/ericsonweah/rawgo/primitives/scheduler`) — `v0.2.0`
 
-**`rawgo-scheduler`** is RawGo's zero-third-party-dependency, self-contained scheduling primitive for Go 1.27+. It provides one-time (`KindOneTimeAt`), delayed (`KindOneTimeDelay`), fixed-rate (`KindFixedRate`), fixed-delay (`KindFixedDelay`), and cron-style calendar (`KindCron`) scheduling with explicit overlap policies, missed-run (misfire) recovery, IANA time-zone and Daylight Saving Time (DST) correctness, crash-safe durable state persistence, and bounded lifecycle management.
+**`rawgo-scheduler`** (`scheduler.Version == "0.2.0"`) is RawGo's zero-third-party-dependency, self-contained scheduling primitive for Go 1.27+. It provides one-time (`KindOneTimeAt`), delayed (`KindOneTimeDelay`), fixed-rate (`KindFixedRate`), fixed-delay (`KindFixedDelay`), cron-style calendar (`KindCron`), and DAG completion-chain (`KindDependency`) scheduling with **monotonic-epoch fenced leader election (`MemoryLeaseCoordinator`, `FileLeaseCoordinator`, `FencedTaskGuard`)**, **business-day / holiday exclusion calendars (`HolidayCalendar`)**, **dependent schedule trigger chains (`TriggerAfterSuccessOf`, `RegisterDependency`)**, explicit overlap policies, missed-run (misfire) recovery, IANA time-zone and Daylight Saving Time (DST) correctness, crash-safe durable state persistence, and bounded lifecycle management.
 
 ---
 
@@ -94,9 +94,21 @@ Governs overdue slots after downtime, process suspension, overload, or pause:
   - Before invoking a handler for a durable schedule, the scheduler records `walOpAttemptStart`. Upon completion, it records `walOpAttemptFinish`.
   - If the process crashes (`SIGKILL` / power loss) between `walOpAttemptStart` and `walOpAttemptFinish`, startup recovery reconstructs the interrupted run as **`OccurrenceUncertain`** (`AttemptUncertain`), increments `UncertainCount`, and lists it in `s.RecoveryReport()`. By default (`RecoverInterrupted: false`), it does not blindly re-run an interrupted handler whose external side effects may have already occurred.
   - Every `ExecutionContext` and `DispatchEnvelope` provides a deterministic `IdempotencyKey` (`sched:<scheduleID>:seq:<sequence>`) so handlers and downstream queues can deduplicate side effects.
-- **Single-Host vs Distributed Coordination**:
+- **Single-Host vs Fenced Multi-Node Coordination (`v0.2.0`)**:
   - Built-in overlap protection and advisory file locking coordinate **one scheduler instance on one host**.
-  - Multi-host deployments can plug in a fenced distributed lease provider via the `LeaseCoordinator` interface (`Acquire`, `Renew`, `Release`).
+  - Built-in **`MemoryLeaseCoordinator`** (with `WithOwner` multi-leader handles) and crash-safe **`FileLeaseCoordinator`** (OS `flock` + atomic `0600` write-fsync-rename with CRC32C verification and injectable `Clock`) issue leases with **strictly monotonically increasing `FencingToken` (`1, 2, 3, ...`)** across handoffs, TTL expirations, forced preemptions (`ForcePreempt`), and process restarts.
+  - Active `FencingToken` values propagate automatically onto `ExecutionContext.FencingToken` and `DispatchEnvelope.FencingToken`, and **`FencedTaskGuard`** (`ValidateAndAdvance`, `WrapHandler`, `WrapDispatcher`) permanently rejects delayed dispatches from superseded/GC-paused zombie leaders with `ErrStaleFencingToken` (`token < highWaterMark`).
+
+---
+
+## Business-Day / Holiday Calendars & Dependent Schedule DAG Chains (`v0.2.0`)
+
+- **Business-Day / Holiday Exclusion Calendars (`HolidayCalendar`)**:
+  - Supports fixed `YYYY-MM-DD` dates (`WithFixedDates` / `AddFixedDate`), recurring annual `(Month, Day)` holidays (`WithAnnualHoliday` / `AddAnnualHoliday`), excluded `time.Weekday` sets (`ExcludeWeekdays` / `ExcludeWeekends`), and `BusinessDayPolicy` (`HolidaySkip`, `HolidayNextBusinessDay`, `HolidayPrevBusinessDay`).
+  - Attachable via `s.RegisterCalendar(name, cal)` (or `Options.Calendars`) + `Definition.CalendarName`, shifting or skipping holiday occurrences cleanly in the schedule's configured IANA `TimeZone` across DST transitions.
+- **DAG / Dependent Schedule Completion Chains**:
+  - Schedules can declare `Definition.TriggerAfterSuccessOf` / `Definition.OnSuccessTrigger` or wire edges dynamically via `s.RegisterDependency(parentID, childID)` with full cycle detection (`ErrScheduleDependencyCycle`).
+  - Whenever `parentID` completes an occurrence with `AttemptSucceeded`, dependent children fire automatically with `TriggerSource: TriggerDependencyChain` carrying parent `IdempotencyKey` lineage (`ParentScheduleID`, `ParentOccurrenceID`, `ParentIdempotencyKey`, and chained `IdempotencyKey`).
 
 ---
 

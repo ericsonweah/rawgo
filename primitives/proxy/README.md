@@ -3,7 +3,7 @@
 `rawgo-proxy` is a standalone, zero-third-party-dependency HTTP/1.1, HTTPS, and HTTP/2 reverse-proxy primitive for Go. It extends `net/http`, `net/http/httputil.ReverseProxy`, and `http.Transport` with multi-pool backend selection, deterministic host/path/method/header routing, active and passive health checks, generation-fenced updates, connection draining across streaming bodies and upgraded tunnels, SSRF and DNS-rebinding defenses, opt-in budgeted retries, and structured operational visibility.
 
 - **Module Path**: `github.com/ericsonweah/rawgo/primitives/proxy` (local first-party coordinate prior to public module path assignment)
-- **Version**: `v0.1.0`
+- **Version**: `0.2.0` (`proxy.Version == "0.2.0"`)
 - **Supported Go Versions**: Go `1.27+` (verified on `go1.27.3`; compatible with standard-library `net/http` `1.22+` APIs)
 - **Dependencies**: 100% Go standard library (`0` third-party packages, `0` `golang.org/x/...` modules, `0` sibling RawGo primitive imports)
 
@@ -21,7 +21,7 @@ GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0 go test -v ./
 In a consuming application before external module publication, add a module dependency and local `replace` directive:
 
 ```go
-require github.com/ericsonweah/rawgo/primitives/proxy v0.1.0
+require github.com/ericsonweah/rawgo/primitives/proxy v0.2.0
 replace github.com/ericsonweah/rawgo/primitives/proxy => ../../primitives/proxy
 ```
 
@@ -117,6 +117,7 @@ Each `PoolConfig` manages a set of `BackendConfig` targets with stable IDs and i
 - `BalancerLeastInFlight`: Selects the eligible backend with the lowest active `InFlight` count, breaking ties via the round-robin cursor.
   - **What `InFlight` Measures**: An ordinary request remains `InFlight` from atomic admission until its response body EOF/close completes. An SSE stream or `101 Switching Protocols` WebSocket tunnel remains `InFlight` until the stream or hijacked connection closes.
 - `BalancerConsistentHash`: FNV-1a consistent hashing across cookie (`AffinityCookie`), header (`AffinityHeader`), query (`AffinityQuery`), or client IP, automatically falling back to healthy backends when the primary target is unhealthy, draining, or at capacity.
+- `BalanceMaglev` (`MaglevTable`, `BuildMaglevTable`): Google's Eisenbud et al. (NSDI 2016) $O(1)$ consistent-hashing lookup table over configurable prime `MaglevTableSize` (default `65537`), using dual independent 64-bit hashes `(offset, skip)`, weighted round-robin `[]uint16` slot population, zero-allocation `Lookup(key)` (`< 20 ns/op`, `0 B/op`, `0 allocs/op`), $\le 2\%$ load skew, minimal disruption ($< 1/N + \varepsilon$) on backend removal, and configurable `HashKeyHeader` / `HashKeyCookie` / client IP fallback.
 - `BalancerCustom`: User-supplied `Selector` interface.
   - **Callback Contract**: `Selector.Select` and `RouteConfig.Predicate` must be safe for concurrent invocation, must not mutate the passed slice, and must not block on network I/O.
 
@@ -135,8 +136,10 @@ Each `PoolConfig` manages a set of `BackendConfig` targets with stable IDs and i
 - Configurable `FailureThreshold` and `SuccessThreshold` prevent single-probe flapping.
 - **Stale Probe Fencing**: Every manual override (`SetBackendHealth`), drain transition (`DrainBackend`), or configuration replacement increments the backend's atomic `stateGen`. If an in-flight probe started under an older generation finishes late, its result is discarded and counted in `Snapshot().StaleProbesIgnoredTotal`.
 
-### Passive Health Observation (`PassiveHealthConfig`)
+### Passive Health Observation (`PassiveHealthConfig`) & Statistical Outlier Detection (`OutlierDetector`)
 - Observes live traffic outcomes. Dial errors, TLS handshake errors, response-header timeouts, and configurable gateway status codes (`502`, `503`, `504` by default) increment consecutive failures.
+- **Envoy-Style Passive Outlier Detection (`OutlierDetector`, `OutlierDetectionConfig`)**: Tracks per-backend rolling outcome windows (`RecordOutcome`), ejecting both consecutive-5xx (`Consecutive5xxThreshold`) and statistical Z-score success-rate outliers (`rate < mean - SuccessRateStdevFactor * stdev` across `SuccessRateMinHosts` with `SuccessRateRequestVolume`). Ejection penalties escalate as `k * BaseEjectionTime` capped at `MaxEjectionTime`, strictly enforce `MaxEjectionPercent` (e.g. `50%`) panic-threshold protection during cascading upstream failures, and automatically uneject backends once their penalty expires.
+- **Bounded Non-Blocking Shadow Traffic Mirroring (`ShadowMirror`, `ShadowMirrorConfig`)**: Basis-point sampled (`SampleRateBps` `0..10000`) fire-and-forget shadow HTTP mirroring via `WrapHandler` or `RouteConfig.ShadowMirror` / `Config.ShadowMirror`. Buffers request bodies up to `MaxBodyBytes` without breaking primary `r.Body` streams, clones headers (stripping `Cookie`/`Authorization` when `RedactCredentials: true`), dispatches asynchronously onto a bounded worker pool (`QueueSize`, `Workers`, `MirrorTimeout`, non-blocking drop counted in `DroppedFullCount()`), and drains cleanly on `Shutdown(ctx)`.
 - **Distinguishing Non-Backend Failures**: Downstream client cancellation (`context.Canceled` on the incoming request), policy rejections (`400`/`403`/`413`/`429`), and ordinary application responses (`4xx`, `500 Internal Server Error`) **never** mark a backend unhealthy.
 - Unhealthy backends automatically recover after `UnhealthyCooldown` (`15s` default) or via active health probes.
 

@@ -27,6 +27,8 @@ var (
 	ErrUnsupportedStateVersion = errors.New("scheduler: unsupported persisted state format version")
 	ErrStorageLocked           = errors.New("scheduler: durable storage directory is locked by another instance")
 	ErrLeaseNotAcquired        = errors.New("scheduler: distributed lease not acquired for occurrence")
+	ErrStaleFencingToken       = errors.New("scheduler: stale or invalid fencing token rejected")
+	ErrScheduleDependencyCycle = errors.New("scheduler: schedule dependency cycle detected")
 )
 
 // ScheduleKind identifies the recurrence or one-shot semantics of a [Definition].
@@ -47,6 +49,9 @@ const (
 	// KindCron runs repeatedly according to a calendar cron expression
 	// ([Definition.CronExpr]) evaluated in [Definition.TimeZone].
 	KindCron ScheduleKind = "cron"
+	// KindDependency runs exclusively when triggered by parent schedule completion
+	// ([Definition.TriggerAfterSuccessOf] / [Scheduler.RegisterDependency]) or manual [Scheduler.Trigger].
+	KindDependency ScheduleKind = "dependency"
 )
 
 // OverlapPolicy governs what happens when a schedule becomes due while an earlier
@@ -158,6 +163,7 @@ const (
 	TriggerRecoveryCoalesced TriggerSource = "recovery_coalesced"
 	TriggerRecoveryCatchUp   TriggerSource = "recovery_catch_up"
 	TriggerDeferredOverlap   TriggerSource = "deferred_overlap"
+	TriggerDependencyChain   TriggerSource = "dependency_chain"
 )
 
 // OccurrenceState describes the lifecycle state of a scheduled [Occurrence].
@@ -299,6 +305,15 @@ type Definition struct {
 	OnOneServer bool `json:"on_one_server,omitempty"`
 	// LeaseTTL overrides Options.LeaseTTL for this schedule's distributed singleton lock.
 	LeaseTTL time.Duration `json:"lease_ttl,omitempty"`
+	// CalendarName binds an optional registered HolidayCalendar (via Scheduler.RegisterCalendar
+	// or Options.Calendars) to skip or shift occurrences landing on excluded holidays/weekdays.
+	CalendarName string `json:"calendar_name,omitempty"`
+	// TriggerAfterSuccessOf declares parent schedule IDs (or names) whose AttemptSucceeded
+	// completion automatically fires an occurrence of this schedule (TriggerDependencyChain).
+	TriggerAfterSuccessOf []string `json:"trigger_after_success_of,omitempty"`
+	// OnSuccessTrigger declares downstream child schedule IDs (or names) to fire automatically
+	// whenever this schedule completes an occurrence with AttemptSucceeded.
+	OnSuccessTrigger []string `json:"on_success_trigger,omitempty"`
 	// Durable persists this schedule when durable storage is configured on the Scheduler.
 	// Defaults to true when durable storage is enabled unless EphemeralOnly is set.
 	EphemeralOnly bool `json:"ephemeral_only,omitempty"`
@@ -323,20 +338,24 @@ func (d Definition) WithOnOneServer(ttl ...time.Duration) Definition {
 
 // Occurrence represents a single scheduled or manually triggered occurrence of a [Definition].
 type Occurrence struct {
-	ID             string          `json:"id"`
-	ScheduleID     string          `json:"schedule_id"`
-	ScheduleName   string          `json:"schedule_name"`
-	TaskName       string          `json:"task_name"`
-	Sequence       uint64          `json:"sequence"`
-	NominalTime    time.Time       `json:"nominal_time"`
-	ScheduledTime  time.Time       `json:"scheduled_time"`
-	TriggerSource  TriggerSource   `json:"trigger_source"`
-	CoalescedCount int             `json:"coalesced_count"`
-	State          OccurrenceState `json:"state"`
-	Attempts       int             `json:"attempts"`
-	LastError      string          `json:"last_error,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
-	CompletedAt    time.Time       `json:"completed_at,omitempty"`
+	ID                   string          `json:"id"`
+	ScheduleID           string          `json:"schedule_id"`
+	ScheduleName         string          `json:"schedule_name"`
+	TaskName             string          `json:"task_name"`
+	Sequence             uint64          `json:"sequence"`
+	NominalTime          time.Time       `json:"nominal_time"`
+	ScheduledTime        time.Time       `json:"scheduled_time"`
+	TriggerSource        TriggerSource   `json:"trigger_source"`
+	CoalescedCount       int             `json:"coalesced_count"`
+	FencingToken         uint64          `json:"fencing_token,omitempty"`
+	ParentScheduleID     string          `json:"parent_schedule_id,omitempty"`
+	ParentOccurrenceID   string          `json:"parent_occurrence_id,omitempty"`
+	ParentIdempotencyKey string          `json:"parent_idempotency_key,omitempty"`
+	State                OccurrenceState `json:"state"`
+	Attempts             int             `json:"attempts"`
+	LastError            string          `json:"last_error,omitempty"`
+	CreatedAt            time.Time       `json:"created_at"`
+	CompletedAt          time.Time       `json:"completed_at,omitempty"`
 }
 
 // Attempt represents a single execution invocation for an [Occurrence].
@@ -362,23 +381,27 @@ type Attempt struct {
 // ExecutionContext provides schedule, occurrence, and attempt metadata to a
 // running [HandlerFunc].
 type ExecutionContext struct {
-	ScheduleID     string            `json:"schedule_id"`
-	ScheduleName   string            `json:"schedule_name"`
-	TaskName       string            `json:"task_name"`
-	Kind           ScheduleKind      `json:"kind"`
-	OccurrenceID   string            `json:"occurrence_id"`
-	AttemptID      string            `json:"attempt_id"`
-	Sequence       uint64            `json:"sequence"`
-	AttemptNumber  int               `json:"attempt_number"`
-	MaxAttempts    int               `json:"max_attempts"`
-	NominalTime    time.Time         `json:"nominal_time"`
-	ScheduledTime  time.Time         `json:"scheduled_time"`
-	StartedAt      time.Time         `json:"started_at"`
-	SchedulingLag  time.Duration     `json:"scheduling_lag"`
-	TriggerSource  TriggerSource     `json:"trigger_source"`
-	CoalescedCount int               `json:"coalesced_count"`
-	IdempotencyKey string            `json:"idempotency_key"`
-	Args           map[string]string `json:"args,omitempty"`
+	ScheduleID           string            `json:"schedule_id"`
+	ScheduleName         string            `json:"schedule_name"`
+	TaskName             string            `json:"task_name"`
+	Kind                 ScheduleKind      `json:"kind"`
+	OccurrenceID         string            `json:"occurrence_id"`
+	AttemptID            string            `json:"attempt_id"`
+	Sequence             uint64            `json:"sequence"`
+	AttemptNumber        int               `json:"attempt_number"`
+	MaxAttempts          int               `json:"max_attempts"`
+	NominalTime          time.Time         `json:"nominal_time"`
+	ScheduledTime        time.Time         `json:"scheduled_time"`
+	StartedAt            time.Time         `json:"started_at"`
+	SchedulingLag        time.Duration     `json:"scheduling_lag"`
+	TriggerSource        TriggerSource     `json:"trigger_source"`
+	CoalescedCount       int               `json:"coalesced_count"`
+	FencingToken         uint64            `json:"fencing_token,omitempty"`
+	ParentScheduleID     string            `json:"parent_schedule_id,omitempty"`
+	ParentOccurrenceID   string            `json:"parent_occurrence_id,omitempty"`
+	ParentIdempotencyKey string            `json:"parent_idempotency_key,omitempty"`
+	IdempotencyKey       string            `json:"idempotency_key"`
+	Args                 map[string]string `json:"args,omitempty"`
 }
 
 // HandlerFunc is the callback signature executed for due occurrences in direct mode.
@@ -387,19 +410,23 @@ type HandlerFunc func(ctx context.Context, exec ExecutionContext) error
 // DispatchEnvelope is the serializable payload passed to a [Dispatcher] when a
 // schedule occurrence is dispatched to an external worker pool or queue.
 type DispatchEnvelope struct {
-	OccurrenceID   string            `json:"occurrence_id"`
-	ScheduleID     string            `json:"schedule_id"`
-	ScheduleName   string            `json:"schedule_name"`
-	TaskName       string            `json:"task_name"`
-	Sequence       uint64            `json:"sequence"`
-	NominalTime    time.Time         `json:"nominal_time"`
-	ScheduledTime  time.Time         `json:"scheduled_time"`
-	DispatchedAt   time.Time         `json:"dispatched_at"`
-	TriggerSource  TriggerSource     `json:"trigger_source"`
-	CoalescedCount int               `json:"coalesced_count"`
-	IdempotencyKey string            `json:"idempotency_key"`
-	Timeout        time.Duration     `json:"timeout"`
-	Args           map[string]string `json:"args,omitempty"`
+	OccurrenceID         string            `json:"occurrence_id"`
+	ScheduleID           string            `json:"schedule_id"`
+	ScheduleName         string            `json:"schedule_name"`
+	TaskName             string            `json:"task_name"`
+	Sequence             uint64            `json:"sequence"`
+	NominalTime          time.Time         `json:"nominal_time"`
+	ScheduledTime        time.Time         `json:"scheduled_time"`
+	DispatchedAt         time.Time         `json:"dispatched_at"`
+	TriggerSource        TriggerSource     `json:"trigger_source"`
+	CoalescedCount       int               `json:"coalesced_count"`
+	FencingToken         uint64            `json:"fencing_token,omitempty"`
+	ParentScheduleID     string            `json:"parent_schedule_id,omitempty"`
+	ParentOccurrenceID   string            `json:"parent_occurrence_id,omitempty"`
+	ParentIdempotencyKey string            `json:"parent_idempotency_key,omitempty"`
+	IdempotencyKey       string            `json:"idempotency_key"`
+	Timeout              time.Duration     `json:"timeout"`
+	Args                 map[string]string `json:"args,omitempty"`
 }
 
 // Dispatcher is the focused extension contract allowing consuming applications
@@ -420,10 +447,12 @@ func (f DispatcherFunc) Dispatch(ctx context.Context, env DispatchEnvelope) erro
 // LeaseToken represents a fenced distributed ownership token returned by a
 // [LeaseCoordinator].
 type LeaseToken struct {
-	OwnerID    string    `json:"owner_id"`
-	ScheduleID string    `json:"schedule_id"`
-	FenceToken uint64    `json:"fence_token"`
-	ExpiresAt  time.Time `json:"expires_at"`
+	OwnerID      string    `json:"owner_id"`
+	ScheduleID   string    `json:"schedule_id"`
+	OccurrenceID string    `json:"occurrence_id,omitempty"`
+	FenceToken   uint64    `json:"fence_token"`
+	FencingToken uint64    `json:"fencing_token,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at"`
 }
 
 // LeaseCoordinator is an optional extension contract for multi-host deployments
@@ -609,9 +638,12 @@ type ScheduledTask struct {
 	TimeZone      string
 	Jitter        time.Duration
 	SkipIfRunning bool
-	OnOneServer   bool
-	LeaseTTL      time.Duration
-	OverlapPolicy OverlapPolicy
+	OnOneServer           bool
+	LeaseTTL              time.Duration
+	CalendarName          string
+	TriggerAfterSuccessOf []string
+	OnSuccessTrigger      []string
+	OverlapPolicy         OverlapPolicy
 	MisfirePolicy MisfirePolicy
 	Timeout       time.Duration
 	Durable       bool

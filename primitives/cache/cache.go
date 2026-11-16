@@ -52,6 +52,10 @@ const (
 	PolicyFIFO
 	// PolicyRandom evicts a pseudo-randomly selected entry in the shard.
 	PolicyRandom
+	// PolicyWTinyLFU uses a 1% Admission Window LRU + 99% Segmented SLRU
+	// (20% Probation + 80% Protected) backed by a 1-bit Doorkeeper Bloom filter
+	// and a 4-row, 4-bit Count-Min Sketch with periodic W = 10*capacity halving.
+	PolicyWTinyLFU
 )
 
 // EvictReason identifies why an entry was removed from L1 memory.
@@ -123,9 +127,12 @@ type entry struct {
 	expiresAtNano    int64
 	staleUntilNano   int64
 	refreshAfterNano int64
+	computeNanos     int64
+	hash             uint64
 	tags             []string
 	freq             atomic.Uint32
 	negative         bool
+	wseg             uint8
 
 	prev *entry
 	next *entry
@@ -171,10 +178,12 @@ type Stats struct {
 	CoherentEvicts     int64   `json:"coherent_evicts"`
 	L2Promotions       int64   `json:"l2_promotions"`
 	L2Errors           int64   `json:"l2_errors"`
-	WriteBehindQueued  int64   `json:"write_behind_queued"`
-	WriteBehindPending int     `json:"write_behind_pending"`
-	Entries            int     `json:"entries"`
-	BytesUsed          int64   `json:"bytes_used"`
+	WriteBehindQueued   int64   `json:"write_behind_queued"`
+	WriteBehindPending  int     `json:"write_behind_pending"`
+	XFetchRefreshes     int64   `json:"xfetch_refreshes"`
+	CuckooShortCircuits int64   `json:"cuckoo_short_circuits"`
+	Entries             int     `json:"entries"`
+	BytesUsed           int64   `json:"bytes_used"`
 }
 
 // HealthStatus describes the operational state of L1 memory and any attached L2 backend.
@@ -258,6 +267,8 @@ type Options struct {
 
 	// NodeID identifies this Cache instance in multi-node Pub/Sub invalidation (auto-generated if empty).
 	NodeID string
+	// CuckooFilter optionally attaches a pre-populated or maintained *CuckooFilter to short-circuit definite L2 misses.
+	CuckooFilter *CuckooFilter
 }
 
 // tinyLFUSketch is a compact Count-Min frequency sketch for TinyLFU admission/eviction weighting.
@@ -301,10 +312,11 @@ type cacheShard struct {
 	items    map[string]*entry
 	head     *entry
 	tail     *entry
+	wtlfu    *shardWTinyLFU
 	capacity int
 	rngState uint64
 	hits     atomic.Int64
-	_        [32]byte // cache-line padding to isolate adjacent shard mutexes & hit counters across CPU cores
+	_        [24]byte // cache-line padding to isolate adjacent shard mutexes & hit counters across CPU cores
 }
 
 func newCacheShard(capPerShard int, seed uint64) *cacheShard {
@@ -343,6 +355,10 @@ func (s *cacheShard) pushFrontLocked(e *entry) {
 }
 
 func (s *cacheShard) removeNodeLocked(e *entry) {
+	if s.wtlfu != nil && e.wseg != 0 {
+		s.wtlfu.removeLocked(e)
+		return
+	}
 	if e.prev != nil {
 		e.prev.next = e.next
 	} else if s.head == e {
@@ -434,7 +450,9 @@ type Cache struct {
 	transformer    *envelopeTransformer
 	transformerErr error
 	jitterSeed     atomic.Uint64
+	xfetchSeed     atomic.Uint64
 	versionSeq     atomic.Uint64
+	cuckooFilter   atomic.Pointer[CuckooFilter]
 
 	// L2 Distributed / Persistent Tiers
 	tierMu        sync.RWMutex
@@ -471,10 +489,12 @@ type Cache struct {
 	coherentEvicts     atomic.Int64
 	l2Promotions       atomic.Int64
 	l2Errors           atomic.Int64
-	wbQueued           atomic.Int64
-	wbInFlight         atomic.Int64
-	entryCount         atomic.Int64
-	bytesUsed          atomic.Int64
+	wbQueued            atomic.Int64
+	wbInFlight          atomic.Int64
+	xfetchRefreshes     atomic.Int64
+	cuckooShortCircuits atomic.Int64
+	entryCount          atomic.Int64
+	bytesUsed           atomic.Int64
 }
 
 // New creates a new 64-shard Cache with an optional maximum entry capacity (defaults to 10000 if <= 0).
@@ -552,6 +572,10 @@ func NewWithOptions(opts Options) *Cache {
 		stopCh:               make(chan struct{}),
 	}
 	c.jitterSeed.Store(uint64(time.Now().UnixNano()) ^ 0x517cc1b727220a95)
+	c.xfetchSeed.Store(uint64(time.Now().UnixNano()) ^ 0x9e3779b97f4a7c15)
+	if opts.CuckooFilter != nil {
+		c.cuckooFilter.Store(opts.CuckooFilter)
+	}
 
 	baseCap := opts.MaxCapacity / numCacheShards
 	rem := opts.MaxCapacity % numCacheShards
@@ -563,7 +587,11 @@ func NewWithOptions(opts Options) *Cache {
 		if shardCap < 1 {
 			shardCap = 1
 		}
-		c.shards[i] = newCacheShard(shardCap, uint64(i+1)*0x9e3779b97f4a7c15)
+		sh := newCacheShard(shardCap, uint64(i+1)*0x9e3779b97f4a7c15)
+		if opts.Policy == PolicyWTinyLFU {
+			sh.wtlfu = newShardWTinyLFU(shardCap)
+		}
+		c.shards[i] = sh
 		c.flightShards[i].flights = make(map[string]*flightCall)
 		c.flightShards[i].bgFlights = make(map[string]bool)
 	}
@@ -1100,6 +1128,11 @@ func (c *Cache) buildEntry(key string, value any, freshTTL, staleTTL time.Durati
 }
 
 func (c *Cache) setLocalEntry(h uint64, e *entry) {
+	e.hash = h
+	if c.policy == PolicyWTinyLFU {
+		c.setLocalEntryWTinyLFU(h, e)
+		return
+	}
 	c.sketch.record(h)
 	incomingFreq := c.sketch.estimate(h)
 	sh := c.shards[h&shardMask]
@@ -1218,6 +1251,10 @@ func (c *Cache) getInternal(ctx context.Context, key string, unwrap bool) (any, 
 			c.fireEvicted(notices)
 		} else {
 			sh.mu.Unlock()
+		}
+	} else if c.policy == PolicyWTinyLFU {
+		if val, hit, handled := c.getLocalWTinyLFU(ctx, sh, h, key, unwrap); handled {
+			return val, hit, nil
 		}
 	} else {
 		sh.mu.RLock()
@@ -1464,6 +1501,10 @@ func (c *Cache) fetchAndPromoteFromL2(ctx context.Context, key string, h uint64)
 	if dist == nil && rc == nil && resp == nil {
 		return nil, false, nil
 	}
+	if c.CheckNegativeCuckoo(key) {
+		c.cuckooShortCircuits.Add(1)
+		return nil, false, nil
+	}
 	if c.transformerErr != nil {
 		return nil, false, c.transformerErr
 	}
@@ -1708,6 +1749,7 @@ func (c *Cache) SetWithStale(ctx context.Context, key string, value any, freshTT
 	}
 	h := fnv64a(key)
 	c.setLocalEntry(h, e)
+	c.syncCuckooInsert(key)
 
 	effFresh := freshTTL
 	if effFresh < 0 {
@@ -1742,8 +1784,12 @@ func (c *Cache) Add(ctx context.Context, key string, value any, ttl time.Duratio
 		return false, err
 	}
 	h := fnv64a(key)
-	c.sketch.record(h)
-	incomingFreq := c.sketch.estimate(h)
+	e.hash = h
+	var incomingFreq uint32
+	if c.policy != PolicyWTinyLFU {
+		c.sketch.record(h)
+		incomingFreq = c.sketch.estimate(h)
+	}
 	sh := c.shards[h&shardMask]
 	nowNano := time.Now().UnixNano()
 
@@ -1756,7 +1802,21 @@ func (c *Cache) Add(ctx context.Context, key string, value any, ttl time.Duratio
 			sh.mu.Unlock()
 			return false, nil
 		}
+		prevSeg := existing.wseg
 		c.detachShardEntryLocked(sh, existing, EvictReasonReplaced, &unindex, &notices)
+		sh.items[key] = e
+		sh.insertReplacedLocked(h, e, prevSeg)
+		c.bytesUsed.Add(e.cost)
+		c.entryCount.Add(1)
+	} else if c.policy == PolicyWTinyLFU && sh.wtlfu != nil {
+		if !c.admitNewWTinyLFULocked(sh, h, e, nowNano, &unindex, &notices) {
+			sh.mu.Unlock()
+			for _, u := range unindex {
+				c.unindexTags(u.key, u.tags)
+			}
+			c.fireEvicted(notices)
+			return false, nil
+		}
 	} else {
 		for len(sh.items) >= sh.capacity || (c.maxBytes > 0 && c.bytesUsed.Load()+e.cost > c.maxBytes && len(sh.items) > 0) {
 			if !c.evictOneLocked(sh, nowNano, incomingFreq, EvictReasonCapacity, &unindex, &notices) {
@@ -1768,11 +1828,11 @@ func (c *Cache) Add(ctx context.Context, key string, value any, ttl time.Duratio
 				return false, nil
 			}
 		}
+		sh.items[key] = e
+		sh.pushFrontLocked(e)
+		c.bytesUsed.Add(e.cost)
+		c.entryCount.Add(1)
 	}
-	sh.items[key] = e
-	sh.pushFrontLocked(e)
-	c.bytesUsed.Add(e.cost)
-	c.entryCount.Add(1)
 	sh.mu.Unlock()
 
 	for _, u := range unindex {
@@ -1782,6 +1842,7 @@ func (c *Cache) Add(ctx context.Context, key string, value any, ttl time.Duratio
 		c.indexTags(key, e.tags)
 	}
 	c.fireEvicted(notices)
+	c.syncCuckooInsert(key)
 
 	if err := c.writeL2(ctx, key, value, ttl, e.tags); err != nil {
 		return false, err
@@ -1806,6 +1867,7 @@ func (c *Cache) Replace(ctx context.Context, key string, value any, ttl time.Dur
 		return false, err
 	}
 	h := fnv64a(key)
+	e.hash = h
 	sh := c.shards[h&shardMask]
 	nowNano := time.Now().UnixNano()
 
@@ -1818,9 +1880,10 @@ func (c *Cache) Replace(ctx context.Context, key string, value any, ttl time.Dur
 		sh.mu.Unlock()
 		return false, nil
 	}
+	prevSeg := existing.wseg
 	c.detachShardEntryLocked(sh, existing, EvictReasonReplaced, &unindex, &notices)
 	sh.items[key] = e
-	sh.pushFrontLocked(e)
+	sh.insertReplacedLocked(h, e, prevSeg)
 	c.bytesUsed.Add(e.cost)
 	c.entryCount.Add(1)
 	sh.mu.Unlock()
@@ -1832,6 +1895,7 @@ func (c *Cache) Replace(ctx context.Context, key string, value any, ttl time.Dur
 		c.indexTags(key, e.tags)
 	}
 	c.fireEvicted(notices)
+	c.syncCuckooInsert(key)
 
 	if err := c.writeL2(ctx, key, value, ttl, e.tags); err != nil {
 		return false, err
@@ -1857,11 +1921,13 @@ func (c *Cache) CompareAndSwap(ctx context.Context, key string, expectedVersion 
 		return 0, false, err
 	}
 	h := fnv64a(key)
+	e.hash = h
 	sh := c.shards[h&shardMask]
 	nowNano := time.Now().UnixNano()
 
 	var unindex []unindexPair
 	var notices []evictedNotice
+	var prevSeg uint8
 
 	sh.mu.Lock()
 	existing, ok := sh.items[key]
@@ -1872,7 +1938,31 @@ func (c *Cache) CompareAndSwap(ctx context.Context, key string, expectedVersion 
 			return existing.version, false, nil
 		}
 		if ok {
+			prevSeg = existing.wseg
 			c.detachShardEntryLocked(sh, existing, EvictReasonReplaced, &unindex, &notices)
+		} else if c.policy == PolicyWTinyLFU && sh.wtlfu != nil {
+			if !c.admitNewWTinyLFULocked(sh, h, e, nowNano, &unindex, &notices) {
+				sh.mu.Unlock()
+				for _, u := range unindex {
+					c.unindexTags(u.key, u.tags)
+				}
+				c.fireEvicted(notices)
+				return 0, false, nil
+			}
+			sh.mu.Unlock()
+			for _, u := range unindex {
+				c.unindexTags(u.key, u.tags)
+			}
+			if len(e.tags) > 0 {
+				c.indexTags(key, e.tags)
+			}
+			c.fireEvicted(notices)
+			c.syncCuckooInsert(key)
+			if err := c.writeL2(ctx, key, nextValue, ttl, e.tags); err != nil {
+				return 0, false, err
+			}
+			c.sets.Add(1)
+			return e.version, true, nil
 		}
 	} else {
 		if !alive || existing.version != expectedVersion {
@@ -1883,10 +1973,11 @@ func (c *Cache) CompareAndSwap(ctx context.Context, key string, expectedVersion 
 			sh.mu.Unlock()
 			return curVer, false, nil
 		}
+		prevSeg = existing.wseg
 		c.detachShardEntryLocked(sh, existing, EvictReasonReplaced, &unindex, &notices)
 	}
 	sh.items[key] = e
-	sh.pushFrontLocked(e)
+	sh.insertReplacedLocked(h, e, prevSeg)
 	c.bytesUsed.Add(e.cost)
 	c.entryCount.Add(1)
 	sh.mu.Unlock()
@@ -1898,6 +1989,7 @@ func (c *Cache) CompareAndSwap(ctx context.Context, key string, expectedVersion 
 		c.indexTags(key, e.tags)
 	}
 	c.fireEvicted(notices)
+	c.syncCuckooInsert(key)
 
 	if err := c.writeL2(ctx, key, nextValue, ttl, e.tags); err != nil {
 		return 0, false, err
@@ -1922,6 +2014,7 @@ func (c *Cache) CompareAndSwapValue(ctx context.Context, key string, expectedVal
 		return false, err
 	}
 	h := fnv64a(key)
+	e.hash = h
 	sh := c.shards[h&shardMask]
 	nowNano := time.Now().UnixNano()
 
@@ -1934,9 +2027,10 @@ func (c *Cache) CompareAndSwapValue(ctx context.Context, key string, expectedVal
 		sh.mu.Unlock()
 		return false, nil
 	}
+	prevSeg := existing.wseg
 	c.detachShardEntryLocked(sh, existing, EvictReasonReplaced, &unindex, &notices)
 	sh.items[key] = e
-	sh.pushFrontLocked(e)
+	sh.insertReplacedLocked(h, e, prevSeg)
 	c.bytesUsed.Add(e.cost)
 	c.entryCount.Add(1)
 	sh.mu.Unlock()
@@ -1948,6 +2042,7 @@ func (c *Cache) CompareAndSwapValue(ctx context.Context, key string, expectedVal
 		c.indexTags(key, e.tags)
 	}
 	c.fireEvicted(notices)
+	c.syncCuckooInsert(key)
 
 	if err := c.writeL2(ctx, key, nextValue, ttl, e.tags); err != nil {
 		return false, err
@@ -2079,25 +2174,34 @@ func (c *Cache) IncrementWithTTL(ctx context.Context, key string, delta int64, i
 		sh.mu.Unlock()
 		return 0, err
 	}
+	e.hash = h
 	var unindex []unindexPair
 	var notices []evictedNotice
 	if existing, ok := sh.items[key]; ok {
+		prevSeg := existing.wseg
 		c.detachShardEntryLocked(sh, existing, EvictReasonReplaced, &unindex, &notices)
+		sh.items[key] = e
+		sh.insertReplacedLocked(h, e, prevSeg)
+		c.bytesUsed.Add(e.cost)
+		c.entryCount.Add(1)
+	} else if c.policy == PolicyWTinyLFU && sh.wtlfu != nil {
+		_ = c.admitNewWTinyLFULocked(sh, h, e, nowNano, &unindex, &notices)
 	} else {
 		for len(sh.items) >= sh.capacity {
 			c.evictOneLocked(sh, nowNano, 1, EvictReasonCapacity, &unindex, &notices)
 		}
+		sh.items[key] = e
+		sh.pushFrontLocked(e)
+		c.bytesUsed.Add(e.cost)
+		c.entryCount.Add(1)
 	}
-	sh.items[key] = e
-	sh.pushFrontLocked(e)
-	c.bytesUsed.Add(e.cost)
-	c.entryCount.Add(1)
 	sh.mu.Unlock()
 
 	for _, u := range unindex {
 		c.unindexTags(u.key, u.tags)
 	}
 	c.fireEvicted(notices)
+	c.syncCuckooInsert(key)
 
 	c.sets.Add(1)
 	if err := c.writeL2(ctx, key, delta, initTTL, nil); err != nil {
@@ -2387,6 +2491,7 @@ func (c *Cache) Delete(ctx context.Context, key string) error {
 		}
 	}
 	if existed {
+		c.syncCuckooDelete(key)
 		c.invalidations.Add(1)
 		if c.hasObserver.Load() {
 			c.emitEvent(ctx, "cache.invalidated", map[string]any{"key": key, "count": 1})
@@ -2543,6 +2648,9 @@ func (c *Cache) flushLocalOnly() {
 		sh.items = make(map[string]*entry)
 		sh.head = nil
 		sh.tail = nil
+		if sh.wtlfu != nil {
+			sh.wtlfu.resetLocked()
+		}
 		sh.mu.Unlock()
 	}
 	for i := 0; i < numTagShards; i++ {
@@ -2951,6 +3059,7 @@ func (c *Cache) LoadSnapshot(ctx context.Context, path string) (int, error) {
 		if e, berr := c.buildEntry(k, val, ttl, 0, tags, false); berr == nil {
 			e.expiresAtNano = fe.expiresAtNano
 			c.setLocalEntry(fnv64a(k), e)
+			c.syncCuckooInsert(k)
 			loaded++
 		}
 	}
@@ -3040,9 +3149,11 @@ func (c *Cache) Stats() Stats {
 		CoherentEvicts:     c.coherentEvicts.Load(),
 		L2Promotions:       c.l2Promotions.Load(),
 		L2Errors:           c.l2Errors.Load(),
-		WriteBehindQueued:  c.wbQueued.Load(),
-		WriteBehindPending: wbPending,
-		Entries:            int(c.entryCount.Load()),
-		BytesUsed:          c.bytesUsed.Load(),
+		WriteBehindQueued:   c.wbQueued.Load(),
+		WriteBehindPending:  wbPending,
+		XFetchRefreshes:     c.xfetchRefreshes.Load(),
+		CuckooShortCircuits: c.cuckooShortCircuits.Load(),
+		Entries:             int(c.entryCount.Load()),
+		BytesUsed:           c.bytesUsed.Load(),
 	}
 }

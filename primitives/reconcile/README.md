@@ -1,6 +1,6 @@
-# rawgo-reconcile (`github.com/ericsonweah/rawgo/primitives/reconcile`)
+# rawgo-reconcile (`github.com/ericsonweah/rawgo/primitives/reconcile`) — `v0.2.0`
 
-`rawgo-reconcile` is RawGo's standalone, 100% zero-third-party-dependency state-convergence control loop primitive. It drives observed state toward desired state through repeatable, level-triggered operations with per-key single-flight serialization, trigger coalescing, incarnation fencing, bounded exponential backoff, retry budgets, external side-effect uncertainty barriers, prerequisite dependency tracking, periodic drift resynchronization, and crash recovery.
+`rawgo-reconcile` (`reconcile.Version == "0.2.0"`) is RawGo's standalone, 100% zero-third-party-dependency state-convergence control loop, durable WAL-backed saga coordinator, and Merkle anti-entropy drift-detection primitive. It drives observed state toward desired state through repeatable, level-triggered operations with per-key single-flight serialization, trigger coalescing, incarnation fencing, bounded exponential backoff, retry budgets, external side-effect uncertainty barriers, durable CRC32C WAL saga quarantine & oracle sweeping, hierarchical SHA-256 Merkle tree anti-entropy diffing, and crash recovery.
 
 ## Distinction Within the RawGo Ecosystem
 
@@ -157,22 +157,44 @@ Convergence (`PhaseConverged` / `PhaseConvergedAbsent`) is conditional on:
 
 ---
 
+## v0.2.0 Capabilities: Durable WAL Sagas & Merkle Anti-Entropy Diffing
+
+### 1. Durable CRC32C WAL-Backed Saga Coordinator & Uncertainty Oracle Sweeper (`DurableSagaCoordinator`)
+
+`OpenDurableSagaCoordinator(cfg DurableSagaConfig)` coordinates ordered multi-step sagas (`DurableSagaDef`, `DurableSagaStep`) in either durable mode (`StoragePath != ""`, protected by an exclusive advisory `flock` + Castagnoli CRC32C framed WAL + atomic `.tmp` snapshot compaction) or zero-filesystem in-memory mode (`StoragePath == ""`):
+
+- **Pre-Dispatch WAL Barrier**: Writes `StepStatusInFlight` and a monotonic `FencingToken` (`fsync`) **before** invoking any non-idempotent step `Action`.
+- **Crash & Transport Uncertainty Quarantine**: If the process crashes mid-step or `Action` returns an ambiguous transport error (`ErrEffectUncertain`), the run transitions to `SagaStatusQuarantinedUncertain`—never blindly re-executing or prematurely compensating an in-flight external side effect.
+- **Pivot Point-of-No-Return (`PivotStepIndex`)**: Steps before/at the pivot roll back in strict LIFO reverse order on definite failure; steps beyond `PivotStepIndex` forward-retry instead of compensating.
+- **Out-of-Band Uncertainty Sweeper (`SweepUncertainSagas`)**: Queries each uncertain step's `InspectExternal` (`OracleInspector`):
+  - `ResolutionConfirmedApplied` -> marks step `StepStatusCommitted` and resumes remaining forward steps to `SagaStatusCompleted`.
+  - `ResolutionConfirmedAbsent` -> marks step `StepStatusAbortedAbsent` and executes LIFO reverse compensations to `SagaStatusCompensated`.
+  - `ResolutionStillUncertain` -> retains `SagaStatusQuarantinedUncertain` with a structured `AuditTrail`.
+
+### 2. Hierarchical SHA-256 `MerkleDriftTree` Anti-Entropy Differ
+
+`NewMerkleDriftTree(fanout int)` maintains a concurrency-safe 2-level hierarchical SHA-256 Merkle radix/bucket tree (`Key -> [32]byte` revision digest):
+
+- `Upsert(key, specBytes)`, `Delete(key)`, and `RootHash() [32]byte` compute deterministic, insertion-order-independent SHA-256 digests.
+- `DiffMerkleTrees(desired, observed)` skips identical root, 16-bucket internal group, and leaf bucket subtrees in $O(1)$, inspecting only dirty leaf buckets to report `DriftedKeys`, `MissingInObserved`, `ExtraInObserved`, `BucketsSkipped`, and `BucketsInspected`.
+- `engine.TriggerMerkleDiff(ctx, desired, observed, opts...)` triggers reconciliation **only** for drifted, missing, and extra keys.
+
+---
+
 ## Operational Dependencies
 
-- **Default In-Memory Mode (`MemoryEffectLedger`)**: Zero external or filesystem operational dependencies.
-- **Durable Crash-Recovery Mode (`FileEffectLedger`)**: Uses a local POSIX/OS filesystem directory supporting `os.OpenFile`, `File.Sync()`, atomic `os.Rename`, and advisory file locking (`syscall.Flock` on Unix). No external database, broker, or network service is required.
+- **Default In-Memory Mode (`MemoryEffectLedger`, `DurableSagaConfig{StoragePath: ""}`)**: Zero external or filesystem operational dependencies.
+- **Durable Crash-Recovery Mode (`FileEffectLedger`, `DurableSagaConfig{StoragePath: ...}`)**: Uses a local POSIX/OS filesystem directory supporting `os.OpenFile`, `File.Sync()`, atomic `os.Rename`, and advisory file locking (`syscall.Flock` on Unix). No external database, broker, or network service is required.
 
 ---
 
 ## Verification Commands
 
-Run in complete isolation (`GOWORK=off GOPROXY=off GOSUMDB=off`):
+Run in complete isolation (`CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local`):
 
 ```bash
 cd primitives/reconcile
-GOWORK=off GOPROXY=off GOSUMDB=off go vet ./...
-GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=1 go test -race -v ./...
-GOWORK=off GOPROXY=off GOSUMDB=off go test -run=^$ -fuzz=FuzzKeyParserAndOperationID -fuzztime=5s ./...
-GOWORK=off GOPROXY=off GOSUMDB=off go test -run=^$ -fuzz=FuzzFileEffectLedgerRecovery -fuzztime=5s ./...
-GOWORK=off GOPROXY=off GOSUMDB=off go test -run=^$ -bench=. -benchmem ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go vet ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -count=1 ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -run=^$ -bench=. -count=3 -benchtime=100ms -benchmem ./...
 ```

@@ -3,6 +3,8 @@
 ## v0.2.0 — Production & Publication Readiness Upgrade
 
 ### Security & Correctness Fixes
+- **Monotonic Per-User `SecurityEpoch` Fleet Invalidation (`SecurityEpochStore`)**: Added `Data.UserSecurityEpoch`, `ErrSessionEpochRevoked`, `Manager.BumpUserSecurityEpoch`, `Manager.UserSecurityEpoch`, and `Manager.RotatePasswordAndPreserveCurrent` across `MemoryStore`, `FileStore`, and `KVStore` (`const Version = "0.2.0"`), enabling $O(1)$ instant password-reset / credential-compromise session revocation while preserving the active rotated session.
+- **Device Fleet Inventory, Selective Revocation & Mid-Session Anomaly Guard**: Added `DeviceMetadata`, `DeviceSessionInfo` (`IsCurrent`), `Manager.ListUserDeviceSessions`, `Manager.RevokeOtherUserSessions`, `SessionAnomalyPolicy`, `EvaluateSessionRisk` (`RiskActionAllow`, `RiskActionRequireStepUp`, `RiskActionRevokeSession`), and `Manager.AnomalyGuardMiddleware`.
 - **Prevented Zombie Session Resurrection**: Added monotonic `Data.Version`, load-time base snapshots, and bounded revocation tombstones across `MemoryStore`, `FileStore`, and `KVStore`. Stale concurrent requests can no longer resurrect a session after `Destroy`, `Regenerate`, or `DestroyUserSessions` (`ErrSessionRevoked`).
 - **Fixed `Regenerate` Lifetime Extension Bug**: `Regenerate` and `Migrate` now preserve the original `CreatedAt` and `AbsoluteExpiresAt` ceiling so repeated ID rotations cannot extend `AbsoluteLifetime` indefinitely.
 - **Cross-Process `FileStore` Coherency**: `FileStore` now uses unique atomic temporary files (`sess_<id>.json.<rand>.tmp`), checks `os.Stat` modification times and `.tomb` tombstone files on `Load`/`Save`, and scans disk on `ListByUser`/`DeleteByUser`.

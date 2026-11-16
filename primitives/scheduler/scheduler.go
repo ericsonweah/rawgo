@@ -40,6 +40,8 @@ type Options struct {
 	LeaseCoordinator LeaseCoordinator
 	// LeaseTTL is the lease duration requested from LeaseCoordinator (defaults to 30s).
 	LeaseTTL time.Duration
+	// Calendars optionally registers named HolidayCalendar instances at startup before durable recovery.
+	Calendars map[string]*HolidayCalendar
 	// StorageDir enables crash-safe durable persistence in the specified directory.
 	StorageDir string
 	// StoragePath is an alias for StorageDir (accepts either a directory path or a state file path).
@@ -133,6 +135,9 @@ type Scheduler struct {
 	schedulesByID     map[string]*scheduleState
 	schedulesByName   map[string]*scheduleState
 	handlers          map[string]HandlerFunc
+	calendars         map[string]*HolidayCalendar
+	depChildren       map[string]map[string]struct{}
+	depParents        map[string]map[string]struct{}
 	dispatcher        Dispatcher
 	leaseCoord        LeaseCoordinator
 	clusterLeaseCoord LeaseCoordinator
@@ -227,8 +232,16 @@ func New(opts ...Options) (*Scheduler, error) {
 		schedulesByID:   make(map[string]*scheduleState),
 		schedulesByName: make(map[string]*scheduleState),
 		handlers:        make(map[string]HandlerFunc),
+		calendars:       make(map[string]*HolidayCalendar),
+		depChildren:     make(map[string]map[string]struct{}),
+		depParents:      make(map[string]map[string]struct{}),
 		dispatcher:      cfg.Dispatcher,
 		leaseCoord:      cfg.LeaseCoordinator,
+	}
+	for calName, cal := range cfg.Calendars {
+		if err := s.registerCalendarLocked(calName, cal, false); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.Observer != nil {
 		s.observer.Store(cfg.Observer)
@@ -425,6 +438,9 @@ func (s *Scheduler) reconstructFromSnapshot(snap *persistedSnapshot, report *Rec
 			report.UnregisteredScheduleIDs = append(report.UnregisteredScheduleIDs, st.def.ID)
 		}
 	}
+	if err := s.rebuildDependenciesFromSchedulesLocked(); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -558,6 +574,14 @@ func (s *Scheduler) Register(def Definition) (ScheduleInfo, error) {
 		s.mu.Unlock()
 		return ScheduleInfo{}, fmt.Errorf("%w: name=%q", ErrDuplicateSchedule, normDef.Name)
 	}
+	if normDef.CalendarName != "" && s.calendars[normDef.CalendarName] == nil {
+		s.mu.Unlock()
+		return ScheduleInfo{}, fmt.Errorf("%w: unknown holiday calendar %q", ErrInvalidDefinition, normDef.CalendarName)
+	}
+	if err := s.validateCandidateDependenciesLocked(normDef.ID, normDef.TriggerAfterSuccessOf, normDef.OnSuccessTrigger); err != nil {
+		s.mu.Unlock()
+		return ScheduleInfo{}, err
+	}
 
 	if normDef.Handler != nil {
 		s.handlers[normDef.TaskName] = normDef.Handler
@@ -597,8 +621,10 @@ func (s *Scheduler) Register(def Definition) (ScheduleInfo, error) {
 
 	s.schedulesByID[normDef.ID] = st
 	s.schedulesByName[normDef.Name] = st
+	s.applyScheduleDependenciesLocked(normDef.ID, normDef.TriggerAfterSuccessOf, normDef.OnSuccessTrigger)
 
 	if err := s.persistScheduleUpsertLocked(st, now); err != nil {
+		s.removeScheduleDependenciesLocked(normDef.ID)
 		delete(s.schedulesByID, normDef.ID)
 		delete(s.schedulesByName, normDef.Name)
 		s.mu.Unlock()
@@ -631,15 +657,17 @@ func (s *Scheduler) RegisterTask(task ScheduledTask) error {
 		name = id
 	}
 	cronExpr := strings.TrimSpace(task.Cron)
-	if name == "" || (task.Interval <= 0 && cronExpr == "") || (task.Fn == nil && s.store == nil && s.dispatcher == nil) {
+	if name == "" || (task.Interval <= 0 && cronExpr == "" && len(task.TriggerAfterSuccessOf) == 0) || (task.Fn == nil && s.store == nil && s.dispatcher == nil) {
 		return fmt.Errorf("%w: invalid scheduled task definition", ErrInvalidDefinition)
 	}
 
 	var kind ScheduleKind
 	if cronExpr != "" {
 		kind = KindCron
-	} else {
+	} else if task.Interval > 0 {
 		kind = KindFixedRate
+	} else {
+		kind = KindDependency
 	}
 
 	overlap := task.OverlapPolicy
@@ -660,22 +688,25 @@ func (s *Scheduler) RegisterTask(task ScheduledTask) error {
 	}
 
 	def := Definition{
-		ID:            id,
-		Name:          name,
-		TaskName:      task.TaskName,
-		Kind:          kind,
-		Interval:      task.Interval,
-		CronExpr:      cronExpr,
-		TimeZone:      task.TimeZone,
-		Jitter:        task.Jitter,
-		OnOneServer:   task.OnOneServer,
-		LeaseTTL:      task.LeaseTTL,
-		OverlapPolicy: overlap,
-		MisfirePolicy: task.MisfirePolicy,
-		Timeout:       task.Timeout,
-		EphemeralOnly: !task.Durable && s.store == nil,
-		Args:          task.Args,
-		Handler:       handler,
+		ID:                    id,
+		Name:                  name,
+		TaskName:              task.TaskName,
+		Kind:                  kind,
+		Interval:              task.Interval,
+		CronExpr:              cronExpr,
+		TimeZone:              task.TimeZone,
+		Jitter:                task.Jitter,
+		OnOneServer:           task.OnOneServer,
+		LeaseTTL:              task.LeaseTTL,
+		CalendarName:          task.CalendarName,
+		TriggerAfterSuccessOf: task.TriggerAfterSuccessOf,
+		OnSuccessTrigger:      task.OnSuccessTrigger,
+		OverlapPolicy:         overlap,
+		MisfirePolicy:         task.MisfirePolicy,
+		Timeout:               task.Timeout,
+		EphemeralOnly:         !task.Durable && s.store == nil,
+		Args:                  task.Args,
+		Handler:               handler,
 	}
 
 	// Allow overwriting/updating if RegisterTask is called with an existing task name
@@ -725,6 +756,14 @@ func (s *Scheduler) Update(def Definition) (ScheduleInfo, error) {
 		s.mu.Unlock()
 		return ScheduleInfo{}, fmt.Errorf("%w: name=%q", ErrDuplicateSchedule, normDef.Name)
 	}
+	if normDef.CalendarName != "" && s.calendars[normDef.CalendarName] == nil {
+		s.mu.Unlock()
+		return ScheduleInfo{}, fmt.Errorf("%w: unknown holiday calendar %q", ErrInvalidDefinition, normDef.CalendarName)
+	}
+	if err := s.validateCandidateDependenciesLocked(st.def.ID, normDef.TriggerAfterSuccessOf, normDef.OnSuccessTrigger); err != nil {
+		s.mu.Unlock()
+		return ScheduleInfo{}, err
+	}
 
 	if normDef.Handler != nil {
 		s.handlers[normDef.TaskName] = normDef.Handler
@@ -740,6 +779,7 @@ func (s *Scheduler) Update(def Definition) (ScheduleInfo, error) {
 	delete(s.schedulesByName, st.def.Name)
 	normDef.ID = st.def.ID
 	st.def = normDef
+	s.applyScheduleDependenciesLocked(st.def.ID, normDef.TriggerAfterSuccessOf, normDef.OnSuccessTrigger)
 	st.cronSched = cronSched
 	st.loc = loc
 	st.version++
@@ -900,6 +940,7 @@ func (s *Scheduler) Remove(idOrName string) error {
 	}
 	delete(s.schedulesByID, st.def.ID)
 	delete(s.schedulesByName, st.def.Name)
+	s.removeScheduleDependenciesLocked(st.def.ID)
 
 	// Remove any waiting items in globalReadyQueue
 	filtered := s.globalReadyQueue[:0]
@@ -1086,6 +1127,7 @@ func (s *Scheduler) Preview(idOrName string, from time.Time, count int) ([]time.
 	def := st.def
 	cronSched := st.cronSched
 	loc := st.loc
+	cal := s.calendarForLocked(st)
 	nextNominal := st.lastNominalAt
 	status := st.status
 	now := s.clock.Now().UTC()
@@ -1096,6 +1138,9 @@ func (s *Scheduler) Preview(idOrName string, from time.Time, count int) ([]time.
 	}
 	if from.IsZero() {
 		from = now
+	}
+	if cal != nil {
+		return previewWithHolidayCalendar(def, cronSched, loc, cal, nextNominal, from, count), nil
 	}
 
 	switch def.Kind {
@@ -1755,6 +1800,9 @@ func (s *Scheduler) collectDueOccurrencesLocked(st *scheduleState, nowUTC time.T
 }
 
 func (s *Scheduler) enumerateDueSlotsLocked(st *scheduleState, firstNominal, nowUTC time.Time) (slots []time.Time, extraSkipped int64, nextFuture time.Time) {
+	if cal := s.calendarForLocked(st); cal != nil {
+		return s.enumerateDueSlotsWithCalendarLocked(st, cal, firstNominal, nowUTC)
+	}
 	maxMaterialized := st.def.MaxCatchUpCount
 	if maxMaterialized < 64 {
 		maxMaterialized = 64
@@ -2095,6 +2143,7 @@ func (s *Scheduler) executeOccurrence(parentCtx context.Context, st *scheduleSta
 
 	// Optional distributed LeaseCoordinator check
 	var heldLease *LeaseToken
+	var activeFenceToken uint64
 	if leaseCoord != nil {
 		tok, acquired, lerr := leaseCoord.Acquire(execCtx, def.ID, occ.ID, leaseTTL)
 		if lerr != nil || !acquired {
@@ -2103,6 +2152,14 @@ func (s *Scheduler) executeOccurrence(parentCtx context.Context, st *scheduleSta
 			return
 		}
 		heldLease = &tok
+		activeFenceToken = effectiveFencingToken(tok)
+		occ.FencingToken = activeFenceToken
+		s.mu.Lock()
+		if h, ok := st.activeAttempts[initialAttID]; ok {
+			h.occurrence.FencingToken = activeFenceToken
+		}
+		s.appendOccurrenceHistoryLocked(st, occ)
+		s.mu.Unlock()
 		defer func() {
 			relCtx, relCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = leaseCoord.Release(relCtx, *heldLease)
@@ -2128,7 +2185,7 @@ func (s *Scheduler) executeOccurrence(parentCtx context.Context, st *scheduleSta
 		maxAttempts = 1
 	}
 
-	idempotencyKey := fmt.Sprintf("sched:%s:seq:%d", def.ID, occ.Sequence)
+	idempotencyKey := occurrenceIdempotencyKey(def.ID, occ)
 	var finalOutcome AttemptOutcome
 	var finalErr error
 	var lastAtt Attempt
@@ -2245,19 +2302,23 @@ func (s *Scheduler) executeOccurrence(parentCtx context.Context, st *scheduleSta
 				callErr = ErrUnregisteredHandler
 			} else {
 				env := DispatchEnvelope{
-					OccurrenceID:   occ.ID,
-					ScheduleID:     def.ID,
-					ScheduleName:   def.Name,
-					TaskName:       def.TaskName,
-					Sequence:       occ.Sequence,
-					NominalTime:    occ.NominalTime,
-					ScheduledTime:  occ.ScheduledTime,
-					DispatchedAt:   startNow,
-					TriggerSource:  occ.TriggerSource,
-					CoalescedCount: occ.CoalescedCount,
-					IdempotencyKey: idempotencyKey,
-					Timeout:        timeout,
-					Args:           cloneArgsMap(mergedArgs),
+					OccurrenceID:         occ.ID,
+					ScheduleID:           def.ID,
+					ScheduleName:         def.Name,
+					TaskName:             def.TaskName,
+					Sequence:             occ.Sequence,
+					NominalTime:          occ.NominalTime,
+					ScheduledTime:        occ.ScheduledTime,
+					DispatchedAt:         startNow,
+					TriggerSource:        occ.TriggerSource,
+					CoalescedCount:       occ.CoalescedCount,
+					FencingToken:         activeFenceToken,
+					ParentScheduleID:     occ.ParentScheduleID,
+					ParentOccurrenceID:   occ.ParentOccurrenceID,
+					ParentIdempotencyKey: occ.ParentIdempotencyKey,
+					IdempotencyKey:       idempotencyKey,
+					Timeout:              timeout,
+					Args:                 cloneArgsMap(mergedArgs),
 				}
 				callErr, panicked = invokeDispatcherSafe(attCtx, dispatcher, env)
 			}
@@ -2266,23 +2327,27 @@ func (s *Scheduler) executeOccurrence(parentCtx context.Context, st *scheduleSta
 				callErr = ErrUnregisteredHandler
 			} else {
 				ec := ExecutionContext{
-					ScheduleID:     def.ID,
-					ScheduleName:   def.Name,
-					TaskName:       def.TaskName,
-					Kind:           def.Kind,
-					OccurrenceID:   occ.ID,
-					AttemptID:      attID,
-					Sequence:       occ.Sequence,
-					AttemptNumber:  attemptNum,
-					MaxAttempts:    maxAttempts,
-					NominalTime:    occ.NominalTime,
-					ScheduledTime:  occ.ScheduledTime,
-					StartedAt:      startNow,
-					SchedulingLag:  lag,
-					TriggerSource:  occ.TriggerSource,
-					CoalescedCount: occ.CoalescedCount,
-					IdempotencyKey: idempotencyKey,
-					Args:           cloneArgsMap(mergedArgs),
+					ScheduleID:           def.ID,
+					ScheduleName:         def.Name,
+					TaskName:             def.TaskName,
+					Kind:                 def.Kind,
+					OccurrenceID:         occ.ID,
+					AttemptID:            attID,
+					Sequence:             occ.Sequence,
+					AttemptNumber:        attemptNum,
+					MaxAttempts:          maxAttempts,
+					NominalTime:          occ.NominalTime,
+					ScheduledTime:        occ.ScheduledTime,
+					StartedAt:            startNow,
+					SchedulingLag:        lag,
+					TriggerSource:        occ.TriggerSource,
+					CoalescedCount:       occ.CoalescedCount,
+					FencingToken:         activeFenceToken,
+					ParentScheduleID:     occ.ParentScheduleID,
+					ParentOccurrenceID:   occ.ParentOccurrenceID,
+					ParentIdempotencyKey: occ.ParentIdempotencyKey,
+					IdempotencyKey:       idempotencyKey,
+					Args:                 cloneArgsMap(mergedArgs),
 				}
 				callErr, panicked = invokeHandlerSafe(attCtx, handler, ec)
 			}
@@ -2448,6 +2513,11 @@ func (s *Scheduler) completeExecution(parentCtx context.Context, st *scheduleSta
 		} else if st.def.Kind == KindFixedDelay && !st.def.Paused && st.status == StatusActive {
 			// Fixed-delay recurrence is measured from completion of the execution attempt
 			nextNom := finishNow.Add(st.def.Interval)
+			if cal := s.calendarForLocked(st); cal != nil {
+				if adj, ok := cal.adjustFixedSlot(nextNom, st.def.Interval, finishNow, st.loc, st.def.DSTPolicy); ok {
+					nextNom = adj
+				}
+			}
 			st.lastNominalAt = nextNom
 			st.nextRunAt = s.applyJitter(nextNom, st.def.Jitter)
 		}
@@ -2475,6 +2545,10 @@ func (s *Scheduler) completeExecution(parentCtx context.Context, st *scheduleSta
 
 	schedID, schedName, taskName, schedKind := st.def.ID, st.def.Name, st.def.TaskName, st.def.Kind
 	nextItems := s.advanceQueueAfterCompletionLocked(st, finishNow, async)
+	if outcome == AttemptSucceeded && !st.removed {
+		depItems := s.enqueueDependentChildrenLocked(schedID, occ, finishNow, async)
+		nextItems = append(nextItems, depItems...)
+	}
 	s.mu.Unlock()
 
 	s.emitEvent(Event{
@@ -2607,6 +2681,9 @@ func (s *Scheduler) normalizeAndValidateDefinition(def Definition) (Definition, 
 	}
 	def.Fn = nil
 	def.TimeZone = strings.TrimSpace(def.TimeZone)
+	def.CalendarName = strings.TrimSpace(def.CalendarName)
+	def.TriggerAfterSuccessOf = cleanScheduleRefSlice(def.TriggerAfterSuccessOf)
+	def.OnSuccessTrigger = cleanScheduleRefSlice(def.OnSuccessTrigger)
 
 	if def.ID == "" && def.Name == "" {
 		return def, nil, nil, fmt.Errorf("%w: schedule ID or Name is required", ErrInvalidDefinition)
@@ -2643,6 +2720,8 @@ func (s *Scheduler) normalizeAndValidateDefinition(def Definition) (Definition, 
 			def.Kind = KindOneTimeDelay
 		case !def.RunAt.IsZero():
 			def.Kind = KindOneTimeAt
+		case len(def.TriggerAfterSuccessOf) > 0:
+			def.Kind = KindDependency
 		default:
 			return def, nil, nil, fmt.Errorf("%w: cannot infer ScheduleKind for %q", ErrInvalidDefinition, def.ID)
 		}
@@ -2650,6 +2729,8 @@ func (s *Scheduler) normalizeAndValidateDefinition(def Definition) (Definition, 
 
 	var cronSched *CronSchedule
 	switch def.Kind {
+	case KindDependency:
+		// Purely event/dependency-triggered schedule (fires on parent AttemptSucceeded or manual Trigger).
 	case KindOneTimeAt:
 		if def.RunAt.IsZero() {
 			return def, nil, nil, fmt.Errorf("%w: KindOneTimeAt requires non-zero RunAt", ErrInvalidDefinition)
@@ -2748,6 +2829,14 @@ func (s *Scheduler) normalizeAndValidateDefinition(def Definition) (Definition, 
 }
 
 func (s *Scheduler) computeInitialNominalLocked(def Definition, cronSched *CronSchedule, loc *time.Location, nowUTC time.Time) (time.Time, bool) {
+	if def.Kind == KindDependency {
+		return time.Time{}, true
+	}
+	if def.CalendarName != "" {
+		if cal := s.calendars[def.CalendarName]; cal != nil {
+			return s.computeInitialNominalWithCalendarLocked(def, cronSched, loc, cal, nowUTC)
+		}
+	}
 	switch def.Kind {
 	case KindOneTimeAt:
 		return def.RunAt.UTC(), true
@@ -2781,6 +2870,12 @@ func (s *Scheduler) computeInitialNominalLocked(def Definition, cronSched *CronS
 }
 
 func (s *Scheduler) computeNextNominalAfterLocked(st *scheduleState, afterUTC time.Time) (time.Time, bool) {
+	if st.def.Kind == KindDependency {
+		return time.Time{}, false
+	}
+	if cal := s.calendarForLocked(st); cal != nil {
+		return s.computeNextNominalWithCalendarLocked(st, cal, afterUTC)
+	}
 	switch st.def.Kind {
 	case KindFixedRate, KindFixedDelay:
 		return afterUTC.Add(st.def.Interval), true

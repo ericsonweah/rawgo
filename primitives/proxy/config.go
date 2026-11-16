@@ -32,6 +32,11 @@ const (
 	// query parameter, or client IP) to a deterministic eligible backend using FNV-1a
 	// ring hashing, falling back to the next eligible ring neighbor on unavailability.
 	BalancerConsistentHash BalancerKind = "consistent_hash"
+	// BalanceMaglev routes requests with the same affinity key (HashKeyHeader, HashKeyCookie,
+	// or client IP fallback) using Google's Eisenbud et al. (NSDI 2016) Maglev O(1) lookup table.
+	BalanceMaglev BalancerKind = "maglev"
+	// BalancerMaglev is a naming alias for BalanceMaglev.
+	BalancerMaglev BalancerKind = BalanceMaglev
 	// BalancerCustom delegates candidate selection to PoolConfig.Selector while still
 	// enforcing atomic eligibility and admission bounds on the chosen backend.
 	BalancerCustom BalancerKind = "custom"
@@ -130,6 +135,8 @@ type Config struct {
 	ErrorResponder ErrorResponderFunc `json:"-"`
 	// Hooks registers structured operational visibility callbacks.
 	Hooks Hooks `json:"-"`
+	// ShadowMirror optionally mirrors a sampled fraction of matched proxy traffic asynchronously.
+	ShadowMirror *ShadowMirror `json:"-"`
 }
 
 // AdmissionConfig bounds global active work and queued admissions on the Proxy.
@@ -244,6 +251,14 @@ type PoolConfig struct {
 	AffinityHeader string `json:"affinity_header,omitempty"`
 	// AffinityQueryParam is the query parameter name used for BalancerConsistentHash when cookie/header are absent.
 	AffinityQueryParam string `json:"affinity_query_param,omitempty"`
+	// MaglevTableSize sets the prime lookup table size M for BalanceMaglev (default 65537).
+	MaglevTableSize int `json:"maglev_table_size,omitempty"`
+	// HashKeyHeader sets the request header inspected first for BalanceMaglev hash-key extraction.
+	HashKeyHeader string `json:"hash_key_header,omitempty"`
+	// HashKeyCookie sets the cookie name inspected for BalanceMaglev hash-key extraction when HashKeyHeader is absent.
+	HashKeyCookie string `json:"hash_key_cookie,omitempty"`
+	// OutlierDetection configures Envoy-style passive consecutive-5xx and statistical success-rate outlier ejection.
+	OutlierDetection *OutlierDetectionConfig `json:"outlier_detection,omitempty"`
 	// Backends is the list of backend servers in this pool.
 	Backends []BackendConfig `json:"backends"`
 	// FailOpen, when true, permits selecting an unhealthy (but non-draining, non-removed, under-limit)
@@ -425,6 +440,8 @@ type RouteConfig struct {
 	RequestTimeout time.Duration `json:"request_timeout,omitempty"`
 	// MaxRequestBodyBytes overrides Proxy AdmissionConfig.MaxRequestBodyBytes for this route when non-zero.
 	MaxRequestBodyBytes int64 `json:"max_request_body_bytes,omitempty"`
+	// ShadowMirror attaches an optional non-blocking shadow traffic mirror specific to this route.
+	ShadowMirror *ShadowMirror `json:"-"`
 }
 
 // HeaderMatch defines a header matching criterion for a RouteConfig.
@@ -566,7 +583,7 @@ func ValidateConfig(cfg Config) error {
 func validatePoolConfig(pool PoolConfig, dest *compiledDestinationPolicy) error {
 	pName := strings.TrimSpace(pool.Name)
 	switch pool.Balancer {
-	case "", BalancerRoundRobin, BalancerWeighted, BalancerLeastInFlight, BalancerConsistentHash:
+	case "", BalancerRoundRobin, BalancerWeighted, BalancerLeastInFlight, BalancerConsistentHash, BalanceMaglev:
 	case BalancerCustom:
 		if pool.Selector == nil {
 			return &Error{
@@ -591,6 +608,40 @@ func validatePoolConfig(pool PoolConfig, dest *compiledDestinationPolicy) error 
 			Pool:    pName,
 			Message: "pool must contain at least one backend",
 			Cause:   ErrInvalidConfig,
+		}
+	}
+
+	if pool.Balancer == BalanceMaglev || pool.MaglevTableSize != 0 {
+		mSize := pool.MaglevTableSize
+		if mSize == 0 {
+			mSize = DefaultMaglevTableSize
+		}
+		if mSize < 3 || !isMaglevPrime(mSize) {
+			return &Error{
+				Code:    CodeInvalidConfig,
+				Pool:    pName,
+				Message: fmt.Sprintf("maglev_table_size %d must be a prime integer >= 3", pool.MaglevTableSize),
+				Cause:   ErrInvalidConfig,
+			}
+		}
+		if len(pool.Backends) > mSize || len(pool.Backends) > 65535 {
+			return &Error{
+				Code:    CodeInvalidConfig,
+				Pool:    pName,
+				Message: fmt.Sprintf("pool backend count %d exceeds maglev table bounds (%d)", len(pool.Backends), mSize),
+				Cause:   ErrInvalidConfig,
+			}
+		}
+	}
+
+	if pool.OutlierDetection != nil {
+		if pool.OutlierDetection.MaxEjectionPercent < 0 || pool.OutlierDetection.MaxEjectionPercent > 100 {
+			return &Error{
+				Code:    CodeInvalidConfig,
+				Pool:    pName,
+				Message: fmt.Sprintf("outlier_detection.max_ejection_percent %d must be in 0..100", pool.OutlierDetection.MaxEjectionPercent),
+				Cause:   ErrInvalidConfig,
+			}
 		}
 	}
 

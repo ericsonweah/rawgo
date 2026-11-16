@@ -763,6 +763,7 @@ func DefaultClassifier(err error) Classification {
 		errors.Is(err, ErrRateLimited) ||
 		errors.Is(err, ErrRateBurstExceeded) ||
 		errors.Is(err, ErrRateWaitExceeded) ||
+		errors.Is(err, ErrAdaptiveThrottled) ||
 		errors.Is(err, ErrKeyRegistrySaturated) ||
 		errors.Is(err, ErrClosed) {
 		return Classification{

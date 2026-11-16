@@ -2,6 +2,19 @@
 
 All notable changes to `rawgo-reconcile` (`github.com/ericsonweah/rawgo/primitives/reconcile`) are documented in this file.
 
+## [v0.2.0] — 2026-11-16
+
+### Added
+- **Module Version Constant**: Exposed `const Version = "0.2.0"`.
+- **Durable CRC32C WAL-Backed Saga Coordinator & Out-of-Band Uncertainty Oracle Sweeper (`wal_saga_and_merkle_drift.go`)**:
+  - `OpenDurableSagaCoordinator(cfg DurableSagaConfig)` supporting both durable (`StoragePath != ""`, protected by exclusive `flock` + Castagnoli CRC32C framed WAL + atomic `.tmp` snapshot compaction) and zero-filesystem in-memory (`StoragePath == ""`) modes.
+  - `DurableSagaDef` & `DurableSagaStep` supporting ordered forward `Action`, LIFO reverse `Compensate`, optional `PivotStepIndex` point-of-no-return forward-retry boundary, step `IdempotencyKey`, and `InspectExternal OracleInspector`.
+  - Pre-dispatch WAL barrier writing `StepStatusInFlight` + monotonic `FencingToken` (`fsync`) before invoking non-idempotent step actions; crashes or `ErrEffectUncertain` transport errors quarantine the run into `SagaStatusQuarantinedUncertain`.
+  - `SweepUncertainSagas(ctx)` resolving quarantined runs via `OracleInspector` (`ResolutionConfirmedApplied` -> marks committed and resumes forward; `ResolutionConfirmedAbsent` -> marks absent and runs LIFO reverse compensation to `SagaStatusCompensated`; `ResolutionStillUncertain` -> retains quarantine with structured audit trail).
+- **Hierarchical SHA-256 `MerkleDriftTree` Anti-Entropy Differ (`wal_saga_and_merkle_drift.go`)**:
+  - 2-level SHA-256 Merkle radix/bucket tree (`NewMerkleDriftTree(fanout)`, `Upsert`, `UpsertDigest`, `Delete`, `RootHash`) with $O(1)$ root, group, and bucket subtree pruning in `DiffMerkleTrees(desired, observed)`.
+  - `Engine.TriggerMerkleDiff(ctx, desired, observed, opts...)` triggering reconciliation exclusively for drifted, missing-in-observed, and extra-in-observed keys.
+
 ## [v0.1.0] — 2026-11-06
 
 ### Added

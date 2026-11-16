@@ -514,6 +514,9 @@ func (p *Proxy) UpdateConfig(nextCfg Config) error {
 		if nextCfg.Hooks.isZero() {
 			nextCfg.Hooks = prev.hooks
 		}
+		if nextCfg.ShadowMirror == nil {
+			nextCfg.ShadowMirror = prev.cfg.ShadowMirror
+		}
 	}
 
 	if err := ValidateConfig(nextCfg); err != nil {
@@ -837,6 +840,10 @@ func cloneConfig(c Config) Config {
 			tm := *p.Timeouts
 			cp.Timeouts = &tm
 		}
+		if p.OutlierDetection != nil {
+			od := *p.OutlierDetection
+			cp.OutlierDetection = &od
+		}
 		out.Pools[i] = cp
 	}
 	out.Routes = make([]RouteConfig, len(c.Routes))
@@ -1040,6 +1047,17 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if maxBody > 0 && r.Body != nil && r.Body != http.NoBody {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	}
+
+	// 7b. Optional bounded non-blocking shadow traffic mirror (route-level overrides proxy-level)
+	if !isWSRequest {
+		mirror := matchedRoute.cfg.ShadowMirror
+		if mirror == nil {
+			mirror = snap.cfg.ShadowMirror
+		}
+		if mirror != nil {
+			mirror.MirrorRequest(r)
+		}
 	}
 
 	// 8. Determine retry eligibility & replayable request body

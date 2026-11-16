@@ -38,6 +38,7 @@ type Data struct {
 	ID                string            `json:"id"`
 	Version           uint64            `json:"version,omitempty"`
 	UserID            string            `json:"user_id,omitempty"`
+	UserSecurityEpoch uint64            `json:"user_security_epoch,omitempty"`
 	Values            map[string]string `json:"values"`
 	Flashes           []FlashMessage    `json:"flashes,omitempty"`
 	FlashBag          map[string]string `json:"flash_bag,omitempty"`
@@ -46,6 +47,7 @@ type Data struct {
 	ClientIP          string            `json:"client_ip,omitempty"`
 	UserAgent         string            `json:"user_agent,omitempty"`
 	DeviceName        string            `json:"device_name,omitempty"`
+	DeviceMeta        DeviceMetadata    `json:"device_meta,omitempty"`
 	AuthAt            time.Time         `json:"auth_at,omitempty"`
 	CreatedAt         time.Time         `json:"created_at"`
 	LastActiveAt      time.Time         `json:"last_active_at"`
@@ -100,6 +102,9 @@ const (
 	EventConflict            EventKind = "session.conflict"
 	EventStoreError          EventKind = "session.store_error"
 	EventCSRFRejected        EventKind = "session.csrf_rejected"
+	EventEpochRevoked        EventKind = "session.epoch_revoked"
+	EventAnomalyStepUp       EventKind = "session.anomaly_step_up"
+	EventAnomalyRevoked      EventKind = "session.anomaly_revoked"
 )
 
 // Event represents an operational or security event emitted by a Manager.
@@ -127,15 +132,16 @@ func redactIDPrefix(id string) string {
 
 // Session represents the active request's session state.
 type Session struct {
-	mu        sync.Mutex
-	manager   *Manager
-	data      *Data
-	base      *Data
-	dirty     bool
-	destroyed bool
-	isNew     bool
-	idRotated bool
-	lastErr   error
+	mu                 sync.Mutex
+	manager            *Manager
+	data               *Data
+	base               *Data
+	dirty              bool
+	destroyed          bool
+	isNew              bool
+	idRotated          bool
+	epochStampedOnAuth bool
+	lastErr            error
 }
 
 // String returns a redacted representation of Session safe for logging.
@@ -241,15 +247,37 @@ func (s *Session) UserID() string {
 	return s.data.UserID
 }
 
-// SetUserID binds a UserID to the session, stamps AuthAt if empty, and marks the session dirty.
+// SetUserID binds a UserID to the session, stamps AuthAt and the user's current
+// SecurityEpoch on newly authenticated sessions, and marks the session dirty.
 func (s *Session) SetUserID(userID string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	prevUser := s.data.UserID
+	isNew := s.isNew
+	mgr := s.manager
 	s.data.UserID = userID
-	if userID != "" && s.data.AuthAt.IsZero() {
-		s.data.AuthAt = s.now()
+	if userID == "" {
+		s.data.UserSecurityEpoch = 0
+		s.epochStampedOnAuth = false
+	} else {
+		if s.data.AuthAt.IsZero() || prevUser != userID {
+			s.data.AuthAt = s.now()
+		}
+		if prevUser != userID || isNew {
+			s.epochStampedOnAuth = true
+		}
 	}
 	s.dirty = true
+	s.mu.Unlock()
+
+	if userID != "" && (prevUser != userID || isNew) && mgr != nil {
+		if ep, err := mgr.UserSecurityEpoch(context.Background(), userID); err == nil {
+			s.mu.Lock()
+			if s.data.UserID == userID && s.epochStampedOnAuth {
+				s.data.UserSecurityEpoch = ep
+			}
+			s.mu.Unlock()
+		}
+	}
 }
 
 // Get retrieves a string value by key.
@@ -969,6 +997,7 @@ func (s *Session) Reset(ctx context.Context) error {
 	s.destroyed = false
 	s.isNew = true
 	s.idRotated = true
+	s.epochStampedOnAuth = false
 	return nil
 }
 
@@ -987,6 +1016,8 @@ func (s *Session) Destroy(ctx context.Context) error {
 	s.data.OldInput = nil
 	s.data.CSRFSecret = ""
 	s.data.UserID = ""
+	s.data.UserSecurityEpoch = 0
+	s.epochStampedOnAuth = false
 	s.destroyed = true
 	s.dirty = true
 	if s.manager != nil {
@@ -1080,6 +1111,9 @@ type SessionStats struct {
 	ConflictsTotal      uint64
 	StoreErrorsTotal    uint64
 	CSRFRejectsTotal    uint64
+	EpochRejectsTotal   uint64
+	AnomalyStepUpsTotal uint64
+	AnomalyRevokesTotal uint64
 }
 
 // Manager coordinates session loading, cookie signing/encryption, multi-device limits,
@@ -1122,6 +1156,12 @@ type Manager struct {
 	conflictsTotal      atomic.Uint64
 	storeErrorsTotal    atomic.Uint64
 	csrfRejectsTotal    atomic.Uint64
+	epochRejectsTotal   atomic.Uint64
+	anomalyStepUpsTotal atomic.Uint64
+	anomalyRevokesTotal atomic.Uint64
+
+	statelessEpochMu sync.RWMutex
+	statelessEpochs  map[string]uint64
 }
 
 // NewManager creates a session Manager.
@@ -1286,6 +1326,9 @@ func (m *Manager) Stats() SessionStats {
 		ConflictsTotal:      m.conflictsTotal.Load(),
 		StoreErrorsTotal:    m.storeErrorsTotal.Load(),
 		CSRFRejectsTotal:    m.csrfRejectsTotal.Load(),
+		EpochRejectsTotal:   m.epochRejectsTotal.Load(),
+		AnomalyStepUpsTotal: m.anomalyStepUpsTotal.Load(),
+		AnomalyRevokesTotal: m.anomalyRevokesTotal.Load(),
 	}
 }
 
@@ -1330,9 +1373,16 @@ func (m *Manager) ListUserSessions(ctx context.Context, userID string, currentSe
 	if err != nil {
 		return nil, err
 	}
-	out := make([]DeviceSession, len(rawList))
-	for i, d := range rawList {
-		out[i] = DeviceSession{
+	curEpoch, epErr := m.UserSecurityEpoch(ctx, userID)
+	if epErr != nil {
+		return nil, epErr
+	}
+	out := make([]DeviceSession, 0, len(rawList))
+	for _, d := range rawList {
+		if d.UserSecurityEpoch < curEpoch {
+			continue
+		}
+		out = append(out, DeviceSession{
 			ID:           d.ID,
 			UserID:       d.UserID,
 			ClientIP:     d.ClientIP,
@@ -1342,7 +1392,7 @@ func (m *Manager) ListUserSessions(ctx context.Context, userID string, currentSe
 			LastActiveAt: d.LastActiveAt,
 			ExpiresAt:    d.ExpiresAt,
 			Current:      curID != "" && d.ID == curID,
-		}
+		})
 	}
 	return out, nil
 }
@@ -1650,6 +1700,25 @@ func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
 				})
 				continue
 			}
+			if data.UserID != "" {
+				curEpoch, epErr := m.UserSecurityEpoch(r.Context(), data.UserID)
+				if epErr != nil {
+					return nil, epErr
+				}
+				if data.UserSecurityEpoch < curEpoch {
+					m.epochRejectsTotal.Add(1)
+					m.destroyedTotal.Add(1)
+					m.emit(r.Context(), Event{
+						Kind:            EventEpochRevoked,
+						SessionIDPrefix: redactIDPrefix(data.ID),
+						UserID:          data.UserID,
+						ClientIP:        m.extractClientIP(r),
+						Err:             ErrSessionEpochRevoked,
+						At:              now,
+					})
+					return nil, ErrSessionEpochRevoked
+				}
+			}
 			baseSnap := cloneData(data)
 			data.LastActiveAt = now
 			data.ExpiresAt = m.computeExpiryWithCeiling(data.CreatedAt, absCeiling, now)
@@ -1722,6 +1791,37 @@ func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
 				At:              now,
 			})
 			continue
+		}
+		if data.UserID != "" {
+			curEpoch, epErr := m.UserSecurityEpoch(r.Context(), data.UserID)
+			if epErr != nil {
+				if errors.Is(epErr, ErrStoreUnavailable) {
+					m.storeErrorsTotal.Add(1)
+					m.emit(r.Context(), Event{
+						Kind:            EventStoreError,
+						SessionIDPrefix: redactIDPrefix(id),
+						UserID:          data.UserID,
+						ClientIP:        m.extractClientIP(r),
+						Err:             epErr,
+						At:              now,
+					})
+				}
+				return nil, epErr
+			}
+			if data.UserSecurityEpoch < curEpoch {
+				_ = m.store.Delete(r.Context(), id)
+				m.epochRejectsTotal.Add(1)
+				m.destroyedTotal.Add(1)
+				m.emit(r.Context(), Event{
+					Kind:            EventEpochRevoked,
+					SessionIDPrefix: redactIDPrefix(id),
+					UserID:          data.UserID,
+					ClientIP:        m.extractClientIP(r),
+					Err:             ErrSessionEpochRevoked,
+					At:              now,
+				})
+				return nil, ErrSessionEpochRevoked
+			}
 		}
 		baseSnap := cloneData(data)
 		prevActive := data.LastActiveAt
@@ -1815,6 +1915,41 @@ func (m *Manager) Commit(ctx context.Context, w http.ResponseWriter, s *Session)
 	_ = needsSetCookie
 
 	now := m.now()
+
+	if s.data.UserID != "" {
+		curEpoch, epErr := m.UserSecurityEpoch(ctx, s.data.UserID)
+		if epErr != nil {
+			s.lastErr = epErr
+			return epErr
+		}
+		if s.epochStampedOnAuth && (s.isNew || s.base == nil || s.base.UserID != s.data.UserID) {
+			if s.data.UserSecurityEpoch < curEpoch {
+				s.data.UserSecurityEpoch = curEpoch
+			}
+		} else if s.data.UserSecurityEpoch < curEpoch {
+			if m.store != nil && s.data.ID != "" {
+				_ = m.store.Delete(ctx, s.data.ID)
+			}
+			s.destroyed = true
+			s.dirty = false
+			s.lastErr = ErrSessionEpochRevoked
+			m.epochRejectsTotal.Add(1)
+			m.destroyedTotal.Add(1)
+			if !headersWritten {
+				m.writeClearCookie(w)
+			}
+			m.emit(ctx, Event{
+				Kind:            EventEpochRevoked,
+				SessionIDPrefix: redactIDPrefix(s.data.ID),
+				UserID:          s.data.UserID,
+				ClientIP:        s.data.ClientIP,
+				Err:             ErrSessionEpochRevoked,
+				At:              now,
+			})
+			return ErrSessionEpochRevoked
+		}
+	}
+
 	s.data.LastActiveAt = now
 	if s.data.AbsoluteExpiresAt.IsZero() {
 		s.data.AbsoluteExpiresAt = s.data.CreatedAt.Add(m.absoluteLifetime)
@@ -1898,6 +2033,7 @@ func (m *Manager) Commit(ctx context.Context, w http.ResponseWriter, s *Session)
 	s.dirty = false
 	s.isNew = false
 	s.idRotated = false
+	s.epochStampedOnAuth = false
 	return nil
 }
 
@@ -1955,6 +2091,15 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, err := m.LoadRequest(r)
 		if err != nil {
+			if errors.Is(err, ErrSessionEpochRevoked) {
+				m.writeClearCookie(w)
+				if m.onError != nil {
+					m.onError(w, r, err)
+					return
+				}
+				http.Error(w, "Unauthorized: session invalidated by security epoch", http.StatusUnauthorized)
+				return
+			}
 			if m.onError != nil {
 				m.onError(w, r, err)
 				return
