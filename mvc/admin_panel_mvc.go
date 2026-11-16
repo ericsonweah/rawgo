@@ -232,6 +232,20 @@ func (app *App) configureAdminPanelIntegration(secretBytes []byte) error {
 		return map[string]any{"published_count": len(published)}, nil
 	})
 
+	app.RegisterOperation("admin.cms.export_static", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		outDir, _ := input["output_dir"].(string)
+		siteURL, _ := input["site_url"].(string)
+		themeID, _ := input["theme_id"].(string)
+		tenantID, _ := input["tenant_id"].(string)
+		sys := &rawadmin.Principal{ID: "mvc-exporter", TenantID: tenantID, IsSuperAdmin: true}
+		return a.AdminPanel.ExportStaticSite(ctx, sys, rawadmin.StaticExportOptions{
+			SiteURL:   siteURL,
+			TenantID:  tenantID,
+			ThemeID:   themeID,
+			OutputDir: outDir,
+		})
+	})
+
 	return nil
 }
 

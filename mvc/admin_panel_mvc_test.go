@@ -22,16 +22,16 @@ import (
 )
 
 func TestMVCAdminPanelUnifiedBackOfficeAndCMSStudioEndToEnd(t *testing.T) {
-	// 1. Verify "admin" v0.2.1 is listed in mvc.IntegratedPrimitives().
+	// 1. Verify "admin" v0.3.0 is listed in mvc.IntegratedPrimitives().
 	foundAdmin := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "admin" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/admin" && p.Version == "v0.2.1" {
+		if p.Name == "admin" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/admin" && p.Version == "v0.3.0" {
 			foundAdmin = true
 			break
 		}
 	}
 	if !foundAdmin {
-		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/admin v0.2.1 in mvc.IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/admin v0.3.0 in mvc.IntegratedPrimitives()")
 	}
 
 	cfg := config.New()
@@ -217,7 +217,47 @@ func TestMVCAdminPanelUnifiedBackOfficeAndCMSStudioEndToEnd(t *testing.T) {
 		t.Fatalf("expected MVC thumbnail URL, got %+v", mRes.Item)
 	}
 
-	// 5. Verify GET /admin Dashboard renders KPIs & Audit Trail
+	// 5. Verify V3 Headless Delivery ETag/304, RSS 2.0 Feed, and Static Site Export Operation
+	dlvTok, err := app.AdminPanel.IssueDeliveryToken(chiefPr, "mvc-edge", []string{"post"}, time.Hour)
+	if err != nil {
+		t.Fatalf("IssueDeliveryToken: %v", err)
+	}
+	dlvReq := httptest.NewRequest(http.MethodGet, "/admin/delivery/content/post", nil)
+	dlvReq.Header.Set("Authorization", "Bearer "+dlvTok)
+	dlvRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(dlvRec, dlvReq)
+	if dlvRec.Code != http.StatusOK || dlvRec.Header().Get("ETag") == "" {
+		t.Fatalf("GET /admin/delivery/content/post failed (%d): %s", dlvRec.Code, dlvRec.Body.String())
+	}
+	condDlvReq := httptest.NewRequest(http.MethodGet, "/admin/delivery/content/post", nil)
+	condDlvReq.Header.Set("Authorization", "Bearer "+dlvTok)
+	condDlvReq.Header.Set("If-None-Match", dlvRec.Header().Get("ETag"))
+	condDlvRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(condDlvRec, condDlvReq)
+	if condDlvRec.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified on conditional MVC delivery request, got %d", condDlvRec.Code)
+	}
+
+	rssRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(rssRec, httptest.NewRequest(http.MethodGet, "/admin/feeds/rss.xml?tenant_id=tenant_mvc", nil))
+	if rssRec.Code != http.StatusOK || !strings.Contains(rssRec.Body.String(), "<rss version=\"2.0\"") {
+		t.Fatalf("GET /admin/feeds/rss.xml failed (%d): %s", rssRec.Code, rssRec.Body.String())
+	}
+
+	staticOutDir := t.TempDir()
+	expRes, err := app.ExecuteOperation(ctx, "admin.cms.export_static", map[string]any{
+		"site_url":   "https://mvc.rawgo.example",
+		"tenant_id":  "tenant_mvc",
+		"output_dir": staticOutDir,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteOperation admin.cms.export_static: %v", err)
+	}
+	if man, ok := expRes.(rawadmin.StaticExportManifest); !ok || man.PublishedCount != 1 {
+		t.Fatalf("expected StaticExportManifest PublishedCount=1, got %+v", expRes)
+	}
+
+	// 6. Verify GET /admin Dashboard renders KPIs & Audit Trail
 	dashReq := httptest.NewRequest(http.MethodGet, "/admin", nil)
 	dashReq.Header.Set("Authorization", "Bearer "+tok)
 	dashRec := httptest.NewRecorder()

@@ -109,6 +109,29 @@ func cmdAdminInspect(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 
+		// Verify V3 Headless Delivery Token + Static Site Exporter
+		dlvTok, err := pack.Panel.IssueDeliveryToken(op, "inspect-cli", []string{"post"}, 10*time.Minute)
+		if err != nil {
+			fmt.Fprintf(stderr, "admin-inspect FAILED IssueDeliveryToken: %v\n", err)
+			return 1
+		}
+		dlvReq := httptest.NewRequest(http.MethodGet, "/admin/delivery/content/post", nil)
+		dlvReq.Header.Set("Authorization", "Bearer "+dlvTok)
+		dlvRec := httptest.NewRecorder()
+		app.ServeHTTP(dlvRec, dlvReq)
+		if dlvRec.Code != http.StatusOK {
+			fmt.Fprintf(stderr, "admin-inspect FAILED GET /admin/delivery/content/post status=%d\n", dlvRec.Code)
+			return 1
+		}
+		staticMan, err := pack.Panel.ExportStaticSite(ctx, op, rawadmin.StaticExportOptions{
+			SiteURL:   "https://inspect.rawgo.example",
+			OutputDir: filepath.Join(tmpDir, "static-site"),
+		})
+		if err != nil || staticMan.PublishedCount != 1 {
+			fmt.Fprintf(stderr, "admin-inspect FAILED ExportStaticSite: err=%v man=%+v\n", err, staticMan)
+			return 1
+		}
+
 		rec := httptest.NewRecorder()
 		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin", nil))
 		if rec.Code != http.StatusOK {

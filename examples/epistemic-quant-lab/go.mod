@@ -63,7 +63,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/access v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/acme v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/actor v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/admin v0.2.1 // indirect
+	github.com/ericsonweah/rawgo/primitives/admin v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/admm v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/aho v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ai v0.1.0 // indirect

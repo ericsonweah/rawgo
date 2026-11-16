@@ -171,4 +171,20 @@ func TestStandaloneAdminShowcaseEndToEndWithoutMVC(t *testing.T) {
 		!strings.Contains(body, "Architecture Hub") {
 		t.Fatalf("expected active dark theme + live settings + primary menu on '/', got: %s", body)
 	}
+
+	// Verify V3 public RSS 2.0 feed, Sitemap, and Public Form submission on showcase mux
+	rssRec := httptest.NewRecorder()
+	mux.ServeHTTP(rssRec, httptest.NewRequest(http.MethodGet, "/feed.xml", nil))
+	if rssRec.Code != http.StatusOK || !strings.Contains(rssRec.Body.String(), "Why Single-Binary Admin Matters") {
+		t.Fatalf("expected RSS 2.0 feed at /feed.xml, got %d: %s", rssRec.Code, rssRec.Body.String())
+	}
+
+	seedShowcaseData(panel)
+	formPost := httptest.NewRequest(http.MethodPost, "/forms/contact", strings.NewReader(`{"name":"Ada","email":"ada@example.org","message":"V3 Showcase"}`))
+	formPost.Header.Set("Content-Type", "application/json")
+	formRec := httptest.NewRecorder()
+	mux.ServeHTTP(formRec, formPost)
+	if formRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 submitting /forms/contact, got %d: %s", formRec.Code, formRec.Body.String())
+	}
 }

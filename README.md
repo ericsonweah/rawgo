@@ -1,6 +1,6 @@
 # RawGo
 
-**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **301 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>` — `120` upgraded past `v0.1.0`, `181` at `v0.1.0`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.13.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 8 opt-in domain packs (`admin`, `ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp` — `99` active primitives across `mvc/core` + 6 core domain packs, `112` across `mvc/core` + 7 packs, and `113` with `admin`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc` `v1.9.0`) composed directly from those same primitives through their public APIs.
+**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **301 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>` — `120` upgraded past `v0.1.0`, `181` at `v0.1.0`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.13.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 8 opt-in domain packs (`admin`, `ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp` — `99` active primitives across `mvc/core` + 6 core domain packs, `112` across `mvc/core` + 7 packs, and `113` with `admin`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc` `v1.10.0`) composed directly from those same primitives through their public APIs.
 
 ---
 
@@ -34,7 +34,7 @@
 ```text
 RawGo/
 ├── primitives/           # 301 independent zero-dependency Go modules (zero require/replace)
-│   ├── admin/            # v0.2.1: Unified Back-Office CRUD (Memory/File/SQLDataStore, SavedViews, ResourceWorkflowSpec, CSV guard) & Distributed/Collaborative CMS Studio (SQLCMSBackend, ClusterReplicator, CollabEngine, CustomBlockSpec, Visual Menu Builder, Theme Switcher + Signed Preview, HTML Revision Diff Inspector, MIME/SHA-256 media, WCAG 2.2 AA UI & CRC32 audit)
+│   ├── admin/            # v0.3.0: Unified Relational Back-Office (BelongsTo/HasMany, SavedViews, Workflows, Form Builder), Headless Delivery API + RSS/Atom/JSON Feeds + Sitemap + JSON-LD SEO, Signed Webhooks, Static Site (.tar.gz) Exporter, SQL/Raft CMS, CRDT Studio, WASI Custom Blocks & CRC32 Audit
 │   ├── observe/          # v0.2.0: O(1) circular log ring, MaxRecordBytes, bounded MaxSeries metrics, rolling P50/P95/P99 Histogram, concurrent panic-safe HealthChecker (/livez, /readyz & SetDraining)
 │   ├── raft/             # v0.3.0: Ongaro §6 Joint-Consensus dynamic membership (C_old -> C_old,new -> C_new + Learners), §6.4 lease-free coalesced ReadIndex (2.23 µs/op, 0 WAL writes), Pre-Vote, "RWFTWAL1" CRC32C WAL, "RFT1" TCP/HTTP HMAC-SHA256 & UncertainProposalError
 │   ├── stream/           # v0.2.0: Partitioned commit-log broker, "RWSMWAL1" CRC32C WAL + crash-aborted txns, O(1)/O(log N) sparse offset index, MaxPartitionBytes/Records, circular producer sequence window, channel-woken PollContext & standalone HTTPHandler

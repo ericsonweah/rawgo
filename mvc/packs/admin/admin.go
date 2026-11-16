@@ -81,8 +81,8 @@ func (p *Pack) Name() string { return "admin" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "admin", ModulePath: "github.com/ericsonweah/rawgo/primitives/admin", Version: "v0.2.1"},
-		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.14.0"},
+		{Name: "admin", ModulePath: "github.com/ericsonweah/rawgo/primitives/admin", Version: "v0.3.0"},
+		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.15.0"},
 		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.1.0"},
 		{Name: "editor", ModulePath: "github.com/ericsonweah/rawgo/primitives/editor", Version: "v0.1.0"},
 		{Name: "image", ModulePath: "github.com/ericsonweah/rawgo/primitives/image", Version: "v0.1.0"},
@@ -419,6 +419,20 @@ func (p *Pack) Attach(app *core.App) error {
 		}
 		_ = p.IndexContentForSearch(ctx, saved)
 		return saved, nil
+	})
+
+	app.RegisterOperation("admin.cms.export_static", func(ctx context.Context, _ *core.App, input map[string]any) (any, error) {
+		outDir, _ := input["output_dir"].(string)
+		siteURL, _ := input["site_url"].(string)
+		themeID, _ := input["theme_id"].(string)
+		tenantID, _ := input["tenant_id"].(string)
+		sys := &rawadmin.Principal{ID: "system-exporter", TenantID: tenantID, IsSuperAdmin: true}
+		return panel.ExportStaticSite(ctx, sys, rawadmin.StaticExportOptions{
+			SiteURL:   siteURL,
+			TenantID:  tenantID,
+			ThemeID:   themeID,
+			OutputDir: outDir,
+		})
 	})
 
 	return nil

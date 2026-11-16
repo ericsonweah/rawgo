@@ -137,16 +137,44 @@ func BuildShowcaseMux(dataDir string) (*http.ServeMux, *admin.Panel, error) {
 		return nil, nil, err
 	}
 
-	// Register a workflow-governed Back-Office Resource ("deployments") with a typed state machine
+	// Register parent Service Catalog ("services") with HasMany -> "deployments"
+	if err := panel.RegisterResource(admin.ResourceSpec{
+		Slug:          "services",
+		Title:         "Service Catalog",
+		SingularTitle: "Service",
+		Description:   "Production services with inline HasMany Release Deployments.",
+		TenantScoped:  true,
+		Fields: []admin.FieldSpec{
+			{Name: "name", Label: "Service Name", Type: admin.FieldText, Required: true, Searchable: true, Sortable: true},
+			{Name: "owner_team", Label: "Owner Team", Type: admin.FieldText, Required: true, Searchable: true},
+		},
+		HasMany: []admin.HasManySpec{
+			{Resource: "deployments", ForeignKey: "service_id", Title: "Service Rollout History"},
+		},
+	}); err != nil {
+		return nil, nil, err
+	}
+
+	// Register a workflow-governed Back-Office Resource ("deployments") with BelongsTo -> "services" and a typed state machine
 	if err := panel.RegisterResource(admin.ResourceSpec{
 		Slug:               "deployments",
 		Title:              "Release Deployments",
 		SingularTitle:      "Deployment",
-		Description:        "Production rollout ledger governed by a typed state-machine workflow.",
+		Description:        "Production rollout ledger governed by a typed state-machine workflow and relational Service lookup.",
 		RequiredPermission: "deployments.manage",
 		TenantScoped:       true,
 		Fields: []admin.FieldSpec{
-			{Name: "service", Label: "Service", Type: admin.FieldText, Required: true, Searchable: true, Sortable: true},
+			{
+				Name:  "service_id",
+				Label: "Catalog Service",
+				Type:  admin.FieldText,
+				BelongsTo: &admin.BelongsToSpec{
+					Resource:      "services",
+					DisplayField:  "name",
+					EnforceExists: true,
+				},
+			},
+			{Name: "service", Label: "Service Slug", Type: admin.FieldText, Required: true, Searchable: true, Sortable: true},
 			{Name: "version", Label: "Version", Type: admin.FieldText, Required: true, Searchable: true},
 			{Name: "region", Label: "Region", Type: admin.FieldText, Required: true, Filterable: true},
 			{
@@ -219,6 +247,13 @@ func BuildShowcaseMux(dataDir string) (*http.ServeMux, *admin.Panel, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/admin", panel)
 	mux.Handle("/admin/", panel)
+
+	synd := panel.PublicSyndicationHandler("http://127.0.0.1:8095", "tenant_studio")
+	mux.Handle("/feed.xml", synd)
+	mux.Handle("/atom.xml", synd)
+	mux.Handle("/feed.json", synd)
+	mux.Handle("/sitemap.xml", synd)
+	mux.Handle("/forms/", panel.PublicFormHandler("tenant_studio"))
 
 	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
@@ -357,10 +392,24 @@ func BuildShowcaseMux(dataDir string) (*http.ServeMux, *admin.Panel, error) {
 
 func seedShowcaseData(panel *admin.Panel) {
 	op := principalForRole("admin")
+	ctx := context.Background()
+	if _, ok := panel.GetForm("tenant_studio", "contact"); !ok {
+		_, _ = panel.SaveForm(ctx, op, admin.FormSpec{
+			Slug:           "contact",
+			Title:          "Contact Studio & Partnerships",
+			Description:    "Send an inquiry to the engineering team (guarded by honeypot & rate limiter).",
+			SubmitLabel:    "Send Inquiry",
+			SuccessMessage: "Thank you — your message is now in the /admin/forms/contact inbox.",
+			Fields: []admin.FieldSpec{
+				{Name: "name", Label: "Full Name", Type: admin.FieldText, Required: true},
+				{Name: "email", Label: "Work Email", Type: admin.FieldEmail, Required: true},
+				{Name: "message", Label: "Project Details", Type: admin.FieldTextarea, Required: true},
+			},
+		})
+	}
 	if len(panel.ListContent("tenant_studio", "post", "", "")) > 0 {
 		return
 	}
-	ctx := context.Background()
 
 	catSys, _ := panel.CreateTerm(ctx, op, "category", "Systems Engineering", "systems", "", "Distributed & compiled Go")
 	tagZero, _ := panel.CreateTerm(ctx, op, "tag", "Zero Dependencies", "zero-deps", "", "")
@@ -398,19 +447,33 @@ func seedShowcaseData(panel *admin.Panel) {
 	})
 
 	_, _ = panel.SaveContent(ctx, op, "changelog", "", admin.ContentInput{
-		Title:   "primitives/admin v0.2.0 Released",
-		Excerpt: "V2 SQL/Raft CMS persistence, Peritext/MoveTree CRDT collaboration, Theme Preview Switcher, Resource Workflows, and WASI custom blocks.",
-		Fields:  map[string]any{"semver": "v0.2.0"},
+		Title:   "primitives/admin v0.3.0 Released",
+		Excerpt: "V3 Headless Content Delivery, RSS/Atom/JSON Feeds, Sitemaps, Relational BelongsTo/HasMany, Form Builder, Signed Webhooks, and Static Site Exporter.",
+		Fields:  map[string]any{"semver": "v0.3.0"},
 		Blocks: []admin.ContentBlock{
-			{Type: "paragraph", Text: "Delivered Saved Views, Resource State-Machine Workflows, Workspace Theme Switcher, Live Studio Outline, Signed Theme Previews, CRDT Collab Engine, SQLCMSBackend, ClusterReplicator, and WASI-sandboxed Custom Blocks."},
+			{Type: "paragraph", Text: "Delivered ETag-cached Headless Delivery API, RSS 2.0 / Atom 1.0 / JSON Feed 1.1 / XML Sitemap, OpenGraph + JSON-LD SEO, BelongsTo/HasMany relational admin, Form Builder with honeypot & rate limiting, HMAC-SHA256 webhooks, and tar.gz static site exports."},
+		},
+	})
+
+	_, _ = panel.SaveForm(ctx, op, admin.FormSpec{
+		Slug:           "contact",
+		Title:          "Contact Studio & Partnerships",
+		Description:    "Send an inquiry to the engineering team (guarded by honeypot & rate limiter).",
+		SubmitLabel:    "Send Inquiry",
+		SuccessMessage: "Thank you — your message is now in the /admin/forms/contact inbox.",
+		Fields: []admin.FieldSpec{
+			{Name: "name", Label: "Full Name", Type: admin.FieldText, Required: true},
+			{Name: "email", Label: "Work Email", Type: admin.FieldEmail, Required: true},
+			{Name: "message", Label: "Project Details", Type: admin.FieldTextarea, Required: true},
 		},
 	})
 
 	_, _ = panel.SaveMenu(ctx, op, "primary", "Primary Header Navigation", []admin.MenuItem{
 		{Label: "Home", URL: "/"},
+		{Label: "Contact Form", URL: "/forms/contact"},
+		{Label: "RSS Feed", URL: "/feed.xml"},
+		{Label: "JSON Feed", URL: "/feed.json"},
 		{Label: "Admin Dashboard", URL: "/admin"},
-		{Label: "Posts Studio", URL: "/admin/cms/post"},
-		{Label: "Themes & Preview", URL: "/admin/themes"},
 	})
 
 	for _, sub := range []map[string]any{
@@ -421,10 +484,14 @@ func seedShowcaseData(panel *admin.Panel) {
 		_, _ = panel.CreateRecord(ctx, op, "subscribers", sub)
 	}
 
+	svcGateway, _ := panel.CreateRecord(ctx, op, "services", map[string]any{"name": "Edge Gateway", "owner_team": "Platform Networking"})
+	svcLedger, _ := panel.CreateRecord(ctx, op, "services", map[string]any{"name": "Billing Ledger", "owner_team": "Financial Core"})
+	svcSearch, _ := panel.CreateRecord(ctx, op, "services", map[string]any{"name": "Search Indexer", "owner_team": "Discovery"})
+
 	for _, dep := range []map[string]any{
-		{"service": "edge-gateway", "version": "v2.4.0", "region": "us-east-1", "state": "canary"},
-		{"service": "billing-ledger", "version": "v1.18.2", "region": "eu-central-1", "state": "promoted"},
-		{"service": "search-indexer", "version": "v2.5.0-rc1", "region": "ap-northeast-1", "state": "queued"},
+		{"service_id": svcGateway["id"], "service": "edge-gateway", "version": "v2.4.0", "region": "us-east-1", "state": "canary"},
+		{"service_id": svcLedger["id"], "service": "billing-ledger", "version": "v1.18.2", "region": "eu-central-1", "state": "promoted"},
+		{"service_id": svcSearch["id"], "service": "search-indexer", "version": "v2.5.0-rc1", "region": "ap-northeast-1", "state": "queued"},
 	} {
 		_, _ = panel.CreateRecord(ctx, op, "deployments", dep)
 	}
