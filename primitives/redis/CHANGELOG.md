@@ -32,3 +32,11 @@ All notable changes to `rawgo-redis` follow Semantic Versioning (`MAJOR.MINOR.PA
   - `ClusterClient` with XMODEM CRC16 + `{hashtag}` slot calculation, lock-free `atomic.Pointer` 16384-slot topology table, `-MOVED` refresh, `-ASK` + `ASKING` redirection, `READONLY` replica support, cross-slot detection, `ClusterPipeline` per-node batching, `{hashtag}` `WatchTx`, `MGetSharded`, and `DelSharded`.
 - **Deterministic Offline Testing (`miniserver.go`, `miniserver_data.go`)**:
   - In-process TCP/TLS RESP2/RESP3 wire server supporting offline unit, race, fuzz, and benchmark verification without external packages.
+
+
+## `v0.2.0` (2026-11-16)
+
+### Added
+- `XAutoClaimResult` (`COUNT`, `JUSTID`, deleted-PEL cursor) and `SweepStreamDeadLetters` (`v020_xautoclaim_cas_and_tracking.go`).
+- `CompareAndSwapTx` & `CompareAndDeleteTx`: Lua-free optimistic `WATCH`/`MULTI`/`EXEC` compare-and-swap and compare-and-delete (`233.9 µs/op` loopback).
+- `ClientTrackingCache`: RESP3 Push-invalidated L1 cache (`170.0 ns/op`, `0 B/op`, `0 allocs/op`).

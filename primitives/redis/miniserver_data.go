@@ -1977,6 +1977,12 @@ func (s *MiniServer) execZSetLocked(dbIdx int, db *miniDB, protoVer int, now tim
 				n++
 			}
 		}
+		if n > 0 {
+			s.touchLocked(o)
+			if len(o.zsetVal) == 0 {
+				delete(db.items, args[1])
+			}
+		}
 		return IntValue(n)
 
 	case "ZPOPMIN", "ZPOPMAX":
@@ -2610,6 +2616,9 @@ func (s *MiniServer) execStreamCmdLocked(dbIdx int, db *miniDB, protoVer int, no
 			}
 		}
 		o.streamVal = kept
+		if n > 0 {
+			s.touchLocked(o)
+		}
 		return IntValue(n)
 
 	case "XTRIM":
@@ -2639,7 +2648,11 @@ func (s *MiniServer) execStreamCmdLocked(dbIdx int, db *miniDB, protoVer int, no
 			}
 			o.streamVal = kept
 		}
-		return IntValue(int64(before - len(o.streamVal)))
+		trimmed := int64(before - len(o.streamVal))
+		if trimmed > 0 {
+			s.touchLocked(o)
+		}
+		return IntValue(trimmed)
 
 	case "XRANGE", "XREVRANGE":
 		o := s.getLiveLocked(db, args[1], now)
@@ -2694,6 +2707,9 @@ func (s *MiniServer) execStreamCmdLocked(dbIdx int, db *miniDB, protoVer int, no
 				delete(g.pending, id)
 				n++
 			}
+		}
+		if n > 0 {
+			s.touchLocked(o)
 		}
 		return IntValue(n)
 
@@ -2775,60 +2791,123 @@ func (s *MiniServer) execStreamCmdLocked(dbIdx int, db *miniDB, protoVer int, no
 			msgByID[m.ID] = m
 		}
 		var claimed []StreamMessage
+		mutated := false
 		for _, id := range args[5:] {
 			pe, ok := g.pending[id]
 			if !ok || now.Sub(pe.deliveredAt).Milliseconds() < minIdleMS {
 				continue
 			}
-			pe.consumer = consumer
-			pe.deliveredAt = now
-			pe.deliveryCount++
 			if m, exists := msgByID[id]; exists {
+				pe.consumer = consumer
+				pe.deliveredAt = now
+				pe.deliveryCount++
 				claimed = append(claimed, m)
+				mutated = true
+			} else {
+				delete(g.pending, id)
+				mutated = true
 			}
+		}
+		if mutated {
+			s.touchLocked(o)
 		}
 		return encodeStreamEntries(claimed, protoVer)
 
 	case "XAUTOCLAIM":
+		if len(args) < 6 {
+			return SimpleErrorValue("ERR wrong number of arguments for 'xautoclaim' command")
+		}
 		o := s.getLiveLocked(db, args[1], now)
 		if o == nil || o.kind != "stream" || o.streamGroups[args[2]] == nil {
 			return SimpleErrorValue("NOGROUP No such key or consumer group")
 		}
 		g := o.streamGroups[args[2]]
 		consumer := args[3]
-		minIdleMS, _ := strconv.ParseInt(args[4], 10, 64)
+		minIdleMS, err := strconv.ParseInt(args[4], 10, 64)
+		if err != nil || minIdleMS < 0 {
+			return SimpleErrorValue("ERR Invalid min-idle-time argument for XAUTOCLAIM")
+		}
 		startID := args[5]
+		if startID == "-" {
+			startID = "0-0"
+		}
 		count := 100
-		if len(args) >= 8 && strings.EqualFold(args[6], "COUNT") {
-			count, _ = strconv.Atoi(args[7])
+		justID := false
+		for i := 6; i < len(args); i++ {
+			switch strings.ToUpper(args[i]) {
+			case "COUNT":
+				if i+1 >= len(args) {
+					return SimpleErrorValue("ERR syntax error")
+				}
+				cVal, cErr := strconv.Atoi(args[i+1])
+				if cErr != nil || cVal <= 0 {
+					return SimpleErrorValue("ERR COUNT must be > 0")
+				}
+				count = cVal
+				i++
+			case "JUSTID":
+				justID = true
+			default:
+				return SimpleErrorValue("ERR Unrecognized XAUTOCLAIM option '" + args[i] + "'")
+			}
 		}
 		g.consumers[consumer] = now
 		msgByID := make(map[string]StreamMessage, len(o.streamVal))
 		for _, m := range o.streamVal {
 			msgByID[m.ID] = m
 		}
-		var cand []*miniPendingEntry
+		var scanned []*miniPendingEntry
 		for _, pe := range g.pending {
-			if compareStreamID(pe.id, startID) >= 0 && now.Sub(pe.deliveredAt).Milliseconds() >= minIdleMS {
-				cand = append(cand, pe)
+			if compareStreamID(pe.id, startID) >= 0 {
+				scanned = append(scanned, pe)
 			}
 		}
-		sort.Slice(cand, func(i, j int) bool { return compareStreamID(cand[i].id, cand[j].id) < 0 })
+		sort.Slice(scanned, func(i, j int) bool { return compareStreamID(scanned[i].id, scanned[j].id) < 0 })
+
 		nextCursor := "0-0"
-		if count > 0 && len(cand) > count {
-			nextCursor = cand[count].id
-			cand = cand[:count]
-		}
 		var claimed []StreamMessage
-		for _, pe := range cand {
+		var claimedIDs []Value
+		var deletedIDs []Value
+		mutated := false
+		inspected := 0
+
+		for idx, pe := range scanned {
+			if inspected >= count {
+				nextCursor = pe.id
+				break
+			}
+			_ = idx
+			inspected++
+			m, exists := msgByID[pe.id]
+			if !exists {
+				delete(g.pending, pe.id)
+				deletedIDs = append(deletedIDs, BulkStringValue(pe.id))
+				mutated = true
+				continue
+			}
+			if now.Sub(pe.deliveredAt).Milliseconds() < minIdleMS {
+				continue
+			}
 			pe.consumer = consumer
 			pe.deliveredAt = now
-			pe.deliveryCount++
-			if m, exists := msgByID[pe.id]; exists {
+			if !justID {
+				pe.deliveryCount++
 				claimed = append(claimed, m)
+			} else {
+				claimedIDs = append(claimedIDs, BulkStringValue(pe.id))
 			}
+			mutated = true
 		}
-		return ArrayValue(BulkStringValue(nextCursor), encodeStreamEntries(claimed, protoVer), ArrayValue())
+		if mutated {
+			s.touchLocked(o)
+		}
+		var secondElem Value
+		if justID {
+			secondElem = ArrayValue(claimedIDs...)
+		} else {
+			secondElem = encodeStreamEntries(claimed, protoVer)
+		}
+		return ArrayValue(BulkStringValue(nextCursor), secondElem, ArrayValue(deletedIDs...))
 
 	case "XINFO":
 		if len(args) >= 3 && strings.EqualFold(args[1], "GROUPS") {

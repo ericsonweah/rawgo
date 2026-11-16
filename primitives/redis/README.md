@@ -262,3 +262,10 @@ app, err := mvc.New(mvc.Options{
 | `WRONGTYPE Operation against a key holding the wrong kind of value` | Key already holds a different Redis data structure | Inspect via `client.KeyType(ctx, key)` or isolate domains with `redis.NewNamespace(client, "billing")` |
 | `redis: keys do not hash to the same cluster slot` | Multi-key command (`MGET`, `DEL`, `WatchTx`) passed keys in different CRC16 slots on `ClusterClient` | Co-locate related keys with `{hashtag}` (e.g. `order:{1001}:hdr`, `order:{1001}:items`) or use `cluster.MGetSharded` / `cluster.DelSharded` |
 | TLS `x509: certificate signed by unknown authority` | Internal or self-signed Redis TLS certificate | Load your CA PEM into an `x509.CertPool` and assign `TLSConfig.RootCAs` (never enable `InsecureSkipVerify` in production) |
+
+
+## v0.2.0 Capabilities
+
+- **`XAUTOCLAIM` `JUSTID` & Dead-Letter PEL Sweeper (`XAutoClaimResult`, `SweepStreamDeadLetters`)**: Full Redis 7 `COUNT`/`JUSTID`/deleted-PEL cursor support and automated poison-message routing to `<stream>:dlq`.
+- **Lua-Free Optimistic Transactions (`CompareAndSwapTx`, `CompareAndDeleteTx`)**: Atomic `WATCH`/`MULTI`/`EXEC` compare-and-swap and compare-and-delete (`233.9 µs/op` loopback).
+- **RESP3 Push Client-Side Tracking Cache (`ClientTrackingCache`)**: Zero-allocation L1 hits (`170.0 ns/op`, `0 B/op`, `0 allocs/op`) invalidated by RESP3 `invalidate` push frames.

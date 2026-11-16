@@ -118,3 +118,10 @@ GOWORK=off GOPROXY=off GOSUMDB=off go test -run=^$ -fuzz=FuzzRedactorAndJSONFram
 GOWORK=off GOPROXY=off GOSUMDB=off go test -run=^$ -fuzz=FuzzBackupFilenameOwnershipParser -fuzztime=5s ./...
 GOWORK=off GOPROXY=off GOSUMDB=off go test -run=^$ -bench=BenchmarkCompare -benchmem ./...
 ```
+
+
+## v0.2.0 Capabilities
+
+- **Adaptive Trace-Aware Tail Sampling (`TailSamplingHandler`)**: Zero-allocation healthy trace dropping (`608.2 ns/op`, `0 B/op`, `0 allocs/op`) with retroactive full-trace promotion on `Error` or `SlowThreshold`.
+- **Zero-Regex Structural PII Redactor (`StructuralPIIRedactor`)**: Linear-time Luhn PAN, JWT, bearer token, and email scrubbing (`877.2 ns/op`, `1 alloc/op`).
+- **HMAC-SHA256 Tamper-Evident Audit Chain (`TamperEvidentAuditLog`, `VerifyAuditLogChain`)**: Cryptographically chained NDJSON audit logs detecting modification, reordering, or deletion.

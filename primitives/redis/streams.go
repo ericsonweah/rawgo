@@ -80,6 +80,7 @@ type XAutoClaimArgs struct {
 	MinIdle  time.Duration
 	Start    string // Defaults to "0-0"
 	Count    int64
+	JustID   bool // When true, sends JUSTID and returns claimed entry IDs without full field payloads
 }
 
 // XInfoGroupInfo describes a consumer group returned by XINFO GROUPS.
@@ -464,33 +465,11 @@ func (c Commands) XClaim(ctx context.Context, stream, group, consumer string, mi
 // XAutoClaim scans and claims idle pending entries in one atomic command (Redis 6.2+).
 // Returns (claimedMessages, nextStartCursor, err).
 func (c Commands) XAutoClaim(ctx context.Context, a XAutoClaimArgs) ([]StreamMessage, string, error) {
-	start := a.Start
-	if start == "" {
-		start = "0-0"
-	}
-	args := []any{"XAUTOCLAIM", a.Stream, a.Group, a.Consumer, a.MinIdle.Milliseconds(), start}
-	if a.Count > 0 {
-		args = append(args, "COUNT", a.Count)
-	}
-	v, err := c.exec.Do(ctx, args...)
+	res, err := c.XAutoClaimResult(ctx, a)
 	if err != nil {
 		return nil, "", err
 	}
-	vals, err := v.AsValues()
-	if err != nil || len(vals) < 2 {
-		return nil, "", fmt.Errorf("%w: malformed XAUTOCLAIM reply", ErrProtocol)
-	}
-	nextStart := vals[0].String()
-	msgs, err := decodeStreamMessages(a.Stream, vals[1])
-	if err != nil {
-		return nil, "", err
-	}
-	if len(msgs) > 0 {
-		if cl, ok := c.exec.(*Client); ok {
-			cl.metrics.streamsClaimed.Add(uint64(len(msgs)))
-		}
-	}
-	return msgs, nextStart, nil
+	return res.Messages, res.NextStartID, nil
 }
 
 // XInfoGroups inspects consumer group lag, pending counts, and consumers via XINFO GROUPS.

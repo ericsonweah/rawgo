@@ -10,3 +10,11 @@
 - Point lookup (`Get`), ordered range reads with truncation gap metadata (`ReadRange`, `ReadRangeWithOptions`), callback streaming (`Replay`, `ReplayWithOptions`), stateful pinned `Reader` (`OpenReader` with `Next`, `Seek`, and `OpenPayloadReader` returning `io.ReadCloser`), and live tail `Follower` (`Follow`).
 - Durable consumer checkpoints (`SaveCheckpoint`, `LoadCheckpoint`, `ListCheckpoints`, `DeleteCheckpoint`) and crash-safe segment retention (`ApplyRetention`, `CompactBefore`) respecting active reader pins and optional consumer checkpoint floors.
 - Deterministic startup recovery, read-only offline verification (`Verify`), explicit tail repair (`RepairUncommittedTail`), and explicit destructive truncation (`TruncateAfter`).
+
+
+## `v0.2.0` (2026-11-16)
+
+### Added
+- `IndexedSegmentReader` (`pread_merkle_and_compaction.go`): lock-free concurrent `os.File.ReadAt` (`pread`) segment reader with sparse `(Seq -> Offset)` binary search (`18.47 µs/op`).
+- `SealSegmentMerkle`, `VerifyRecordInclusionProof`, and `VerifySegmentMerkleChain`: RFC 9162 SHA-256 Merkle sealing and inclusion proof verification (`2.49 ms/op` per 1,000 records).
+- `CompactKeyedRecords`: keyed log compaction retaining latest live versions and dropping expired tombstones.

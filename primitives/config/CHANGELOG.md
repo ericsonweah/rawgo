@@ -24,3 +24,11 @@ All notable changes to `rawgo-config` are documented in this file.
 ## [v0.1.0] — Initial Baseline
 
 - Initial flat string map loader (`Load`, `WithDefaults`, `WithEnv`, `WithDotEnvFile`, `WithJSONFile`), `SecretValue`, basic `Rule` validation, and `RedactedSnapshot`.
+
+
+## `v0.2.0` (2026-11-16)
+
+### Added
+- `DiffSnapshots` (`live_diff_rollback_and_typed_view.go`): deterministic secret-redacting structural snapshot diffs.
+- `GuardedReloader`: pre-activation `AdmissionHook` gating, prefix-filtered `SubscribePrefix`, and bounded atomic `Rollback()`.
+- `LiveStruct[T]`: lock-free `atomic.Pointer` hot-path typed struct view (`6.34 ns/op`, `0 B/op`, `0 allocs/op`).

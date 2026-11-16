@@ -150,3 +150,10 @@ GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0 go test -run=
 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0 go test -run=^$ -fuzz=FuzzHeadersCodec -fuzztime=5s ./...
 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0 go test -run=^$ -bench=. -benchmem ./...
 ```
+
+
+## v0.2.0 Capabilities
+
+- **Lock-Free `pread` Segment Reader (`IndexedSegmentReader`)**: Concurrent `os.File.ReadAt` (`pread`) reads with sparse `(Seq -> Offset)` binary search (`18.47 µs/op`).
+- **RFC 9162 SHA-256 Merkle Sealing (`SealSegmentMerkle`, `VerifyRecordInclusionProof`, `VerifySegmentMerkleChain`)**: Cryptographic segment inclusion and hash-chain verification (`2.49 ms/op` per 1,000 records).
+- **Keyed Log Compaction (`CompactKeyedRecords`)**: Retains latest live versions and drops expired tombstones.

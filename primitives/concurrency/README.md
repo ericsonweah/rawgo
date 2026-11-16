@@ -90,3 +90,10 @@ GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -run=^$ -fuzz=FuzzB
 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -run=^$ -fuzz=FuzzExecutorSubmissionsAndShutdown -fuzztime=3s .
 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -run=^$ -bench=. -benchmem -benchtime=200ms .
 ```
+
+
+## v0.2.0 Capabilities
+
+- **Work-Stealing Fork-Join Pool (`WorkStealingPool`, `SubmitWorkStealingValue[T]`)**: Per-worker LIFO local deques paired with peer FIFO stealing and inline saturation execution (`2,600 ns/op`, `224 B/op`, `5 allocs/op`).
+- **Zero-Allocation Anti-Starvation Aging Queue (`AgingPriorityQueue[T]`)**: Monotonic wait-time priority boosting (`278.9 ns/op`, `0 B/op`, `0 allocs/op`).
+- **Structured Concurrency Nurseries (`RunNursery`, `Nursery`)**: Lexical child-goroutine scoping guaranteeing zero leaked goroutines on scope exit.

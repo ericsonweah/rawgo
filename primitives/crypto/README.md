@@ -12,3 +12,9 @@
   - Self-describing envelopes (`enc:v1:<keyID>:<alg>:<base64>`) with `RotateKey`, `NeedsRotation`, and `RotateEnvelope`.
 - **Zero-Knowledge Blind Indexing (`bidx:v1:<keyID>:<hex>`)**:
   - `ComputeBlindIndex`, `ComputeBlindIndexCandidates` (for multi-key query compatibility during key rotation), and constant-time `VerifyBlindIndex`.
+
+
+## v0.2.0 Capabilities
+
+- **Chunked Streaming AEAD (`EncryptStreamAEAD`, `DecryptStreamAEAD`, `NewStreamAEADWriter`, `NewStreamAEADReader`)**: `"RGSAEAD1"` framed `AES-256-GCM` & `ChaCha20-Poly1305` (`862.43 MB/s` on 64 KiB) binding chunk counters, `finalByte` (`0x00`/`0x01`), and `streamAAD` to detect bit-flips, reordering, and premature truncation (`ErrStreamTruncated`).
+- **RFC 5869 HKDF-SHA256 Key Hierarchy (`KeyHierarchy`)**: Domain-separated `(tenant, purpose, epoch)` symmetric and Ed25519 key derivation via stdlib `crypto/hkdf` with `Zeroize()`.

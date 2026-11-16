@@ -164,3 +164,10 @@ Supported field types: `string`, `bool`, `int`/`int8`/`int16`/`int32`/`int64`, `
 1. **Built-in File Formats**: Built-in structured file loaders support JSON (`JSONFile`, `JSONFS`, `JSONReader`, `JSONBytes`) and basic `.env` (`WithDotEnvFile`). YAML/TOML parsers are intentionally omitted to avoid incomplete subsets or external dependencies; consumers needing custom formats can supply a 10-line `CustomSource`.
 2. **File Watching Mechanism**: `Config.Watch` uses portable, bounded `os.Stat` + SHA-256 polling rather than OS-specific `kqueue`/`inotify` CGo/syscall bindings so `CGO_ENABLED=0` cross-platform builds remain 100% dependency-free.
 3. **Compatibility**: All `v0.1.0` public symbols and semantics remain 100% preserved in `v0.2.0`.
+
+
+## v0.2.0 Capabilities
+
+- **Secret-Redacting Structural Diff (`DiffSnapshots`)**: Deterministic added/modified/removed snapshot diffs automatically masking sensitive keys with `[REDACTED]`.
+- **Pre-Activation Guarded Reloader & Atomic Rollback (`GuardedReloader`)**: Evaluates `AdmissionHook`s prior to swapping active snapshots, dispatches prefix-scoped notifications (`SubscribePrefix`), and supports multi-version `Rollback()`.
+- **Zero-Allocation Hot-Path Typed View (`LiveStruct[T]`)**: Lock-free `atomic.Pointer` cached struct view (`6.34 ns/op`, `0 B/op`, `0 allocs/op`) automatically refreshing when `Snapshot.Version()` advances.

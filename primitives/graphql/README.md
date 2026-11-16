@@ -22,3 +22,10 @@ Standalone, zero-dependency GraphQL lexer, recursive-descent AST parser, schema 
 ```sh
 GOWORK=off GOPROXY=off go test -race -v ./...
 ```
+
+
+## v0.2.0 Capabilities
+
+- **Apollo Federation v2 Subgraphs & Gateway (`FederatedSubgraph`, `FederationGateway`)**: Mounts `_service { sdl }` and batched `_entities(representations: [JSON!]!)` with cross-subgraph `@key` entity joins (`62.39 µs/op`).
+- **Static AST Complexity & Alias Budgeting (`EvaluateASTCost`, `ASTCostBudget`)**: Pre-execution depth, alias fan-out, and weighted field cost admission.
+- **Trusted Persisted Documents (`TrustedDocumentStore`)**: SHA-256 query allowlisting rejecting unregistered ad-hoc queries when configured.

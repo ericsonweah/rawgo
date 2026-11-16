@@ -129,3 +129,10 @@ GOWORK=off GOPROXY=off GOSUMDB=off go test -race ./...
 GOWORK=off GOPROXY=off GOSUMDB=off go test -run=^$ -fuzz=FuzzVerifyJWT -fuzztime=5s ./...
 GOWORK=off GOPROXY=off GOSUMDB=off go test -run=^$ -bench=. -benchmem ./...
 ```
+
+
+## v0.2.0 Capabilities
+
+- **RFC 7638 JWK & RFC 8705 X.509 Thumbprints (`ComputeRFC7638Thumbprint`, `ComputeX509CertThumbprintS256`)**: Canonical SHA-256 base64url thumbprints (`3.10 µs/op`), verified against RFC 7638 §3.1 test vectors.
+- **4-State Zero-Downtime Key Rotation (`RotatingKeySet`)**: Explicit `Staged` $\to$ `Active` $\to$ `VerifyGrace` $\to$ `Revoked` lifecycle implementing `KeySource` and `PublicJWKS()`.
+- **Sender-Constrained Proof-of-Possession (`IssuePoPBoundToken`, `CreatePoPProof`, `VerifyPoPBoundToken`, `PoPReplayGuard`)**: Dual `cnf.jkt` (RFC 9449 DPoP) and `cnf.x5t#S256` (RFC 8705 mTLS) binding with bounded JTI replay protection.

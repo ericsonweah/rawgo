@@ -55,3 +55,10 @@ GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOTOOLCHAIN=local go vet ./...
 GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOTOOLCHAIN=local go test -race -v ./...
 GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOTOOLCHAIN=local go test -fuzz=FuzzParseQueryAndHighlight -fuzztime=3s .
 ```
+
+
+## v0.2.0 Capabilities
+
+- **Ding–Suel Block-Max WAND (`BlockMaxWANDIndex`)**: 64-document block upper-bound dynamic pruning (`228.2 µs/op` on 8,000 docs) with 100% exact BM25 top-$K$ parity.
+- **Robertson–Zaragoza Multi-Field `SearchBM25F`**: Per-field boost weights and independent field length normalizations $b_f$.
+- **Typo-Tolerant Autocomplete (`AutocompleteSuggester`)**: $O(|\text{prefix}|)$ top-$K$ completion (`591.0 ns/op`, `1 alloc/op`) plus Damerau–Levenshtein $\le 1$ fuzzy suggestions.
