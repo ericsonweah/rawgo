@@ -25,7 +25,7 @@ import (
 )
 
 // Version identifies the standalone release version of primitives/auth.
-const Version = "v0.14.0"
+const Version = "v0.15.0"
 
 // ============================================================================
 // 1. RFC 7643 / RFC 7644 SCIM 2.0 Constants & Core Resource Schemas

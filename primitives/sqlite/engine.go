@@ -11,7 +11,7 @@ import (
 )
 
 // Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
-const Version = "v0.15.0"
+const Version = "v0.16.0"
 
 type savepointFrame struct {
 	name     string
@@ -134,8 +134,12 @@ type engineShared struct {
 	attached   []*attachedDB
 	nextAttSeq int
 
-	repl         *walReplState
-	rtreeGeomReg *rtreeGeomRegistry
+	repl                  *walReplState
+	rtreeGeomReg          *rtreeGeomRegistry
+	ivm                   *ivmRegistry
+	disableAdaptiveExec   atomic.Bool
+	lastAdaptiveJoinMu    sync.Mutex
+	lastAdaptiveJoinStats AdaptiveJoinStats
 }
 
 // Engine is RawGo's standalone, pure-Go SQLite3 storage and SQL execution engine.
@@ -189,12 +193,14 @@ func openEngineWithConfig(cfg dsnConfig, rawKey []byte) (*Engine, error) {
 	}
 	sh.foreignKeys.Store(cfg.foreignKeys)
 	initEngineV0110State(sh, p, cat)
-	return &Engine{
+	eng := &Engine{
 		dsn:     cfg,
 		pager:   p,
 		catalog: cat,
 		shared:  sh,
-	}, nil
+	}
+	initEngineV0160State(eng)
+	return eng, nil
 }
 
 func (e *Engine) isClosed() bool {
@@ -887,6 +893,7 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 			if err := e.reloadCatalog(); err != nil {
 				return nil, err
 			}
+			e.resyncIVMViewsAfterRollback(ctx)
 			return &QueryResult{LastID: e.getLastInsertID()}, nil
 		}
 
@@ -899,6 +906,7 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 		if err != nil {
 			return nil, err
 		}
+		e.resyncIVMViewsAfterRollback(ctx)
 		return &QueryResult{LastID: e.getLastInsertID()}, nil
 
 	case *SavepointStmt:
@@ -1035,6 +1043,30 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 		}
 		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
 			if err := target.execCreateVirtualTable(s); err != nil {
+				return nil, err
+			}
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
+		})
+
+	case *CreateIncrementalViewStmt:
+		target, _, err := e.resolveDatabase(s.Schema)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execCreateIncrementalViewStmt(ctx, s); err != nil {
+				return nil, err
+			}
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
+		})
+
+	case *DropIncrementalViewStmt:
+		target, _, err := e.resolveRelationEngine(s.Schema, s.Name)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execDropIncrementalViewStmt(s); err != nil {
 				return nil, err
 			}
 			return &QueryResult{LastID: e.getLastInsertID()}, nil
@@ -1226,15 +1258,23 @@ func (e *Engine) runTargetMutatingOp(target *Engine, fn func() (*QueryResult, er
 		}
 		res, err := fn()
 		if err != nil {
+			target.discardPendingIVMDeltas()
 			if isRaiseRollback(err) {
 				_ = root.rollbackAllManagedEngines()
 				root.explicitTx = false
 				root.savepoints = nil
 				root.setLastInsertID(prevLastID)
+				root.resyncIVMViewsAfterRollback(context.Background())
 				return nil, err
 			}
 			root.restoreManagedEngines(snaps)
 			root.setLastInsertID(prevLastID)
+			return nil, err
+		}
+		if err := root.flushAllManagedIVMDeltas(); err != nil {
+			root.restoreManagedEngines(snaps)
+			root.setLastInsertID(prevLastID)
+			root.resyncIVMViewsAfterRollback(context.Background())
 			return nil, err
 		}
 		for _, eng := range root.allManagedEngines() {
@@ -1242,6 +1282,7 @@ func (e *Engine) runTargetMutatingOp(target *Engine, fn func() (*QueryResult, er
 				if err := eng.pager.spillUncommittedWAL(); err != nil {
 					root.restoreManagedEngines(snaps)
 					root.setLastInsertID(prevLastID)
+					root.resyncIVMViewsAfterRollback(context.Background())
 					return nil, err
 				}
 			}
@@ -1255,13 +1296,21 @@ func (e *Engine) runTargetMutatingOp(target *Engine, fn func() (*QueryResult, er
 	}
 	res, err := fn()
 	if err != nil {
+		target.discardPendingIVMDeltas()
 		_ = root.rollbackAllManagedEngines()
 		root.setLastInsertID(prevLastID)
+		return nil, err
+	}
+	if err := root.flushAllManagedIVMDeltas(); err != nil {
+		_ = root.rollbackAllManagedEngines()
+		root.setLastInsertID(prevLastID)
+		root.resyncIVMViewsAfterRollback(context.Background())
 		return nil, err
 	}
 	if err := root.commitAllManagedEngines(); err != nil {
 		_ = root.rollbackAllManagedEngines()
 		root.setLastInsertID(prevLastID)
+		root.resyncIVMViewsAfterRollback(context.Background())
 		return nil, err
 	}
 	return res, nil

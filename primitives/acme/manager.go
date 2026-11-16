@@ -37,17 +37,18 @@ func AllowDomains(domains ...string) HostPolicyFunc {
 
 // ManagerConfig configures an automated ACME TLS Manager.
 type ManagerConfig struct {
-	DirectoryURL       string
-	ContactEmails      []string
-	Store              CertStore
-	HostPolicy         HostPolicyFunc
-	HTTPClient         *http.Client
-	DNS01Provider      DNS01Provider
-	PreferredChallenge string
-	RenewBefore        time.Duration
-	RenewCheckInterval time.Duration
-	IssueTimeout       time.Duration
-	NowFunc            func() time.Time
+	DirectoryURL           string
+	ContactEmails          []string
+	ExternalAccountBinding *ExternalAccountBinding
+	Store                  CertStore
+	HostPolicy             HostPolicyFunc
+	HTTPClient             *http.Client
+	DNS01Provider          DNS01Provider
+	PreferredChallenge     string
+	RenewBefore            time.Duration
+	RenewCheckInterval     time.Duration
+	IssueTimeout           time.Duration
+	NowFunc                func() time.Time
 }
 
 // ManagerMetricsSnapshot summarizes ACME Manager issuance, cache, renewal, and security counters.
@@ -134,11 +135,12 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 	}
 
 	cli, err := NewClient(ClientConfig{
-		DirectoryURL:  cfg.DirectoryURL,
-		HTTPClient:    cfg.HTTPClient,
-		AccountKey:    acctKey,
-		AccountKID:    acctKID,
-		ContactEmails: cfg.ContactEmails,
+		DirectoryURL:           cfg.DirectoryURL,
+		HTTPClient:             cfg.HTTPClient,
+		AccountKey:             acctKey,
+		AccountKID:             acctKID,
+		ContactEmails:          cfg.ContactEmails,
+		ExternalAccountBinding: cfg.ExternalAccountBinding,
 	})
 	if err != nil {
 		return nil, err
@@ -244,9 +246,9 @@ func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, 
 	if hello == nil {
 		return nil, errors.New("acme: nil ClientHelloInfo")
 	}
-	domain := normalizeDomainKey(hello.ServerName)
+	domain := resolveClientHelloTarget(hello)
 	if domain == "" {
-		return nil, errors.New("acme: missing SNI server_name in ClientHello")
+		return nil, errors.New("acme: missing SNI server_name or local IP in ClientHello")
 	}
 
 	// RFC 8737: If client EXCLUSIVELY or explicitly negotiates "acme-tls/1" and an active challenge exists:

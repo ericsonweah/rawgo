@@ -1,3 +1,3 @@
 module github.com/ericsonweah/rawgo/primitives/provenance
 
-go 1.25.8
+go 1.27

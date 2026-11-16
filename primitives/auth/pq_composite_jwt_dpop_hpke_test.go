@@ -18,8 +18,8 @@ import (
 )
 
 func TestCompositePQKeyPairJWKAndThumbprintCeremony(t *testing.T) {
-	if Version != "v0.14.0" {
-		t.Fatalf("Version = %q, want v0.14.0", Version)
+	if Version != "v0.15.0" {
+		t.Fatalf("Version = %q, want v0.15.0", Version)
 	}
 
 	var seed64 [CompositePQSeedSize]byte

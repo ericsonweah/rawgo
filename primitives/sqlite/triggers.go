@@ -202,6 +202,13 @@ func (e *Engine) execCreateView(stmt *CreateViewStmt) error {
 }
 
 func (e *Engine) execDropView(stmt *DropViewStmt) error {
+	if e.hasIncrementalView(stmt.Name) {
+		return e.execDropIncrementalViewStmt(&DropIncrementalViewStmt{
+			IfExists: stmt.IfExists,
+			Schema:   stmt.Schema,
+			Name:     stmt.Name,
+		})
+	}
 	low := strings.ToLower(stmt.Name)
 	if e.catalog.tables[low] != nil || e.catalog.vtabs[low] != nil {
 		return fmt.Errorf("sqlite: use DROP TABLE to delete table %s", stmt.Name)

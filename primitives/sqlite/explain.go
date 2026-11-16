@@ -141,6 +141,10 @@ func (e *Engine) explainStatementInto(
 	case *MergeStmt:
 		return e.explainMergeInto(ctx, b, parentID, s, params, cteNames)
 
+	case *CreateIncrementalViewStmt:
+		ivmID := b.add(parentID, fmt.Sprintf("CREATE INCREMENTAL VIEW %s", s.Name))
+		return e.explainSelectInto(ctx, b, ivmID, s.Select, params, cteNames)
+
 	default:
 		b.add(parentID, fmt.Sprintf("UTILITY %T", stmt))
 		return nil
@@ -387,6 +391,10 @@ func (e *Engine) explainTableRefInto(
 	params []NamedParam,
 	cteScope map[string]bool,
 ) (bool, error) {
+	if ref.HasPivotOrUnpivot() {
+		return false, e.explainPivotOrUnpivotInto(ctx, b, parentID, ref, params, cteScope)
+	}
+
 	if ref.Subquery != nil {
 		subLabel := ref.Alias
 		if subLabel == "" {

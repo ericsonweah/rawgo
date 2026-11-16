@@ -560,6 +560,17 @@ func SignRFC9421SignatureBase(signatureBase, alg string, privateKey any) ([]byte
 		_, _ = mac.Write(baseBytes)
 		return mac.Sum(nil), nil
 
+	case HTTPSigAlgMLDSA65Ed25519:
+		kp, ok := privateKey.(*CompositePQKeyPair)
+		if !ok || kp == nil {
+			return nil, fmt.Errorf("%w: mldsa65-ed25519 requires *CompositePQKeyPair", ErrInvalidHTTPSignature)
+		}
+		sig, err := pqCompSignInput(kp, baseBytes, CompositePQHTTPSigContext, false)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidHTTPSignature, err)
+		}
+		return sig, nil
+
 	default:
 		return nil, fmt.Errorf("%w: unsupported RFC 9421 algorithm %q", ErrInvalidHTTPSignature, alg)
 	}
@@ -638,6 +649,16 @@ func VerifyRFC9421SignatureBase(signatureBase, alg string, verificationKey any, 
 		}
 		return nil
 
+	case HTTPSigAlgMLDSA65Ed25519:
+		provider, ok := verificationKey.(CompositePQPublicKeyProvider)
+		if !ok || provider == nil || provider.CompositePublicKey() == nil {
+			return ErrInvalidHTTPSignature
+		}
+		if err := pqCompVerifyInput(provider.CompositePublicKey(), baseBytes, sigBytes, CompositePQHTTPSigContext); err != nil {
+			return ErrInvalidHTTPSignature
+		}
+		return nil
+
 	default:
 		return ErrInvalidHTTPSignature
 	}
@@ -698,6 +719,8 @@ func inferRFC9421AlgFromKey(privateKey any) string {
 		return HTTPSigAlgRSAPSSSHA512
 	case []byte:
 		return HTTPSigAlgHMACSHA256
+	case *CompositePQKeyPair:
+		return HTTPSigAlgMLDSA65Ed25519
 	}
 	return ""
 }
@@ -1172,6 +1195,8 @@ func resolveHTTPSignatureVerifyKey(ctx context.Context, params RFC9421SignatureP
 			alg = HTTPSigAlgRSAPSSSHA512
 		case []byte:
 			alg = HTTPSigAlgHMACSHA256
+		case CompositePQPublicKeyProvider:
+			alg = HTTPSigAlgMLDSA65Ed25519
 		}
 	}
 	if alg == "" {

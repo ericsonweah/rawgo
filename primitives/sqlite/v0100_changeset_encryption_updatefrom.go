@@ -352,6 +352,7 @@ func (s *Session) tracksTableLocked(cat *catalog, ts *tableSchema) bool {
 }
 
 func (e *Engine) recordSessionBaselineInsert(ts *tableSchema, newLogicalVals []Value) {
+	e.captureIVMRowInsert(ts, newLogicalVals)
 	if e == nil || e.shared == nil || e.shared.activeSessionCount.Load() == 0 || ts == nil || len(ts.PKColIndices) == 0 {
 		return
 	}
@@ -378,6 +379,7 @@ func (e *Engine) recordSessionBaselineInsert(ts *tableSchema, newLogicalVals []V
 }
 
 func (e *Engine) recordSessionBaselineDelete(ts *tableSchema, oldLogicalVals []Value) {
+	e.captureIVMRowDelete(ts, oldLogicalVals)
 	if e == nil || e.shared == nil || e.shared.activeSessionCount.Load() == 0 || ts == nil || len(ts.PKColIndices) == 0 {
 		return
 	}
@@ -406,6 +408,7 @@ func (e *Engine) recordSessionBaselineDelete(ts *tableSchema, oldLogicalVals []V
 }
 
 func (e *Engine) recordSessionBaselineUpdate(ts *tableSchema, oldLogicalVals []Value, newLogicalVals []Value) {
+	e.captureIVMRowUpdate(ts, oldLogicalVals, newLogicalVals)
 	if e == nil || e.shared == nil || e.shared.activeSessionCount.Load() == 0 || ts == nil || len(ts.PKColIndices) == 0 {
 		return
 	}

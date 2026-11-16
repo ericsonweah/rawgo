@@ -18,6 +18,7 @@ type CompressedSuffixArray struct {
 	LCP          []int
 	isa          []int
 	fullSA       []int
+	ef           *efSelfIndex
 }
 
 // BuildCSA constructs a CompressedSuffixArray with the given SA sampling stride,
@@ -78,8 +79,11 @@ func BuildCSA(text []byte, sampleStride int) *CompressedSuffixArray {
 // LookupSA reconstructs SA[rank] using only the sampled SA entries and repeated Psi-steps:
 // SA[rank] = (SA[Psi^k(rank)] - k) mod N.
 func (c *CompressedSuffixArray) LookupSA(rank int) int {
-	if rank < 0 || rank >= c.N {
+	if c == nil || rank < 0 || rank >= c.N {
 		return -1
+	}
+	if c.ef != nil {
+		return c.ef.lookupSA(rank)
 	}
 	steps := 0
 	cur := rank
@@ -95,8 +99,11 @@ func (c *CompressedSuffixArray) LookupSA(rank int) int {
 // SearchPattern performs binary search over the CSA using Psi-extracted characters
 // and returns all sorted starting offsets of pattern in Text.
 func (c *CompressedSuffixArray) SearchPattern(pattern []byte) []int {
-	if len(pattern) == 0 {
+	if c == nil || len(pattern) == 0 {
 		return nil
+	}
+	if c.ef != nil {
+		return c.Locate(pattern)
 	}
 	low := sort.Search(c.N, func(rank int) bool {
 		return c.compareSuffixAtRank(rank, pattern) >= 0

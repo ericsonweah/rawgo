@@ -15,8 +15,8 @@ import (
 // ============================================================================
 
 func TestV080Stat4SkewSelectivity_RangeInterpolationPersistenceDDLAndSQLite3Integrity(t *testing.T) {
-	if Version != "v0.15.0" {
-		t.Fatalf("Version = %q, want v0.15.0", Version)
+	if Version != "v0.16.0" {
+		t.Fatalf("Version = %q, want v0.16.0", Version)
 	}
 
 	ctx := context.Background()

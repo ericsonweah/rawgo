@@ -72,6 +72,9 @@ func tableRefReferences(ref *TableRef, targetName string) bool {
 	if ref == nil {
 		return false
 	}
+	if ref.Source != nil {
+		return tableRefReferences(ref.Source, targetName)
+	}
 	if ref.Subquery != nil {
 		return selectReferencesTable(ref.Subquery, targetName)
 	}

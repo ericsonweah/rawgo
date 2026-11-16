@@ -1,7 +1,7 @@
 {
   "name": "@rawgo/frontend",
-  "version": "1.13.0",
-  "description": "RawGo Unified Zero-Dependency Isomorphic Frontend Suite (Reactive, Universal View, Live Control Plane, Event Fabric, Editor Studio, Highlighter, WebSocket MVC, PWA, Push, Helpers, Auth, Storage, Admin, CRDT, AI, I18n, Feature, NexosJS)",
+  "version": "1.14.0",
+  "description": "RawGo Unified Zero-Dependency Isomorphic Frontend Suite (Reactive, Universal View, Live Control Plane, Event Fabric, Editor Studio, Highlighter, WebSocket MVC, PWA, Push, Helpers, Auth, Security, Storage, Admin, CRDT, AI, I18n, Feature, NexosJS)",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -45,6 +45,8 @@
     "./auth/pqc_hybrid.js": "./auth/pqc_hybrid.js",
     "./auth/pqc-hybrid": "./auth/pqc_hybrid.js",
     "./auth/prf-stepup-rar": "./auth/prf_stepup_rar.js",
+    "./auth/privacy-pass-dbsc": "./auth/privacy_pass_dbsc.js",
+    "./security/http-sig-content-digest": "./security/http_sig_content_digest.js",
     "./storage/opfs-wal-sync": "./storage/opfs_wal_sync.js",
     "./crdt": "./crdt/index.js",
     "./crdt/peritext_movetree.js": "./crdt/peritext_movetree.js",
@@ -62,6 +64,8 @@
     "#auth/pqc-hybrid": "./auth/pqc_hybrid.js",
     "#admin": "./admin/index.js",
     "#auth/prf-stepup-rar": "./auth/prf_stepup_rar.js",
+    "#auth/privacy-pass-dbsc": "./auth/privacy_pass_dbsc.js",
+    "#security/http-sig-content-digest": "./security/http_sig_content_digest.js",
     "#storage/opfs-wal-sync": "./storage/opfs_wal_sync.js",
     "#crdt": "./crdt/index.js",
     "#ai": "./ai/index.js",
@@ -100,7 +104,7 @@
     "#reactive/rendering/*": "./reactive/rendering/*.js"
   },
   "scripts": {
-    "check": "node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-scim-ssf-and-crdt.mjs && node tools/test-pqc-hybrid-and-resumable.mjs && node tools/test-admin.mjs && node tools/test-prf-stepup-and-opfs-wal.mjs"
+    "check": "node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-scim-ssf-and-crdt.mjs && node tools/test-pqc-hybrid-and-resumable.mjs && node tools/test-admin.mjs && node tools/test-prf-stepup-and-opfs-wal.mjs && node tools/test-privacy-pass-dbsc-httpsig.mjs"
   },
   "dependencies": {},
   "optionalDependencies": {},

@@ -2599,7 +2599,7 @@ func (e *Engine) canExplainVectorizedGroupBy(ctx context.Context, stmt *SelectSt
 		}
 	}
 	if len(stmt.Joins) == 0 {
-		if stmt.From.Subquery != nil || stmt.From.IsTableFunc || stmt.From.NotIndexed || stmt.From.IndexedBy != "" {
+		if stmt.From.HasPivotOrUnpivot() || stmt.From.Subquery != nil || stmt.From.IsTableFunc || stmt.From.NotIndexed || stmt.From.IndexedBy != "" {
 			return false
 		}
 		if stmt.From.Schema == "" && cteScope[strings.ToLower(stmt.From.Name)] {
@@ -3015,8 +3015,8 @@ func (e *Engine) matchVectorizedJoinSQLPlan(
 	}
 	rL := *stmt.From
 	rR := jc.Right
-	if rL.Subquery != nil || rL.IsTableFunc || rL.IndexedBy != "" ||
-		rR.Subquery != nil || rR.IsTableFunc || rR.IndexedBy != "" {
+	if rL.HasPivotOrUnpivot() || rL.Subquery != nil || rL.IsTableFunc || rL.IndexedBy != "" ||
+		rR.HasPivotOrUnpivot() || rR.Subquery != nil || rR.IsTableFunc || rR.IndexedBy != "" {
 		return nil, false
 	}
 	if len(cteScope) > 0 {
@@ -3487,7 +3487,7 @@ func (e *Engine) tryExecVectorizedSelect(
 
 	// Path A: Single-table vectorized columnar scan + hash GROUP BY / ungrouped aggregate.
 	if len(stmt.Joins) == 0 {
-		if stmt.From.Subquery != nil || stmt.From.IsTableFunc || stmt.From.IndexedBy != "" || stmt.Where != nil {
+		if stmt.From.HasPivotOrUnpivot() || stmt.From.Subquery != nil || stmt.From.IsTableFunc || stmt.From.IndexedBy != "" || stmt.Where != nil {
 			return nil, false, nil
 		}
 		if stmt.From.Schema == "" && cteScope != nil && cteScope[strings.ToLower(stmt.From.Name)] != nil {

@@ -51,8 +51,8 @@ function concatBytes(...arrays) {
 // 1. WebAuthn Level 3 PRF Vault Key Hierarchy & Go 1.27 Golden Vector Parity
 // ============================================================================
 async function testPRFVaultHierarchyAndTamperRejection() {
-  assert.equal(RAWGO_FRONTEND_VERSION, '1.13.0');
-  assert.equal(FRONTEND_VERSION, '1.13.0');
+  assert.equal(RAWGO_FRONTEND_VERSION, '1.14.0');
+  assert.equal(FRONTEND_VERSION, '1.14.0');
   assert.equal(Auth.derivePRFVaultKeys, derivePRFVaultKeys);
   assert.equal(prfAliasMod.derivePRFVaultKeys, derivePRFVaultKeys);
   assert.equal(walAliasMod.OPFSWALJournal, OPFSWALJournal);

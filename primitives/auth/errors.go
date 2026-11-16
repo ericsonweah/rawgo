@@ -511,6 +511,49 @@ var (
 		msg:   "auth: invalid, incomplete, or tampered selective-disclosure Merkle presentation",
 		cause: ErrInvalidSelectiveMerkleCredential,
 	}
+
+	// ErrInvalidVOPRFPoint indicates a compressed NIST P-256 VOPRF group element is malformed, off-curve, or the point at infinity.
+	ErrInvalidVOPRFPoint = errors.New("auth: invalid, off-curve, or identity P-256 VOPRF group element")
+
+	// ErrInvalidVOPRFScalar indicates a NIST P-256 VOPRF scalar is out of [1, n-1] range or malformed.
+	ErrInvalidVOPRFScalar = errors.New("auth: invalid or zero P-256 VOPRF scalar")
+
+	// ErrInvalidVOPRFProof indicates an RFC 9497 Chaum-Pedersen DLEQ VOPRF proof failed verification.
+	ErrInvalidVOPRFProof = errors.New("auth: RFC 9497 Chaum-Pedersen DLEQ VOPRF proof verification failed")
+
+	// ErrInvalidPrivacyPassToken indicates an RFC 9577/9578 Privacy Pass anonymous token is malformed, unbound, or failed VOPRF verification.
+	// Unwraps to ErrInvalidToken.
+	ErrInvalidPrivacyPassToken error = &wrappedSentinelError{
+		msg:   "auth: invalid, malformed, or unverifiable Privacy Pass anonymous token",
+		cause: ErrInvalidToken,
+	}
+
+	// ErrPrivacyPassDoubleSpend indicates an RFC 9577/9578 Privacy Pass anonymous rate-limit token was already redeemed (double-spend strike).
+	// Unwraps to ErrInvalidPrivacyPassToken.
+	ErrPrivacyPassDoubleSpend error = &wrappedSentinelError{
+		msg:   "auth: Privacy Pass anonymous rate-limit token already redeemed (double-spend strike)",
+		cause: ErrInvalidPrivacyPassToken,
+	}
+
+	// ErrDBSCRegistrationInvalid indicates a W3C Device-Bound Session Credentials (DBSC) Sec-Session-Registration ceremony or key proof failed.
+	ErrDBSCRegistrationInvalid = errors.New("auth: invalid W3C DBSC Sec-Session-Registration ceremony or key proof")
+
+	// ErrDBSCChallengeInvalid indicates a W3C DBSC Sec-Session-Challenge is missing, expired, mismatched, or already consumed.
+	ErrDBSCChallengeInvalid = errors.New("auth: missing, expired, or consumed W3C DBSC Sec-Session-Challenge")
+
+	// ErrDBSCProofInvalid indicates a W3C DBSC Sec-Session-Response JWT failed signature, audience, timestamp, or pinned hardware-key verification.
+	// Unwraps to ErrInvalidToken.
+	ErrDBSCProofInvalid error = &wrappedSentinelError{
+		msg:   "auth: invalid or mismatched W3C DBSC Sec-Session-Response device proof",
+		cause: ErrInvalidToken,
+	}
+
+	// ErrDBSCSessionInvalid indicates a W3C DBSC short-lived cookie or session is missing, expired, revoked, epoch-stale, or replayed from an unbound device.
+	// Unwraps to ErrUnauthenticated.
+	ErrDBSCSessionInvalid error = &wrappedSentinelError{
+		msg:   "auth: invalid, expired, or device-unbound W3C DBSC session credential",
+		cause: ErrUnauthenticated,
+	}
 )
 
 type wrappedSentinelError struct {

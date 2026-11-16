@@ -27,6 +27,7 @@ import * as Nexos from './nexos/index.js';
 import * as CRDT from './crdt/index.js';
 import * as Admin from './admin/index.js';
 import * as Storage from './storage/opfs_wal_sync.js';
+import * as Security from './security/http_sig_content_digest.js';
 import {
   SCIMFilterBuilder,
   SCIMPatchBuilder,
@@ -46,6 +47,28 @@ import {
   parseRFC9470WWWAuthenticate,
 } from './auth/prf_stepup_rar.js';
 import {
+  hashToCurveP256SSWU,
+  voprfBlind,
+  verifyVOPRFDLEQProof,
+  voprfFinalize,
+  PrivacyPassWallet,
+  DBSCClient,
+} from './auth/privacy_pass_dbsc.js';
+import {
+  computeContentDigestHeader,
+  verifyContentDigestHeader,
+  buildCanonicalHTTPMessageSignatureBase,
+  derivePQCompositeHTTPSigner,
+  generatePQCompositeHTTPSigner,
+  signHTTPMessage,
+  verifyHTTPMessage,
+  signPQCompositeHTTPMessage,
+  verifyPQCompositeHTTPMessage,
+  HTTPSignatureReplayWindowCache,
+  CSPNonceGuard,
+  installRawGoTrustedTypesPolicy,
+} from './security/http_sig_content_digest.js';
+import {
   OPFSWALJournal,
   MemoryWALDriver,
   OPFSDirectoryWALDriver,
@@ -61,7 +84,7 @@ import {
   MoveTree,
 } from './crdt/index.js';
 
-export const RAWGO_FRONTEND_VERSION = '1.13.0';
+export const RAWGO_FRONTEND_VERSION = '1.14.0';
 export const FRONTEND_VERSION = RAWGO_FRONTEND_VERSION;
 
 export {
@@ -92,6 +115,7 @@ export {
   CRDT,
   Admin,
   Storage,
+  Security,
   SCIMFilterBuilder,
   SCIMPatchBuilder,
   SCIMDirectoryClient,
@@ -104,6 +128,24 @@ export {
   canonicalizeRARAuthorizationDetails,
   computeRARDigestBase64Url,
   parseRFC9470WWWAuthenticate,
+  hashToCurveP256SSWU,
+  voprfBlind,
+  verifyVOPRFDLEQProof,
+  voprfFinalize,
+  PrivacyPassWallet,
+  DBSCClient,
+  computeContentDigestHeader,
+  verifyContentDigestHeader,
+  buildCanonicalHTTPMessageSignatureBase,
+  derivePQCompositeHTTPSigner,
+  generatePQCompositeHTTPSigner,
+  signHTTPMessage,
+  verifyHTTPMessage,
+  signPQCompositeHTTPMessage,
+  verifyPQCompositeHTTPMessage,
+  HTTPSignatureReplayWindowCache,
+  CSPNonceGuard,
+  installRawGoTrustedTypesPolicy,
   OPFSWALJournal,
   MemoryWALDriver,
   OPFSDirectoryWALDriver,
@@ -146,6 +188,7 @@ export function installRawGoFrontendGlobals(target = globalThis) {
     CRDT,
     Admin,
     Storage,
+    Security,
     ...(target.RawGo || {}),
     ...(target.RawNode || {}),
   };
@@ -187,5 +230,6 @@ export default {
   CRDT,
   Admin,
   Storage,
+  Security,
   installRawGoFrontendGlobals,
 };

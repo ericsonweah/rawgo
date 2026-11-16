@@ -1,6 +1,7 @@
 package acme
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -30,6 +31,8 @@ type LocalTestCAConfig struct {
 	TLSALPN01TargetAddr string // optional host:port override for TLS-ALPN-01 validation
 	DNS01Lookup         func(fqdn string) ([]string, error)
 	CertificateTTL      time.Duration
+	RequireEAB          bool
+	EABKeys             map[string][]byte // EAB KID -> HMAC-SHA256 secret
 }
 
 type caAccount struct {
@@ -37,6 +40,14 @@ type caAccount struct {
 	pub      *ecdsa.PublicKey
 	contacts []string
 	status   string
+	eabKID   string
+}
+
+type caIssuedCert struct {
+	accountID string
+	cert      *x509.Certificate
+	certID    string
+	replaced  bool
 }
 
 type caChallenge struct {
@@ -56,13 +67,15 @@ type caOrder struct {
 	id          string
 	accountID   string
 	status      string
+	replaces    string
 	identifiers []Identifier
 	authzIDs    []string
 	certPEM     []byte
 }
 
 // LocalTestCA is a real RFC 8555 ACME v2 HTTP server backed by an ephemeral Root + Intermediate X.509 CA.
-// It validates ES256 JWS signatures, Replay-Nonce single-use tokens, HTTP-01, TLS-ALPN-01, and DNS-01 challenges.
+// It validates ES256 JWS signatures, Replay-Nonce single-use tokens, HTTP-01, TLS-ALPN-01, and DNS-01 challenges,
+// RFC 8555 External Account Binding (EAB), RFC 8738 IP identifiers, and RFC 9773 ACME Renewal Information (ARI).
 type LocalTestCA struct {
 	cfg      LocalTestCAConfig
 	ln       net.Listener
@@ -73,16 +86,18 @@ type LocalTestCA struct {
 	interCrt *x509.Certificate
 	interKey *ecdsa.PrivateKey
 
-	mu            sync.Mutex
-	nonces        map[string]bool
-	accounts      map[string]*caAccount
-	orders        map[string]*caOrder
-	authzs        map[string]*caAuthz
-	chals         map[string]*caChallenge
-	revokedSerial map[string]int
-	http01Addr    string
-	tlsAlpnAddr   string
-	dnsLookup     func(fqdn string) ([]string, error)
+	mu             sync.Mutex
+	nonces         map[string]bool
+	accounts       map[string]*caAccount
+	orders         map[string]*caOrder
+	authzs         map[string]*caAuthz
+	chals          map[string]*caChallenge
+	revokedSerial  map[string]int
+	issuedByCertID map[string]*caIssuedCert
+	ariOverrides   map[string]RenewalInfoWindow
+	http01Addr     string
+	tlsAlpnAddr    string
+	dnsLookup      func(fqdn string) ([]string, error)
 
 	seq             atomic.Int64
 	badNonceInjects atomic.Int64
@@ -127,9 +142,12 @@ func StartLocalTestCA(cfg LocalTestCAConfig) (*LocalTestCA, error) {
 	if err != nil {
 		return nil, err
 	}
+	interPubDER, _ := x509.MarshalPKIXPublicKey(&interKey.PublicKey)
+	interSKID := sha256.Sum256(interPubDER)
 	interTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(2),
 		Subject:               pkix.Name{CommonName: "RawGo ACME Test Intermediate CA", Organization: []string{"RawGo"}},
+		SubjectKeyId:          interSKID[:20],
 		NotBefore:             now.Add(-1 * time.Hour),
 		NotAfter:              now.Add(5 * 365 * 24 * time.Hour),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
@@ -153,22 +171,24 @@ func StartLocalTestCA(cfg LocalTestCAConfig) (*LocalTestCA, error) {
 	}
 
 	ca := &LocalTestCA{
-		cfg:           cfg,
-		ln:            ln,
-		baseURL:       "http://" + ln.Addr().String(),
-		rootCert:      rootCert,
-		rootKey:       rootKey,
-		interCrt:      interCert,
-		interKey:      interKey,
-		nonces:        make(map[string]bool),
-		accounts:      make(map[string]*caAccount),
-		orders:        make(map[string]*caOrder),
-		authzs:        make(map[string]*caAuthz),
-		chals:         make(map[string]*caChallenge),
-		revokedSerial: make(map[string]int),
-		http01Addr:    cfg.HTTP01TargetAddr,
-		tlsAlpnAddr:   cfg.TLSALPN01TargetAddr,
-		dnsLookup:     cfg.DNS01Lookup,
+		cfg:            cfg,
+		ln:             ln,
+		baseURL:        "http://" + ln.Addr().String(),
+		rootCert:       rootCert,
+		rootKey:        rootKey,
+		interCrt:       interCert,
+		interKey:       interKey,
+		nonces:         make(map[string]bool),
+		accounts:       make(map[string]*caAccount),
+		orders:         make(map[string]*caOrder),
+		authzs:         make(map[string]*caAuthz),
+		chals:          make(map[string]*caChallenge),
+		revokedSerial:  make(map[string]int),
+		issuedByCertID: make(map[string]*caIssuedCert),
+		ariOverrides:   make(map[string]RenewalInfoWindow),
+		http01Addr:     cfg.HTTP01TargetAddr,
+		tlsAlpnAddr:    cfg.TLSALPN01TargetAddr,
+		dnsLookup:      cfg.DNS01Lookup,
 	}
 
 	mux := http.NewServeMux()
@@ -183,6 +203,7 @@ func StartLocalTestCA(cfg LocalTestCAConfig) (*LocalTestCA, error) {
 	mux.HandleFunc("/acme/order/", ca.handleOrder)
 	mux.HandleFunc("/acme/cert/", ca.handleCert)
 	mux.HandleFunc("/acme/revoke-cert", ca.handleRevoke)
+	mux.Handle("/acme/renewal-info/", ServeARIHandler("/acme/renewal-info", ca.lookupARIWindow))
 
 	ca.srv = &http.Server{
 		Handler:           mux,
@@ -264,12 +285,58 @@ func (ca *LocalTestCA) writeProblem(w http.ResponseWriter, status int, probType,
 
 func (ca *LocalTestCA) handleDirectory(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(Directory{
-		NewNonce:   ca.baseURL + "/acme/new-nonce",
-		NewAccount: ca.baseURL + "/acme/new-acct",
-		NewOrder:   ca.baseURL + "/acme/new-order",
-		RevokeCert: ca.baseURL + "/acme/revoke-cert",
-	})
+	dir := Directory{
+		NewNonce:    ca.baseURL + "/acme/new-nonce",
+		NewAccount:  ca.baseURL + "/acme/new-acct",
+		NewOrder:    ca.baseURL + "/acme/new-order",
+		RevokeCert:  ca.baseURL + "/acme/revoke-cert",
+		RenewalInfo: ca.baseURL + "/acme/renewal-info",
+	}
+	if ca.cfg.RequireEAB {
+		dir.Meta = &DirectoryMeta{ExternalAccountRequired: true}
+	}
+	_ = json.NewEncoder(w).Encode(dir)
+}
+
+// SetARIWindow overrides the RFC 9773 RenewalInfoWindow served for certID on LocalTestCA.
+func (ca *LocalTestCA) SetARIWindow(certID string, win RenewalInfoWindow) {
+	ca.mu.Lock()
+	ca.ariOverrides[certID] = win
+	ca.mu.Unlock()
+}
+
+// WasCertReplaced reports whether an RFC 9773 newOrder with replaces=certID was submitted.
+func (ca *LocalTestCA) WasCertReplaced(certID string) bool {
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	rec := ca.issuedByCertID[certID]
+	return rec != nil && rec.replaced
+}
+
+func (ca *LocalTestCA) lookupARIWindow(_ context.Context, certID string, _ []byte, _ *big.Int) (RenewalInfoWindow, error) {
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	if win, ok := ca.ariOverrides[certID]; ok {
+		return win, nil
+	}
+	rec := ca.issuedByCertID[certID]
+	if rec == nil || rec.cert == nil {
+		return RenewalInfoWindow{}, ErrCertNotFound
+	}
+	lifetime := rec.cert.NotAfter.Sub(rec.cert.NotBefore)
+	start := rec.cert.NotBefore.Add(lifetime * 2 / 3).UTC()
+	end := start.Add(24 * time.Hour).UTC()
+	if end.After(rec.cert.NotAfter) {
+		end = rec.cert.NotAfter.UTC()
+	}
+	return RenewalInfoWindow{
+		SuggestedWindow: RenewalInfoSuggestedWindow{
+			Start: start,
+			End:   end,
+		},
+		ExplanationURL: ca.baseURL + "/docs/ari",
+		RetryAfter:     6 * time.Hour,
+	}, nil
 }
 
 func (ca *LocalTestCA) handleNewNonce(w http.ResponseWriter, r *http.Request) {
@@ -412,9 +479,32 @@ func (ca *LocalTestCA) handleNewAccount(w http.ResponseWriter, r *http.Request) 
 	}
 	kid := ca.baseURL + "/acme/acct/" + thumb
 	var req struct {
-		Contact []string `json:"contact"`
+		Contact                []string        `json:"contact"`
+		ExternalAccountBinding json.RawMessage `json:"externalAccountBinding"`
 	}
 	_ = json.Unmarshal(payload, &req)
+
+	var verifiedEABKID string
+	if ca.cfg.RequireEAB || len(req.ExternalAccountBinding) > 0 {
+		if len(req.ExternalAccountBinding) == 0 {
+			ca.writeProblem(w, http.StatusForbidden, "urn:ietf:params:acme:error:externalAccountRequired", "externalAccountBinding is required by CA policy")
+			return
+		}
+		eabKID, vErr := VerifyExternalAccountBindingJWS(
+			req.ExternalAccountBinding,
+			pub,
+			ca.baseURL+r.URL.RequestURI(),
+			func(k string) ([]byte, bool) {
+				secret, found := ca.cfg.EABKeys[k]
+				return secret, found
+			},
+		)
+		if vErr != nil {
+			ca.writeProblem(w, http.StatusUnauthorized, "urn:ietf:params:acme:error:unauthorized", vErr.Error())
+			return
+		}
+		verifiedEABKID = eabKID
+	}
 
 	ca.mu.Lock()
 	existing := ca.accounts[kid]
@@ -426,7 +516,7 @@ func (ca *LocalTestCA) handleNewAccount(w http.ResponseWriter, r *http.Request) 
 			acctStatus = existing.status
 		}
 	} else {
-		ca.accounts[kid] = &caAccount{id: kid, pub: pub, contacts: req.Contact, status: "valid"}
+		ca.accounts[kid] = &caAccount{id: kid, pub: pub, contacts: req.Contact, status: "valid", eabKID: verifiedEABKID}
 	}
 	ca.mu.Unlock()
 
@@ -489,10 +579,55 @@ func (ca *LocalTestCA) handleNewOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Identifiers []Identifier `json:"identifiers"`
+		Replaces    string       `json:"replaces,omitempty"`
 	}
 	if err := json.Unmarshal(payload, &req); err != nil || len(req.Identifiers) == 0 {
 		ca.writeProblem(w, http.StatusBadRequest, "urn:ietf:params:acme:error:malformed", "missing identifiers")
 		return
+	}
+
+	normIdents := make([]Identifier, len(req.Identifiers))
+	for i, ident := range req.Identifiers {
+		switch ident.Type {
+		case IdentifierTypeIP:
+			canonIP, _, ipErr := CanonicalizeIPIdentifier(ident.Value)
+			if ipErr != nil || canonIP != ident.Value {
+				ca.writeProblem(w, http.StatusBadRequest, "urn:ietf:params:acme:error:rejectedIdentifier", fmt.Sprintf("non-canonical or invalid IP identifier %q", ident.Value))
+				return
+			}
+			normIdents[i] = Identifier{Type: IdentifierTypeIP, Value: canonIP}
+		case IdentifierTypeDNS, "":
+			normIdents[i] = Identifier{Type: IdentifierTypeDNS, Value: normalizeDomainKey(ident.Value)}
+		default:
+			ca.writeProblem(w, http.StatusBadRequest, "urn:ietf:params:acme:error:unsupportedIdentifier", fmt.Sprintf("unsupported identifier type %q", ident.Type))
+			return
+		}
+	}
+
+	if req.Replaces != "" {
+		if _, _, pErr := ParseARICertID(req.Replaces); pErr != nil {
+			ca.writeProblem(w, http.StatusBadRequest, "urn:ietf:params:acme:error:malformed", pErr.Error())
+			return
+		}
+		ca.mu.Lock()
+		rec := ca.issuedByCertID[req.Replaces]
+		if rec == nil {
+			ca.mu.Unlock()
+			ca.writeProblem(w, http.StatusNotFound, "urn:ietf:params:acme:error:malformed", "replaces certID does not exist")
+			return
+		}
+		if rec.accountID != acct.id {
+			ca.mu.Unlock()
+			ca.writeProblem(w, http.StatusUnauthorized, "urn:ietf:params:acme:error:unauthorized", "replaces certID belongs to a different account")
+			return
+		}
+		if rec.replaced {
+			ca.mu.Unlock()
+			ca.writeProblem(w, http.StatusConflict, "urn:ietf:params:acme:error:alreadyReplaced", "certificate already replaced")
+			return
+		}
+		rec.replaced = true
+		ca.mu.Unlock()
 	}
 
 	ca.OrdersCreated.Add(1)
@@ -501,13 +636,18 @@ func (ca *LocalTestCA) handleNewOrder(w http.ResponseWriter, r *http.Request) {
 	var authzIDs []string
 
 	ca.mu.Lock()
-	for _, ident := range req.Identifiers {
+	for _, ident := range normIdents {
 		azID := ca.nextID("az")
 		authzIDs = append(authzIDs, azID)
 		authzURLs = append(authzURLs, ca.baseURL+"/acme/authz/"+azID)
 
+		offeredTypes := []string{ChallengeHTTP01, ChallengeTLSALPN01, ChallengeDNS01}
+		if ident.Type == IdentifierTypeIP {
+			// RFC 8738 §4: dns-01 is NOT valid for IP address identifiers.
+			offeredTypes = []string{ChallengeHTTP01, ChallengeTLSALPN01}
+		}
 		var chals []*caChallenge
-		for _, cType := range []string{ChallengeHTTP01, ChallengeTLSALPN01, ChallengeDNS01} {
+		for _, cType := range offeredTypes {
 			chID := ca.nextID("ch")
 			ch := &caChallenge{
 				Challenge: Challenge{
@@ -533,7 +673,8 @@ func (ca *LocalTestCA) handleNewOrder(w http.ResponseWriter, r *http.Request) {
 		id:          ordID,
 		accountID:   acct.id,
 		status:      "pending",
-		identifiers: req.Identifiers,
+		replaces:    req.Replaces,
+		identifiers: normIdents,
 		authzIDs:    authzIDs,
 	}
 	ca.orders[ordID] = ord
@@ -545,6 +686,7 @@ func (ca *LocalTestCA) handleNewOrder(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(Order{
 		Status:         ord.status,
+		Replaces:       ord.replaces,
 		Identifiers:    ord.identifiers,
 		Authorizations: authzURLs,
 		Finalize:       ca.baseURL + "/acme/finalize/" + ordID,
@@ -692,9 +834,15 @@ func (ca *LocalTestCA) validateChallengeLive(
 		if addr == "" {
 			addr = net.JoinHostPort(domain, "443")
 		}
+		sni := domain
+		if _, parsedIP, ipErr := CanonicalizeIPIdentifier(domain); ipErr == nil {
+			if arpaSNI, sErr := FormatRFC8738TLSALPNSNI(parsedIP); sErr == nil {
+				sni = arpaSNI
+			}
+		}
 		dialer := &net.Dialer{Timeout: 3 * time.Second}
 		conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
-			ServerName:         domain,
+			ServerName:         sni,
 			NextProtos:         []string{ALPNProtocol},
 			InsecureSkipVerify: true, // RFC 8737 validation uses self-signed acmeIdentifier cert
 			MinVersion:         tls.VersionTLS12,
@@ -710,7 +858,7 @@ func (ca *LocalTestCA) validateChallengeLive(
 		if len(state.PeerCertificates) == 0 {
 			return errors.New("tls-alpn-01 peer sent no certificates")
 		}
-		return VerifyTLSALPN01Certificate(state.PeerCertificates[0], domain, expectedKeyAuth)
+		return VerifyTLSALPN01Cert(state.PeerCertificates[0], domain, expectedKeyAuth)
 
 	case ChallengeDNS01:
 		if dnsLookup == nil {
@@ -779,25 +927,17 @@ func (ca *LocalTestCA) handleFinalize(w http.ResponseWriter, r *http.Request) {
 	}
 	ca.mu.Unlock()
 
-	serialMax := new(big.Int).Lsh(big.NewInt(1), 128)
-	serial, _ := rand.Int(rand.Reader, serialMax)
-	now := time.Now().UTC()
-	leafTmpl := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               csr.Subject,
-		DNSNames:              csr.DNSNames,
-		IPAddresses:           csr.IPAddresses,
-		NotBefore:             now.Add(-2 * time.Minute),
-		NotAfter:              now.Add(ca.cfg.CertificateTTL),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
-		BasicConstraintsValid: true,
+	if err := validateCSRMatchesOrderIdentifiers(csr, ord.identifiers); err != nil {
+		ca.writeProblem(w, http.StatusBadRequest, "urn:ietf:params:acme:error:badCSR", err.Error())
+		return
 	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, ca.interCrt, csr.PublicKey, ca.interKey)
+
+	leafCert, leafDER, err := IssueRFC8738LeafCertificate(csrDER, ca.interCrt, ca.interKey, ca.cfg.CertificateTTL)
 	if err != nil {
 		ca.writeProblem(w, http.StatusInternalServerError, "urn:ietf:params:acme:error:serverInternal", err.Error())
 		return
 	}
+	ariCertID, _ := ComputeARICertID(leafCert)
 	var chainBuf strings.Builder
 	_ = pem.Encode(&chainBuf, &pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
 	_ = pem.Encode(&chainBuf, &pem.Block{Type: "CERTIFICATE", Bytes: ca.interCrt.Raw})
@@ -805,10 +945,18 @@ func (ca *LocalTestCA) handleFinalize(w http.ResponseWriter, r *http.Request) {
 	ca.mu.Lock()
 	ord.certPEM = []byte(chainBuf.String())
 	ord.status = "valid"
+	if ariCertID != "" {
+		ca.issuedByCertID[ariCertID] = &caIssuedCert{
+			accountID: acct.id,
+			cert:      leafCert,
+			certID:    ariCertID,
+		}
+	}
 	authzURLs := make([]string, len(ord.authzIDs))
 	for i, id := range ord.authzIDs {
 		authzURLs[i] = ca.baseURL + "/acme/authz/" + id
 	}
+	replaces := ord.replaces
 	ca.mu.Unlock()
 	ca.CertsIssued.Add(1)
 
@@ -817,6 +965,7 @@ func (ca *LocalTestCA) handleFinalize(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(Order{
 		Status:         "valid",
+		Replaces:       replaces,
 		Identifiers:    ord.identifiers,
 		Authorizations: authzURLs,
 		Finalize:       ca.baseURL + "/acme/finalize/" + ordID,
@@ -847,6 +996,7 @@ func (ca *LocalTestCA) handleOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	out := Order{
 		Status:         ord.status,
+		Replaces:       ord.replaces,
 		Identifiers:    ord.identifiers,
 		Authorizations: authzURLs,
 		Finalize:       ca.baseURL + "/acme/finalize/" + ordID,

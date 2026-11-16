@@ -24,7 +24,7 @@ import (
 )
 
 // Version is the semantic version of github.com/ericsonweah/rawgo/primitives/acme.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // ALPNProtocol is the RFC 8737 TLS-ALPN-01 negotiation token.
 const ALPNProtocol = "acme-tls/1"

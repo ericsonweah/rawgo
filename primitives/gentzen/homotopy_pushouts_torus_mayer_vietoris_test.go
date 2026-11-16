@@ -439,7 +439,7 @@ func TestVerifyHomotopyPushoutTorusSuiteAndConcurrentSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyHomotopyPushoutTorusSuite failed: %v", err)
 	}
-	if rep.Version != "v0.9.0" || !rep.AllChecksPassed {
+	if rep.Version != "v0.10.0" || !rep.AllChecksPassed {
 		t.Fatalf("unexpected suite report: %+v", rep)
 	}
 

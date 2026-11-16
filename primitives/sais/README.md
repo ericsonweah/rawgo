@@ -1,18 +1,31 @@
-# `github.com/ericsonweah/rawgo/primitives/sais`
+# `github.com/ericsonweah/rawgo/primitives/sais` (`v0.2.0`)
 
-Zero-third-party-dependency **Ge Nong, Sen Zhang & Wai Hong Chan (2009/2011)** $O(N)$ linear-time **Suffix Array by Induced Sorting (`SA-IS`)**, **Kasai et al. (2001)** $O(N)$ Longest Common Prefix (`LCP`) array, $O(1)$ Sparse-Table `RMQ` Longest-Common-Extension (`LCE`) queries, Burrows-Wheeler Transform (`BWT`), distinct-substring counting, and $O(|P| \log N)$ binary-search pattern matching.
+Zero-third-party-dependency **Ge Nong, Sen Zhang & Wai Hong Chan (2009/2011)** $O(n)$ linear-time **Suffix Array by Induced Sorting (`SA-IS`)** over arbitrary byte & integer alphabets (`BuildSAIS`, `BuildSAISInt`, `SuffixArray`), **Kärkkäinen–Manzini–Puglisi (2009)** $O(n)$ **$\Phi$-Algorithm Longest Common Prefix (`BuildLCPPhi`)** & **Kasai et al. (2001)** `KasaiLCP`, **Abouelhoda–Kurtz–Ohlebusch (2004) Enhanced Suffix Array (`EnhancedSuffixArray`)** with $O(n)$-space Block + Sparse-Table $O(1)$ `LCE(i, j)` Longest Common Extension, $O(n)$ `FindSupermaximalRepeats`, `LongestRepeatedSubstring`, `CountDistinctSubstrings`, and reversible Burrows–Wheeler Transform (`BuildBWTFromSA`, `InvertBWT`).
 
-## Public API
+## Public API (`v0.2.0`)
 
-- `BuildIndex(req IndexRequest) (IndexResult, error)`
-- `SuffixArray(data []byte) ([]int, int)`
-- `KasaiLCP(data []byte, sa []int) ([]int, []int)`
-- `NewRMQIndex(data []byte) *RMQIndex` (`LCE(i, j int) int`, `Search(pattern []byte) []int`)
-- `BuildRepetitiveGenomicSAISBenchmark() IndexRequest`
+- **Linear-Time $O(n)$ SA-IS & BWT**:
+  - `BuildSAIS(data []byte) []int`
+  - `BuildSAISInt(seq []int) []int`
+  - `BuildBWTFromSA(data []byte, sa []int) ([]byte, int)` / `InvertBWT(bwt []byte, primaryIdx int) []byte`
+  - `SuffixArray(data []byte) ([]int, int)`
+- **$O(n)$ $\Phi$-Algorithm LCP & Enhanced Suffix Array (`ESA`)**:
+  - `BuildLCPPhi(data []byte, sa []int) []int`
+  - `BuildEnhancedSuffixArray(data []byte) *EnhancedSuffixArray` (`NewEnhancedSuffixArray`)
+  - `(*EnhancedSuffixArray) LCE(i, j int) int` / `RMQ(l, r int) int` (**`0 B/op`, `0 allocs/op`**)
+  - `(*EnhancedSuffixArray) FindSupermaximalRepeats(minLen int) []SupermaximalRepeat`
+  - `(*EnhancedSuffixArray) LongestRepeatedSubstring() (string, int)`
+  - `(*EnhancedSuffixArray) CountDistinctSubstrings() int64`
+  - `(*EnhancedSuffixArray) Search(pattern []byte) []int`
+- **Index Verification & RMQ (`v0.1.0` compatible)**:
+  - `BuildIndex(req IndexRequest) (IndexResult, error)`
+  - `KasaiLCP(data []byte, sa []int) ([]int, []int)` / `NewRMQIndex(data []byte) *RMQIndex`
 
-## Verified Invariants
+## Representative Benchmarks (`v0.2.0`, `darwin/amd64`, `64 KB` repetitive corpus, `-count=3` median)
 
-- Sentinel & inverse-permutation bijection ($SA[0] = N$, $\mathrm{ISA}[SA[r]] = r$).
-- Simultaneous global lexicographic suffix ordering & exact `LCP` certification ($T[SA[r-1] : SA[r-1]+\mathrm{LCP}[r]] = T[SA[r] : SA[r]+\mathrm{LCP}[r]]$ and $T[SA[r-1]+\mathrm{LCP}[r]] < T[SA[r]+\mathrm{LCP}[r]]$ for all $r = 1 \dots N$).
-- Recursive `SA-IS` LMS substring reduction exercised and verified on nested tandem/Fibonacci repeats.
-- $O(1)$ `RMQ` Longest-Common-Extension (`LCE`) agreement against direct character scan.
+| Benchmark | Latency (`ns/op`) | Throughput | Memory (`B/op`) | Allocations (`allocs/op`) |
+|---|---:|---:|---:|---:|
+| `BenchmarkBuildSAIS_64KB-16` | `3,028,089` (`3.03 ms`) | `21.64 MB/s` | `2,730,323` | `76` |
+| `BenchmarkBuildLCPPhi_64KB-16` | `714,019` (`0.71 ms`) | `91.78 MB/s` | `1,572,869` | `3` |
+| `BenchmarkEnhancedSuffixArrayLCE_64KB-16` | `70.72` | — | `0` | `0` |
+| `BenchmarkFindSupermaximalRepeats_64KB-16` | `751,785` (`0.75 ms`) | `87.17 MB/s` | `906,282` | `7,489` |

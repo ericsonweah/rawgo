@@ -76,6 +76,7 @@ for (const symbol of [
   'CRDT',
   'Admin',
   'Storage',
+  'Security',
   'SCIMFilterBuilder',
   'SCIMPatchBuilder',
   'SCIMDirectoryClient',
@@ -88,6 +89,24 @@ for (const symbol of [
   'canonicalizeRARAuthorizationDetails',
   'computeRARDigestBase64Url',
   'parseRFC9470WWWAuthenticate',
+  'hashToCurveP256SSWU',
+  'voprfBlind',
+  'verifyVOPRFDLEQProof',
+  'voprfFinalize',
+  'PrivacyPassWallet',
+  'DBSCClient',
+  'computeContentDigestHeader',
+  'verifyContentDigestHeader',
+  'buildCanonicalHTTPMessageSignatureBase',
+  'derivePQCompositeHTTPSigner',
+  'generatePQCompositeHTTPSigner',
+  'signHTTPMessage',
+  'verifyHTTPMessage',
+  'signPQCompositeHTTPMessage',
+  'verifyPQCompositeHTTPMessage',
+  'HTTPSignatureReplayWindowCache',
+  'CSPNonceGuard',
+  'installRawGoTrustedTypesPolicy',
   'OPFSWALJournal',
   'MemoryWALDriver',
   'OPFSDirectoryWALDriver',
@@ -104,14 +123,14 @@ for (const symbol of [
   }
 }
 
-if (rootMod.RAWGO_FRONTEND_VERSION !== '1.13.0') {
-  failures.push(`Expected RAWGO_FRONTEND_VERSION === "1.13.0", got "${rootMod.RAWGO_FRONTEND_VERSION}"`);
+if (rootMod.RAWGO_FRONTEND_VERSION !== '1.14.0') {
+  failures.push(`Expected RAWGO_FRONTEND_VERSION === "1.14.0", got "${rootMod.RAWGO_FRONTEND_VERSION}"`);
 }
-if (exportedCount !== 49) {
-  failures.push(`Expected 49 exact package entrypoints, got ${exportedCount}`);
+if (exportedCount !== 51) {
+  failures.push(`Expected 51 exact package entrypoints, got ${exportedCount}`);
 }
-if (importAliasCount !== 36) {
-  failures.push(`Expected 36 #imports aliases, got ${importAliasCount}`);
+if (importAliasCount !== 38) {
+  failures.push(`Expected 38 #imports aliases, got ${importAliasCount}`);
 }
 
 for (const authSymbol of [
@@ -211,9 +230,38 @@ for (const authSymbol of [
   'canonicalizeRARAuthorizationDetails',
   'computeRARDigestBase64Url',
   'parseRFC9470WWWAuthenticate',
+  'hashToCurveP256SSWU',
+  'voprfBlind',
+  'verifyVOPRFDLEQProof',
+  'voprfFinalize',
+  'PrivacyPassWallet',
+  'DBSCClient',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);
+  }
+}
+
+for (const securitySymbol of [
+  'computeContentDigestHeader',
+  'verifyContentDigestHeader',
+  'buildCanonicalHTTPMessageSignatureBase',
+  'derivePQCompositeHTTPSigner',
+  'generatePQCompositeHTTPSigner',
+  'signHTTPMessage',
+  'verifyHTTPMessage',
+  'signPQCompositeHTTPMessage',
+  'verifyPQCompositeHTTPMessage',
+  'HTTPSignatureReplayWindowCache',
+  'sanitizeTrustedHTML',
+  'validateTrustedScriptURL',
+  'isValidCSPNonce',
+  'extractCSPNonce',
+  'CSPNonceGuard',
+  'installRawGoTrustedTypesPolicy',
+]) {
+  if (!rootMod.Security || typeof rootMod.Security[securitySymbol] !== 'function') {
+    failures.push(`@rawgo/frontend/security/http-sig-content-digest export missing: ${securitySymbol}`);
   }
 }
 
@@ -288,10 +336,21 @@ try {
   if (typeof walAliasMod.OPFSWALJournal !== 'function' || typeof walAliasMod.computeRFC9162MerkleTreeHash !== 'function') {
     failures.push('#storage/opfs-wal-sync import alias did not expose OPFSWALJournal and computeRFC9162MerkleTreeHash');
   }
+  const ppAliasMod = await import('#auth/privacy-pass-dbsc');
+  if (typeof ppAliasMod.PrivacyPassWallet !== 'function' || typeof ppAliasMod.DBSCClient !== 'function') {
+    failures.push('#auth/privacy-pass-dbsc import alias did not expose PrivacyPassWallet and DBSCClient');
+  }
+  const secAliasMod = await import('#security/http-sig-content-digest');
+  if (
+    typeof secAliasMod.computeContentDigestHeader !== 'function'
+    || typeof secAliasMod.installRawGoTrustedTypesPolicy !== 'function'
+  ) {
+    failures.push('#security/http-sig-content-digest import alias did not expose computeContentDigestHeader and installRawGoTrustedTypesPolicy');
+  }
   const { runPRFStepUpAndOPFSWALTests } = await import('./test-prf-stepup-and-opfs-wal.mjs');
   await runPRFStepUpAndOPFSWALTests();
 } catch (error) {
-  failures.push(`#imports dynamic import or v1.13.0 suite failed: ${error?.stack || error}`);
+  failures.push(`#imports dynamic import or v1.14.0 suite failed: ${error?.stack || error}`);
 }
 
 if (failures.length) {

@@ -54,8 +54,8 @@ const GO_1_27_GOLDEN = Object.freeze({
 // Suite 1: Composite PQ Hybrid `MLDSA65-Ed25519` JWS, FIPS 204 & Go 1.27 Parity
 // ============================================================================
 async function testCompositePQJWTAndGoParity() {
-  assert.equal(RAWGO_FRONTEND_VERSION, '1.13.0');
-  assert.equal(FRONTEND_VERSION, '1.13.0');
+  assert.equal(RAWGO_FRONTEND_VERSION, '1.14.0');
+  assert.equal(FRONTEND_VERSION, '1.14.0');
   assert.equal(Auth.CompositePQJWTInspector, CompositePQJWTInspector);
   assert.equal(Auth.PQDPoPClientHelper, PQDPoPClientHelper);
   assert.equal(Nexos.ResumableIslandController, ResumableIslandController);

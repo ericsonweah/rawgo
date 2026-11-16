@@ -305,18 +305,21 @@ type MaxCutRequest struct {
 	Edges          []WeightedEdge `json:"edges"`
 	RoundingTrials int            `json:"rounding_trials,omitempty"`
 	Seed           uint64         `json:"seed,omitempty"`
+	Direction      string         `json:"direction,omitempty"` // Optional: "NT", "HKM", or "AHO" via SolveSDPPrimalDual
 }
 
 // MaxCutResult reports the SDP relaxation bound, Cholesky hyperplane rounded cut, and exact oracle ratio.
 type MaxCutResult struct {
-	SDPResult              Result    `json:"sdp_result"`
-	SDPRelaxationBound     float64   `json:"sdp_relaxation_bound"`
-	RoundedCutValue        float64   `json:"rounded_cut_value"`
-	RoundedPartition       []int     `json:"rounded_partition"` // +1 or -1
-	ExactMaxCutValue       float64   `json:"exact_max_cut_value,omitempty"`
-	ApproximationRatio     float64   `json:"approximation_ratio"`
-	GWBoundVerified        bool      `json:"gw_bound_verified"`
-	UpperBoundValid        bool      `json:"upper_bound_valid"`
+	SDPResult          Result       `json:"sdp_result"`
+	SDPSolution        *SDPSolution `json:"sdp_solution,omitempty"`
+	SDPRelaxationBound float64      `json:"sdp_relaxation_bound"`
+	ExpectedGWCutValue float64      `json:"expected_gw_cut_value"`
+	RoundedCutValue    float64      `json:"rounded_cut_value"`
+	RoundedPartition   []int        `json:"rounded_partition"` // +1 or -1
+	ExactMaxCutValue   float64      `json:"exact_max_cut_value,omitempty"`
+	ApproximationRatio float64      `json:"approximation_ratio"`
+	GWBoundVerified    bool         `json:"gw_bound_verified"`
+	UpperBoundValid    bool         `json:"upper_bound_valid"`
 }
 
 // SolveMaxCutGoemansWilliamson solves the Goemans-Williamson MAX-CUT SDP relaxation
@@ -354,16 +357,52 @@ func SolveMaxCutGoemansWilliamson(req MaxCutRequest) (MaxCutResult, error) {
 		cons[i] = Constraint{A: Ai, B: 1.0}
 	}
 
-	sdpRes, err := Solve(Problem{
-		Dimension:   n,
-		C:           C,
-		Constraints: cons,
-		Tolerance:   1e-9,
-	})
-	if err != nil {
-		return MaxCutResult{}, err
+	var sdpRes Result
+	var sdpSolPtr *SDPSolution
+	if req.Direction != "" {
+		sol, err := SolveSDPPrimalDual(SDPProblem{
+			Dimension:   n,
+			C:           C,
+			Constraints: cons,
+			Direction:   req.Direction,
+			Tolerance:   1e-10,
+		})
+		if err != nil {
+			return MaxCutResult{}, err
+		}
+		sdpSolPtr = &sol
+		sdpRes = Result{
+			Converged:              sol.Converged,
+			Iterations:             sol.Iterations,
+			X:                      sol.X,
+			Y:                      sol.Y,
+			Z:                      sol.Z,
+			PrimalObjective:        sol.PrimalObjective,
+			DualObjective:          sol.DualObjective,
+			DualityGap:             sol.DualityGap,
+			PrimalResidualNorm:     sol.PrimalResidualNorm,
+			DualResidualNorm:       sol.DualResidualNorm,
+			MinEigenvalueX:         sol.MinEigenvalueX,
+			MinEigenvalueZ:         sol.MinEigenvalueZ,
+			PrimalFeasibleVerified: sol.RelativePrimalRes <= 1e-7,
+			DualFeasibleVerified:   sol.RelativeDualRes <= 1e-7,
+			PSDConeVerified:        sol.MinEigenvalueX >= -1e-8 && sol.MinEigenvalueZ >= -1e-8,
+			ZeroDualityGapVerified: sol.RelativeDualityGap <= 1e-7,
+		}
+	} else {
+		var err error
+		sdpRes, err = Solve(Problem{
+			Dimension:   n,
+			C:           C,
+			Constraints: cons,
+			Tolerance:   1e-9,
+		})
+		if err != nil {
+			return MaxCutResult{}, err
+		}
 	}
 	sdpBound := -sdpRes.PrimalObjective
+	expGW := ExpectedGoemansWilliamsonCut(sdpRes.X, req.Edges)
 
 	// Factor X + eps*I = L * L^T so rows of L are unit Gram vectors v_i in R^n
 	L := choleskyClipped(sdpRes.X)
@@ -438,7 +477,9 @@ func SolveMaxCutGoemansWilliamson(req MaxCutRequest) (MaxCutResult, error) {
 
 	return MaxCutResult{
 		SDPResult:          sdpRes,
+		SDPSolution:        sdpSolPtr,
 		SDPRelaxationBound: sdpBound,
+		ExpectedGWCutValue: expGW,
 		RoundedCutValue:    bestCut,
 		RoundedPartition:   bestSigns,
 		ExactMaxCutValue:   exactOpt,

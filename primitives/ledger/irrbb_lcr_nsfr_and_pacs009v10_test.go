@@ -8,8 +8,8 @@ import (
 )
 
 func TestComputeIRRBBStandardized19Buckets6ShocksAndOutlierTest(t *testing.T) {
-	if Version != "v0.12.0" {
-		t.Fatalf("Version = %q, want v0.12.0", Version)
+	if Version != "v0.13.0" {
+		t.Fatalf("Version = %q, want v0.13.0", Version)
 	}
 
 	if got := len(IRRBBAllTimeBuckets()); got != 19 {

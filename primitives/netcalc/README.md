@@ -1,11 +1,14 @@
-# `primitives/netcalc` — Zero-Dependency Datacenter Network Calculus (`Min-Plus` Algebra), Pay-Bursts-Only-Once (`PBOO`) Latency Prover & Weighted Fair Queueing (`WFQ`) Packet Scheduler
+# RawGo `primitives/netcalc` (`v0.2.0`)
 
-`github.com/ericsonweah/rawgo/primitives/netcalc` provides a 100% zero-dependency deterministic network calculus engine and virtual-time Weighted Fair Queueing (`WFQ`) packet scheduler:
+Zero-dependency Le Boudec–Thiran `(min, +)` Tropical Network Calculus engine, exact piecewise-linear arrival/service curve algebra, Pay-Burst-Only-Once (`PBOO`) multi-hop latency prover, blind-multiplexing leftover capacity analyzer, and Parekh–Gallager Weighted Fair Queueing (`WFQ`) packet scheduler.
 
-- **Affine Token-Bucket Arrival Curves & Rate-Latency Service Curves**:
-  - $\alpha(t) = \sigma + \rho t$ (`ArrivalCurve`) and $\beta(t) = R \cdot \max(0, t - T)$ (`ServiceCurve`).
-- **Min-Plus Convolution (`ConvolveServiceCurves`) & Pay-Bursts-Only-Once (`ComparePayBurstsOnlyOnce`)**:
-  - Computes the end-to-end tandem service curve $\beta_{\text{e2e}} = \beta_1 \otimes \beta_2 \otimes \dots \otimes \beta_k$ with $R_{\text{e2e}} = \min_i R_i$ and $T_{\text{e2e}} = \sum_i T_i$, proving strictly tighter end-to-end delay bounds than additive hop-by-hop analysis.
-- **Blind-Multiplexing Leftover Service Curve (`LeftoverServiceCurve`) & Exact Worst-Case Backlog/Delay Bounds (`ComputeBounds`)**.
-- **Packet-by-Packet Generalized Processor Sharing / Weighted Fair Queueing (`WFQScheduler`)**:
-  - Tracks system virtual time $V(t)$ and assigns Parekh-Gallager virtual finish tags $F_i^k = \max(F_i^{k-1}, V(a_i^k)) + L_i^k / w_i$, guaranteeing flow isolation against misbehaving bursts.
+## Capabilities (`v0.2.0`)
+
+- **Le Boudec–Thiran `(min, +)` Piecewise-Linear Tropical Algebra (`PiecewiseLinearCurve`, `MinPlusConvolve`, `MinPlusDeconvolve`)**:
+  - Exact multi-bucket concave arrival curves $\alpha(t) = \min_i (b_i + r_i t)$ (`NewConcaveArrivalCurve`, e.g. T-SPEC peak + sustainable dual token buckets), rate-latency curves $\beta_{R,T}(t) = R \cdot [t - T]^+$ (`NewRateLatencyCurve`), and multi-slope convex service curves (`NewConvexServiceCurve`).
+  - Exact analytical `(min, +)` convolution $(f \otimes g)(t) = \inf_{0 \le s \le t}\{f(t-s) + g(s)\}$ and `(min, +)` deconvolution $(\alpha \oslash \beta)(t) = \sup_{u \ge 0}\{\alpha(t+u) - \beta(u)\}$.
+- **Exact Horizontal & Vertical Deviation Bounds (`MaxHorizontalDeviationDelay`, `MaxVerticalDeviationBacklog`)**:
+  - Computes exact worst-case queueing delay $h(\alpha, \beta)$ and buffer backlog $v(\alpha, \beta)$ across all piecewise-linear knees and jump discontinuities.
+- **Pay-Burst-Only-Once Tandem Prover (`AnalyzeTandemNetworkPBOO`, `ComparePayBurstsOnlyOnce`)**:
+  - Convolves $H$ tandem hop service curves $\beta_{\text{net}} = \beta_1 \otimes \beta_2 \otimes \dots \otimes \beta_H$ and proves strictly tighter end-to-end delay bounds than iterative hop-by-hop burst propagation.
+- **Weighted Fair Queueing (`WFQScheduler`) & Blind-Multiplexing Leftover Curves (`LeftoverServiceCurve`)**.

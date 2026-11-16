@@ -1,13 +1,15 @@
-# `github.com/ericsonweah/rawgo/primitives/compliance` — Immutable Compliance, Data Lineage, PII/PHI Classification & GDPR/HIPAA Crypto-Shredding Engine
+# `github.com/ericsonweah/rawgo/primitives/compliance` (`v0.2.0`)
 
-`github.com/ericsonweah/rawgo/primitives/compliance` is a 100% zero-third-party-dependency standalone Go primitive for sovereign data governance and regulatory compliance:
+Standalone, 100% zero-third-party-dependency **NIST OSCAL-Style Multi-Framework Control & Continuous Evidence Engine**, **Configuration Drift Detector**, **Merkle + Ed25519 Audit Evidence Bundle Sealer**, **PII/PHI/PCI Classifier**, **Field-Level Data-Lineage DAG**, and **GDPR/HIPAA Crypto-Shredding Engine** for Go `1.27+`.
 
-- **Automated Column & Payload PII / PHI / PCI Classifier**:
-  - Classifies structured payloads and database schemas across `Public`, `Internal`, `ConfidentialPII`, `RestrictedPHI`, and `CriticalPCI` sensitivity tiers (`GDPR`, `HIPAA`, `PCI_DSS`, `SOC2`), including Luhn credit-card validation, SSN, ICD-10/MRN medical identifiers, E.164 phones, and email detection with automatic sample masking.
-- **Cryptographic Crypto-Shredding (GDPR Art. 17 Right-to-Erasure)**:
-  - Per-subject AES-256-GCM envelope encryption (`EncryptSubjectData` / `DecryptSubjectData`) with AAD binding (`subjectID|purpose|keyVersion`).
-  - `CryptoShredSubject` zeroes the subject's DEK, records a tombstoned `ErasureCertificate`, and guarantees all historical ciphertexts (including in immutable backups and WALs) fail closed with `ErrSubjectCryptoShredded`.
-- **Field-Level Data-Lineage DAG & Policy Enforcement**:
-  - Tracks field-level flows from ingress (`HTTP`/`Action`/`SCIM`) through transforms to storage/search/vector/export sinks, computing upstream/downstream impact graphs and blocking unmasked/unencrypted `RestrictedPHI` or `CriticalPCI` flows.
-- **Signed SOC2 / HIPAA / GDPR Audit Evidence Bundles**:
-  - Hash-chained tamper-evident compliance ledger and Ed25519-signed `ComplianceEvidenceBundle` verifier.
+## Capabilities
+
+- **NIST OSCAL-Style Multi-Framework Control & Continuous Evidence Engine (`ControlFramework`, `OSCALCatalog`, `EvaluateCompliancePosture`)**:
+  - Cross-maps automated technical evidence probes (`encryption_at_rest`, `mfa_prf_enforcement`, `tls_acme_rotation_window`, `key_ceremony_quorum`, `immutable_audit_log_retention`) onto **`SOC2-TSC`**, **`ISO-27001:2022`**, **`PCI-DSS-v4.0`**, and **`NIST-800-53r5`** controls.
+  - Computes per-framework coverage ratios, failing parameter violations, and freshness/staleness alerts (`StalenessViolation`).
+- **Configuration Drift Detection (`DetectConfigurationDrift`)**:
+  - Evaluates live component settings against approved `ConfigurationBaseline` specifications (`MISSING_COMPONENT`, `MISSING_SETTING`, `MODIFIED_SETTING`, `UNAPPROVED_SETTING`) and maps every drift item onto impacted regulatory controls across all four frameworks.
+- **Ed25519 + RFC 6962 SHA-256 Merkle Audit Evidence Bundles (`SealAuditEvidenceBundle`, `VerifyAuditEvidenceBundle`, `VerifyMerkleInclusionProof`)**:
+  - Commits control assessments, technical probe observations, and drift records into a domain-separated (`0x00` leaf / `0x01` interior) SHA-256 Merkle tree with per-leaf $O(\log N)$ inclusion proofs signed under Ed25519.
+- **Automated PII / PHI / PCI Classifier, Lineage Governance & GDPR Art. 17 Crypto-Shredding (`ClassifyPayload`, `LineageGraph`, `Engine`)**:
+  - Classifies structured schemas/payloads (`GDPR`, `HIPAA`, `PCI_DSS`, `SOC2`), enforces sink encryption/masking policies, and performs per-subject AES-256-GCM DEK zeroization (`CryptoShredSubject`) with hash-chained `ErasureCertificate` proofs.

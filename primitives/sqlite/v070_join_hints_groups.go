@@ -1162,8 +1162,13 @@ func (e *Engine) inferSelectColumnsReadOnly(sel *SelectStmt, cteCols map[string]
 		}
 		return cols
 	}
-	refCols := func(ref TableRef) (sch, tbl, alias string, cols []string) {
+	var refCols func(ref TableRef) (sch, tbl, alias string, cols []string)
+	refCols = func(ref TableRef) (sch, tbl, alias string, cols []string) {
 		alias = ref.Alias
+		if ref.HasPivotOrUnpivot() {
+			_, _, _, srcCols := refCols(*ref.Source)
+			return "", alias, alias, inferPivotOrUnpivotColumns(ref, srcCols)
+		}
 		if ref.Subquery != nil {
 			return "", alias, alias, e.inferSelectColumnsReadOnly(ref.Subquery, localCTEs, depth+1)
 		}
@@ -1283,6 +1288,32 @@ func (e *Engine) buildJoinTableMetas(
 			pinnedOrder: pinned || jt == JoinCross || jt == JoinAsof || jt == JoinLeftAsof || (origIdx > 0 && orderFixed),
 			onExpr:      onExpr,
 			hint:        hint,
+		}
+
+		if ref.HasPivotOrUnpivot() {
+			if err := validateNonTableIndexHint(hint); err != nil {
+				return nil, err
+			}
+			m.kind = jtSubquery
+			m.relEng = e
+			if forExplain {
+				cols := e.inferPivotOrUnpivotRefColumnsReadOnly(ref, explainCTECols)
+				m.binding = tableBinding{
+					tableName: ref.Alias,
+					alias:     ref.Alias,
+					colNames:  cols,
+					colIndex:  makeColIndexMap(cols),
+				}
+				return m, nil
+			}
+			bind, slices, err := e.evalPivotOrUnpivotTableRef(ctx, ref, nil, params, cteScope)
+			if err != nil {
+				return nil, err
+			}
+			m.binding = bind
+			m.cached = slices
+			m.hasCached = true
+			return m, nil
 		}
 
 		if ref.Subquery != nil {

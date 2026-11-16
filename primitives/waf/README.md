@@ -1,14 +1,13 @@
-# `github.com/ericsonweah/rawgo/primitives/waf`
+# `github.com/ericsonweah/rawgo/primitives/waf` (`v0.2.0`)
 
-Zero-dependency eBPF/BPF-style bytecode packet/request filter VM, OWASP CRS-style L7 Web Application Firewall (WAF) lexical taint analyzer, JA3/TLS & HTTP/2 client fingerprint scorer, and token-bucket behavioural tarpit shield for Go.
+Zero-dependency eBPF/BPF-style bytecode packet/request filter VM, **Zero-ReDoS Libinjection-Style Lexical SQLi & XSS Engine**, OWASP CRS Inbound/Outbound Anomaly Middleware, JA3/JA4/TLS & HTTP/2 client fingerprint scorer, Aho-Corasick multi-pattern automaton, Kolmogorov NCD anomaly scorer, and token-bucket tarpit shield for Go `1.27+`.
 
 ## Capabilities
 
-- **BPF-Style Bytecode Filter VM (`BPFProgram`, `BPFInstruction`, `CompileBPFRule`)**:
-  - Deterministic register/scratch VM (`OpLoadField`, `OpLoadHeader`, `OpJumpEq`, `OpJumpContains`, `OpJumpGT`, `OpAddScore`, `OpRetVerdict`) with bounded instruction metering.
-- **OWASP CRS-Style Lexical Taint Analyzer (`AnalyzeTaint`)**:
-  - Multi-pass URL/entity normalization + lexical detection for SQL Injection (`SQLi`), Cross-Site Scripting (`XSS`), Server-Side Request Forgery (`SSRF`), Path Traversal (`LFI`), and Command Injection (`RCE`).
-- **JA3/TLS & HTTP/2 Fingerprint Scoring (`ScoreClientFingerprint`)**:
-  - Computes canonical JA3 strings and hashes from TLS handshake metadata + HTTP/2 settings and flags TLS/User-Agent mismatches and scanner signatures.
-- **Token-Bucket Tarpit & HTTP Middleware (`Shield`)**:
-  - Anomaly threshold scoring (`VerdictAllow`, `VerdictChallenge`, `VerdictTarpit`, `VerdictBlock`), progressive tarpit delay computation, and structured attack telemetry for `/_rawgo/inspector`.
+- **Zero-ReDoS Libinjection-Style Lexical SQLi & XSS Engine (`TokenizeSQL`, `AnalyzeSQLiLexical`, `AnalyzeXSSLexical`)**:
+  - Strictly linear $O(n)$ finite-state SQL lexer & token-folding engine folding comments (`/**/1`, `--`, `#`), unwrapping MySQL executable comments (`/*!50000 ... */`), handling string escapes and hex/binary literals, and matching structural <=5-token fingerprints (`s&1c`, `1UEok`, `s;Kkn`, `s&(Ef`, `s&f(1`) across unquoted/single-quote/double-quote contexts with **zero `regexp` backtracking**.
+  - Context-aware HTML/JS attribute, event-handler (`onerror=`, `<svg/onload=`), dangerous URI scheme (`javascript:`, `vbscript:`, `data:text/html`), DOM sink, and template-injection (`{{...}}`, `${...}`) lexical XSS analyzer with multi-pass URL/HTML-entity/JS-escape normalization.
+- **Inbound/Outbound Anomaly-Scoring CRS Middleware (`AnomalyPolicy`, `WAFInspectionVerdict`, `NewAnomalyWAFMiddleware`)**:
+  - Combines lexical SQLi/XSS, multi-encoded path-traversal canonicalization (`CanonicalizeAndCheckPathTraversal`), streaming JSON depth/key/string limits, sliding-window per-client IP and JA-fingerprint burst rate scoring, CRS 951xxx outbound SQL-error/private-key leak suppression, and structured `WAFInspectionVerdict` audit callbacks.
+- **BPF-Style Bytecode Filter VM, Aho-Corasick Scanner, Kolmogorov NCD & Tarpit Shield (`BPFProgram`, `AhoCorasickThreatScanner`, `ScorePayloadKolmogorovNCDAnomaly`, `Shield`)**:
+  - Deterministic register/scratch VM with bounded instruction metering, single-pass Aho-Corasick failure automaton, Lempel-Ziv NCD complexity anomaly detection, and progressive token-bucket tarpitting.

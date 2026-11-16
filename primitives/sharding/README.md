@@ -1,10 +1,13 @@
-# RawGo `primitives/sharding`
+# RawGo `primitives/sharding` (`v0.2.0`)
 
-Zero-dependency distributed Consistent-Hashing Ring with Bounded-Load virtual nodes, Highest Random Weight (Rendezvous / HRW) sharding, Google Jump Consistent Hash, and minimal-movement live shard rebalancing planner.
+Zero-dependency distributed sharding, consistent routing, minimum-cost cluster rebalancing, data-sovereignty placement, Google `Maglev` $O(1)$ permutation tables, Lamping–Veach `JumpConsistentHash`, and zero-downtime online range-split orchestration.
 
-## Capabilities
+## Capabilities (`v0.2.0`)
 
-- **Bounded-Load Consistent Hash Ring (`ConsistentRing`)**: Virtual-node ring supporting standard `Locate(key)` and Mirrokni et al. $(1+\epsilon)$ `LocateBounded(key, loads, totalLoad, epsilon)` overflow routing.
-- **Highest Random Weight / Rendezvous Hashing (`RendezvousTopK`)**: Stateless deterministic Top-$K$ replica selection without ring coordination.
-- **Jump Consistent Hash (`JumpConsistentHash`)**: Lamping & Veach $O(\ln N)$ zero-memory uniform bucket assignment.
-- **Minimal-Movement Rebalance Planner (`PlanRebalance`)**: Computes exact partition migrations when adding or draining nodes.
+- **Google `MaglevTable` (`DefaultMaglevTableSize = 65537`)**:
+  - Prime-slot $O(1)$ zero-allocation consistent lookup table (`NewMaglevTable`, `NewWeightedMaglevTable`) with smooth heterogeneous weight turns and minimal slot disruption (`< 1.1 / N`) on backend addition or removal.
+- **Lamping–Veach Jump Consistent Hash (`JumpConsistentHash`, `JumpConsistentHashBuckets`, `JumpConsistentHashKey`)**:
+  - $O(\ln N)$ zero-allocation uniform bucket assignment across `int32`, `int`, and string partition keys.
+- **Zero-Downtime Online Shard Range-Split State Machine (`ShardSplitOrchestrator`, `RangeShard`)**:
+  - Deterministic `READ_OLD -> BACKFILL_SHADOW -> DUAL_WRITE_CATCHUP -> ATOMIC_CUTOVER` migration pipeline with causal LSN watermarks (`applyIfNewer`), CDC delta replay, and idempotency ledger guaranteeing zero lost writes and zero duplicate writes under concurrent mutations.
+- **Bounded-Load Virtual-Node Ring (`ConsistentRing`), Rendezvous HRW (`RendezvousTopK`), Sovereign Placement (`SovereignRingRouter`), & Min-Cost Flow Rebalancing (`ComputeMinCostShardRebalanceSchedule`)**.

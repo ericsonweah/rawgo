@@ -4,18 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"strings"
@@ -46,13 +42,15 @@ type Account struct {
 	Contact []string `json:"contact,omitempty"`
 }
 
-// Directory holds the RFC 8555 ACME v2 endpoint URLs discovered from the directory URL.
+// Directory holds the RFC 8555 ACME v2 and RFC 9773 ARI endpoint URLs discovered from the directory URL.
 type Directory struct {
-	NewNonce   string `json:"newNonce"`
-	NewAccount string `json:"newAccount"`
-	NewOrder   string `json:"newOrder"`
-	RevokeCert string `json:"revokeCert"`
-	KeyChange  string `json:"keyChange,omitempty"`
+	NewNonce    string         `json:"newNonce"`
+	NewAccount  string         `json:"newAccount"`
+	NewOrder    string         `json:"newOrder"`
+	RevokeCert  string         `json:"revokeCert"`
+	KeyChange   string         `json:"keyChange,omitempty"`
+	RenewalInfo string         `json:"renewalInfo,omitempty"`
+	Meta        *DirectoryMeta `json:"meta,omitempty"`
 }
 
 // Identifier represents an RFC 8555 order/authorization identifier ("dns" or "ip").
@@ -80,11 +78,14 @@ type Authorization struct {
 	Wildcard   bool        `json:"wildcard,omitempty"`
 }
 
-// Order represents an RFC 8555 certificate order resource.
+// Order represents an RFC 8555 / RFC 9773 certificate order resource.
 type Order struct {
 	Status         string          `json:"status"`
 	Expires        string          `json:"expires,omitempty"`
 	Identifiers    []Identifier    `json:"identifiers"`
+	NotBefore      string          `json:"notBefore,omitempty"`
+	NotAfter       string          `json:"notAfter,omitempty"`
+	Replaces       string          `json:"replaces,omitempty"`
 	Authorizations []string        `json:"authorizations"`
 	Finalize       string          `json:"finalize"`
 	Certificate    string          `json:"certificate,omitempty"`
@@ -185,112 +186,16 @@ func (r *ChallengeRegistry) HTTP01Handler(fallback http.Handler) http.Handler {
 	})
 }
 
-// BuildTLSALPN01Certificate constructs a self-signed X.509 certificate for domain carrying
+// BuildTLSALPN01Certificate constructs a self-signed X.509 certificate for domain or IP carrying
 // the critical RFC 8737 id-pe-acmeIdentifier extension containing DER OCTET STRING SHA-256(keyAuth).
 func BuildTLSALPN01Certificate(domain, keyAuth string) (*tls.Certificate, error) {
-	cleanDom := normalizeDomainKey(domain)
-	if !isValidACMEDomainOrIP(cleanDom) {
-		return nil, fmt.Errorf("acme: invalid domain or IP %q", domain)
-	}
-	priv, err := GenerateP256Key()
-	if err != nil {
-		return nil, err
-	}
-	digest := sha256.Sum256([]byte(keyAuth))
-	extValue, err := asn1.Marshal(digest[:])
-	if err != nil {
-		return nil, err
-	}
-	serialMax := new(big.Int).Lsh(big.NewInt(1), 128)
-	serial, err := rand.Int(rand.Reader, serialMax)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC()
-	tmpl := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: cleanDom},
-		NotBefore:             now.Add(-5 * time.Minute),
-		NotAfter:              now.Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		ExtraExtensions: []pkix.Extension{
-			{
-				Id:       OIDACMEIdentifier,
-				Critical: true,
-				Value:    extValue,
-			},
-		},
-	}
-	if ip := net.ParseIP(cleanDom); ip != nil {
-		tmpl.IPAddresses = []net.IP{ip}
-	} else {
-		tmpl.DNSNames = []string{cleanDom}
-	}
-
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
-	if err != nil {
-		return nil, err
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		return nil, err
-	}
-	return &tls.Certificate{
-		Certificate: [][]byte{der},
-		PrivateKey:  priv,
-		Leaf:        leaf,
-	}, nil
+	return BuildTLSALPN01Cert(domain, keyAuth)
 }
 
 // VerifyTLSALPN01Certificate validates an RFC 8737 TLS-ALPN-01 certificate presented during
-// an "acme-tls/1" handshake against domain and expectedKeyAuth.
+// an "acme-tls/1" handshake against domain/IP and expectedKeyAuth.
 func VerifyTLSALPN01Certificate(leaf *x509.Certificate, domain, expectedKeyAuth string) error {
-	if leaf == nil {
-		return errors.New("acme: nil peer leaf certificate")
-	}
-	cleanDom := normalizeDomainKey(domain)
-	if ip := net.ParseIP(cleanDom); ip != nil {
-		matched := false
-		for _, cand := range leaf.IPAddresses {
-			if cand.Equal(ip) {
-				matched = true
-				break
-			}
-		}
-		if !matched || len(leaf.IPAddresses) != 1 || len(leaf.DNSNames) != 0 {
-			return fmt.Errorf("acme: TLS-ALPN-01 cert SAN IP mismatch for %s", cleanDom)
-		}
-	} else {
-		if len(leaf.DNSNames) != 1 || normalizeDomainKey(leaf.DNSNames[0]) != cleanDom || len(leaf.IPAddresses) != 0 {
-			return fmt.Errorf("acme: TLS-ALPN-01 cert must have exact single DNS SAN %q, got %v", cleanDom, leaf.DNSNames)
-		}
-	}
-
-	expectedDigest := sha256.Sum256([]byte(expectedKeyAuth))
-	found := false
-	for _, ext := range leaf.Extensions {
-		if ext.Id.Equal(OIDACMEIdentifier) {
-			if !ext.Critical {
-				return errors.New("acme: id-pe-acmeIdentifier extension MUST be critical per RFC 8737")
-			}
-			var got []byte
-			rest, err := asn1.Unmarshal(ext.Value, &got)
-			if err != nil || len(rest) != 0 || len(got) != sha256.Size {
-				return errors.New("acme: invalid ASN.1 OCTET STRING in id-pe-acmeIdentifier")
-			}
-			if !bytes.Equal(got, expectedDigest[:]) {
-				return errors.New("acme: TLS-ALPN-01 keyAuthorization SHA-256 digest mismatch")
-			}
-			found = true
-			break
-		}
-	}
-	if !found {
-		return errors.New("acme: missing id-pe-acmeIdentifier extension")
-	}
-	return nil
+	return VerifyTLSALPN01Cert(leaf, domain, expectedKeyAuth)
 }
 
 // =============================================================================
@@ -299,13 +204,14 @@ func VerifyTLSALPN01Certificate(leaf *x509.Certificate, domain, expectedKeyAuth 
 
 // ClientConfig configures an RFC 8555 ACME v2 Client.
 type ClientConfig struct {
-	DirectoryURL  string
-	HTTPClient    *http.Client
-	AccountKey    *ecdsa.PrivateKey
-	AccountKID    string
-	ContactEmails []string
-	PollInterval  time.Duration
-	PollTimeout   time.Duration
+	DirectoryURL           string
+	HTTPClient             *http.Client
+	AccountKey             *ecdsa.PrivateKey
+	AccountKID             string
+	ContactEmails          []string
+	ExternalAccountBinding *ExternalAccountBinding
+	PollInterval           time.Duration
+	PollTimeout            time.Duration
 }
 
 // Client speaks RFC 8555 ACME v2 over HTTPS/HTTP.
@@ -521,6 +427,13 @@ func (c *Client) RegisterAccount(ctx context.Context) (string, error) {
 	}
 	if len(contacts) > 0 {
 		reqBody["contact"] = contacts
+	}
+	if c.cfg.ExternalAccountBinding != nil {
+		eabJWS, eabErr := BuildExternalAccountBindingJWS(*c.cfg.ExternalAccountBinding, &c.cfg.AccountKey.PublicKey, dir.NewAccount)
+		if eabErr != nil {
+			return "", eabErr
+		}
+		reqBody["externalAccountBinding"] = eabJWS
 	}
 	_, hdr, _, err := c.postJWS(ctx, dir.NewAccount, true, reqBody)
 	if err != nil {
@@ -889,17 +802,16 @@ func (c *Client) pollOrderValid(ctx context.Context, orderURL string) (Order, er
 }
 
 func createCSR(key *ecdsa.PrivateKey, domains []string) ([]byte, error) {
-	tmpl := &x509.CertificateRequest{
-		Subject: pkix.Name{CommonName: domains[0]},
-	}
+	idents := make([]Identifier, 0, len(domains))
 	for _, d := range domains {
-		if ip := net.ParseIP(d); ip != nil {
-			tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+		nd := normalizeDomainKey(d)
+		if canonIPStr, _, err := CanonicalizeIPIdentifier(nd); err == nil {
+			idents = append(idents, Identifier{Type: IdentifierTypeIP, Value: canonIPStr})
 		} else {
-			tmpl.DNSNames = append(tmpl.DNSNames, d)
+			idents = append(idents, Identifier{Type: IdentifierTypeDNS, Value: nd})
 		}
 	}
-	return x509.CreateCertificateRequest(rand.Reader, tmpl, key)
+	return BuildRFC8738CSR(key, idents)
 }
 
 func encodeRawURL(b []byte) string {

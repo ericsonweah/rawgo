@@ -35,8 +35,8 @@ func formatQueryRowsPipe(res *QueryResult) string {
 // ============================================================================
 
 func TestV0130VectorizedBatchAPI_GroupByHashJoinAndZeroBoxing(t *testing.T) {
-	if Version != "v0.15.0" {
-		t.Fatalf("Version = %q, want %q", Version, "v0.15.0")
+	if Version != "v0.16.0" {
+		t.Fatalf("Version = %q, want %q", Version, "v0.16.0")
 	}
 
 	// 1. Validate VectorizedBatch & VectorColumn validity bitmaps across multiple 64-bit words.

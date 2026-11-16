@@ -9,8 +9,8 @@ import (
 )
 
 func TestSyntheticHopfFibrationJoinAndFiberTransport(t *testing.T) {
-	if Version != "v0.9.0" {
-		t.Fatalf("expected gentzen Version v0.9.0, got %q", Version)
+	if Version != "v0.10.0" {
+		t.Fatalf("expected gentzen Version v0.10.0, got %q", Version)
 	}
 
 	ctx := NewCubicalContext()
@@ -287,8 +287,8 @@ func TestVerifyHopfJamesSpectralSuiteAndConcurrentSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyHopfJamesSpectralSuite failed: %v", err)
 	}
-	if rep.Version != "v0.9.0" || !rep.AllChecksPassed || !rep.HopfVsTrivialBundleSeparated {
-		t.Fatalf("unexpected v0.9.0 suite report: %+v", rep)
+	if rep.Version != "v0.10.0" || !rep.AllChecksPassed || !rep.HopfVsTrivialBundleSeparated {
+		t.Fatalf("unexpected v0.10.0 suite report: %+v", rep)
 	}
 
 	const workers = 8

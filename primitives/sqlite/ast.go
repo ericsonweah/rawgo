@@ -125,6 +125,24 @@ type DropViewStmt struct {
 
 func (*DropViewStmt) stmtNode() {}
 
+type CreateIncrementalViewStmt struct {
+	IfNotExists bool
+	Schema      string
+	Name        string
+	Select      *SelectStmt
+	QuerySQL    string
+}
+
+func (*CreateIncrementalViewStmt) stmtNode() {}
+
+type DropIncrementalViewStmt struct {
+	IfExists bool
+	Schema   string
+	Name     string
+}
+
+func (*DropIncrementalViewStmt) stmtNode() {}
+
 type TriggerTiming uint8
 
 const (
@@ -245,6 +263,34 @@ type SelectItem struct {
 	RawLabel   string
 }
 
+type PivotAggItem struct {
+	Func  *FuncCallExpr
+	Alias string
+}
+
+type PivotValueItem struct {
+	Value Expr
+	Label string
+}
+
+type PivotClause struct {
+	Aggregates []PivotAggItem
+	PivotCol   string
+	InValues   []PivotValueItem
+}
+
+type UnpivotInItem struct {
+	ColName string
+	Label   string
+}
+
+type UnpivotClause struct {
+	IncludeNulls bool
+	ValueCol     string
+	NameCol      string
+	InCols       []UnpivotInItem
+}
+
 type TableRef struct {
 	Schema        string
 	Name          string
@@ -254,6 +300,13 @@ type TableRef struct {
 	Subquery      *SelectStmt
 	IsTableFunc   bool
 	TableFuncArgs []Expr
+	Source        *TableRef
+	Pivot         *PivotClause
+	Unpivot       *UnpivotClause
+}
+
+func (r TableRef) HasPivotOrUnpivot() bool {
+	return r.Pivot != nil || r.Unpivot != nil
 }
 
 type JoinType uint8

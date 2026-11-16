@@ -130,6 +130,7 @@ var reservedClauseKeywords = map[string]bool{
 	"OR": true, "NOT": true, "NULL": true, "IS": true, "IN": true, "BETWEEN": true,
 	"LIKE": true, "MATCH": true, "CASE": true, "WHEN": true, "THEN": true,
 	"ELSE": true, "END": true, "BEGIN": true, "ASOF": true, "OPTION": true,
+	"PIVOT": true, "UNPIVOT": true,
 }
 
 func (p *parser) parseOptionalAlias() string {
@@ -344,6 +345,9 @@ func (p *parser) parseCreate() (Statement, error) {
 			return nil, fmt.Errorf("%w: TEMPORARY is not allowed on CREATE INDEX", ErrSyntax)
 		}
 		return p.parseCreateIndex(startPos, unique)
+	}
+	if !unique && (p.isKeyword("INCREMENTAL") || p.isKeyword("MATERIALIZED")) {
+		return p.parseCreateIncrementalView()
 	}
 	if !unique && p.matchKeyword("VIEW") {
 		return p.parseCreateView(temp)
@@ -1448,6 +1452,18 @@ func (p *parser) parseDrop() (Statement, error) {
 		kind = "TABLE"
 	case p.matchKeyword("INDEX"):
 		kind = "INDEX"
+	case p.matchKeyword("INCREMENTAL"):
+		p.matchKeyword("MATERIALIZED")
+		if err := p.expectKeyword("VIEW"); err != nil {
+			return nil, err
+		}
+		kind = "INCREMENTAL_VIEW"
+	case p.matchKeyword("MATERIALIZED"):
+		p.matchKeyword("INCREMENTAL")
+		if err := p.expectKeyword("VIEW"); err != nil {
+			return nil, err
+		}
+		kind = "INCREMENTAL_VIEW"
 	case p.matchKeyword("VIEW"):
 		kind = "VIEW"
 	case p.matchKeyword("TRIGGER"):
@@ -1473,6 +1489,8 @@ func (p *parser) parseDrop() (Statement, error) {
 		return &DropIndexStmt{IfExists: ifExists, Schema: schema, Name: name}, nil
 	case "VIEW":
 		return &DropViewStmt{IfExists: ifExists, Schema: schema, Name: name}, nil
+	case "INCREMENTAL_VIEW":
+		return &DropIncrementalViewStmt{IfExists: ifExists, Schema: schema, Name: name}, nil
 	default:
 		return &DropTriggerStmt{IfExists: ifExists, Schema: schema, Name: name}, nil
 	}
@@ -2132,6 +2150,14 @@ func (p *parser) parseOptionalIndexHint() (string, bool, error) {
 }
 
 func (p *parser) parseTableRef() (TableRef, error) {
+	base, err := p.parseBaseTableRef()
+	if err != nil {
+		return TableRef{}, err
+	}
+	return p.parsePostfixPivotUnpivot(base)
+}
+
+func (p *parser) parseBaseTableRef() (TableRef, error) {
 	if p.matchKind(tokLParen) {
 		sub, err := p.parseSelect()
 		if err != nil {

@@ -2,6 +2,21 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/auth` are documented in this file.
 
+## `v0.15.0` — RFC 9497 `VOPRF(P-256, SHA-256)` & RFC 9576/9577/9578 Unlinkable Privacy Pass Tokens, W3C Device-Bound Session Credentials (`DBSC`), & Post-Quantum Composite RFC 9421 HTTP Message Signatures (`alg="mldsa65-ed25519"`)
+
+### Added
+- **RFC 9497 Verifiable Oblivious PRF (`P256-SHA256`) & RFC 9576/9577/9578 Unlinkable Privacy Pass Anonymous Rate-Limit Tokens (`voprf_privacypass_dbsc_pqhttpsig.go`, `errors.go`)**:
+  - `Version = "v0.15.0"`, `HashToCurveP256SSWU` (RFC 9380 §8.2 `P256_XMD:SHA-256_SSWU_RO_` with `expand_message_xmd` + Simplified SWU `Z = -10` + Jacobian P-256 point addition), `VOPRFIssuer` (`GenerateVOPRFIssuer`, `DeriveVOPRFIssuer`, `NewVOPRFIssuerFromScalar` with redacted `String()` / `GoString()` / `MarshalJSON()`), `VOPRFBlind`, `VOPRFEvaluate`, `VerifyVOPRFDLEQProof` (Chaum–Pedersen DLEQ proof $\pi = (c, s)$ verifying $\log_G(Y) = \log_M(Z)$), and `VOPRFFinalize` (`ErrInvalidVOPRFPoint`, `ErrInvalidVOPRFScalar`, `ErrInvalidVOPRFProof`).
+  - `PrivacyPassIssuer`, `PrivacyPassChallenge`, `PrivacyPassToken` (`130`-byte RFC 9578 Type `0x0001`), `PreparePrivacyPassTokenRequest`, `FinalizePrivacyPassToken`, `VerifyPrivacyPassToken`, `ServeTokenIssuanceHTTP`, and `RequirePrivateTokenMiddleware` enforcing information-theoretically unlinkable `Authorization: PrivateToken token=...` redemption with atomic double-spend strike detection (`ErrInvalidPrivacyPassToken`, `ErrPrivacyPassDoubleSpend`).
+- **W3C Device-Bound Session Credentials (`DBSC`, `voprf_privacypass_dbsc_pqhttpsig.go`, `errors.go`)**:
+  - `DBSCServer` (`NewDBSCServer`, `IssueRegistrationTrigger`, `IssueRefreshChallenge`, `VerifySessionRequest`, `RevokeSession`, `Middleware`), `DBSCSessionRegistration`, `DBSCRefreshChallenge`, `StartDBSCSession`, `RefreshDBSCSession`, and `CreateDBSCProofJWT` (`ErrDBSCRegistrationInvalid`, `ErrDBSCChallengeInvalid`, `ErrDBSCProofInvalid`, `ErrDBSCSessionInvalid`).
+  - Implements `Sec-Session-Registration: (ES256 EdDSA);path=...;challenge=...` and `Sec-Session-Challenge` / `Sec-Session-Response` (`typ: "dbsc+jwt"` over `ES256` P-256 and `EdDSA` Ed25519) short-lived hardware-bound cookie rotation, defeating stolen-session-cookie replay across devices and rotation epochs.
+- **Post-Quantum Composite RFC 9421 HTTP Message Signatures + RFC 9530 `Content-Digest` (`voprf_privacypass_dbsc_pqhttpsig.go`, `http_signatures_rfc9421.go`)**:
+  - `HTTPSigAlgMLDSA65Ed25519` (`"mldsa65-ed25519"`), `CompositePQHTTPSigContext` (`"RFC9421-HTTP-Message-Signatures"`), `PQHTTPMessageSignOptions`, `PQHTTPMessageVerifyOptions`, `SignPQCompositeHTTPMessage`, `VerifyPQCompositeHTTPMessage`, and `RequirePQHTTPMessageSignatureMiddleware`.
+  - Extends RFC 9421 canonical signature bases (`@method`, `@target-uri`, `@authority`, `content-digest` `sha-256=:...:`) with Go 1.27 stdlib `crypto/mldsa` (`ML-DSA-65`, `3309B`) + `crypto/ed25519` (`64B`) dual verification (`3373B` composite signature), unsigned-body smuggling rejection, and `HTTPSignatureNonceCache` replay-window enforcement.
+- **Companion Browser/Node Vanilla ESM (`@rawgo/frontend@1.14.0`, `frontend/auth/privacy_pass_dbsc.js`, `frontend/security/http_sig_content_digest.js`)**:
+  - Zero-dependency P-256 `VOPRF` blinding/DLEQ verification + `PrivacyPassWallet` (`Authorization: PrivateToken token=...` auto-redemption), W3C `DBSCClient` (non-extractable WebCrypto `ECDSA P-256` / `Ed25519` `Sec-Session-Challenge` proof signing), RFC 9530 `computeContentDigestHeader`, RFC 9421 `mldsa65-ed25519` composite HTTP signer/verifier, and W3C Trusted Types & CSP Nonce Guard (`installRawGoTrustedTypesPolicy`).
+
 ## `v0.14.0` — WebAuthn Level 3 PRF Envelope Vault Hierarchy, RFC 9396 RAR + PQ-DPoP Cryptographic Transaction Binding & RFC 9470 Step-Up, OpenID `CAEP` Zero-Trust Stream Engine, & Selective-Disclosure Salted Merkle Credentials
 
 ### Added

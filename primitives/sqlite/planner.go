@@ -1827,6 +1827,9 @@ func (e *Engine) loadTableRef(
 	params []NamedParam,
 	cteScope map[string]*materializedCTE,
 ) (tableBinding, []rowSlice, error) {
+	if ref.HasPivotOrUnpivot() {
+		return e.evalPivotOrUnpivotTableRef(ctx, ref, singleWhere, params, cteScope)
+	}
 	if ref.Subquery != nil {
 		qr, err := e.execSelectWithCTEs(ctx, ref.Subquery, params, cteScope)
 		if err != nil {
@@ -2794,6 +2797,36 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 		}
 		return &QueryResult{
 			Columns: []string{"recursive_triggers"},
+			Rows:    [][]Value{{IntValue(flag)}},
+		}, false, nil
+
+	case "ADAPTIVE_EXECUTION":
+		if stmt.HasValue || stmt.Arg != "" {
+			var enabled bool
+			if stmt.HasValue {
+				v, err := evalExpr(ec, stmt.Value)
+				if err != nil {
+					return nil, false, err
+				}
+				if v.Kind() == KindText {
+					s := strings.ToUpper(strings.TrimSpace(v.Text()))
+					enabled = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
+				} else {
+					enabled = toNumericValue(v).Int64() != 0
+				}
+			} else {
+				s := strings.ToUpper(strings.TrimSpace(stmt.Arg))
+				enabled = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
+			}
+			e.SetAdaptiveExecutionEnabled(enabled)
+			return &QueryResult{}, false, nil
+		}
+		flag := int64(0)
+		if e.AdaptiveExecutionEnabled() {
+			flag = 1
+		}
+		return &QueryResult{
+			Columns: []string{"adaptive_execution"},
 			Rows:    [][]Value{{IntValue(flag)}},
 		}, false, nil
 
