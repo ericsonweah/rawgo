@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
   AdminBlockComposerState,
   AdminBulkSelectionModel,
+  AdminCollaborativeStudioSession,
   AdminCommandPaletteController,
   isSafeAdminURL,
   mountRawGoAdminEnhancements,
@@ -57,5 +58,30 @@ palette.moveSelection(-1);
 assert.equal(palette.activeItem.id, '3');
 
 assert.equal(mountRawGoAdminEnhancements(null).mounted, false);
+
+// 4. V2 Collaborative CRDT Studio Session (Peritext rich-text + Kleppmann cycle-free MoveTree)
+const alice = new AdminCollaborativeStudioSession('alice');
+const bob = new AdminCollaborativeStudioSession('bob');
+
+alice.createOrMoveBlock('sec_intro', 'ROOT', { type: 'heading' });
+alice.insertBlockText('sec_intro', 0, 'RawGo Admin');
+bob.mergeBundle(alice.exportBundle());
+
+// Concurrent rich-text edit + conflicting parent moves that would form a cycle without MoveTree!
+alice.createOrMoveBlock('sec_sub', 'sec_intro', { type: 'paragraph' });
+alice.markBlockRange('sec_intro', 0, 5, 'bold');
+bob.createOrMoveBlock('sec_sub', 'ROOT', { type: 'paragraph' });
+bob.createOrMoveBlock('sec_intro', 'sec_sub', { type: 'heading' });
+bob.insertBlockText('sec_intro', 11, ' V2');
+
+const bundleA = alice.exportBundle();
+const bundleB = bob.exportBundle();
+alice.mergeBundle(bundleB);
+bob.mergeBundle(bundleA);
+
+assert.equal(alice.blockPlainText('sec_intro'), 'RawGo Admin V2');
+assert.equal(bob.blockPlainText('sec_intro'), 'RawGo Admin V2');
+assert.deepEqual(alice.blockAnnotatedRuns('sec_intro'), bob.blockAnnotatedRuns('sec_intro'));
+assert.deepEqual(alice.hierarchy(), bob.hierarchy());
 
 process.stdout.write('@rawgo/frontend/admin (#admin) contracts verified: OK\n');

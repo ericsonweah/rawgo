@@ -145,6 +145,11 @@ type ContentBlock struct {
 // NormalizeAndValidateBlocks sanitizes block types, assigns deterministic/random IDs where missing,
 // and validates URLs against script-injection schemes.
 func NormalizeAndValidateBlocks(blocks []ContentBlock) ([]ContentBlock, error) {
+	return NormalizeAndValidateBlocksWithCustom(blocks, nil)
+}
+
+// NormalizeAndValidateBlocksWithCustom validates standard and registered custom ContentBlocks.
+func NormalizeAndValidateBlocksWithCustom(blocks []ContentBlock, custom map[string]CustomBlockSpec) ([]ContentBlock, error) {
 	out := make([]ContentBlock, 0, len(blocks))
 	for i, b := range blocks {
 		b.Type = strings.ToLower(strings.TrimSpace(b.Type))
@@ -154,7 +159,12 @@ func NormalizeAndValidateBlocks(blocks []ContentBlock) ([]ContentBlock, error) {
 		switch b.Type {
 		case "paragraph", "heading", "quote", "code", "list", "callout", "image", "divider":
 		default:
-			return nil, fmt.Errorf("unsupported block type %q at index %d", b.Type, i)
+			if custom == nil {
+				return nil, fmt.Errorf("unsupported block type %q at index %d", b.Type, i)
+			}
+			if _, ok := custom[b.Type]; !ok {
+				return nil, fmt.Errorf("unsupported block type %q at index %d", b.Type, i)
+			}
 		}
 		if strings.TrimSpace(b.ID) == "" {
 			b.ID = fmt.Sprintf("blk_%d_%s", i+1, newRandomID(""))[:16]
@@ -189,8 +199,26 @@ func IsSafeHrefOrSrc(rawURL string) bool {
 
 // RenderBlocksHTML renders structured ContentBlocks into semantic, XSS-safe HTML5.
 func RenderBlocksHTML(blocks []ContentBlock) string {
+	rendered, _ := RenderBlocksHTMLWithCustom(context.Background(), blocks, nil)
+	return rendered
+}
+
+// RenderBlocksHTMLWithCustom renders standard ContentBlocks plus registered CustomBlockSpecs,
+// passing custom block HTML through SanitizeCustomBlockHTML.
+func RenderBlocksHTMLWithCustom(ctx context.Context, blocks []ContentBlock, custom map[string]CustomBlockSpec) (string, error) {
 	var b strings.Builder
 	for _, blk := range blocks {
+		if custom != nil {
+			if spec, ok := custom[blk.Type]; ok && spec.Render != nil {
+				rawCustom, err := spec.Render(ctx, blk)
+				if err != nil {
+					return "", fmt.Errorf("custom block %q (%s) failed: %w", blk.Type, blk.ID, err)
+				}
+				b.WriteString(SanitizeCustomBlockHTML(rawCustom))
+				b.WriteString("\n")
+				continue
+			}
+		}
 		switch blk.Type {
 		case "heading":
 			lvl := blk.Level
@@ -250,7 +278,7 @@ func RenderBlocksHTML(blocks []ContentBlock) string {
 			b.WriteString("</p>\n")
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // ContentItem represents a structured CMS entry (Post, Page, or custom ContentTypeSpec).
@@ -399,15 +427,17 @@ type NavigationMenu struct {
 	UpdatedAt time.Time  `json:"updated_at"`
 }
 
-// CMSState holds in-memory/file-persisted CMS entities (content, revisions, terms, menus, settings).
+// CMSState holds in-memory/SQL/replicated/file-persisted CMS entities (content, revisions, terms, menus, settings).
 type CMSState struct {
-	mu        sync.RWMutex
-	path      string
-	Content   map[string]ContentItem       `json:"content"`
-	Revisions map[string][]ContentRevision `json:"revisions"`
-	Terms     map[string]Term              `json:"terms"`
-	Menus     map[string]NavigationMenu    `json:"menus"`
-	Settings  map[string]Record            `json:"settings"`
+	mu         sync.RWMutex
+	path       string
+	backend    CMSBackend
+	replicator ClusterReplicator
+	Content    map[string]ContentItem       `json:"content"`
+	Revisions  map[string][]ContentRevision `json:"revisions"`
+	Terms      map[string]Term              `json:"terms"`
+	Menus      map[string]NavigationMenu    `json:"menus"`
+	Settings   map[string]Record            `json:"settings"`
 }
 
 // NewCMSState creates an in-memory CMSState, optionally persisted atomically to jsonPath when non-empty.
@@ -437,6 +467,20 @@ func NewCMSState(jsonPath string) (*CMSState, error) {
 }
 
 func (s *CMSState) persistLocked() error {
+	if s.backend != nil {
+		if err := s.backend.PersistCMSState(context.Background(), s); err != nil {
+			return err
+		}
+	}
+	if s.replicator != nil {
+		raw, err := json.Marshal(s)
+		if err != nil {
+			return err
+		}
+		if err := s.replicator.ProposeAdminState(context.Background(), "admin/cms_state", raw); err != nil {
+			return err
+		}
+	}
 	if s.path == "" {
 		return nil
 	}

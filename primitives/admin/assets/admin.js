@@ -10,6 +10,33 @@
 
   const prefix = document.body?.dataset?.adminPrefix || '/admin';
 
+  // 0. Interactive Workspace Color Theme Toggle (System / Light / Dark / Warm)
+  const themeBtn = document.querySelector('[data-rg-cycle-theme]');
+  const themes = ['', 'light', 'dark', 'warm'];
+  try {
+    const savedTheme = globalThis.localStorage?.getItem('rg_admin_theme') || '';
+    if (savedTheme) document.documentElement.dataset.rgTheme = savedTheme;
+  } catch {
+    // Storage optional
+  }
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      const cur = document.documentElement.dataset.rgTheme || '';
+      const next = themes[(themes.indexOf(cur) + 1) % themes.length];
+      if (next) {
+        document.documentElement.dataset.rgTheme = next;
+      } else {
+        delete document.documentElement.dataset.rgTheme;
+      }
+      themeBtn.textContent = `Theme: ${next || 'auto'}`;
+      try {
+        globalThis.localStorage?.setItem('rg_admin_theme', next);
+      } catch {
+        // Ignore storage restrictions
+      }
+    });
+  }
+
   // 1. Global Command Palette (Cmd/Ctrl + K)
   const dialog = document.getElementById('rg-cmd-palette');
   const openBtn = document.querySelector('[data-rg-open-palette]');
@@ -194,7 +221,12 @@
 
       const addBar = document.createElement('div');
       addBar.className = 'rg-inline-form';
-      for (const bType of ['paragraph', 'heading', 'quote', 'code', 'callout', 'divider']) {
+      const customTypes = (composerMount.dataset.rgCustomBlocks || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const blockTypes = ['paragraph', 'heading', 'quote', 'code', 'callout', 'divider', ...customTypes];
+      for (const bType of blockTypes) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'rg-btn rg-btn-sm';
@@ -213,8 +245,50 @@
       }
 
       composerMount.append(list, addBar);
+
+      // Update Outline Jump list if present
+      const outlineList = document.querySelector('[data-rg-block-outline]');
+      if (outlineList) {
+        outlineList.replaceChildren();
+        const headings = blocks.filter((b) => b.type === 'heading' && b.text);
+        if (headings.length === 0) {
+          const li = document.createElement('li');
+          li.className = 'rg-help';
+          li.textContent = 'Add Heading blocks to generate an outline.';
+          outlineList.appendChild(li);
+        } else {
+          for (const h of headings) {
+            const li = document.createElement('li');
+            li.textContent = `H${h.level || 2} · ${h.text}`;
+            outlineList.appendChild(li);
+          }
+        }
+      }
     }
 
     renderBlocks();
+  }
+
+  // 5. Real-Time Collaborative Presence Heartbeat in Block Studio
+  const collabBar = document.querySelector('[data-rg-collab-endpoint]');
+  if (collabBar) {
+    const endpoint = collabBar.dataset.rgCollabEndpoint;
+    const statusEl = collabBar.querySelector('[data-rg-collab-peers]');
+    async function pollCollab() {
+      if (!endpoint || !statusEl) return;
+      try {
+        const resp = await fetch(endpoint, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const peers = Array.isArray(data.peers) ? data.peers : [];
+        statusEl.textContent =
+          peers.length > 0
+            ? `Live Collaborators (${peers.length}): ${peers.map((p) => p.name || p.actor_id).join(', ')}`
+            : 'Collaborative CRDT Session Ready (1 active editor)';
+      } catch {
+        // Offline / server-rendered fallback
+      }
+    }
+    pollCollab();
   }
 })();

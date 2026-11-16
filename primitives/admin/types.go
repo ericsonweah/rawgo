@@ -29,7 +29,7 @@ import (
 	"time"
 )
 
-const Version = "v0.1.0"
+const Version = "v0.2.0"
 
 var (
 	ErrUnauthenticated      = errors.New("admin: authentication required")
@@ -268,6 +268,8 @@ type ResourceSpec struct {
 	Table              string                `json:"table,omitempty"`
 	Fields             []FieldSpec           `json:"fields"`
 	Filters            []FilterSpec          `json:"filters,omitempty"`
+	SavedViews         []SavedViewSpec       `json:"saved_views,omitempty"`
+	Workflow           *ResourceWorkflowSpec `json:"workflow,omitempty"`
 	DefaultSort        string                `json:"default_sort,omitempty"`
 	DefaultSortDesc    bool                  `json:"default_sort_desc,omitempty"`
 	RequiredPermission string                `json:"required_permission,omitempty"`

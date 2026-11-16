@@ -1,5 +1,11 @@
 'use strict';
 
+import {
+  MOVETREE_ROOT_ID,
+  MoveTree,
+  PeritextDoc,
+} from '../crdt/index.js';
+
 /**
  * RawGo Admin Isomorphic & Browser Enhancement Module (`@rawgo/frontend/admin`)
  * Zero external dependencies. Bridges primitives/admin HTML/JSON contracts with
@@ -268,4 +274,93 @@ export function mountRawGoAdminEnhancements(rootDoc = globalThis.document, optio
     palette,
     selection,
   };
+}
+
+/**
+ * V2 Multi-Author Collaborative CMS Studio Session combining:
+ * - `PeritextDoc` per block for Fugue character convergence + inline bold/italic/link marks
+ * - `MoveTree` for Kleppmann cycle-free concurrent block/section hierarchy reorganizations
+ */
+export class AdminCollaborativeStudioSession {
+  #peerId;
+  #tree;
+  #blocks = new Map();
+
+  constructor(peerId = 'editor_1') {
+    this.#peerId = String(peerId || 'editor_1');
+    this.#tree = new MoveTree(this.#peerId);
+  }
+
+  get peerId() {
+    return this.#peerId;
+  }
+
+  #ensureBlockDoc(blockId) {
+    let doc = this.#blocks.get(blockId);
+    if (!doc) {
+      doc = new PeritextDoc(this.#peerId);
+      this.#blocks.set(blockId, doc);
+    }
+    return doc;
+  }
+
+  createOrMoveBlock(blockId, parentId = MOVETREE_ROOT_ID, meta = { type: 'paragraph' }) {
+    this.#ensureBlockDoc(blockId);
+    return this.#tree.moveNode(blockId, parentId, meta);
+  }
+
+  insertBlockText(blockId, index, text) {
+    const doc = this.#ensureBlockDoc(blockId);
+    return doc.insertText(index, text);
+  }
+
+  deleteBlockText(blockId, index, count = 1) {
+    const doc = this.#ensureBlockDoc(blockId);
+    return doc.deleteText(index, count);
+  }
+
+  markBlockRange(blockId, start, end, markType, options = {}) {
+    const doc = this.#ensureBlockDoc(blockId);
+    return doc.addMark(start, end, markType, options);
+  }
+
+  exportBundle() {
+    const blockOps = {};
+    for (const [blockId, doc] of this.#blocks.entries()) {
+      blockOps[blockId] = doc.exportOps();
+    }
+    return {
+      treeOps: this.#tree.exportOps(),
+      blockOps,
+    };
+  }
+
+  mergeBundle(remoteBundle = {}) {
+    if (Array.isArray(remoteBundle.treeOps)) {
+      for (const op of remoteBundle.treeOps) {
+        this.#tree.applyOp(op);
+      }
+    }
+    if (remoteBundle.blockOps && typeof remoteBundle.blockOps === 'object') {
+      for (const [blockId, ops] of Object.entries(remoteBundle.blockOps)) {
+        if (!Array.isArray(ops)) continue;
+        const doc = this.#ensureBlockDoc(blockId);
+        for (const op of ops) {
+          doc.applyOp(op);
+        }
+      }
+    }
+  }
+
+  blockPlainText(blockId) {
+    return this.#blocks.get(blockId)?.toPlainText() ?? '';
+  }
+
+  blockAnnotatedRuns(blockId) {
+    return this.#blocks.get(blockId)?.toAnnotatedRuns() ?? [];
+  }
+
+  hierarchy(rootId = MOVETREE_ROOT_ID) {
+    return this.#tree.toHierarchy(rootId);
+  }
 }

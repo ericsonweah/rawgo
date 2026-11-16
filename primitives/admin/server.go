@@ -45,6 +45,9 @@ type Config struct {
 	Audit                AuditSink
 	Media                MediaStore
 	CMS                  *CMSState
+	CMSBackend           CMSBackend        // V2: Relational SQL CMS backend (SQLite/PostgreSQL/MySQL)
+	ClusterReplicator    ClusterReplicator // V2: Multi-node linearizable consensus replicator (e.g., Raft)
+	Collab               CollabEngine      // V2: Real-time collaborative editing session engine (e.g., CRDT)
 	Authenticator        Authenticator
 	Authorizer           Authorizer
 	AllowUnauthenticated bool // Defaults to false (fail-closed authentication required)
@@ -70,19 +73,23 @@ type Panel struct {
 	audit        AuditSink
 	media        MediaStore
 	cms          *CMSState
+	collab       CollabEngine
 	csrf         *CSRFManager
 	inFlightSem  chan struct{}
 	maxReqBytes  int64
 	maxUpBytes   int64
 
-	mu           sync.RWMutex
-	resources    map[string]ResourceSpec
-	contentTypes map[string]ContentTypeSpec
-	taxonomies   map[string]TaxonomySpec
-	widgets      []WidgetSpec
-	settings     map[string]SettingsGroup
-	searchHooks  []SearchHook
-	mediaHooks   []MediaUploadHook
+	mu            sync.RWMutex
+	resources     map[string]ResourceSpec
+	contentTypes  map[string]ContentTypeSpec
+	taxonomies    map[string]TaxonomySpec
+	customBlocks  map[string]CustomBlockSpec
+	themes        map[string]ThemeSpec
+	activeThemeID string
+	widgets       []WidgetSpec
+	settings      map[string]SettingsGroup
+	searchHooks   []SearchHook
+	mediaHooks    []MediaUploadHook
 }
 
 // New constructs an explicit *Panel without starting background goroutines or opening sockets.
@@ -150,6 +157,20 @@ func New(cfg Config) (*Panel, error) {
 		}
 		cmsState = cs
 	}
+	if cfg.CMSBackend != nil {
+		cmsState.backend = cfg.CMSBackend
+		if err := cfg.CMSBackend.LoadCMSState(context.Background(), cmsState); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.ClusterReplicator != nil {
+		cmsState.replicator = cfg.ClusterReplicator
+	}
+
+	collabEngine := cfg.Collab
+	if collabEngine == nil {
+		collabEngine = NewMemoryCollabEngine(2 * time.Minute)
+	}
 
 	mediaStore := cfg.Media
 	mediaURLPrefix := prefix + "/api/media"
@@ -170,18 +191,26 @@ func New(cfg Config) (*Panel, error) {
 		prefix:       prefix,
 		store:        store,
 		audit:        audit,
-		media:        mediaStore,
-		cms:          cmsState,
-		csrf:         NewCSRFManager(cfg.CSRFSecret, cfg.CSRFTTL),
-		inFlightSem:  make(chan struct{}, maxInFlight),
-		maxReqBytes:  maxReq,
-		maxUpBytes:   maxUp,
-		resources:    make(map[string]ResourceSpec),
-		contentTypes: make(map[string]ContentTypeSpec),
-		taxonomies:   make(map[string]TaxonomySpec),
-		settings:     make(map[string]SettingsGroup),
-		searchHooks:  slices.Clone(cfg.SearchHooks),
-		mediaHooks:   slices.Clone(cfg.MediaUploadHooks),
+		media:         mediaStore,
+		cms:           cmsState,
+		collab:        collabEngine,
+		csrf:          NewCSRFManager(cfg.CSRFSecret, cfg.CSRFTTL),
+		inFlightSem:   make(chan struct{}, maxInFlight),
+		maxReqBytes:   maxReq,
+		maxUpBytes:    maxUp,
+		resources:     make(map[string]ResourceSpec),
+		contentTypes:  make(map[string]ContentTypeSpec),
+		taxonomies:    make(map[string]TaxonomySpec),
+		customBlocks:  make(map[string]CustomBlockSpec),
+		themes:        make(map[string]ThemeSpec),
+		activeThemeID: "default-editorial",
+		settings:      make(map[string]SettingsGroup),
+		searchHooks:   slices.Clone(cfg.SearchHooks),
+		mediaHooks:    slices.Clone(cfg.MediaUploadHooks),
+	}
+
+	for _, th := range DefaultThemes() {
+		p.RegisterTheme(th)
 	}
 
 	if !cfg.DisableCMS {
@@ -209,10 +238,158 @@ func New(cfg Config) (*Panel, error) {
 	return p, nil
 }
 
-func (p *Panel) Prefix() string       { return p.prefix }
-func (p *Panel) Store() DataStore     { return p.store }
-func (p *Panel) AuditSink() AuditSink { return p.audit }
-func (p *Panel) MediaStore() MediaStore { return p.media }
+func (p *Panel) Prefix() string           { return p.prefix }
+func (p *Panel) Store() DataStore         { return p.store }
+func (p *Panel) AuditSink() AuditSink     { return p.audit }
+func (p *Panel) MediaStore() MediaStore   { return p.media }
+func (p *Panel) CollabEngine() CollabEngine { return p.collab }
+
+// RegisterCustomBlock registers an extensible custom ContentBlock type (e.g., WASI-sandboxed widget).
+func (p *Panel) RegisterCustomBlock(spec CustomBlockSpec) error {
+	t := Slugify(spec.Type)
+	if t == "" || spec.Render == nil {
+		return errors.New("admin: custom block type and Render function are required")
+	}
+	spec.Type = strings.ReplaceAll(t, "-", "_")
+	if spec.Label == "" {
+		spec.Label = spec.Type
+	}
+	p.mu.Lock()
+	p.customBlocks[spec.Type] = spec
+	p.mu.Unlock()
+	return nil
+}
+
+// CustomBlockTypes returns sorted registered custom block type names.
+func (p *Panel) CustomBlockTypes() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make([]string, 0, len(p.customBlocks))
+	for k := range p.customBlocks {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// RegisterTheme registers or updates a visual ThemeSpec.
+func (p *Panel) RegisterTheme(th ThemeSpec) {
+	id := Slugify(th.ID)
+	if id == "" {
+		return
+	}
+	th.ID = id
+	if th.Title == "" {
+		th.Title = id
+	}
+	p.mu.Lock()
+	p.themes[id] = th
+	p.mu.Unlock()
+}
+
+// Themes returns all registered ThemeSpecs sorted deterministically by ID.
+func (p *Panel) Themes() []ThemeSpec {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make([]ThemeSpec, 0, len(p.themes))
+	for _, th := range p.themes {
+		out = append(out, th)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// ActiveTheme returns the currently active ThemeSpec.
+func (p *Panel) ActiveTheme() ThemeSpec {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if th, ok := p.themes[p.activeThemeID]; ok {
+		return th
+	}
+	return DefaultThemes()[0]
+}
+
+// SetActiveTheme switches the active ThemeSpec and records a mandatory audit entry.
+func (p *Panel) SetActiveTheme(ctx context.Context, pr *Principal, themeID string) (ThemeSpec, error) {
+	if err := p.checkAuthz(ctx, pr, "theme.activate", "themes", "", nil); err != nil {
+		return ThemeSpec{}, err
+	}
+	id := Slugify(themeID)
+	p.mu.Lock()
+	th, ok := p.themes[id]
+	if !ok {
+		p.mu.Unlock()
+		return ThemeSpec{}, ErrNotFound
+	}
+	p.activeThemeID = id
+	p.mu.Unlock()
+
+	if err := p.recordAudit(ctx, pr, "theme.activated", "themes", id, fmt.Sprintf("Activated theme %q", th.Title), nil); err != nil {
+		return ThemeSpec{}, err
+	}
+	return th, nil
+}
+
+// IssuePreviewToken mints a time-bounded HMAC-SHA256 preview token for draft/revision theme previewing.
+func (p *Panel) IssuePreviewToken(pr *Principal, contentType, contentID, themeID string, revision int, ttl time.Duration) (string, error) {
+	if ttl == 0 {
+		ttl = 2 * time.Hour
+	}
+	if themeID == "" {
+		themeID = p.ActiveTheme().ID
+	}
+	tid := effectiveTenantID(pr, true)
+	return signPreviewToken(p.csrf.secret, PreviewClaims{
+		ContentType: Slugify(contentType),
+		ContentID:   contentID,
+		ThemeID:     Slugify(themeID),
+		Revision:    revision,
+		TenantID:    tid,
+		ExpiresUnix: time.Now().UTC().Add(ttl).Unix(),
+	})
+}
+
+// VerifyPreviewToken validates an HMAC-SHA256 preview token and checks its expiration.
+func (p *Panel) VerifyPreviewToken(token string) (PreviewClaims, bool) {
+	return verifyPreviewToken(p.csrf.secret, token, time.Now().UTC())
+}
+
+// SyncFromClusterReplicator performs a linearizable read from p.cfg.ClusterReplicator (when configured)
+// and updates in-memory CMSState so follower replicas serve cluster-converged content.
+func (p *Panel) SyncFromClusterReplicator(ctx context.Context) (bool, error) {
+	if p.cms == nil || p.cms.replicator == nil {
+		return false, nil
+	}
+	raw, ok, err := p.cms.replicator.LinearizableReadAdminState(ctx, "admin/cms_state")
+	if err != nil || !ok || len(bytes.TrimSpace(raw)) == 0 {
+		return false, err
+	}
+	var snap CMSState
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return false, err
+	}
+	p.cms.mu.Lock()
+	if snap.Content != nil {
+		p.cms.Content = snap.Content
+	}
+	if snap.Revisions != nil {
+		p.cms.Revisions = snap.Revisions
+	}
+	if snap.Terms != nil {
+		p.cms.Terms = snap.Terms
+	}
+	if snap.Menus != nil {
+		p.cms.Menus = snap.Menus
+	}
+	if snap.Settings != nil {
+		p.cms.Settings = snap.Settings
+	}
+	if p.cms.backend != nil {
+		_ = p.cms.backend.PersistCMSState(ctx, p.cms)
+	}
+	p.cms.mu.Unlock()
+	return true, nil
+}
 
 // IssueCSRFToken mints an HMAC-SHA256 CSRF token bound to principal.
 func (p *Panel) IssueCSRFToken(principal *Principal) string {
@@ -633,6 +810,36 @@ func (p *Panel) ExecuteAction(ctx context.Context, pr *Principal, slug, actionNa
 	return act.Handler(ctx, p, pr, ids, input)
 }
 
+// TransitionRecord advances a Back-Office Resource record along its declared ResourceWorkflowSpec.
+func (p *Panel) TransitionRecord(ctx context.Context, pr *Principal, slug, id, nextState string) (Record, error) {
+	spec, ok := p.LookupResource(slug)
+	if !ok || spec.Workflow == nil || spec.Workflow.StateField == "" {
+		return nil, ErrNotFound
+	}
+	tid := effectiveTenantID(pr, spec.TenantScoped)
+	existing, err := p.store.Get(ctx, spec.Table, tid, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.checkAuthz(ctx, pr, "transition", spec.Slug, spec.RequiredPermission, existing); err != nil {
+		return nil, err
+	}
+	curState := fmt.Sprint(existing[spec.Workflow.StateField])
+	if existing[spec.Workflow.StateField] == nil || curState == "" {
+		curState = spec.Workflow.Initial
+	}
+	nextState = strings.TrimSpace(nextState)
+	if !spec.Workflow.CanTransition(curState, nextState) {
+		return nil, fmt.Errorf("%w: %s -> %s", ErrInvalidTransition, curState, nextState)
+	}
+	if err := p.recordAudit(ctx, pr, "resource.transition."+nextState, spec.Slug, id,
+		fmt.Sprintf("Transitioned %s %s: %s -> %s", spec.Slug, id, curState, nextState),
+		map[string]any{"from": curState, "to": nextState}); err != nil {
+		return nil, err
+	}
+	return p.store.Update(ctx, spec.Table, tid, id, Record{spec.Workflow.StateField: nextState})
+}
+
 // ContentInput carries structured fields and blocks for creating or updating a CMS ContentItem.
 type ContentInput struct {
 	ID              string         `json:"id,omitempty"`
@@ -671,9 +878,24 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 	if slug == "" {
 		verr.Add("slug", "Valid URL slug is required")
 	}
-	blocks, blkErr := NormalizeAndValidateBlocks(in.Blocks)
+	p.mu.RLock()
+	customSpecs := make(map[string]CustomBlockSpec, len(p.customBlocks))
+	for k, v := range p.customBlocks {
+		customSpecs[k] = v
+	}
+	p.mu.RUnlock()
+
+	blocks, blkErr := NormalizeAndValidateBlocksWithCustom(in.Blocks, customSpecs)
 	if blkErr != nil {
 		verr.Add("blocks", blkErr.Error())
+	}
+	var renderedHTML string
+	if blkErr == nil {
+		var rErr error
+		renderedHTML, rErr = RenderBlocksHTMLWithCustom(ctx, blocks, customSpecs)
+		if rErr != nil {
+			verr.Add("blocks", rErr.Error())
+		}
 	}
 	coercedFields, fieldVerr := ValidateAndCoerceFields(ct.Fields, in.Fields, false)
 	if fieldVerr != nil {
@@ -735,7 +957,7 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 	item.Excerpt = strings.TrimSpace(in.Excerpt)
 	item.ParentID = strings.TrimSpace(in.ParentID)
 	item.Blocks = blocks
-	item.RenderedHTML = RenderBlocksHTML(blocks)
+	item.RenderedHTML = renderedHTML
 	item.Fields = coercedFields
 	item.TermIDs = slices.Clone(in.TermIDs)
 	item.FeaturedMediaID = strings.TrimSpace(in.FeaturedMediaID)
@@ -1327,6 +1549,12 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	applyAdminSecurityHeaders(w, p.prefix, false)
 	isAPI := strings.HasPrefix(rel, "/api/") || wantsJSON(r)
 
+	// 2b. Signed Theme & Draft Preview link (accessible with a valid HMAC-SHA256 preview token even when logged out)
+	if rel == "/preview" && r.Method == http.MethodGet && !p.cfg.DisableCMS {
+		p.serveSignedPreview(w, r)
+		return
+	}
+
 	// 3. Resolve Principal
 	pr, authErr := p.resolvePrincipal(r)
 	if authErr != nil || (pr == nil && !p.cfg.AllowUnauthenticated) {
@@ -1665,6 +1893,22 @@ func (p *Panel) serveResourcesAPI(w http.ResponseWriter, r *http.Request, pr *Pr
 	}
 
 	id := segs[1]
+	// POST /admin/api/resources/{slug}/{id}/transition
+	if len(segs) == 3 && segs[2] == "transition" && r.Method == http.MethodPost {
+		body, err := decodeJSONMap(w, r, p.maxReqBytes)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+			return
+		}
+		updated, err := p.TransitionRecord(ctx, pr, slug, id, strOrEmpty(body["state"]))
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"item": updated})
+		return
+	}
+
 	// POST /admin/api/resources/{slug}/{id}/actions/{action}
 	if len(segs) == 4 && segs[2] == "actions" && r.Method == http.MethodPost {
 		var body map[string]any
@@ -1799,6 +2043,44 @@ func (p *Panel) serveCMSAPI(w http.ResponseWriter, r *http.Request, pr *Principa
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 		return
+	}
+
+	if len(segs) == 3 && segs[2] == "collab" {
+		docKey := cType + ":" + id
+		if r.Method == http.MethodGet {
+			since, _ := strconv.ParseUint(r.URL.Query().Get("since"), 10, 64)
+			if pr != nil && pr.ID != "" {
+				_, _ = p.collab.Heartbeat(ctx, docKey, CollabPeer{
+					ActorID: pr.ID,
+					Name:    pr.Name,
+				})
+			}
+			snap, err := p.collab.Snapshot(ctx, docKey, since)
+			if err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, snap)
+			return
+		}
+		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, p.maxReqBytes)
+			var op CollabOperation
+			if err := json.NewDecoder(r.Body).Decode(&op); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+				return
+			}
+			if pr != nil && pr.ID != "" {
+				op.ActorID = pr.ID
+			}
+			snap, err := p.collab.ApplyOp(ctx, docKey, op)
+			if err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, snap)
+			return
+		}
 	}
 
 	if len(segs) == 3 && segs[2] == "transition" && r.Method == http.MethodPost {
@@ -2105,6 +2387,26 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 		return
 	}
 
+	// Themes & Preview Switcher HTML routes: /admin/themes
+	if len(segs) == 1 && segs[0] == "themes" && !p.cfg.DisableCMS {
+		if r.Method == http.MethodPost {
+			th, err := p.SetActiveTheme(ctx, pr, r.FormValue("theme_id"))
+			if err != nil {
+				http.Redirect(w, r, p.prefix+"/themes?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, p.prefix+"/themes?flash="+url.QueryEscape("Activated theme "+th.Title), http.StatusSeeOther)
+			return
+		}
+		samples := p.ListContent(effectiveTenantID(pr, true), "", "", "")
+		body := renderThemesBody(p.prefix, p.Themes(), p.ActiveTheme().ID, samples, func(cType, cID, thID string) string {
+			tok, _ := p.IssuePreviewToken(pr, cType, cID, thID, 0, 2*time.Hour)
+			return p.prefix + "/preview?token=" + url.QueryEscape(tok)
+		}, csrfToken)
+		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("themes", "Themes & Preview"), body))
+		return
+	}
+
 	// Menus HTML routes: /admin/menus
 	if len(segs) == 1 && segs[0] == "menus" && !p.cfg.DisableCMS {
 		if r.Method == http.MethodPost {
@@ -2198,7 +2500,7 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 				writeDomainError(w, err)
 				return
 			}
-			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("resource:"+spec.Slug, spec.Title), renderResourceIndexBody(p.prefix, spec, res, lq, csrfToken)))
+			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("resource:"+spec.Slug, spec.Title), renderResourceIndexBody(p.prefix, spec, res, lq, r.URL.Query().Get("view"), csrfToken)))
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -2276,6 +2578,16 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 			http.Redirect(w, r, fmt.Sprintf("%s/%s?flash=%s", resBase, url.PathEscape(id), url.QueryEscape("Changes saved.")), http.StatusSeeOther)
 			return
 		}
+	}
+
+	if len(segs) == 3 && segs[2] == "transition" && r.Method == http.MethodPost {
+		nextSt := r.FormValue("state")
+		if _, err := p.TransitionRecord(ctx, pr, slug, id, nextSt); err != nil {
+			http.Redirect(w, r, fmt.Sprintf("%s/%s?err=%s", resBase, url.PathEscape(id), url.QueryEscape(err.Error())), http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, fmt.Sprintf("%s/%s?flash=%s", resBase, url.PathEscape(id), url.QueryEscape("Transitioned state to "+nextSt)), http.StatusSeeOther)
+		return
 	}
 
 	if len(segs) == 3 && segs[2] == "delete" && r.Method == http.MethodPost {
@@ -2356,7 +2668,9 @@ func (p *Panel) serveCMSHTML(w http.ResponseWriter, r *http.Request, pr *Princip
 	if len(segs) == 2 && segs[1] == "new" && r.Method == http.MethodGet {
 		terms := p.listTerms(tid, "")
 		media, _ := p.media.List(ctx, tid, "")
-		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("cms:"+ct.Slug, "New "+ct.Title), renderCMSEditorBody(p.prefix, ct, ContentItem{}, true, nil, terms, media, nil, csrfToken)))
+		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("cms:"+ct.Slug, "New "+ct.Title), renderCMSEditorBody(p.prefix, ct, ContentItem{}, true, nil, terms, media, nil, csrfToken, cmsEditorViewExtras{
+			CustomBlockTypes: p.CustomBlockTypes(),
+		})))
 		return
 	}
 
@@ -2370,7 +2684,16 @@ func (p *Panel) serveCMSHTML(w http.ResponseWriter, r *http.Request, pr *Princip
 			}
 			terms := p.listTerms(tid, "")
 			media, _ := p.media.List(ctx, tid, "")
-			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("cms:"+ct.Slug, item.Title), renderCMSEditorBody(p.prefix, ct, item, false, revs, terms, media, nil, csrfToken)))
+			previewLinks := make(map[string]string)
+			for _, th := range p.Themes() {
+				if tok, tErr := p.IssuePreviewToken(pr, ct.Slug, item.ID, th.ID, item.CurrentRevision, 2*time.Hour); tErr == nil {
+					previewLinks[th.Title] = p.prefix + "/preview?token=" + url.QueryEscape(tok)
+				}
+			}
+			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("cms:"+ct.Slug, item.Title), renderCMSEditorBody(p.prefix, ct, item, false, revs, terms, media, nil, csrfToken, cmsEditorViewExtras{
+				CustomBlockTypes: p.CustomBlockTypes(),
+				PreviewLinks:     previewLinks,
+			})))
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -2385,6 +2708,44 @@ func (p *Panel) serveCMSHTML(w http.ResponseWriter, r *http.Request, pr *Princip
 				return
 			}
 			http.Redirect(w, r, fmt.Sprintf("%s/%s?flash=%s", cmsBase, url.PathEscape(id), url.QueryEscape(fmt.Sprintf("Saved revision v%d.", saved.CurrentRevision))), http.StatusSeeOther)
+			return
+		}
+	}
+
+	if len(segs) == 3 && segs[2] == "collab" {
+		docKey := cType + ":" + id
+		if r.Method == http.MethodGet {
+			since, _ := strconv.ParseUint(r.URL.Query().Get("since"), 10, 64)
+			if pr != nil && pr.ID != "" {
+				_, _ = p.collab.Heartbeat(ctx, docKey, CollabPeer{
+					ActorID: pr.ID,
+					Name:    pr.Name,
+				})
+			}
+			snap, err := p.collab.Snapshot(ctx, docKey, since)
+			if err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, snap)
+			return
+		}
+		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, p.maxReqBytes)
+			var op CollabOperation
+			if err := json.NewDecoder(r.Body).Decode(&op); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+				return
+			}
+			if pr != nil && pr.ID != "" {
+				op.ActorID = pr.ID
+			}
+			snap, err := p.collab.ApplyOp(ctx, docKey, op)
+			if err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, snap)
 			return
 		}
 	}
@@ -2435,13 +2796,28 @@ func (p *Panel) buildListQuery(r *http.Request, pr *Principal, spec ResourceSpec
 		}
 	}
 	filters := make(map[string]string)
+	sortField := strings.TrimSpace(q.Get("sort"))
+	sortDesc := strings.EqualFold(strings.TrimSpace(q.Get("dir")), "desc")
+
+	if viewSlug := strings.TrimSpace(q.Get("view")); viewSlug != "" {
+		for _, sv := range spec.SavedViews {
+			if sv.Slug == viewSlug {
+				for fk, fv := range sv.Filters {
+					filters[fk] = fv
+				}
+				if sortField == "" && sv.SortField != "" {
+					sortField = sv.SortField
+					sortDesc = sv.SortDesc
+				}
+				break
+			}
+		}
+	}
 	for _, flt := range spec.Filters {
 		if v := strings.TrimSpace(q.Get("filter_" + flt.Field)); v != "" {
 			filters[flt.Field] = v
 		}
 	}
-	sortField := strings.TrimSpace(q.Get("sort"))
-	sortDesc := strings.EqualFold(strings.TrimSpace(q.Get("dir")), "desc")
 	if sortField == "" || !sortable[sortField] {
 		sortField = spec.DefaultSort
 		sortDesc = spec.DefaultSortDesc
@@ -2456,6 +2832,62 @@ func (p *Panel) buildListQuery(r *http.Request, pr *Principal, spec ResourceSpec
 		Page:             parsePageInt(q.Get("page"), 1),
 		PerPage:          parsePageInt(q.Get("per_page"), 25),
 	}
+}
+
+func (p *Panel) serveSignedPreview(w http.ResponseWriter, r *http.Request) {
+	tok := r.URL.Query().Get("token")
+	claims, ok := p.VerifyPreviewToken(tok)
+	if !ok {
+		writeJSONError(w, http.StatusForbidden, "INVALID_PREVIEW_TOKEN", "invalid or expired preview token", nil)
+		return
+	}
+	item, revs, err := p.GetContent(claims.TenantID, claims.ContentType, claims.ContentID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	rev := item.CurrentRevision
+	if claims.Revision > 0 && claims.Revision != item.CurrentRevision {
+		for _, rv := range revs {
+			if rv.Revision == claims.Revision {
+				item.Title = rv.Title
+				item.Excerpt = rv.Excerpt
+				item.Status = rv.Status
+				p.mu.RLock()
+				custom := make(map[string]CustomBlockSpec, len(p.customBlocks))
+				for k, v := range p.customBlocks {
+					custom[k] = v
+				}
+				p.mu.RUnlock()
+				rendered, _ := RenderBlocksHTMLWithCustom(r.Context(), rv.Blocks, custom)
+				item.RenderedHTML = rendered
+				rev = rv.Revision
+				break
+			}
+		}
+	}
+	p.mu.RLock()
+	th, hasTheme := p.themes[claims.ThemeID]
+	p.mu.RUnlock()
+	if !hasTheme {
+		th = p.ActiveTheme()
+	}
+
+	allThemes := p.Themes()
+	switcher := make(map[string]string, len(allThemes))
+	for _, cand := range allThemes {
+		if candTok, sErr := signPreviewToken(p.csrf.secret, PreviewClaims{
+			ContentType: claims.ContentType,
+			ContentID:   claims.ContentID,
+			ThemeID:     cand.ID,
+			Revision:    rev,
+			TenantID:    claims.TenantID,
+			ExpiresUnix: claims.ExpiresUnix,
+		}); sErr == nil {
+			switcher[cand.ID] = p.prefix + "/preview?token=" + url.QueryEscape(candTok)
+		}
+	}
+	writeHTML(w, http.StatusOK, renderSignedPreviewHTML(p.prefix, th, item, rev, allThemes, switcher))
 }
 
 func (p *Panel) resolveVisibleWidgets(ctx context.Context, pr *Principal) []WidgetData {

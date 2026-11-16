@@ -65,6 +65,7 @@ func renderShellHTML(ctx uiLayoutContext, bodyHTML string) string {
 		writeNavItem(&b, ctx.Prefix+"/media", "Media Library", ctx.ActiveNav == "media")
 		writeNavItem(&b, ctx.Prefix+"/taxonomies", "Taxonomies", ctx.ActiveNav == "taxonomies")
 		writeNavItem(&b, ctx.Prefix+"/menus", "Navigation Menus", ctx.ActiveNav == "menus")
+		writeNavItem(&b, ctx.Prefix+"/themes", "Themes & Preview", ctx.ActiveNav == "themes")
 		b.WriteString("        </ul>\n      </div>\n")
 	}
 
@@ -91,6 +92,7 @@ func renderShellHTML(ctx uiLayoutContext, bodyHTML string) string {
 	b.WriteString("          <button class=\"rg-btn\" type=\"button\" data-rg-open-palette=\"true\" aria-haspopup=\"dialog\">Command Palette (Cmd+K)</button>\n")
 	b.WriteString("        </form>\n")
 	b.WriteString("        <div class=\"rg-topbar-actions\">\n")
+	b.WriteString("          <button class=\"rg-btn rg-btn-sm\" type=\"button\" data-rg-cycle-theme=\"true\">Theme: auto</button>\n")
 	if ctx.Principal != nil {
 		label := ctx.Principal.Name
 		if label == "" {
@@ -256,7 +258,7 @@ func renderAuditTableHTML(audits []AuditEntry) string {
 	return b.String()
 }
 
-func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q ListQuery, csrfToken string) string {
+func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q ListQuery, activeView, csrfToken string) string {
 	var b strings.Builder
 	escPrefix := html.EscapeString(prefix)
 	resBase := fmt.Sprintf("%s/resources/%s", escPrefix, html.EscapeString(spec.Slug))
@@ -274,6 +276,23 @@ func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q
 		fmt.Fprintf(&b, "<a class=\"rg-btn rg-btn-primary\" href=\"%s/new\">+ New %s</a>", resBase, html.EscapeString(singularName(spec.SingularTitle, spec.Title)))
 	}
 	b.WriteString("</div></div>\n")
+
+	if len(spec.SavedViews) > 0 {
+		b.WriteString("<div class=\"rg-toolbar\" role=\"tablist\" aria-label=\"Saved resource views\"><div class=\"rg-inline-form\">")
+		allCls := "rg-btn rg-btn-sm"
+		if activeView == "" {
+			allCls += " rg-btn-primary"
+		}
+		fmt.Fprintf(&b, "<a class=\"%s\" href=\"%s\">All %s</a>", allCls, resBase, html.EscapeString(spec.Title))
+		for _, sv := range spec.SavedViews {
+			cls := "rg-btn rg-btn-sm"
+			if activeView == sv.Slug {
+				cls += " rg-btn-primary"
+			}
+			fmt.Fprintf(&b, "<a class=\"%s\" href=\"%s?view=%s\">%s</a>", cls, resBase, html.EscapeString(url.QueryEscape(sv.Slug)), html.EscapeString(sv.Label))
+		}
+		b.WriteString("</div></div>\n")
+	}
 
 	// Search & Filter bar
 	fmt.Fprintf(&b, "<form class=\"rg-toolbar\" method=\"get\" action=\"%s\">\n", resBase)
@@ -469,6 +488,26 @@ func renderResourceFormBody(prefix string, spec ResourceSpec, rec Record, isCrea
 	b.WriteString("</form>\n</div>\n")
 
 	if !isCreate && id != "" {
+		if spec.Workflow != nil && spec.Workflow.StateField != "" {
+			curState := fmt.Sprint(rec[spec.Workflow.StateField])
+			if curState == "" || rec[spec.Workflow.StateField] == nil {
+				curState = spec.Workflow.Initial
+			}
+			nextStates := spec.Workflow.Transitions[curState]
+			b.WriteString("<section class=\"rg-card\" aria-label=\"Resource workflow\"><h2 class=\"rg-card-title\">Workflow State Machine</h2>")
+			fmt.Fprintf(&b, "<p>Current State (<code>%s</code>): <span class=\"rg-badge rg-badge-info\">%s</span></p>",
+				html.EscapeString(spec.Workflow.StateField), html.EscapeString(curState))
+			if len(nextStates) > 0 {
+				b.WriteString("<div class=\"rg-inline-form\">")
+				for _, ns := range nextStates {
+					fmt.Fprintf(&b, "<form class=\"rg-inline-form\" method=\"post\" action=\"%s/transition\"><input type=\"hidden\" name=\"_csrf\" value=\"%s\"><input type=\"hidden\" name=\"state\" value=\"%s\"><button class=\"rg-btn rg-btn-sm rg-btn-primary\" type=\"submit\">Transition &rarr; %s</button></form>",
+						actionURL, html.EscapeString(csrfToken), html.EscapeString(ns), html.EscapeString(ns))
+				}
+				b.WriteString("</div>")
+			}
+			b.WriteString("</section>\n")
+		}
+
 		// Row actions & Delete card
 		var rowActions []ActionSpec
 		names := make([]string, 0, len(spec.Actions))
@@ -662,6 +701,11 @@ func renderCMSIndexBody(prefix string, ct ContentTypeSpec, items []ContentItem, 
 	return b.String()
 }
 
+type cmsEditorViewExtras struct {
+	CustomBlockTypes []string
+	PreviewLinks     map[string]string // themeTitle -> signed /admin/preview?token=...
+}
+
 func renderCMSEditorBody(
 	prefix string,
 	ct ContentTypeSpec,
@@ -672,7 +716,12 @@ func renderCMSEditorBody(
 	mediaItems []MediaItem,
 	verr *ValidationError,
 	csrfToken string,
+	extras ...cmsEditorViewExtras,
 ) string {
+	var ext cmsEditorViewExtras
+	if len(extras) > 0 {
+		ext = extras[0]
+	}
 	var b strings.Builder
 	escPrefix := html.EscapeString(prefix)
 	cmsBase := fmt.Sprintf("%s/cms/%s", escPrefix, html.EscapeString(ct.Slug))
@@ -713,9 +762,13 @@ func renderCMSEditorBody(
 	}
 
 	if ct.SupportsBlocks {
+		if !isCreate && item.ID != "" {
+			collabURL := fmt.Sprintf("%s/api/cms/%s/%s/collab", escPrefix, html.EscapeString(ct.Slug), html.EscapeString(url.PathEscape(item.ID)))
+			fmt.Fprintf(&b, "  <div class=\"rg-collab-bar\" data-rg-collab-endpoint=\"%s\"><span data-rg-collab-peers=\"true\">Collaborative CRDT Session Active</span><span class=\"rg-badge\">Peritext + MoveTree Ready</span></div>\n", collabURL)
+		}
 		b.WriteString("  <div class=\"rg-field\">\n")
 		b.WriteString("    <label class=\"rg-label\" for=\"field-blocks-json\">Structured Block Studio</label>\n")
-		b.WriteString("    <div data-rg-block-composer=\"true\"></div>\n")
+		fmt.Fprintf(&b, "    <div data-rg-block-composer=\"true\" data-rg-custom-blocks=\"%s\"></div>\n", html.EscapeString(strings.Join(ext.CustomBlockTypes, ",")))
 		b.WriteString("    <p class=\"rg-help\">Canonical structured JSON blocks (works directly without JavaScript or via visual Block Studio controls above):</p>\n")
 		fmt.Fprintf(&b, "    <textarea id=\"field-blocks-json\" class=\"rg-textarea rg-textarea-mono\" name=\"blocks_json\" rows=\"8\">%s</textarea>\n", html.EscapeString(blocksJSON))
 		if len(blockErrs) > 0 {
@@ -769,8 +822,35 @@ func renderCMSEditorBody(
 	}
 	b.WriteString("</div>\n")
 
-	// Right column: Editorial Workflow + Revisions
+	// Right column: Editorial Workflow + Theme Preview + Outline + Revisions
 	b.WriteString("<div>\n")
+	if ct.SupportsBlocks {
+		b.WriteString("<section class=\"rg-card\" aria-label=\"Document outline\"><h2 class=\"rg-card-title\">Document Outline</h2><ul class=\"rg-nav-list\" data-rg-block-outline=\"true\">")
+		hasHeading := false
+		for _, blk := range item.Blocks {
+			if blk.Type == "heading" && blk.Text != "" {
+				hasHeading = true
+				fmt.Fprintf(&b, "<li>H%d · %s</li>", max(1, blk.Level), html.EscapeString(blk.Text))
+			}
+		}
+		if !hasHeading {
+			b.WriteString("<li class=\"rg-help\">Add Heading blocks to generate an outline.</li>")
+		}
+		b.WriteString("</ul></section>\n")
+	}
+	if !isCreate && len(ext.PreviewLinks) > 0 {
+		b.WriteString("<section class=\"rg-card\" aria-label=\"Visual theme preview\"><h2 class=\"rg-card-title\">Live Theme &amp; Draft Preview</h2><p class=\"rg-help\">HMAC-SHA256 signed shareable preview links (safe for unpublished drafts without mutating live theme):</p><div class=\"rg-inline-form\">")
+		themeNames := make([]string, 0, len(ext.PreviewLinks))
+		for k := range ext.PreviewLinks {
+			themeNames = append(themeNames, k)
+		}
+		slices.Sort(themeNames)
+		for _, tn := range themeNames {
+			fmt.Fprintf(&b, "<a class=\"rg-btn rg-btn-sm\" href=\"%s\" target=\"_blank\" rel=\"noopener\">Preview: %s</a>",
+				html.EscapeString(ext.PreviewLinks[tn]), html.EscapeString(tn))
+		}
+		b.WriteString("</div></section>\n")
+	}
 	if !isCreate {
 		b.WriteString("<section class=\"rg-card\" aria-label=\"Publishing workflow\"><h2 class=\"rg-card-title\">Editorial Workflow</h2>\n")
 		fmt.Fprintf(&b, "<p>Current Status: <span class=\"rg-badge rg-badge-%s\">%s</span></p>\n",
@@ -951,4 +1031,68 @@ func parsePageInt(s string, def int) int {
 		return def
 	}
 	return n
+}
+
+func renderThemesBody(prefix string, themes []ThemeSpec, activeThemeID string, sampleItems []ContentItem, previewBuilder func(cType, cID, themeID string) string, csrfToken string) string {
+	var b strings.Builder
+	escPrefix := html.EscapeString(prefix)
+	b.WriteString("<div class=\"rg-page-header\"><div><h1 class=\"rg-page-title\">Visual Themes &amp; Signed Preview Switcher</h1><p class=\"rg-subtitle\">Switch active publication theme or generate signed, non-destructive stakeholder preview URLs for any draft or published page.</p></div></div>\n")
+
+	b.WriteString("<div class=\"rg-grid-kpi\">\n")
+	for _, th := range themes {
+		b.WriteString("<article class=\"rg-card\">\n")
+		fmt.Fprintf(&b, "  <h2 class=\"rg-card-title\">%s</h2>\n", html.EscapeString(th.Title))
+		fmt.Fprintf(&b, "  <p class=\"rg-help\">%s · Palette: <code>%s</code></p>\n", html.EscapeString(th.Description), html.EscapeString(th.PaletteTone))
+		if th.ID == activeThemeID {
+			b.WriteString("  <span class=\"rg-badge rg-badge-success\">Active Production Theme</span>\n")
+		} else {
+			fmt.Fprintf(&b, "  <form method=\"post\" action=\"%s/themes\"><input type=\"hidden\" name=\"_csrf\" value=\"%s\"><input type=\"hidden\" name=\"theme_id\" value=\"%s\"><button class=\"rg-btn rg-btn-sm rg-btn-primary\" type=\"submit\">Activate Theme</button></form>\n",
+				escPrefix, html.EscapeString(csrfToken), html.EscapeString(th.ID))
+		}
+		if len(sampleItems) > 0 && previewBuilder != nil {
+			pURL := previewBuilder(sampleItems[0].Type, sampleItems[0].ID, th.ID)
+			fmt.Fprintf(&b, "  <p><a class=\"rg-btn rg-btn-sm\" href=\"%s\" target=\"_blank\" rel=\"noopener\">Preview %q in %s</a></p>\n",
+				html.EscapeString(pURL), html.EscapeString(sampleItems[0].Title), html.EscapeString(th.Title))
+		}
+		b.WriteString("</article>\n")
+	}
+	b.WriteString("</div>\n")
+	return b.String()
+}
+
+func renderSignedPreviewHTML(prefix string, theme ThemeSpec, item ContentItem, rev int, allThemes []ThemeSpec, switcherLinks map[string]string) string {
+	var b strings.Builder
+	escPrefix := html.EscapeString(prefix)
+	tone := theme.PaletteTone
+	if tone == "" {
+		tone = "light"
+	}
+	b.WriteString("<!DOCTYPE html>\n")
+	fmt.Fprintf(&b, "<html lang=\"en\" data-rg-theme=\"%s\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n", html.EscapeString(tone))
+	fmt.Fprintf(&b, "  <title>Preview: %s (%s)</title>\n", html.EscapeString(item.Title), html.EscapeString(theme.Title))
+	fmt.Fprintf(&b, "  <link rel=\"stylesheet\" href=\"%s/assets/admin.css\">\n</head>\n", escPrefix)
+	fmt.Fprintf(&b, "<body class=\"rg-admin-body\" data-rg-theme=\"%s\">\n", html.EscapeString(tone))
+	b.WriteString("  <header class=\"rg-preview-banner\" role=\"region\" aria-label=\"Theme preview controls\">\n")
+	fmt.Fprintf(&b, "    <div><strong>Signed Theme Preview</strong> · Content: <em>%s</em> (v%d, status: %s) · Theme: <span class=\"rg-badge\">%s</span></div>\n",
+		html.EscapeString(item.Title), rev, html.EscapeString(string(item.Status)), html.EscapeString(theme.Title))
+	b.WriteString("    <div class=\"rg-inline-form\">")
+	for _, cand := range allThemes {
+		if link := switcherLinks[cand.ID]; link != "" {
+			cls := "rg-btn rg-btn-sm"
+			if cand.ID == theme.ID {
+				cls += " rg-btn-primary"
+			}
+			fmt.Fprintf(&b, "<a class=\"%s\" href=\"%s\">%s</a>", cls, html.EscapeString(link), html.EscapeString(cand.Title))
+		}
+	}
+	b.WriteString("</div>\n  </header>\n")
+	b.WriteString("  <main class=\"rg-main\"><article class=\"rg-card\">\n")
+	fmt.Fprintf(&b, "    <h1 class=\"rg-page-title\">%s</h1>\n", html.EscapeString(item.Title))
+	if item.Excerpt != "" {
+		fmt.Fprintf(&b, "    <p class=\"rg-subtitle\">%s</p>\n", html.EscapeString(item.Excerpt))
+	}
+	b.WriteString("    <hr>\n")
+	b.WriteString(item.RenderedHTML)
+	b.WriteString("  </article></main>\n</body>\n</html>\n")
+	return b.String()
 }
