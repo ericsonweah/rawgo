@@ -444,7 +444,7 @@ func SolveEdmondsKarpOracle(n, src, sink int, edges [][3]int64) int64 {
 }
 
 // PresetCherkasskyGoldbergSpec returns deterministic topologies ("resilient_anycast_mesh",
-// "warn_trunk_margin_squeeze", "choke_severed_backbone_cut") for RawXForge & MVC.
+// "warn_trunk_margin_squeeze", "choke_severed_backbone_cut") for RawGo & MVC.
 func PresetCherkasskyGoldbergSpec(preset, topologyName string) CherkasskyGoldbergSpec {
 	name := strings.TrimSpace(topologyName)
 	if name == "" {

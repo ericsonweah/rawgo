@@ -1606,6 +1606,1581 @@
       "name": "admin",
       "module_path": "github.com/ericsonweah/rawgo/primitives/admin",
       "version": "v0.5.0"
+    },
+    {
+      "name": "aaa",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/aaa",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "aatree",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/aatree",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "admmconvex",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/admmconvex",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ahocorasick",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ahocorasick",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ahujaorlinflow",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ahujaorlinflow",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ahujaorlinradix",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ahujaorlinradix",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "aitken",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/aitken",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "allauzenraffinot",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/allauzenraffinot",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "apostolico",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/apostolico",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "apostolicobreslauer",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/apostolicobreslauer",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "apostolicogiancarlo",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/apostolicogiancarlo",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "apostolicopreparata",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/apostolicopreparata",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "astar",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/astar",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "aumanncep",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/aumanncep",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "avltree",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/avltree",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "badkobehruns",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/badkobehruns",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "baezayatesgonnet",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/baezayatesgonnet",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bannai",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bannai",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bannaikubica",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bannaikubica",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bannaistirling",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bannaistirling",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bannaitandem",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bannaitandem",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "barahonatardos",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/barahonatardos",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "barycentric",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/barycentric",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "beliefprop",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/beliefprop",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bellmanford",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bellmanford",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bendersdecomp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bendersdecomp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "berryravindran",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/berryravindran",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bicg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bicg",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "biconnected",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/biconnected",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "birkhoffvon",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/birkhoffvon",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "blackwell",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/blackwell",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bndm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bndm",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "booth",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/booth",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "boruvka",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/boruvka",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "borwein",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/borwein",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "boyermoore",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/boyermoore",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bplustree",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bplustree",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "branchbound",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/branchbound",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "brent",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/brent",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "breslauercolussimignosi",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/breslauercolussimignosi",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "breslauerduel",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/breslauerduel",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "brezinshanks",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/brezinshanks",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "brezinskiepsilon",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/brezinskiepsilon",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "brezinskilevin",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/brezinskilevin",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "brezinskitheta",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/brezinskitheta",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "brezinskithiele",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/brezinskithiele",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bulirschstoer",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bulirschstoer",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "byzquorum",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/byzquorum",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cbf",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cbf",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cegar",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cegar",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cfrregret",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cfrregret",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cgs",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cgs",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "chanhull",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/chanhull",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cheriyanflow",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cheriyanflow",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cherkasskyblocking",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cherkasskyblocking",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cherkasskygoldberg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cherkasskygoldberg",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cholesky",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cholesky",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "choreography",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/choreography",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cic",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cic",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "clenshawcurtis",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/clenshawcurtis",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cmdp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cmdp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "coleduel",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/coleduel",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "colussi",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/colussi",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "colussigalil",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/colussigalil",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "colussihancart",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/colussihancart",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "commentzwalter",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/commentzwalter",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "conformal",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/conformal",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "conjugategrad",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/conjugategrad",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "conjugateresidual",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/conjugateresidual",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "convexhull",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/convexhull",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "corecoalition",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/corecoalition",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "crochemore",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/crochemore",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "crochemoregalil",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/crochemoregalil",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "crochemoreiliopoulos",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/crochemoreiliopoulos",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "crochemorelecroq",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/crochemorelecroq",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "crochemoreperrin",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/crochemoreperrin",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "crochemoreriposta",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/crochemoreriposta",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "crochemoreroutine",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/crochemoreroutine",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "crochemorerytter",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/crochemorerytter",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cvares",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cvares",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "dantzigwolfe",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dantzigwolfe",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "dc3skew",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dc3skew",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ddl",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ddl",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "dekkerroot",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dekkerroot",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "deolindalyndon",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/deolindalyndon",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "dialshortest",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dialshortest",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "dijkstra",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dijkstra",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "dpor",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dpor",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "driftpenalty",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/driftpenalty",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "drummondlevin",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/drummondlevin",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "dualaveraging",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dualaveraging",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "duval",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/duval",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "edmondsblossom",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/edmondsblossom",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "edmondsbranching",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/edmondsbranching",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "edmondskarp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/edmondskarp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ellipsoid",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ellipsoid",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "eprocess",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/eprocess",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "eulerian",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/eulerian",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "eulertourtree",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/eulertourtree",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "farkasdual",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/farkasdual",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "fejer",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fejer",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "filonquad",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/filonquad",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "fjs",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fjs",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "floaterhormann",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/floaterhormann",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "floydcycle",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/floydcycle",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "floydwarshall",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/floydwarshall",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "fordfulkerson",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fordfulkerson",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "fordsidi",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fordsidi",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "fraenkelsimpson",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fraenkelsimpson",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "fraenkelsquares",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fraenkelsquares",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "franeksmyth",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/franeksmyth",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "frankwolfelp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/frankwolfelp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gabowmincut",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gabowmincut",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gabowscaling",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gabowscaling",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gabowscc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gabowscc",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "galeshapley",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/galeshapley",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "galilamir",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/galilamir",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "galilgiancarlo",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/galilgiancarlo",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "galilpark",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/galilpark",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "galilseiferas",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/galilseiferas",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "garbled",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/garbled",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gasieniecgalil",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gasieniecgalil",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gausschebyshev",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gausschebyshev",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gausshermite",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gausshermite",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gaussjacobi",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gaussjacobi",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gausskronrod",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gausskronrod",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gausslaguerre",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gausslaguerre",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gausslobatto",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gausslobatto",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gaussradau",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gaussradau",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gcr",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gcr",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gittinsindex",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gittinsindex",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gmres",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gmres",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "goldbergblocking",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/goldbergblocking",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "goldbergrao",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/goldbergrao",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "goldbergtarjan",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/goldbergtarjan",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "goldbergtarjanradix",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/goldbergtarjanradix",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "goldensection",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/goldensection",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gomorycut",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gomorycut",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "graggbulirsch",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/graggbulirsch",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "grahamscan",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/grahamscan",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gusfield",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gusfield",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gusfieldtandem",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gusfieldtandem",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "halleyroot",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/halleyroot",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "haoorlin",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/haoorlin",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "hawkesproc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/hawkesproc",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "heavyedgepath",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/heavyedgepath",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "hinfinity",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/hinfinity",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "hjireach",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/hjireach",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "homeier",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/homeier",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "homeierjtrans",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/homeierjtrans",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "horspool",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/horspool",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "hott",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/hott",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "hungarian",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/hungarian",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "hyperprop",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/hyperprop",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "idrs",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/idrs",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "iliopoulosruns",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/iliopoulosruns",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "illinoisroot",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/illinoisroot",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "inducedsa",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/inducedsa",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "intervalode",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/intervalode",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "isotonicreg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/isotonicreg",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "jarvismarch",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/jarvismarch",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "jeuring",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/jeuring",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "johnsonsapsp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/johnsonsapsp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kaczmarz",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kaczmarz",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kalmanukf",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kalmanukf",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kargermincut",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kargermincut",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kargerstein",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kargerstein",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "karkkainensanders",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/karkkainensanders",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "karmarkar",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/karmarkar",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "karpmillerrosenberg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/karpmillerrosenberg",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "karppratt",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/karppratt",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "karzanovflow",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/karzanovflow",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kasai",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kasai",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kat",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kat",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kellycriterion",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kellycriterion",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kingrao",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kingrao",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kirkpatrickseidel",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kirkpatrickseidel",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kleincyclecanceling",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kleincyclecanceling",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kmp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kmp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kolpakovkucherov",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kolpakovkucherov",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kolpakovruns",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kolpakovruns",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "koopman",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/koopman",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kosarajuscc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kosarajuscc",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kruskal",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kruskal",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kubicaruns",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kubicaruns",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kuhnmunkres",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kuhnmunkres",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "lagrangiandual",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lagrangiandual",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "larssonsadakane",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/larssonsadakane",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "levinson",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/levinson",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "levinu",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/levinu",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "levinutrans",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/levinutrans",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "levinutransform",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/levinutransform",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "levinvtrans",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/levinvtrans",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "levinweniger",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/levinweniger",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "linearlogic",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/linearlogic",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "linkcuttree",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/linkcuttree",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "lsmr",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lsmr",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "lsqr",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lsqr",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "lubkinw",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lubkinw",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "mainlorentz",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mainlorentz",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "mainlorentzmax",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mainlorentzmax",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "mainlorentzruns",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mainlorentzruns",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "mainlorentzsquares",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mainlorentzsquares",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "manbermyers",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/manbermyers",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "matrixprofile",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/matrixprofile",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "matula",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/matula",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "maxplus",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/maxplus",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "meanfield",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/meanfield",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "meanpayoff",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/meanpayoff",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "merkle",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/merkle",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "minres",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/minres",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "mirrorprox",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mirrorprox",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "mkmflow",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mkmflow",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "monotonechain",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/monotonechain",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "mullerroot",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mullerroot",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "myersbitvector",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/myersbitvector",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "nagamochi",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/nagamochi",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "nagamochiibaraki",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/nagamochiibaraki",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "neldermead",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/neldermead",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "newtoncotes",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/newtoncotes",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "orlinlinmincost",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/orlinlinmincost",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "orlinmaxflow",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/orlinmaxflow",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "orlinscaling",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/orlinscaling",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "outofkilter",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/outofkilter",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "overholtprocess",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/overholtprocess",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "padbergrao",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/padbergrao",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "pagerank",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pagerank",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "paritygame",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/paritygame",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "patriciatrie",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/patriciatrie",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "pomdp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pomdp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "pontryagin",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pontryagin",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "preflowpush",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/preflowpush",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "prim",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/prim",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "prismmdp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/prismmdp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "proximalgrad",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/proximalgrad",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "qmr",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/qmr",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "qrhouseholder",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/qrhouseholder",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "quickhull",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/quickhull",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "rabinkarp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/rabinkarp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "radoszewskiruns",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/radoszewskiruns",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "raita",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/raita",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ramadge",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ramadge",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "redblack",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/redblack",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "relalg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/relalg",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "relyguarantee",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/relyguarantee",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "remez",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/remez",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "reversecolussi",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/reversecolussi",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "reversefactor",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/reversefactor",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "rhmpc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/rhmpc",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ridderroot",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ridderroot",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "romberg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/romberg",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "roughpath",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/roughpath",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "scapegoattree",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/scapegoattree",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sdfdataflow",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sdfdataflow",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "seplogic",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/seplogic",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sheaf",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sheaf",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "shiftor",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/shiftor",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "shiloachvishkin",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/shiloachvishkin",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "shubertpiyavskii",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/shubertpiyavskii",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sididtrans",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sididtrans",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sidiw",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sidiw",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "simonautomaton",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/simonautomaton",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "simonstrings",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/simonstrings",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "simplex",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/simplex",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "simpsonquad",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/simpsonquad",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sinkhornbary",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sinkhornbary",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sinkhornknopp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sinkhornknopp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "skiplist",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/skiplist",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sleatortarjanflow",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sleatortarjanflow",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "smithsearch",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/smithsearch",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "smythrun",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/smythrun",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sncbounds",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sncbounds",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sosprog",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sosprog",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "spfa",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/spfa",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "splaytree",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/splaytree",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "steffensen",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/steffensen",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "steinvariational",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/steinvariational",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "stlrobust",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/stlrobust",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "stoerneville",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/stoerneville",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "stoyegusfield",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/stoyegusfield",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "subgradient",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/subgradient",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "submodular",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/submodular",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "suffixautomaton",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/suffixautomaton",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sundaysearch",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sundaysearch",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "symmlq",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/symmlq",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "tanhsinh",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tanhsinh",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "tardosmincost",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tardosmincost",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "tarjanbridge",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tarjanbridge",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "tarjanlca",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tarjanlca",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "tarjanscc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tarjanscc",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "tarjanvishkin",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tarjanvishkin",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "tfqmr",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tfqmr",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "thiele",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/thiele",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "thompsonsamp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/thompsonsamp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "treap",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/treap",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "tunedbm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tunedbm",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "turbobm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/turbobm",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "twoalphabet",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/twoalphabet",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "twoway",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/twoway",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ukkonenlcp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ukkonenlcp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "vcgmech",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/vcgmech",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "vishkinwitness",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/vishkinwitness",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "viterbihmm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/viterbihmm",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "waldsequential",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/waldsequential",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "wassersteindro",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/wassersteindro",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "waveletrg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/waveletrg",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "wbtree",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/wbtree",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "weintraubcyclecanceling",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/weintraubcyclecanceling",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "weniger",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/weniger",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "wumanber",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/wumanber",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "wynnepsilon",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/wynnepsilon",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "wynnrho",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/wynnrho",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "zalgorithm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/zalgorithm",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "zhutakaoka",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/zhutakaoka",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "zonotope",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/zonotope",
+      "version": "v0.1.0"
     }
   ],
   "Note": "Versions declared by MVC APIs, not proof of published tags or actual local source version."

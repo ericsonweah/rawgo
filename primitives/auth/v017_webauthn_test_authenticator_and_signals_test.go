@@ -19,7 +19,7 @@ func TestVirtualPasskeyAuthenticatorAndManagementSignals(t *testing.T) {
 		Hasher: hasher,
 		WebAuthn: WebAuthnConfig{
 			RPID:           "localhost",
-			RPDisplayName:  "RawXForge Test",
+			RPDisplayName:  "RawGo Auth Test",
 			AllowedOrigins: []string{"http://localhost:8090"},
 			ChallengeTTL:   2 * time.Minute,
 		},

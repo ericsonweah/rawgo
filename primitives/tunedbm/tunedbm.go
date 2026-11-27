@@ -258,7 +258,7 @@ func PresetTunedBMSpec(preset, scannerName string) TunedBMSpec {
 	}
 
 	baseTelemetry := strings.Repeat(
-		"ELF64:RAWX_BUILD_ID=go1.26.1-static;SEC=.rodata.immutable;VER=rawxforge-agent/2.75.0;ABI=SYSV_LINUX_AMD64;PIE=1;RELRO=FULL;",
+		"ELF64:RAWX_BUILD_ID=go1.26.1-static;SEC=.rodata.immutable;VER=rawgocore-agent/2.75.0;ABI=SYSV_LINUX_AMD64;PIE=1;RELRO=FULL;",
 		6,
 	)
 

@@ -65,7 +65,7 @@ It is **not** another standalone primitive and does not re-implement foundationa
 
 ## 1. Capability Ownership Map (selected integration domains)
 
-The current inventory contains 301 primitive modules. See the audit matrix for
+The current inventory contains 616 primitive modules, composed across domain-organized files in `mvc/` and 8 opt-in domain packs in `mvc/packs/*`. See the audit matrix for
 per-module isolation results and outstanding tests. `rawgo-mvc` composes them strictly one-way (`mvc -> primitives/*`):
 
 | Capability Domain | Owning Standalone Primitive(s) | MVC Composition Responsibility (`github.com/ericsonweah/rawgo/mvc`) |

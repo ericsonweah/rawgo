@@ -291,11 +291,11 @@ func PresetAllauzenRaffinotSpec(preset, scannerName string) AllauzenRaffinotSpec
 	if scannerName == "" {
 		scannerName = "allauzenraffinot-597th"
 	}
-	cleanStreamA := "auditd: unit=rawxforge-agent.service op=stage_verify status=ok user=rawxapp euid=1001; " +
+	cleanStreamA := "auditd: unit=rawgocore-agent.service op=stage_verify status=ok user=svcwork euid=1001; " +
 		"auditd: unit=nexos-web.service op=cutover status=healthy tls=v1.3 cipher=AES_256_GCM; " +
 		"auditd: unit=rawnode-api.service op=healthz status=200 latency_ms=2;"
-	cleanStreamB := "sshd[4102]: Accepted publickey for rawxapp from 10.24.0.8 port 51920 ssh2: ED25519; " +
-		"systemd[1]: Started rawxforge-agent.service - RawXForge Host Supervisor; " +
+	cleanStreamB := "sshd[4102]: Accepted publickey for svcwork from 10.24.0.8 port 51920 ssh2: ED25519; " +
+		"systemd[1]: Started rawgocore-agent.service - RawGo Host Supervisor; " +
 		"kernel: nf_tables: table=rawx_egress policy=strict verdict=accept;"
 	cleanStreamC := "oci-layer: sha256=8f4c19a2bb07 manifest=verified slsa=v1.0 zero_third_party=true; " +
 		"acme-http01: domain=staging.pilot.internal cert=ecdsa-p256 sni=active;"

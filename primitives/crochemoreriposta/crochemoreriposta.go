@@ -277,14 +277,14 @@ func PresetCrochemoreRipostaSpec(preset, scannerName string) CrochemoreRipostaSp
 	}
 
 	rules := []SignatureRule{
-		{SigID: "CR-LSM-ENFORCE", Pattern: "AAA_PROFILE=rawxapp:enforce", Severity: "info", RiskWeight: 0},
+		{SigID: "CR-LSM-ENFORCE", Pattern: "AAA_PROFILE=svcwork:enforce", Severity: "info", RiskWeight: 0},
 		{SigID: "CR-UNARY-GUARD", Pattern: "SSSSSSSS", Severity: "info", RiskWeight: 0},
 		{SigID: "CR-CAP-ADMIN", Pattern: "CAP_SYS_ADMIN:probed_drift", Severity: "warn", RiskWeight: 40},
 		{SigID: "CR-FINIT-MOD", Pattern: "SYS_finit_module:UNSIGNED_KO", Severity: "critical", RiskWeight: 95},
 	}
 
 	baseChunk := strings.Repeat(
-		"AAA_PROFILE=rawxapp:enforce|SSSSSS_OK|LSM_HOOK=bprm_check_security:ALLOW|",
+		"AAA_PROFILE=svcwork:enforce|SSSSSS_OK|LSM_HOOK=bprm_check_security:ALLOW|",
 		18,
 	)
 

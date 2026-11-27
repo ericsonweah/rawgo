@@ -25,8 +25,9 @@ type HostChaosGameDayPolicy struct {
 	JitterMS          int64          `json:"jitter_ms,omitempty"`
 	HTTPStatus        int            `json:"http_status,omitempty"`
 	ClockSkewMS       int64          `json:"clock_skew_ms,omitempty"`
-	DurationSeconds   int            `json:"duration_seconds"`
-	MaxInjectedFaults int64          `json:"max_injected_faults"`
+	DurationSeconds    int            `json:"duration_seconds"`
+	MaxInjectedFaults  int64          `json:"max_injected_faults"`
+	BypassPathPrefixes []string       `json:"bypass_path_prefixes,omitempty"`
 }
 
 // HostChaosGameDayMetrics summarizes live execution, deterministic seed replay state, and safety-stop counters.
@@ -212,6 +213,15 @@ func (r *HostChaosGameDayRegistry) HostMetrics(host string) HostChaosGameDayMetr
 	}
 }
 
+func matchesChaosBypassPrefix(reqPath string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if trimmed := strings.TrimSpace(p); trimmed != "" && strings.HasPrefix(reqPath, trimmed) {
+			return true
+		}
+	}
+	return false
+}
+
 // Middleware evaluates active Chaos GameDay policies per request host while enforcing TTL expiry
 // and MaxInjectedFaults safety circuit-breaking.
 func (r *HostChaosGameDayRegistry) Middleware(next http.Handler) http.Handler {
@@ -219,7 +229,7 @@ func (r *HostChaosGameDayRegistry) Middleware(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if strings.HasPrefix(req.URL.Path, "/_rawxforge/") || strings.HasPrefix(req.URL.Path, "/_rawgo/") {
+		if strings.HasPrefix(req.URL.Path, "/_rawgo/") {
 			next.ServeHTTP(w, req)
 			return
 		}
@@ -234,7 +244,7 @@ func (r *HostChaosGameDayRegistry) Middleware(next http.Handler) http.Handler {
 		}
 		r.mu.RUnlock()
 
-		if slot == nil || !pol.Enabled {
+		if slot == nil || !pol.Enabled || matchesChaosBypassPrefix(req.URL.Path, pol.BypassPathPrefixes) {
 			next.ServeHTTP(w, req)
 			return
 		}

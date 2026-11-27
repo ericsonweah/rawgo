@@ -371,7 +371,7 @@ func PresetGalilGiancarloSpec(preset, scannerName string) GalilGiancarloSpec {
 		p = "certified_galil_giancarlo_4n3_clean"
 	}
 
-	baseCleanStream := strings.Repeat("aaabaaabaaac_systemd_exec_ok_rawxapp_uid1001_ed25519_sig=488gg_", 8)
+	baseCleanStream := strings.Repeat("aaabaaabaaac_systemd_exec_ok_svcwork_uid1001_ed25519_sig=488gg_", 8)
 	switch p {
 	case "lead_run_reentry_near_cap_warn":
 		stream := baseCleanStream +

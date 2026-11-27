@@ -567,12 +567,12 @@ func PresetReverseColussiSpec(preset, scannerName string) ReverseColussiSpec {
 		{SigID: "elf-ld-preload-hijack", Pattern: "LD_PRELOAD=/tmp/", Severity: "critical", Weight: 65},
 		{SigID: "memfd-execve-implant", Pattern: "memfd_create:exec", Severity: "critical", Weight: 70},
 		{SigID: "sudoers-nopasswd-drift", Pattern: "NOPASSWD:ALL_DRIFT", Severity: "warn", Weight: 32},
-		{SigID: "rawxapp-nonroot-ok", Pattern: "uid=rawxapp(nonroot)", Severity: "info", Weight: 0},
+		{SigID: "svcwork-nonroot-ok", Pattern: "uid=svcwork(nonroot)", Severity: "info", Weight: 0},
 	}
 
 	switch p {
 	case "elevated_reversecolussi_drift_warn", "warn":
-		stream := strings.Repeat("telemetry=ok uid=rawxapp(nonroot) systemd=healthy ", 14) +
+		stream := strings.Repeat("telemetry=ok uid=svcwork(nonroot) systemd=healthy ", 14) +
 			"audit_notice=NOPASSWD:ALL_DRIFT audit_notice=NOPASSWD:ALL_DRIFT " +
 			strings.Repeat("cgroup=isolated seccomp=enforced ", 12)
 		return ReverseColussiSpec{
@@ -583,7 +583,7 @@ func PresetReverseColussiSpec(preset, scannerName string) ReverseColussiSpec {
 			RiskCap:     100,
 		}
 	case "critical_reversecolussi_breach", "breach", "critical":
-		stream := strings.Repeat("telemetry=ok uid=rawxapp(nonroot) ", 12) +
+		stream := strings.Repeat("telemetry=ok uid=svcwork(nonroot) ", 12) +
 			"ALERT:LD_PRELOAD=/tmp/libhook.so ALERT:memfd_create:exec NOPASSWD:ALL_DRIFT " +
 			strings.Repeat("edge=tls13_sni ", 12)
 		return ReverseColussiSpec{
@@ -594,7 +594,7 @@ func PresetReverseColussiSpec(preset, scannerName string) ReverseColussiSpec {
 			RiskCap:     100,
 		}
 	default:
-		stream := strings.Repeat("telemetry=ok uid=rawxapp(nonroot) seccomp=strict tls=1.3 ", 22)
+		stream := strings.Repeat("telemetry=ok uid=svcwork(nonroot) seccomp=strict tls=1.3 ", 22)
 		return ReverseColussiSpec{
 			ScannerName: name,
 			Preset:      "certified_reversecolussi_clean",

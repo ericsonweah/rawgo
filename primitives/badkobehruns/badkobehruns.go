@@ -398,7 +398,7 @@ func permuteTernary(w string, shift int) string {
 	return string(b)
 }
 
-// PresetBadkobehRunsSpec returns canonical observability trace presets for RawXForge /observability.
+// PresetBadkobehRunsSpec returns canonical observability trace presets for RawGo /observability.
 func PresetBadkobehRunsSpec(preset, scannerName string) BadkobehRunsSpec {
 	name := strings.TrimSpace(scannerName)
 	if name == "" {

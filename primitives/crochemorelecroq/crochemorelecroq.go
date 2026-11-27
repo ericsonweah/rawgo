@@ -362,7 +362,7 @@ func PresetCrochemoreLecroqSpec(preset, scannerName string) CrochemoreLecroqSpec
 	sigs := []SignatureRule{
 		{RuleID: "seal_apparmor_enforce", Pattern: "lsm.apparmor=enforce;seccomp=strict;no_new_privs=1", Severity: "expected_seal"},
 		{RuleID: "seal_cgroupv2_pids_cap", Pattern: "cgroup.v2=isolated;pids.max=256;mem.high=enforced", Severity: "expected_seal"},
-		{RuleID: "seal_userns_nonroot_uid", Pattern: "proc.uid=rawxapp;cap_sys_admin=0;cap_net_raw=0", Severity: "expected_seal"},
+		{RuleID: "seal_userns_nonroot_uid", Pattern: "proc.uid=svcwork;cap_sys_admin=0;cap_net_raw=0", Severity: "expected_seal"},
 		{RuleID: "warn_overlay_remount_rw", Pattern: "mount.overlayfs=remount_rw_transient;audit=1", Severity: "drift_warn"},
 		{RuleID: "crit_ptrace_root_escape", Pattern: "syscall.ptrace=PTRACE_ATTACH_INIT;uid=0;lsm_bypass=1", Severity: "breach_critical"},
 	}
@@ -370,7 +370,7 @@ func PresetCrochemoreLecroqSpec(preset, scannerName string) CrochemoreLecroqSpec
 	baseClean := strings.Join([]string{
 		"boot[0]: lsm.apparmor=enforce;seccomp=strict;no_new_privs=1;",
 		"cg[1]: cgroup.v2=isolated;pids.max=256;mem.high=enforced;",
-		"usr[2]: proc.uid=rawxapp;cap_sys_admin=0;cap_net_raw=0;",
+		"usr[2]: proc.uid=svcwork;cap_sys_admin=0;cap_net_raw=0;",
 		"net[3]: tls13.rpc=pinned;bpf.lsm=verified;oom_score_adj=200;",
 	}, " ")
 

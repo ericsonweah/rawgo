@@ -365,7 +365,7 @@ func buildSeries(scale float64, kind string, n int) ([]float64, float64) {
 	}
 }
 
-// PresetSidiDTransSpec returns canonical Sidi d^(m) FinOps presets for RawXForge /billing.
+// PresetSidiDTransSpec returns canonical Sidi d^(m) FinOps presets for RawGo /billing.
 func PresetSidiDTransSpec(preset, plannerName string) SidiDTransSpec {
 	name := strings.TrimSpace(plannerName)
 	if name == "" {

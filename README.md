@@ -9,8 +9,8 @@ for the scope and limitations recorded there.
 **RawGo** extends Go with independent primitives and an opinionated full-stack MVC
 framework. Its fixed design requirements are zero third-party code dependencies,
 standalone primitive independence, and vanilla JavaScript, CSS, HTML and native
-browser APIs on the frontend. The current source contains 301 primitive modules,
-473 examples, and one MVC module, including a 20-primitive core and eight opt-in
+browser APIs on the frontend. The current source contains 616 primitive modules,
+788 examples, and one MVC module, including a 20-primitive core and eight opt-in
 packs: admin, ai, commerce, data, observability, ops, protocol and scicomp.
 The audit records remaining gaps against those requirements. Frontend manifests
 currently declare `@rawgo/frontend` 1.15.0 and `@rawgo/reactive` 2.2.0; the
@@ -23,14 +23,14 @@ metadata from verified publication.
 
 - **[Official 7-Volume RawGo Production Manual (`docs/manual/INDEX.md`)](docs/manual/INDEX.md)** — Complete 7-volume engineering reference covering [Part I: Foundations & Boundaries](docs/manual/PART_I_FOUNDATIONS_AND_BOUNDARIES.md), [Part II: Core MVC & Domain Packs](docs/manual/PART_II_CORE_MVC_AND_DOMAIN_PACKS.md), [Part III: Isomorphic Blade, Live & Vanilla ESM](docs/manual/PART_III_ISOMORPHIC_BLADE_LIVE_AND_VANILLA_ESM.md), [Part IV: SQLite Persistence & Distributed Systems](docs/manual/PART_IV_SQLITE_PERSISTENCE_AND_DISTRIBUTED_SYSTEMS.md), [Part V: Zero-Trust Identity, Treasury & RawX Ops](docs/manual/PART_V_ZERO_TRUST_IDENTITY_TREASURY_AND_RAWX_OPS.md), and [Part VI: Philosophical, Quantitative & SciComp Frontiers](docs/manual/PART_VI_PHILOSOPHICAL_QUANTITATIVE_AND_SCICOMP_FRONTIERS.md).
 - **[System and MVC Upgrade Guide & Benchmark Evidence](docs/SYSTEM_AND_MVC_UPGRADE_GUIDE.md)** — Capability ownership matrix, standalone vs. MVC usage patterns, live server↔browser conformance, quiescent `-count=3` benchmark medians through `mvc/v1.16.0` & `@rawgo/frontend@1.15.0`, and explicit scope disclosures.
-- **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory (**775 Go modules** + **2 ESM packages**), Go-Strengths `v0.2.0` Waves 1–3, System & MVC Increments 1–16 / Grand Unification VI (`sqlite` `v0.17.0`, `ukkonen` `v0.2.0`, `aho` `v0.2.0`, `bitap` `v0.2.0`, `repair` `v0.2.0`, `arithcode` `v0.2.0`, `networksimplex` `v0.2.0`, `ledger` `v0.14.0`, `jwt` `v0.2.0`, `crypto` `v0.2.0`, `schemareg` `v0.2.0`, `eventsource` `v0.2.0`, `auth` `v0.16.0`, `ldpc` `v0.2.0`, `polar` `v0.2.0`, `graphql` `v0.2.0`, `cache` `v0.3.0`, `reconcile` `v0.3.0`, `resilience` `v0.2.0`, `proxy` `v0.2.0`, `session` `v0.2.0`, `scheduler` `v0.2.0`, `sql` `v0.4.0`, `iam` `v0.2.0`, `access` `v0.3.0`, `deploy` `v0.7.0`, `unified` `v0.12.0`, `queue` `v0.3.0`, `fst` `v0.2.0`, `sais` `v0.2.0`, `csa` `v0.2.0`, `benders` `v0.2.0`, `acme` `v0.2.0`, `waf` `v0.2.0`, `provenance` `v0.2.0`, `compliance` `v0.2.0`, `twopc` `v0.2.0`, `sharding` `v0.2.0`, `netcalc` `v0.2.0`, `webrtc` `v0.2.0`, `lr1` `v0.2.0`, `admin` `v0.4.0`, `olap` `v0.2.0`, `fmindex` `v0.2.0`, `succinct` `v0.2.0`, `mincostflow` `v0.2.0`, `vault` `v0.2.0`, `policy` `v0.2.0`, `bdd` `v0.2.0`, `sbom` `v0.2.0`, `disruptor` `v0.2.0`, `stm` `v0.2.0`, `fountain` `v0.2.0`, `cdcl` `v0.2.0`, `lsp` `v0.2.0`, `parquet` `v0.2.0`, `roaring` `v0.2.0`, `erasure` `v0.2.0`, `orderbook` `v0.2.0`, `auction` `v0.2.0`, `pqc` `v0.2.0`, `oram` `v0.2.0`, `privacy` `v0.2.0`, `egraph` `v0.3.0`, `datalog` `v0.2.0`, `nexosjs` `v0.2.0`, `quic` `v0.3.0`, `cdc` `v0.2.0`, `raft` `v0.3.0`, `dkg`/`mpc`/`fhe`/`ipa`/`zkp` `v0.2.0`, `mcp` `v0.2.0`, `vector` `v0.2.0`, `crdt` `v0.3.0`, `wasm` & `wasi` `v0.2.0`, `smt` `v0.3.0`), Frontier Waves I–X (`gentzen` `v0.11.0`, `angluin` `v0.2.0`, `vass` `v0.2.0`, `admm` `v0.2.0`, `sqp` `v0.2.0`, `lbm` `v0.2.0`, `knuthbendix` `v0.2.0`, `processmine` `v0.2.0`, `sdp` `v0.2.0`, `pdhg` `v0.2.0`, `fvm` `v0.2.0`, `petri` `v0.2.0`, `multigrid` `v0.2.0`, `weno` `v0.2.0`, `grobner` `v0.2.0`, `timedauto` `v0.2.0`, `fmm` `v0.2.0`, `etdrk4` `v0.2.0`, `tucker` `v0.2.0`, `absinterp` `v0.2.0`, `buchi` `v0.2.0`, `dg` `v0.2.0`, `parareal` `v0.2.0`, `kripke` `v0.5.0`, `fem` `v0.3.0`, `sde` `v0.4.0`), matched `-count=3` benchmarks, verification evidence, limitations, and continuation state.
+- **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory (**1,405 Go modules** + **2 ESM packages**), Go-Strengths `v0.2.0` Waves 1–3, System & MVC Increments 1–16 / Grand Unification VI (`sqlite` `v0.17.0`, `ukkonen` `v0.2.0`, `aho` `v0.2.0`, `bitap` `v0.2.0`, `repair` `v0.2.0`, `arithcode` `v0.2.0`, `networksimplex` `v0.2.0`, `ledger` `v0.14.0`, `jwt` `v0.2.0`, `crypto` `v0.2.0`, `schemareg` `v0.2.0`, `eventsource` `v0.2.0`, `auth` `v0.16.0`, `ldpc` `v0.2.0`, `polar` `v0.2.0`, `graphql` `v0.2.0`, `cache` `v0.3.0`, `reconcile` `v0.3.0`, `resilience` `v0.2.0`, `proxy` `v0.2.0`, `session` `v0.2.0`, `scheduler` `v0.2.0`, `sql` `v0.4.0`, `iam` `v0.2.0`, `access` `v0.3.0`, `deploy` `v0.7.0`, `unified` `v0.12.0`, `queue` `v0.3.0`, `fst` `v0.2.0`, `sais` `v0.2.0`, `csa` `v0.2.0`, `benders` `v0.2.0`, `acme` `v0.2.0`, `waf` `v0.2.0`, `provenance` `v0.2.0`, `compliance` `v0.2.0`, `twopc` `v0.2.0`, `sharding` `v0.2.0`, `netcalc` `v0.2.0`, `webrtc` `v0.2.0`, `lr1` `v0.2.0`, `admin` `v0.4.0`, `olap` `v0.2.0`, `fmindex` `v0.2.0`, `succinct` `v0.2.0`, `mincostflow` `v0.2.0`, `vault` `v0.2.0`, `policy` `v0.2.0`, `bdd` `v0.2.0`, `sbom` `v0.2.0`, `disruptor` `v0.2.0`, `stm` `v0.2.0`, `fountain` `v0.2.0`, `cdcl` `v0.2.0`, `lsp` `v0.2.0`, `parquet` `v0.2.0`, `roaring` `v0.2.0`, `erasure` `v0.2.0`, `orderbook` `v0.2.0`, `auction` `v0.2.0`, `pqc` `v0.2.0`, `oram` `v0.2.0`, `privacy` `v0.2.0`, `egraph` `v0.3.0`, `datalog` `v0.2.0`, `nexosjs` `v0.2.0`, `quic` `v0.3.0`, `cdc` `v0.2.0`, `raft` `v0.3.0`, `dkg`/`mpc`/`fhe`/`ipa`/`zkp` `v0.2.0`, `mcp` `v0.2.0`, `vector` `v0.2.0`, `crdt` `v0.3.0`, `wasm` & `wasi` `v0.2.0`, `smt` `v0.3.0`), Frontier Waves I–X (`gentzen` `v0.11.0`, `angluin` `v0.2.0`, `vass` `v0.2.0`, `admm` `v0.2.0`, `sqp` `v0.2.0`, `lbm` `v0.2.0`, `knuthbendix` `v0.2.0`, `processmine` `v0.2.0`, `sdp` `v0.2.0`, `pdhg` `v0.2.0`, `fvm` `v0.2.0`, `petri` `v0.2.0`, `multigrid` `v0.2.0`, `weno` `v0.2.0`, `grobner` `v0.2.0`, `timedauto` `v0.2.0`, `fmm` `v0.2.0`, `etdrk4` `v0.2.0`, `tucker` `v0.2.0`, `absinterp` `v0.2.0`, `buchi` `v0.2.0`, `dg` `v0.2.0`, `parareal` `v0.2.0`, `kripke` `v0.5.0`, `fem` `v0.3.0`, `sde` `v0.4.0`), matched `-count=3` benchmarks, verification evidence, limitations, and continuation state.
 - **[Go-Strengths Engineering Handoff Guide (Archived Nov 5 Cover Sheet)](docs/GO_STRENGTHS_HANDOFF_GUIDE.md)** — Verbatim archived `README.md` cover sheet from the 5 November 2026 Go-Strengths handoff (`SHA256SUMS.txt` SHA-256 `6b8bdd3b7029dcc780e3c326d94ae40072ddab73a8982f40c551ad2ab4b7ab58`).
 - **[Architecture & Module Boundaries](docs/ARCHITECTURE.md)** — Specification of standalone primitive independence, native Go contracts, distributed/durability & liveness/readiness semantics, `mvc`/`mvc/core` composition, and cross-tag AST boundary enforcement.
 - **[Verification & Qualification Guide](docs/VERIFICATION.md)** — Reproducible commands separating **canonical pure-Go (`CGO_ENABLED=0`) verification** from **supplemental (`-race` CGo, `node` ESM runtime, Linux kernel)** checks.
 - **[Multiprotocol Server, Cross-Language Bridge & Application Runtime Report](docs/MULTIPROTOCOL_BRIDGE_AND_RUNTIME_REPORT.md)** — `rawgo-acme` (`v0.1.0`), `rawgo-unified` (`v0.3.0`), `rawgo-bridge` (`v0.2.0`), and `examples/rawgo-runtime` v2 Enterprise Kernel.
 - **[RawGo Beyond the Web — RawX Infrastructure Report](docs/RAWX_INFRASTRUCTURE_REPORT.md)** & **[Operator Runbook](docs/RAWX_OPERATOR_RUNBOOK.md)** — `rawx-ops`, `rawx-forge`, `rawx-cloud`, and `rawx-console`.
 - **[MVC Authenticated Edit Workflow Report](docs/MVC_WORKFLOW_REPORT.md)** & **[RawPress Forge Capability Map](docs/FORGE_CAPABILITY_MAP.md)**.
-- **[Standing Repository Guidance](AGENTS.md)** | **[Standing Project Instructions](RAWGO_ANTIGRAVITY_PROJECT_INSTRUCTIONS.txt)** | **[Engineering Outcomes & Evidence](ENGINEERING_OUTCOMES_AND_EVIDENCE.md)**
+- **[Standing Repository Guidance](AGENTS.md)** | **[Standing Project Instructions](RAWGO_ANTIGRAVITY_PROJECT_INSTRUCTIONS.txt)** | **[Engineering Outcomes & Evidence](docs/archive/handoff/ENGINEERING_OUTCOMES_AND_EVIDENCE.md)**
 
 ---
 
@@ -44,11 +44,11 @@ metadata from verified publication.
 
 ---
 
-## Repository Structure (`775 Go Modules + 2 Zero-Dependency ESM Packages`)
+## Repository Structure (`1,405 Go Modules + 2 Zero-Dependency ESM Packages`)
 
 ```text
 RawGo/
-├── primitives/           # 301 independent zero-dependency Go modules (zero require/replace)
+├── primitives/           # 616 independent zero-dependency Go modules (zero require/replace)
 │   ├── admin/            # v0.4.0: Multilingual i18n Content Translations + hreflang, Zero-Cookie SHA-256 Privacy Analytics, AI/Heuristic Editorial Co-Pilot, Relational Back-Office (BelongsTo/HasMany, SavedViews, Workflows, Form Builder), Headless Delivery API + RSS/Atom/JSON Feeds + Sitemap + JSON-LD SEO, Signed Webhooks, Static Site (.tar.gz) Exporter, SQL/Raft CMS, CRDT Studio, WASI Custom Blocks & CRC32 Audit
 │   ├── observe/          # v0.2.0: O(1) circular log ring, MaxRecordBytes, bounded MaxSeries metrics, rolling P50/P95/P99 Histogram, concurrent panic-safe HealthChecker (/livez, /readyz & SetDraining)
 │   ├── raft/             # v0.3.0: Ongaro §6 Joint-Consensus dynamic membership (C_old -> C_old,new -> C_new + Learners), §6.4 lease-free coalesced ReadIndex (2.23 µs/op, 0 WAL writes), Pre-Vote, "RWFTWAL1" CRC32C WAL, "RFT1" TCP/HTTP HMAC-SHA256 & UncertainProposalError
@@ -187,10 +187,10 @@ RawGo/
 │   ├── infogeo/          # v0.2.0: Multivariate Gaussian SPD Fisher-Rao geodesics, Amari Legendre Pythagorean theorem & Natural Gradient
 │   ├── pdr/              # v0.2.0: TLA+-style guarded-action IC3/PDR symbolic safety, minimal inductive cores & SAT temporal k-induction
 │   ├── bft/              # v0.2.0: Quorum-Intersection prover, exhaustive HotStuff LockedQC safety model checker & Accountable fork forensics
-│   └── ...               # All 301 standalone full-stack, systems, networking, security, data & scientific primitives
+│   └── ...               # All 616 standalone full-stack, systems, networking, security, data & scientific primitives
 ├── frontend/             # @rawgo/frontend v1.15.0 (53 package entrypoints, 40 #imports aliases, 0 npm deps) & @rawgo/reactive v2.2.0
-├── mvc/                  # Integrated 301-primitive MVC (v1.15.0), lean 20-primitive mvc/core, 8 mvc/packs/* & CLI (mvc/cmd/rawgo)
-└── examples/             # 473 standalone showcases & full-stack reference applications
+├── mvc/                  # Integrated 616-primitive MVC (v1.16.0), lean 20-primitive mvc/core, 8 mvc/packs/* & CLI (mvc/cmd/rawgo)
+└── examples/             # 788 standalone showcases & full-stack reference applications
     ├── sovereign-press/  # Flagship turnkey WordPress/Ghost-class multilingual publication, member auth/RBAC, workflow-moderated comments, Privacy Analytics & queued Markdown newsletters (Core MVC + mvc/packs/admin v0.4.0)
     ├── admin-showcase/   # Standalone 0-MVC Back-Office & Structured CMS Block Studio over stdlib net/http (primitives/admin v0.4.0)
     ├── epistemic-quant-lab/ # Dual-mode Part VI + Waves I–X flagship & 11-panel /lab/observatory Zero-Dependency Visual Observatory (standalone 0-MVC + MVC v1.15.0 over unified TCP/UDP/HTTP: Panel XI Poincare Duality & Postnikov/Whitehead, Kearns-Vazirani/Rivest-Schapire Active Learning, WSTS VASS Coverability, Anderson AA-ADMM, Filter-SQP & D2Q9 MRT Lattice-Boltzmann CFD, plus Freudenthal, SDP, PDHG, FVM, Hopf, AMG, WENO-Z, FMM & TT-ALS)
@@ -205,7 +205,7 @@ RawGo/
     ├── servicemesh-showcase/ # Standalone L7 SidecarProxy + /xds/v1/* control plane, idempotent retry, shadow mirror & active health prober
     ├── crdt-showcase/    # Standalone 3-node "RCRD1" TCP/HTTP CRDT cluster (AWSet, RGAText DeleteText, CompactOpLog & "RWCRDWL1" WAL recovery)
     ├── sqlite-showcase/  # Standalone pure-Go SQLite 3 (WAL, QUALIFY, LATERAL, CompressedZoneMapColumn, AQE, Z-bag IVM, PIVOT/UNPIVOT, MERGE INTO, Morsel scan, SQL/PGQ, STRICT, Expression Indexes, JSONB, R*-Tree & FTS5)
-    ├── mvc-core-showcase/# Lean 20-primitive mvc/core + 8 opt-in domain packs showcase (73 across 3-pack; 88 across 4-pack; 127 across 6-pack; 146 across 7-pack; 150 across all 8 packs)
+    ├── mvc-core-showcase/# Lean 20-primitive mvc/core + 8 opt-in domain packs showcase (153 across 3-pack; 360 across 6-pack; 461 across 7-pack; 465 across all 8 packs)
     ├── rawx-ops/         # Non-web standalone infrastructure CLI & durable worker (0 MVC imports)
     ├── rawx-forge/       # Multi-ecosystem deployment, TLS RawGo-RPC v1 host agent, zero-downtime cutover & rollback
     ├── rawx-cloud/       # Multi-tenant hosting, untrusted WASI/OCI sandboxes, noisy-neighbor quotas & micro-batched metering
@@ -215,7 +215,7 @@ RawGo/
     ├── rawcommerce/      # Full-stack mvc/core + packs multi-currency commerce, SQLite FTS5/triggers & PDF 1.7 platform
     ├── rawcloud/         # Full-stack mvc/core + packs zero-trust cloud control plane, Vault KMS, ACME & HTTP/3
     ├── opsboard/         # Full-stack MVC reference application (Incident & Project Operations)
-    └── ...               # All 473 standalone primitive showcases & Sovereign Flagship applications
+    └── ...               # All 788 standalone primitive showcases & Sovereign Flagship applications
 ```
 
 ---
@@ -225,7 +225,7 @@ RawGo/
 ### 1. Canonical Pure-Go Verification (`CGO_ENABLED=0`, Zero External Binaries)
 
 ```sh
-# Parallel dependency graph, cross-tag Go AST import/generate & pure-Go frontend zero-deps audit (775 Go modules)
+# Parallel dependency graph, cross-tag Go AST import/generate & pure-Go frontend zero-deps audit (1,405 Go modules)
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo verify-deps --root ..
 
 # Enterprise security headers, secret redaction, pure-Go frontend manifest & SHA-256 handoff integrity audit

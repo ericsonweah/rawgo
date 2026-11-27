@@ -226,7 +226,7 @@ func PresetGalilSeiferasSpec(preset, scannerName string) GalilSeiferasSpec {
 			},
 		}
 	default:
-		frame := "RELEASE_V66::ABABABAB_PROVENANCE_CLEAN::IMMUTABLE_LAYER_OK::RAWXAPP_UID1000|"
+		frame := "RELEASE_V66::ABABABAB_PROVENANCE_CLEAN::IMMUTABLE_LAYER_OK::SVCWORK_UID1000|"
 		return GalilSeiferasSpec{
 			ScannerName: name,
 			Preset:      "certified_galil_seiferas_constant_space_clean",

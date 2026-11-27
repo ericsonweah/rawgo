@@ -1,7 +1,7 @@
 // Package homeierjtrans implements H. H. H. Homeier's
 // (J. Comput. Appl. Math. 122(1-2):81-147, 2000) Hierarchical Iterative
 // Two-Step Nonlinear J-Transformation Sequence Accelerator
-// (616th standalone RawGo primitive, SQLite Schema v102, zero external or sibling dependencies).
+// (616th standalone RawGo primitive, zero external or sibling dependencies).
 //
 // Homeier's J-transformation computes nested divided differences on nodes
 // x_n = 1 / (beta + n):
@@ -178,7 +178,7 @@ func VerifyInversePowerKernelExactness() bool {
 	return true
 }
 
-// HomeierJSpec configures a Wave 98 (616th · SQLite Schema v102) FinOps reserve solver run.
+// HomeierJSpec configures a Homeier (2000) J-transformation FinOps reserve solver run.
 type HomeierJSpec struct {
 	PlannerName         string    `json:"planner_name"`
 	Preset              string    `json:"preset"`
@@ -191,11 +191,11 @@ type HomeierJSpec struct {
 	PartialSumsUSD      []float64 `json:"partial_sums_usd"`
 }
 
-// HomeierJReport records certified Homeier (2000) J-transformation FinOps results for Schema v102.
+// HomeierJReport records certified Homeier (2000) J-transformation sequence acceleration results.
 type HomeierJReport struct {
 	PlanID                  string  `json:"plan_id"`
 	PrimitiveOrdinal        int     `json:"primitive_ordinal"`
-	SchemaV102Ready         bool    `json:"schema_v102_ready"`
+	DividedDiffCertified    bool    `json:"divided_diff_certified"`
 	PlannerName             string  `json:"planner_name"`
 	Preset                  string  `json:"preset"`
 	TermCount               int     `json:"term_count"`
@@ -214,7 +214,7 @@ type HomeierJReport struct {
 	ProofDigestSHA256       string  `json:"proof_digest_sha256"`
 }
 
-// PresetHomeierJSpec returns deterministic Schema v102 equilibrium, warn, and breach presets (616th).
+// PresetHomeierJSpec returns deterministic equilibrium, warn, and breach presets (616th).
 func PresetHomeierJSpec(preset, plannerName string) HomeierJSpec {
 	name := strings.TrimSpace(plannerName)
 	if name == "" {
@@ -222,7 +222,7 @@ func PresetHomeierJSpec(preset, plannerName string) HomeierJSpec {
 	}
 	p := strings.ToLower(strings.TrimSpace(preset))
 	if p == "" {
-		p = "homeier_j_schema_v102_equilibrium"
+		p = "homeier_j_equilibrium"
 	}
 
 	// FinOps commitment reserve series: Base $980.00 + 360 * sum_{m=1}^n (-1)^(m-1) / m
@@ -248,7 +248,7 @@ func PresetHomeierJSpec(preset, plannerName string) HomeierJSpec {
 		warnCap = 1150.0
 		hardCap = 1200.0
 	default:
-		p = "homeier_j_schema_v102_equilibrium"
+		p = "homeier_j_equilibrium"
 	}
 
 	return HomeierJSpec{
@@ -264,7 +264,7 @@ func PresetHomeierJSpec(preset, plannerName string) HomeierJSpec {
 	}
 }
 
-// SolveHomeierJ evaluates Homeier's (2000) iterative J-transformation and seals a Schema v102 FinOps receipt.
+// SolveHomeierJ evaluates Homeier's (2000) iterative J-transformation and seals a FinOps receipt.
 func SolveHomeierJ(spec HomeierJSpec) (*HomeierJReport, error) {
 	name := strings.TrimSpace(spec.PlannerName)
 	if name == "" {
@@ -301,17 +301,17 @@ func SolveHomeierJ(spec HomeierJSpec) (*HomeierJReport, error) {
 		gateSafe = false
 	}
 
-	diag := fmt.Sprintf("Homeier (2000) J-transformation (order k=%d, mode=%s) on %s: J_k=$%0.6f USD (raw=$%0.4f, Aitken=$%0.4f, err=%0.2e, gain=%0.2ex, kernel=%v, Schema v102) -> %s",
+	diag := fmt.Sprintf("Homeier (2000) J-transformation (order k=%d, mode=%s) on %s: J_k=$%0.6f USD (raw=$%0.4f, Aitken=$%0.4f, err=%0.2e, gain=%0.2ex, kernel=%v) -> %s",
 		spec.TransformationOrder, spec.RemainderMode, name, est, rawLast, aitken, absErr, gain, kernelOK, verdict)
 
-	sum := sha256.Sum256([]byte(fmt.Sprintf("homeierjtrans:616:v102:%s:%s:%d:%0.8f:%0.4f:%0.4f:%v:%s",
+	sum := sha256.Sum256([]byte(fmt.Sprintf("homeierjtrans:616:%s:%s:%d:%0.8f:%0.4f:%0.4f:%v:%s",
 		name, spec.Preset, spec.TransformationOrder, est, spec.WarnCapUSD, spec.HardCapUSD, kernelOK, verdict)))
 	digest := hex.EncodeToString(sum[:])
 
 	return &HomeierJReport{
 		PlanID:                  "hmj_" + digest[:16],
 		PrimitiveOrdinal:        PrimitiveOrdinal,
-		SchemaV102Ready:         kernelOK,
+		DividedDiffCertified:    kernelOK,
 		PlannerName:             name,
 		Preset:                  spec.Preset,
 		TermCount:               len(spec.PartialSumsUSD),

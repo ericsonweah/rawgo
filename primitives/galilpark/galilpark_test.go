@@ -71,7 +71,7 @@ func TestZeroHeapAllocationsOnScan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	stream := bytes.Repeat([]byte("abaababaabaab_seccomp=allow_subj=rawxapp_"), 32)
+	stream := bytes.Repeat([]byte("abaababaabaab_seccomp=allow_subj=svcwork_"), 32)
 	allocs := testing.AllocsPerRun(100, func() {
 		hits, comps := comp.CountZeroAlloc(stream)
 		if hits != 32 || comps == 0 {

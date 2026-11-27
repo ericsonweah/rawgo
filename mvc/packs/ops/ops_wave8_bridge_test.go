@@ -20,8 +20,8 @@ func TestOpsPackWave8VaultCedarBDDSBOMAndPetri(t *testing.T) {
 	cfg := config.New()
 	cfg.Set("APP_SECRET", "ops-wave8-pack-secret-0123456789")
 	pack := opspack.New()
-	if got := len(pack.Primitives()); got != 28 {
-		t.Fatalf("len(ops.Primitives()) = %d, want 28", got)
+	if got := len(pack.Primitives()); got != 41 {
+		t.Fatalf("len(ops.Primitives()) = %d, want 41", got)
 	}
 
 	app, err := core.New(core.Options{

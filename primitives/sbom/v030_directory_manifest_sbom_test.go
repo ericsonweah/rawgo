@@ -31,7 +31,7 @@ func TestBuildReleaseAttestationBundleAndAdmissionGate(t *testing.T) {
 	bundle, err := BuildReleaseAttestationBundle(
 		dir, "demo-service", "v1.2.0", "github.com/ericsonweah/rawgo/",
 		artifacts,
-		"https://rawgo.dev/build/v1", "rawxforge-control-plane", "inv_001", "63e8781", "key-1",
+		"https://rawgo.dev/build/v1", "rawgocore-control-plane", "inv_001", "63e8781", "key-1",
 		priv,
 	)
 	if err != nil {
@@ -43,7 +43,7 @@ func TestBuildReleaseAttestationBundleAndAdmissionGate(t *testing.T) {
 
 	verdict, err := VerifyReleaseAdmission(AdmissionPolicy{
 		TrustedPublicKey:          pub,
-		AllowedBuilders:           []string{"rawxforge-control-plane"},
+		AllowedBuilders:           []string{"rawgocore-control-plane"},
 		RequireZeroThirdPartyDeps: true,
 	}, bundle.DSSEEnvelope, bundle.Inventory, artifacts)
 	if err != nil || !verdict.Admitted {
@@ -53,7 +53,7 @@ func TestBuildReleaseAttestationBundleAndAdmissionGate(t *testing.T) {
 	// Tampered artifact SHA-256 must fail admission
 	_, err = VerifyReleaseAdmission(AdmissionPolicy{
 		TrustedPublicKey:          pub,
-		AllowedBuilders:           []string{"rawxforge-control-plane"},
+		AllowedBuilders:           []string{"rawgocore-control-plane"},
 		RequireZeroThirdPartyDeps: true,
 	}, bundle.DSSEEnvelope, bundle.Inventory, map[string]string{
 		"demo-release.tar.gz": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",

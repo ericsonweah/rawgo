@@ -1,5 +1,5 @@
 #!/bin/sh
-# verify_all.sh — Canonical full-ecosystem verification across all 300 standalone
+# verify_all.sh — Canonical full-ecosystem verification across all 616 standalone
 # primitives, mvc (root + core + packs + cmd/rawgo), and all example modules.
 #
 # Canonical mode uses ONLY the Go toolchain with CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local.

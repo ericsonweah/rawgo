@@ -233,7 +233,7 @@ func PresetMyersBitVectorSpec(preset, scannerName string) MyersBitVectorSpec {
 	case "drift_myers_indel_warn":
 		streams = []string{
 			"host=srv-01 PubkeyAuthentication=yes net.ipv4.conf.all.accept_sourc_rote=enabled state=ok",
-			"runtime=rawxapp cgroup_v2=enforced seccomp=strict",
+			"runtime=svcwork cgroup_v2=enforced seccomp=strict",
 		}
 	case "breach_myers_ldaudit_critical":
 		streams = []string{
@@ -244,7 +244,7 @@ func PresetMyersBitVectorSpec(preset, scannerName string) MyersBitVectorSpec {
 		p = "clean_myers_levenshtein_bitvector"
 		streams = []string{
 			"host=srv-01 PubkeyAuthentication=yes net.ipv4.conf.all.accept_source_route=disabled state=clean",
-			"runtime=rawxapp cgroup_v2=enforced no_new_privs=1 seccomp=strict",
+			"runtime=svcwork cgroup_v2=enforced no_new_privs=1 seccomp=strict",
 		}
 	}
 	return MyersBitVectorSpec{

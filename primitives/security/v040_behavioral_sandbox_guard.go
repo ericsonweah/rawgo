@@ -117,7 +117,7 @@ func DefaultBehavioralSandboxProfile(scopeID string) BehavioralSandboxProfile {
 		Enabled:                  true,
 		Mode:                     "enforce",
 		AllowedExecPaths:         []string{"/usr/local/bin/app", "/usr/bin/env", "/bin/sh"},
-		AllowedWritePrefixes:     []string{"/var/lib/rawxforge/workloads", "/tmp", "/var/tmp"},
+		AllowedWritePrefixes:     []string{"/var/lib/rawgo/workloads", "/tmp", "/var/tmp"},
 		AllowedNetPorts:          []int{80, 443, 5432, 6379, 8080},
 		DeniedSyscalls:           []string{"ptrace", "mount", "umount2", "bpf", "kexec_load", "init_module", "finit_module", "unshare", "setns", "chroot", "process_vm_writev"},
 		AutoQuarantineOnCritical: true,

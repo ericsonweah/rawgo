@@ -335,10 +335,10 @@ func PresetWuManberSpec(preset, scannerName string) WuManberSpec {
 		{RuleID: "wm-uid0-escalation", Severity: "critical", PatternASCII: "uid=0(root) comm=unconfined_shell"},
 	}
 
-	cleanA := "systemd[1]: Started rawxforge-agent.service; sshd[2190]: PermitRootLogin=prohibit-password pubkey=ED25519; " +
+	cleanA := "systemd[1]: Started rawgocore-agent.service; sshd[2190]: PermitRootLogin=prohibit-password pubkey=ED25519; " +
 		"sysctl: kernel.unprivileged_bpf_disabled=1 net.ipv4.tcp_syncookies=1; oci: slsa_v1=verified;"
 	cleanB := "edge-proxy[2204]: tls=v1.3 sni=staging.pilot.internal status=200 upstream_ms=1.4; " +
-		"landlock: abi=v4 ruleset=enforced user=rawxapp euid=1001; seccomp: mode=filter;"
+		"landlock: abi=v4 ruleset=enforced user=svcwork euid=1001; seccomp: mode=filter;"
 	cleanC := "vault-unseal: shares=3/5 cipher=AES-256-GCM status=sealed_ok; acme-http01: cert_ecdsa_p256=valid;"
 
 	switch preset {

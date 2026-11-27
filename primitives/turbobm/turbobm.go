@@ -232,7 +232,7 @@ func PresetTurboBMSpec(preset, scannerName string) TurboBMSpec {
 		p = "certified_turbo_bm_2n_clean"
 	}
 
-	cleanChunk := "host_exec=rawxapp;cgroup_v2=enforced;motif=abaababaaba;tls13=sni_ok;"
+	cleanChunk := "host_exec=svcwork;cgroup_v2=enforced;motif=abaababaaba;tls13=sni_ok;"
 	switch p {
 	case "turbo_shift_overlap_near_cap_warn":
 		stream := strings.Repeat(cleanChunk, 8) +

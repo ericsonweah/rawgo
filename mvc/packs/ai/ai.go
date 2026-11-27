@@ -62,6 +62,22 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "knuthbendix", ModulePath: "github.com/ericsonweah/rawgo/primitives/knuthbendix", Version: "v0.2.0"},
 		{Name: "lr1", ModulePath: "github.com/ericsonweah/rawgo/primitives/lr1", Version: "v0.2.0"},
 		{Name: "angluin", ModulePath: "github.com/ericsonweah/rawgo/primitives/angluin", Version: "v0.2.0"},
+		{Name: "beliefprop", ModulePath: "github.com/ericsonweah/rawgo/primitives/beliefprop", Version: "v0.1.0"},
+		{Name: "cfrregret", ModulePath: "github.com/ericsonweah/rawgo/primitives/cfrregret", Version: "v0.1.0"},
+		{Name: "cic", ModulePath: "github.com/ericsonweah/rawgo/primitives/cic", Version: "v0.1.0"},
+		{Name: "cmdp", ModulePath: "github.com/ericsonweah/rawgo/primitives/cmdp", Version: "v0.1.0"},
+		{Name: "gittinsindex", ModulePath: "github.com/ericsonweah/rawgo/primitives/gittinsindex", Version: "v0.1.0"},
+		{Name: "hott", ModulePath: "github.com/ericsonweah/rawgo/primitives/hott", Version: "v0.1.0"},
+		{Name: "isotonicreg", ModulePath: "github.com/ericsonweah/rawgo/primitives/isotonicreg", Version: "v0.1.0"},
+		{Name: "kalmanukf", ModulePath: "github.com/ericsonweah/rawgo/primitives/kalmanukf", Version: "v0.1.0"},
+		{Name: "meanpayoff", ModulePath: "github.com/ericsonweah/rawgo/primitives/meanpayoff", Version: "v0.1.0"},
+		{Name: "paritygame", ModulePath: "github.com/ericsonweah/rawgo/primitives/paritygame", Version: "v0.1.0"},
+		{Name: "pomdp", ModulePath: "github.com/ericsonweah/rawgo/primitives/pomdp", Version: "v0.1.0"},
+		{Name: "prismmdp", ModulePath: "github.com/ericsonweah/rawgo/primitives/prismmdp", Version: "v0.1.0"},
+		{Name: "steinvariational", ModulePath: "github.com/ericsonweah/rawgo/primitives/steinvariational", Version: "v0.1.0"},
+		{Name: "thompsonsamp", ModulePath: "github.com/ericsonweah/rawgo/primitives/thompsonsamp", Version: "v0.1.0"},
+		{Name: "viterbihmm", ModulePath: "github.com/ericsonweah/rawgo/primitives/viterbihmm", Version: "v0.1.0"},
+		{Name: "waldsequential", ModulePath: "github.com/ericsonweah/rawgo/primitives/waldsequential", Version: "v0.1.0"},
 	}
 }
 

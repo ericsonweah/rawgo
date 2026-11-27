@@ -382,7 +382,7 @@ func PresetSimonAutomatonSpec(preset, scannerName string) SimonAutomatonSpec {
 	}
 
 	rules := []SignatureRule{
-		{SigID: "apparmor_confined_rawxapp", Pattern: "APPARMOR_RAWXAPP_ENFORCED_OK", Severity: "info", RiskWeight: 0},
+		{SigID: "apparmor_confined_svcwork", Pattern: "APPARMOR_SVCWORK_ENFORCED_OK", Severity: "info", RiskWeight: 0},
 		{SigID: "seccomp_notif_blocked_ok", Pattern: "SECCOMP_USER_NOTIF_SEALED_OK", Severity: "info", RiskWeight: 0},
 		{SigID: "OverlayFS_upperdir_mount_warn", Pattern: "OVERLAYFS_UPPERDIR_UNMOUNTED", Severity: "warn", RiskWeight: 42},
 		{SigID: "kexec_file_load_unsigned", Pattern: "KEXEC_FILE_LOAD_UNSIGNED_ELF", Severity: "critical", RiskWeight: 100},
@@ -392,12 +392,12 @@ func PresetSimonAutomatonSpec(preset, scannerName string) SimonAutomatonSpec {
 	var stream string
 	switch p {
 	case "adversarial_simon_kexec_escape_breach":
-		stream = strings.Repeat("APPARMOR_RAWXAPP_ENFORCED_OK|KEXEC_FILE_LOAD_UNSIGNED_ELF|KEYCTL_JOIN_SESSION_ROOT_KEY|", 4)
+		stream = strings.Repeat("APPARMOR_SVCWORK_ENFORCED_OK|KEXEC_FILE_LOAD_UNSIGNED_ELF|KEYCTL_JOIN_SESSION_ROOT_KEY|", 4)
 	case "degraded_simon_overlayfs_mount_drift":
-		stream = strings.Repeat("APPARMOR_RAWXAPP_ENFORCED_OK|SECCOMP_USER_NOTIF_SEALED_OK|OVERLAYFS_UPPERDIR_UNMOUNTED|", 2)
+		stream = strings.Repeat("APPARMOR_SVCWORK_ENFORCED_OK|SECCOMP_USER_NOTIF_SEALED_OK|OVERLAYFS_UPPERDIR_UNMOUNTED|", 2)
 	default:
 		p = "clean_simon_hancart_sparse_lsm"
-		stream = strings.Repeat("APPARMOR_RAWXAPP_ENFORCED_OK|SECCOMP_USER_NOTIF_SEALED_OK|CGROUPV2_PIDS_MAX_ENFORCED|", 5)
+		stream = strings.Repeat("APPARMOR_SVCWORK_ENFORCED_OK|SECCOMP_USER_NOTIF_SEALED_OK|CGROUPV2_PIDS_MAX_ENFORCED|", 5)
 	}
 
 	return SimonAutomatonSpec{

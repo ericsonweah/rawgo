@@ -540,9 +540,9 @@ func PresetColeDuelSpec(preset, scannerName string) ColeDuelSpec {
 			ScannerName: name,
 			Preset:      "warn_io_uring_sqpoll_drift",
 			RiskCap:     45,
-			Stream: strings.Repeat("audit[rawxapp]: lsm=COLE_HARMONIC_ENFORCED uid=1001; ", 4) +
+			Stream: strings.Repeat("audit[svcwork]: lsm=COLE_HARMONIC_ENFORCED uid=1001; ", 4) +
 				"audit[worker]: sys=IORING_SETUP_SQPOLL_DRIFT; " +
-				strings.Repeat("audit[rawxapp]: lsm=COLE_HARMONIC_ENFORCED uid=1001; ", 3),
+				strings.Repeat("audit[svcwork]: lsm=COLE_HARMONIC_ENFORCED uid=1001; ", 3),
 			Rules: rules,
 		}
 	case "breach_kprobe_cred_escape":
@@ -550,7 +550,7 @@ func PresetColeDuelSpec(preset, scannerName string) ColeDuelSpec {
 			ScannerName: name,
 			Preset:      "breach_kprobe_cred_escape",
 			RiskCap:     45,
-			Stream: "audit[rawxapp]: lsm=COLE_HARMONIC_ENFORCED uid=1001; " +
+			Stream: "audit[svcwork]: lsm=COLE_HARMONIC_ENFORCED uid=1001; " +
 				"audit[intruder]: sys=IORING_SETUP_SQPOLL_DRIFT; " +
 				"audit[intruder]: sys=KPROBE_COMMIT_CREDS_ROOT;",
 			Rules: rules,
@@ -560,7 +560,7 @@ func PresetColeDuelSpec(preset, scannerName string) ColeDuelSpec {
 			ScannerName: name,
 			Preset:      "clean_cole_harmonic_lsm",
 			RiskCap:     45,
-			Stream:      strings.Repeat("audit[rawxapp]: lsm=COLE_HARMONIC_ENFORCED uid=1001; ", 7),
+			Stream:      strings.Repeat("audit[svcwork]: lsm=COLE_HARMONIC_ENFORCED uid=1001; ", 7),
 			Rules:       rules,
 		}
 	}

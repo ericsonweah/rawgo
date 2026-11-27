@@ -394,7 +394,7 @@ func (c *CompiledGalilPark) AuditScan(text []byte) ScanAuditResult {
 	return res
 }
 
-// PresetGalilParkSpec returns canonical seccomp-BPF / kernel trace presets for RawXForge /servers.
+// PresetGalilParkSpec returns canonical seccomp-BPF / kernel trace presets for RawGo /servers.
 func PresetGalilParkSpec(preset, scannerName string) GalilParkSpec {
 	name := strings.TrimSpace(scannerName)
 	if name == "" {
@@ -406,7 +406,7 @@ func PresetGalilParkSpec(preset, scannerName string) GalilParkSpec {
 	}
 
 	rules := []SignatureRule{
-		{SigID: "bpf-rawxapp-seccomp-ok", Pattern: "seccomp=allow subj=rawxapp", Severity: "info", Weight: 0},
+		{SigID: "bpf-svcwork-seccomp-ok", Pattern: "seccomp=allow subj=svcwork", Severity: "info", Weight: 0},
 		{SigID: "bpf-periodic-canary-tag", Pattern: "abaababaabaab", Severity: "info", Weight: 0},
 		{SigID: "bpf-ptrace-attach-warn", Pattern: "sys=ptrace op=PTRACE_ATTACH", Severity: "warn", Weight: 42},
 		{SigID: "bpf-userfaultfd-escape", Pattern: "sys=userfaultfd flags=UFFD_USER_MODE_ONLY_OFF", Severity: "critical", Weight: 95},
@@ -416,17 +416,17 @@ func PresetGalilParkSpec(preset, scannerName string) GalilParkSpec {
 	var stream string
 	switch p {
 	case "warn_galilpark_ptrace_drift":
-		stream = strings.Repeat("audit seccomp=allow subj=rawxapp canary=abaababaabaab status=200 ", 4) +
+		stream = strings.Repeat("audit seccomp=allow subj=svcwork canary=abaababaabaab status=200 ", 4) +
 			"audit sys=ptrace op=PTRACE_ATTACH subj=debug-sidecar " +
-			strings.Repeat("audit seccomp=allow subj=rawxapp status=200 ", 3)
+			strings.Repeat("audit seccomp=allow subj=svcwork status=200 ", 3)
 	case "breach_galilpark_userfaultfd_escape":
-		stream = "audit seccomp=allow subj=rawxapp " +
+		stream = "audit seccomp=allow subj=svcwork " +
 			"ALERT sys=userfaultfd flags=UFFD_USER_MODE_ONLY_OFF " +
 			"ALERT sys=bpf cmd=BPF_PROG_LOAD uid=0 " +
-			strings.Repeat("audit seccomp=allow subj=rawxapp canary=abaababaabaab ", 3)
+			strings.Repeat("audit seccomp=allow subj=svcwork canary=abaababaabaab ", 3)
 	default:
 		p = "clean_galilpark_witnessfree_bpf"
-		stream = strings.Repeat("audit seccomp=allow subj=rawxapp canary=abaababaabaab cgroup=/system.slice/rawxapp ", 6)
+		stream = strings.Repeat("audit seccomp=allow subj=svcwork canary=abaababaabaab cgroup=/system.slice/svcwork ", 6)
 	}
 
 	return GalilParkSpec{

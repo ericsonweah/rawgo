@@ -51,8 +51,8 @@ func TestIncrement14AndWave9MVCEndToEnd(t *testing.T) {
 		"unified":     "v0.12.0",
 	}
 	allPrims := IntegratedPrimitives()
-	if len(allPrims) != 301 {
-		t.Fatalf("len(IntegratedPrimitives()) = %d, want 301", len(allPrims))
+	if len(allPrims) != 616 {
+		t.Fatalf("len(IntegratedPrimitives()) = %d, want 616", len(allPrims))
 	}
 	gotVersions := make(map[string]string, len(allPrims))
 	pastV010 := 0
@@ -67,8 +67,8 @@ func TestIncrement14AndWave9MVCEndToEnd(t *testing.T) {
 			t.Fatalf("IntegratedPrimitives()[%q] = %q, want %q", name, got, want)
 		}
 	}
-	if pastV010 != 169 {
-		t.Fatalf("expected 169 primitives past v0.1.0 in IntegratedPrimitives(), got %d", pastV010)
+	if pastV010 != 167 {
+		t.Fatalf("expected 167 primitives past v0.1.0 in IntegratedPrimitives(), got %d", pastV010)
 	}
 
 	// 2. Warm cached sync.OnceValues dev keys and prove configureIncrement14AndWave9Integration

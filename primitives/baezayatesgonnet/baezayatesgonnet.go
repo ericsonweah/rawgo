@@ -294,7 +294,7 @@ func PresetBaezaYatesGonnetSpec(preset, scannerName string) BaezaYatesGonnetSpec
 			Preset:      p,
 			Rules:       rules,
 			Streams: []StreamSample{
-				{StreamName: "sshd-auth", Payload: "Accepted publickey for rawxapp from 10.20.1.9 port 51422 ssh2"},
+				{StreamName: "sshd-auth", Payload: "Accepted publickey for svcwork from 10.20.1.9 port 51422 ssh2"},
 				// 1-char obfuscation "ip_f0rward=enabled" caught by k=1 Shift-Or register!
 				{StreamName: "sysctl-audit", Payload: "net.ipv4.ip_f0rward=enabled; net.ipv4.tcp_syncookies=1"},
 			},
@@ -318,7 +318,7 @@ func PresetBaezaYatesGonnetSpec(preset, scannerName string) BaezaYatesGonnetSpec
 			Preset:      p,
 			Rules:       rules,
 			Streams: []StreamSample{
-				{StreamName: "sshd-auth", Payload: "Accepted publickey for rawxapp from 10.20.0.4 port 49200 ssh2"},
+				{StreamName: "sshd-auth", Payload: "Accepted publickey for svcwork from 10.20.0.4 port 49200 ssh2"},
 				{StreamName: "sysctl-clean", Payload: "net.ipv4.ip_forward=disabled; PermitRootLogin prohibit-password"},
 			},
 		}

@@ -429,7 +429,7 @@ func (g *Graph) edmondsKarpOracle(s, t int) int64 {
 	return flow
 }
 
-// PresetGabowScalingSpec returns canonical bit-scaling backbone presets for RawXForge /networking.
+// PresetGabowScalingSpec returns canonical bit-scaling backbone presets for RawGo /networking.
 func PresetGabowScalingSpec(preset, topologyName string) GabowScalingSpec {
 	name := strings.TrimSpace(topologyName)
 	if name == "" {

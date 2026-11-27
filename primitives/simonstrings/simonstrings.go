@@ -223,7 +223,7 @@ func PresetSimonSpec(preset, scannerName string) SimonSpec {
 			},
 		}
 	default:
-		stream := strings.Repeat("hdr=v2;oci=sha256:484simon;abacaba_clean=ok;slsa_provenance=verified;rawxapp=nonroot;", 11)
+		stream := strings.Repeat("hdr=v2;oci=sha256:484simon;abacaba_clean=ok;slsa_provenance=verified;svcwork=nonroot;", 11)
 		return SimonSpec{
 			ScannerName: name,
 			Preset:      "certified_simon_sparse_automaton_clean",

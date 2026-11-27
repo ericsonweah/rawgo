@@ -322,7 +322,7 @@ func PresetCrochemorePerrinSpec(preset, scannerName string) CrochemorePerrinSpec
 			},
 		}
 	default:
-		stream := strings.Repeat("hdr=v2;oci=sha256:480fpl;abaababa_clean=ok;slsa_provenance=verified;rawxapp=nonroot;", 11)
+		stream := strings.Repeat("hdr=v2;oci=sha256:480fpl;abaababa_clean=ok;slsa_provenance=verified;svcwork=nonroot;", 11)
 		return CrochemorePerrinSpec{
 			ScannerName: name,
 			Preset:      "certified_crochemore_perrin_twoway_clean",

@@ -285,7 +285,7 @@ func PresetColussiSpec(preset, scannerName string) ColussiSpec {
 			},
 		}
 	default:
-		frame := "RELEASE_V68::ABABA_PARTITION_CLEAN::OCI_PINNED_256::RAWXAPP_OK|"
+		frame := "RELEASE_V68::ABABA_PARTITION_CLEAN::OCI_PINNED_256::SVCWORK_OK|"
 		return ColussiSpec{
 			ScannerName: name,
 			Preset:      "certified_colussi_partition_bound_clean",

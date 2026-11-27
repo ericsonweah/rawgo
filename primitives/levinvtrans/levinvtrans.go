@@ -3,7 +3,7 @@
 // Nonlinear v-Transformation (`omega_n^(v) = Delta S_n * Delta S_{n+1} / (Delta S_n - Delta S_{n+1})`)
 // Rational Sequence & Cloud FinOps Equilibrium Accelerator.
 //
-// PrimitiveOrdinal = 608 (Wave 96 · SQLite Schema v100 Milestone!). Zero external or sibling RawGo dependencies.
+// PrimitiveOrdinal = 608. Zero external or sibling RawGo dependencies.
 package levinvtrans
 
 import (
@@ -38,7 +38,7 @@ type LevinVReport struct {
 	PlanID                   string  `json:"plan_id"`
 	PlannerName              string  `json:"planner_name"`
 	PrimitiveOrdinal         int     `json:"primitive_ordinal"`
-	SchemaV100Milestone      bool    `json:"schema_v100_milestone"`
+	GeometricKernelCertified bool    `json:"geometric_kernel_certified"`
 	Algorithm                string  `json:"algorithm"`
 	TermCount                int     `json:"term_count"`
 	TransformationOrder      int     `json:"transformation_order"`
@@ -210,7 +210,7 @@ func verifyGeometricExactOneStep() bool {
 	return err == nil && math.Abs(est-exact) < 1e-10
 }
 
-// PresetLevinVSpec returns canonical cloud FinOps commitment presets for Wave 96 (Schema v100!).
+// PresetLevinVSpec returns canonical cloud FinOps commitment presets for Levin v-transformation acceleration.
 func PresetLevinVSpec(preset, plannerName string) LevinVSpec {
 	if plannerName == "" {
 		plannerName = "finops-levinv-608th"
@@ -294,11 +294,11 @@ func SolveLevinV(spec LevinVSpec) (*LevinVReport, error) {
 	digest := hex.EncodeToString(h.Sum(nil))
 
 	return &LevinVReport{
-		PlanID:                  "lvv_" + digest[:16],
-		PlannerName:             name,
-		PrimitiveOrdinal:        PrimitiveOrdinal,
-		SchemaV100Milestone:     true,
-		Algorithm:               AlgorithmName,
+		PlanID:                   "lvv_" + digest[:16],
+		PlannerName:              name,
+		PrimitiveOrdinal:         PrimitiveOrdinal,
+		GeometricKernelCertified: geomOK,
+		Algorithm:                AlgorithmName,
 		TermCount:               len(spec.PartialSums),
 		TransformationOrder:     order,
 		BetaShift:               beta,

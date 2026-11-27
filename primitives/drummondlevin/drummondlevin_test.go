@@ -15,7 +15,7 @@ func TestDrummondLevinPresetsAndSubPicodollarPrecision(t *testing.T) {
 		t.Fatalf("equilibrium preset failed: %v", err)
 	}
 	if !eq.GateDrummondLevinSafe || eq.Verdict != "DRUMMOND_LEVIN_EQUILIBRIUM" ||
-		!eq.SchemaV101Ready || !eq.PolynomialKernelExactOK || eq.PrimitiveOrdinal != 612 {
+		!eq.PolynomialKernelCertified || !eq.PolynomialKernelExactOK || eq.PrimitiveOrdinal != 612 {
 		t.Fatalf("unexpected equilibrium report: %+v", eq)
 	}
 	if eq.AbsoluteErrorUSD > 1e-10 || eq.PrecisionGainOverRaw < 1e5 {

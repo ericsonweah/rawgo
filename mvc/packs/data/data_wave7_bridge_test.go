@@ -21,8 +21,8 @@ func TestDataPackWave7SQLiteV014ParquetRoaringAndLRC(t *testing.T) {
 	cfg := config.New()
 	cfg.Set("APP_SECRET", "data-wave7-pack-secret-0123456789")
 	pack := datapack.New(datapack.Options{DatabaseFile: filepath.Join(tmpDir, "wave7.sqlite")})
-	if got := len(pack.Primitives()); got != 22 {
-		t.Fatalf("len(data.Primitives()) = %d, want 22", got)
+	if got := len(pack.Primitives()); got != 48 {
+		t.Fatalf("len(data.Primitives()) = %d, want 48", got)
 	}
 
 	app, err := core.New(core.Options{

@@ -35,8 +35,8 @@ func newIncrement16Config() *config.Config {
 
 func TestIncrement16ManifestAndCoreVersions(t *testing.T) {
 	all := IntegratedPrimitives()
-	if len(all) != 301 {
-		t.Fatalf("len(IntegratedPrimitives()) = %d, want 301", len(all))
+	if len(all) != 616 {
+		t.Fatalf("len(IntegratedPrimitives()) = %d, want 616", len(all))
 	}
 	wantV020 := map[string]string{
 		"concurrency": "v0.2.0",
@@ -62,8 +62,8 @@ func TestIncrement16ManifestAndCoreVersions(t *testing.T) {
 			t.Fatalf("IntegratedPrimitives()[%q] = %q, want %q", name, got[name], want)
 		}
 	}
-	if pastV010 != 169 {
-		t.Fatalf("pastV010 = %d, want 169", pastV010)
+	if pastV010 != 167 {
+		t.Fatalf("pastV010 = %d, want 167", pastV010)
 	}
 
 	corePrims := core.CorePrimitives()

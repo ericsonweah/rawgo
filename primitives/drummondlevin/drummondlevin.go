@@ -3,7 +3,7 @@
 // D. Levin / E. J. Weniger's ("Nonlinear Sequence Transformations for the Acceleration of
 // Convergence and the Summation of Divergent Series", Comput. Phys. Rep. 10:189-371, 1989,
 // Section 8.2-8.3) Pochhammer-weighted rational forward-difference sequence transformation
-// (612th standalone RawGo primitive, paired with RawXForge SQLite Schema v101):
+// (612th standalone RawGo primitive, zero external or sibling dependencies):
 //
 //  1. Pure Drummond polynomial-remainder operator:
 //     D_k^{(n)} = Delta^k ( S_n / Delta S_n )  /  Delta^k ( 1 / Delta S_n )
@@ -188,12 +188,12 @@ type DrummondLevinSpec struct {
 	HardCapUSD     float64   `json:"hard_cap_usd"`
 }
 
-// DrummondLevinReport summarizes Drummond-Levin rational sequence acceleration and Schema v101 readiness.
+// DrummondLevinReport summarizes Drummond-Levin rational sequence acceleration and kernel exactness.
 type DrummondLevinReport struct {
-	PlanID                  string  `json:"plan_id"`
-	PrimitiveOrdinal        int     `json:"primitive_ordinal"`
-	SchemaV101Ready         bool    `json:"schema_v101_ready"`
-	PlannerName             string  `json:"planner_name"`
+	PlanID                    string  `json:"plan_id"`
+	PrimitiveOrdinal          int     `json:"primitive_ordinal"`
+	PolynomialKernelCertified bool    `json:"polynomial_kernel_certified"`
+	PlannerName               string  `json:"planner_name"`
 	Preset                  string  `json:"preset"`
 	TermCount               int     `json:"term_count"`
 	TransformationOrder     int     `json:"transformation_order"`
@@ -309,15 +309,15 @@ func SolveDrummondLevin(spec DrummondLevinSpec) (*DrummondLevinReport, error) {
 	}
 
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "drummondlevin-612-v101|%s|%s|%d|%d|%.12f|%.3e|%v|%s",
+	_, _ = fmt.Fprintf(h, "drummondlevin-612|%s|%s|%d|%d|%.12f|%.3e|%v|%s",
 		spec.PlannerName, spec.Preset, m, bestOrder, bestEst, absErr, polyOK, verdict)
 	digest := hex.EncodeToString(h.Sum(nil))
 
 	return &DrummondLevinReport{
-		PlanID:                  "drl612-" + digest[:16],
-		PrimitiveOrdinal:        PrimitiveOrdinal,
-		SchemaV101Ready:         true,
-		PlannerName:             spec.PlannerName,
+		PlanID:                    "drl612-" + digest[:16],
+		PrimitiveOrdinal:          PrimitiveOrdinal,
+		PolynomialKernelCertified: polyOK,
+		PlannerName:               spec.PlannerName,
 		Preset:                  spec.Preset,
 		TermCount:               m,
 		TransformationOrder:     bestOrder,

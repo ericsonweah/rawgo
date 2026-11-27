@@ -5,12 +5,12 @@ import (
 	"testing"
 )
 
-func TestPresetsAndSchemaV102Readiness(t *testing.T) {
-	eq, err := SolveHomeierJ(PresetHomeierJSpec("homeier_j_schema_v102_equilibrium", "test-eq"))
+func TestPresetsAndDividedDiffCertification(t *testing.T) {
+	eq, err := SolveHomeierJ(PresetHomeierJSpec("homeier_j_equilibrium", "test-eq"))
 	if err != nil {
 		t.Fatalf("equilibrium preset failed: %v", err)
 	}
-	if !eq.GateHomeierJSafe || !eq.SchemaV102Ready || eq.Verdict != VerdictHomeierJEquilibrium || eq.PrimitiveOrdinal != 616 {
+	if !eq.GateHomeierJSafe || !eq.DividedDiffCertified || eq.Verdict != VerdictHomeierJEquilibrium || eq.PrimitiveOrdinal != 616 {
 		t.Fatalf("unexpected equilibrium report: %+v", eq)
 	}
 	if eq.AbsoluteErrorUSD > 1e-9 || eq.PrecisionGainOverRaw < 1e8 || !eq.DividedDiffKernelOK {

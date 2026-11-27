@@ -432,9 +432,9 @@ func PresetVishkinWitnessSpec(preset, scannerName string) VishkinWitnessSpec {
 			ScannerName: name,
 			Preset:      p,
 			RiskCap:     42,
-			Stream: strings.Repeat("audit[rawxapp]: lsm=VISHKIN_SAMPLE_SEALED uid=1001; ", 4) +
+			Stream: strings.Repeat("audit[svcwork]: lsm=VISHKIN_SAMPLE_SEALED uid=1001; ", 4) +
 				"audit[probe]: sys=BPF_PROBE_WRITE_USER; audit[probe]: sys=USERFAULTFD_KERNEL_WP; " +
-				strings.Repeat("audit[rawxapp]: lsm=VISHKIN_SAMPLE_SEALED uid=1001; ", 3),
+				strings.Repeat("audit[svcwork]: lsm=VISHKIN_SAMPLE_SEALED uid=1001; ", 3),
 			Rules: rules,
 		}
 	case "breach_ptrace_pid1_escape":
@@ -442,7 +442,7 @@ func PresetVishkinWitnessSpec(preset, scannerName string) VishkinWitnessSpec {
 			ScannerName: name,
 			Preset:      p,
 			RiskCap:     42,
-			Stream: "audit[rawxapp]: lsm=VISHKIN_SAMPLE_SEALED uid=1001; " +
+			Stream: "audit[svcwork]: lsm=VISHKIN_SAMPLE_SEALED uid=1001; " +
 				"audit[intruder]: sys=BPF_PROBE_WRITE_USER; " +
 				"audit[intruder]: sys=PTRACE_ATTACH_PID1_RAW;",
 			Rules: rules,
@@ -452,7 +452,7 @@ func PresetVishkinWitnessSpec(preset, scannerName string) VishkinWitnessSpec {
 			ScannerName: name,
 			Preset:      "clean_deterministic_sample_lsm",
 			RiskCap:     42,
-			Stream:      strings.Repeat("audit[rawxapp]: lsm=VISHKIN_SAMPLE_SEALED uid=1001; ", 7),
+			Stream:      strings.Repeat("audit[svcwork]: lsm=VISHKIN_SAMPLE_SEALED uid=1001; ", 7),
 			Rules:       rules,
 		}
 	}

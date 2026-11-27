@@ -16,8 +16,8 @@ import (
 func TestProtocolPackWave10QCLDPCCASCLPolarAndGraphQLEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	pack := protocolpack.New()
-	if got := len(pack.Primitives()); got != 12 {
-		t.Fatalf("len(protocol.Primitives()) = %d, want 12", got)
+	if got := len(pack.Primitives()); got != 50 {
+		t.Fatalf("len(protocol.Primitives()) = %d, want 50", got)
 	}
 
 	cfg := config.New()

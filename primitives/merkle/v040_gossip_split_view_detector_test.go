@@ -7,7 +7,7 @@ import (
 )
 
 func TestTransparencyGossipConsistencyAndSplitViewDetection(t *testing.T) {
-	eng, err := NewTransparencyGossipEngine("rawxforge.release.transparency/v1")
+	eng, err := NewTransparencyGossipEngine("rawgocore.release.transparency/v1")
 	if err != nil {
 		t.Fatalf("NewTransparencyGossipEngine: %v", err)
 	}

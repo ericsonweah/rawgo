@@ -186,7 +186,7 @@ func PresetShiftOrSpec(preset, scannerName string) ShiftOrSpec {
 			},
 		}
 	default:
-		frame := "RELEASE_V64::ED25519_ATTESTED_CLEAN::SLSA_PROVENANCE_VERIFIED::NONROOT_RAWXAPP_OK|"
+		frame := "RELEASE_V64::ED25519_ATTESTED_CLEAN::SLSA_PROVENANCE_VERIFIED::NONROOT_SVCWORK_OK|"
 		return ShiftOrSpec{
 			ScannerName: name,
 			Preset:      "certified_shiftor_bitparallel_stream_clean",

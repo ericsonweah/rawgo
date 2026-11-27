@@ -19,8 +19,8 @@ func TestDataPackWave10SQLiteV017TextCompressionAndCQRSEndToEnd(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	pack := datapack.New(datapack.Options{DatabaseFile: filepath.Join(tmpDir, "wave10.sqlite")})
-	if got := len(pack.Primitives()); got != 22 {
-		t.Fatalf("len(data.Primitives()) = %d, want 22", got)
+	if got := len(pack.Primitives()); got != 48 {
+		t.Fatalf("len(data.Primitives()) = %d, want 48", got)
 	}
 
 	cfg := config.New()

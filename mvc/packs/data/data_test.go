@@ -52,8 +52,8 @@ func TestDataPackSQLiteV0120StrictExpressionIndexAndPercentiles(t *testing.T) {
 	if got := pack.Primitives()[0].Version; got != "v0.17.0" {
 		t.Fatalf("pack.Primitives()[0].Version = %q, want v0.17.0", got)
 	}
-	if got := len(pack.Primitives()); got != 22 {
-		t.Fatalf("len(pack.Primitives()) = %d, want 22", got)
+	if got := len(pack.Primitives()); got != 48 {
+		t.Fatalf("len(pack.Primitives()) = %d, want 48", got)
 	}
 
 	rec := httptest.NewRecorder()

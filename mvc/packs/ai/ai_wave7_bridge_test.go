@@ -17,8 +17,8 @@ func TestVerifyEGraphDatalogAndHomotopyPushout(t *testing.T) {
 	ctx := context.Background()
 
 	pack := aipack.New()
-	if got := len(pack.Primitives()); got != 19 {
-		t.Fatalf("len(ai.Primitives()) = %d, want 19", got)
+	if got := len(pack.Primitives()); got != 35 {
+		t.Fatalf("len(ai.Primitives()) = %d, want 35", got)
 	}
 
 	cfg := config.New()

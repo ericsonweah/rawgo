@@ -34,7 +34,7 @@ func TestReproducibleArtifactVerifierCanonicalTarAndELFInspection(t *testing.T) 
 	}
 
 	repA, err := verifier.VerifyArtifactReproducibility(CanonicalTarOptions{
-		ArtifactLabel: "rawxforge-release-v1",
+		ArtifactLabel: "rawgocore-release-v1",
 		HostID:        "srv_local_01",
 		SourcePath:    tmp,
 	})
@@ -54,7 +54,7 @@ func TestReproducibleArtifactVerifierCanonicalTarAndELFInspection(t *testing.T) 
 		t.Fatalf("Chtimes: %v", err)
 	}
 	repB, err := verifier.VerifyArtifactReproducibility(CanonicalTarOptions{
-		ArtifactLabel: "rawxforge-release-v1",
+		ArtifactLabel: "rawgocore-release-v1",
 		HostID:        "srv_local_01",
 		SourcePath:    tmp,
 	})
@@ -67,7 +67,7 @@ func TestReproducibleArtifactVerifierCanonicalTarAndELFInspection(t *testing.T) 
 
 	// Verify drift fault injection fails the reproducibility gate with diff diagnostics.
 	driftRep, err := verifier.VerifyArtifactReproducibility(CanonicalTarOptions{
-		ArtifactLabel:        "rawxforge-release-v1-drift",
+		ArtifactLabel:        "rawgocore-release-v1-drift",
 		HostID:               "srv_local_01",
 		SourcePath:           tmp,
 		InjectTimestampDrift: true,

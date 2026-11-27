@@ -505,7 +505,7 @@ func PresetKarpPrattSpec(preset, scannerName string) KarpPrattSpec {
 		stream = strings.Repeat("LANDLOCK_ABI_V4_ENFORCED_OK|YAMA_PTRACE_SCOPE_SEALED_OK|IO_URING_SQPOLL_RAW_CRED|", 2)
 	default:
 		p = "clean_karp_pratt_realtime_lsm"
-		stream = strings.Repeat("LANDLOCK_ABI_V4_ENFORCED_OK|YAMA_PTRACE_SCOPE_SEALED_OK|RAWXAPP_CGROUPV2_ISOLATED|", 5)
+		stream = strings.Repeat("LANDLOCK_ABI_V4_ENFORCED_OK|YAMA_PTRACE_SCOPE_SEALED_OK|SVCWORK_CGROUPV2_ISOLATED|", 5)
 	}
 
 	return KarpPrattSpec{

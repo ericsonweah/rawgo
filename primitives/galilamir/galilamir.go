@@ -287,9 +287,9 @@ func PresetGalilAmirSpec(preset, scannerName string) GalilAmirSpec {
 			ScannerName: name,
 			Preset:      p,
 			RiskCap:     42,
-			Stream: strings.Repeat("audit[rawxapp]: lsm=LOCKDOWN_INTEGRITY_OK uid=1001; ", 4) +
+			Stream: strings.Repeat("audit[svcwork]: lsm=LOCKDOWN_INTEGRITY_OK uid=1001; ", 4) +
 				"audit[probe]: sys=SECCOMP_USER_NOTIF_FD; audit[probe]: sys=MEMFD_CREATE_EXEC_SEAL; " +
-				strings.Repeat("audit[rawxapp]: lsm=LOCKDOWN_INTEGRITY_OK uid=1001; ", 3),
+				strings.Repeat("audit[svcwork]: lsm=LOCKDOWN_INTEGRITY_OK uid=1001; ", 3),
 			Rules: rules,
 		}
 	case "breach_finit_module_escape":
@@ -297,7 +297,7 @@ func PresetGalilAmirSpec(preset, scannerName string) GalilAmirSpec {
 			ScannerName: name,
 			Preset:      p,
 			RiskCap:     42,
-			Stream: "audit[rawxapp]: lsm=LOCKDOWN_INTEGRITY_OK uid=1001; " +
+			Stream: "audit[svcwork]: lsm=LOCKDOWN_INTEGRITY_OK uid=1001; " +
 				"audit[intruder]: sys=SECCOMP_USER_NOTIF_FD; " +
 				"audit[intruder]: sys=FINIT_MODULE_TAINT_RAW;",
 			Rules: rules,
@@ -307,7 +307,7 @@ func PresetGalilAmirSpec(preset, scannerName string) GalilAmirSpec {
 			ScannerName: name,
 			Preset:      "clean_witness_duel_lsm",
 			RiskCap:     42,
-			Stream:      strings.Repeat("audit[rawxapp]: lsm=LOCKDOWN_INTEGRITY_OK uid=1001; ", 7),
+			Stream:      strings.Repeat("audit[svcwork]: lsm=LOCKDOWN_INTEGRITY_OK uid=1001; ", 7),
 			Rules:       rules,
 		}
 	}

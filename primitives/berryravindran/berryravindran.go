@@ -234,7 +234,7 @@ func PresetBerryRavindranSpec(preset, scannerName string) BerryRavindranSpec {
 	}
 
 	baseClean := strings.Repeat(
-		"POST /api/v2/deployments/stage HTTP/1.1\r\nHost: edge-br.rawxforge.internal\r\nContent-Type: application/json\r\nX-Request-ID: req_9921a8c4\r\n\r\n",
+		"POST /api/v2/deployments/stage HTTP/1.1\r\nHost: edge-br.rawgocore.internal\r\nContent-Type: application/json\r\nX-Request-ID: req_9921a8c4\r\n\r\n",
 		5,
 	)
 

@@ -313,9 +313,9 @@ func PresetCrochemoreRytterSpec(preset, scannerName string) CrochemoreRytterSpec
 			ScannerName: name,
 			Preset:      p,
 			RiskCap:     42,
-			Stream: strings.Repeat("audit[rawxapp]: lsm=ENFORCED:ENFORCED:ENFORCED uid=1001; ", 4) +
+			Stream: strings.Repeat("audit[svcwork]: lsm=ENFORCED:ENFORCED:ENFORCED uid=1001; ", 4) +
 				"audit[probe]: sys=CLONE_NEWUSER:UNPRIV; audit[probe]: sys=IO_URING_SQPOLL_RAW; " +
-				strings.Repeat("audit[rawxapp]: lsm=ENFORCED:ENFORCED:ENFORCED uid=1001; ", 3),
+				strings.Repeat("audit[svcwork]: lsm=ENFORCED:ENFORCED:ENFORCED uid=1001; ", 3),
 			Rules: rules,
 		}
 	case "breach_kexec_file_load_escape":
@@ -323,7 +323,7 @@ func PresetCrochemoreRytterSpec(preset, scannerName string) CrochemoreRytterSpec
 			ScannerName: name,
 			Preset:      p,
 			RiskCap:     42,
-			Stream: "audit[rawxapp]: lsm=ENFORCED:ENFORCED:ENFORCED uid=1001; " +
+			Stream: "audit[svcwork]: lsm=ENFORCED:ENFORCED:ENFORCED uid=1001; " +
 				"audit[intruder]: sys=CLONE_NEWUSER:UNPRIV; " +
 				"audit[intruder]: sys=KEXEC_FILE_LOAD_UNSIGNED;",
 			Rules: rules,
@@ -333,7 +333,7 @@ func PresetCrochemoreRytterSpec(preset, scannerName string) CrochemoreRytterSpec
 			ScannerName: name,
 			Preset:      "clean_prefix_cube_lsm",
 			RiskCap:     42,
-			Stream:      strings.Repeat("audit[rawxapp]: lsm=ENFORCED:ENFORCED:ENFORCED uid=1001; ", 7),
+			Stream:      strings.Repeat("audit[svcwork]: lsm=ENFORCED:ENFORCED:ENFORCED uid=1001; ", 7),
 			Rules:       rules,
 		}
 	}

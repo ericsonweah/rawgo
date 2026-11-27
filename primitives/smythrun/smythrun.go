@@ -360,7 +360,7 @@ func BruteForceMaximalRuns(s []byte) []MaximalRun {
 }
 
 // PresetSmythRunSpec returns deterministic presets ("clean_aperiodic_span_trace",
-// "warn_retry_run_echo", "storm_runaway_lyndon_cascade") for RawXForge & MVC.
+// "warn_retry_run_echo", "storm_runaway_lyndon_cascade") for RawGo & MVC.
 func PresetSmythRunSpec(preset, scannerName string) SmythRunSpec {
 	name := strings.TrimSpace(scannerName)
 	if name == "" {

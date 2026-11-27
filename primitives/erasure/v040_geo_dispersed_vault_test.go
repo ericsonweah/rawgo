@@ -8,7 +8,7 @@ import (
 
 func TestGeoDispersedBackupVaultEncodeFaultScrubAndSelfHeal(t *testing.T) {
 	vault := NewGeoDispersedBackupVault([]byte("wave16-erasure-vault-test-key"))
-	payload := bytes.Repeat([]byte("RawXForge-Wave16-GeoDispersed-Snapshot-Block|"), 128)
+	payload := bytes.Repeat([]byte("RawGoCore-Wave16-GeoDispersed-Snapshot-Block|"), 128)
 
 	summary, err := vault.DisperseArchive(GeoVaultEncodeInput{
 		ArchiveLabel: "prod-sqlite-wal-snapshot-v20",

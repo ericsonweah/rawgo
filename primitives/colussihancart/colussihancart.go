@@ -410,7 +410,7 @@ func PresetColussiHancartSpec(preset, scannerName string) ColussiHancartSpec {
 			ScannerName: name,
 			Preset:      p,
 			StreamText: strings.Join([]string{
-				"audit[01]: LANDLOCK_ABI_V4=ENFORCED;SECCOMP=STRICT pid=1104 comm=rawxforge-agent",
+				"audit[01]: LANDLOCK_ABI_V4=ENFORCED;SECCOMP=STRICT pid=1104 comm=rawgocore-agent",
 				"audit[02]: BPF_JIT_HARDEN=2;KPROBE_LOCK=LOCKED pid=1104",
 				"audit[03]: YAMA_PTRACE_SCOPE=2;NO_NEW_PRIVS=1 pid=1104",
 				"audit[04]: warn SYSCTL_UNCONFINED_NETNS=1 transient container namespace probe",
@@ -434,9 +434,9 @@ func PresetColussiHancartSpec(preset, scannerName string) ColussiHancartSpec {
 			ScannerName: name,
 			Preset:      "clean_colussi_hancart_partition_lsm",
 			StreamText: strings.Join([]string{
-				"audit[01]: LANDLOCK_ABI_V4=ENFORCED;SECCOMP=STRICT pid=1104 comm=rawxforge-agent",
+				"audit[01]: LANDLOCK_ABI_V4=ENFORCED;SECCOMP=STRICT pid=1104 comm=rawgocore-agent",
 				"audit[02]: BPF_JIT_HARDEN=2;KPROBE_LOCK=LOCKED verifier=colussi_1991",
-				"audit[03]: YAMA_PTRACE_SCOPE=2;NO_NEW_PRIVS=1 cgroup=/rawxforge.slice",
+				"audit[03]: YAMA_PTRACE_SCOPE=2;NO_NEW_PRIVS=1 cgroup=/rawgocore.slice",
 				"audit[04]: LANDLOCK_ABI_V4=ENFORCED;SECCOMP=STRICT BPF_JIT_HARDEN=2;KPROBE_LOCK=LOCKED",
 			}, "\n"),
 			Signatures: baseRules,

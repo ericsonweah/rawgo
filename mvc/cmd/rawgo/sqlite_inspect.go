@@ -1512,10 +1512,21 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 				return 1
 			}
 		}
-		jbOut, jbErr := exec.Command(bin, dbPath, "SELECT json_valid(doc_bin, 4), json_extract(doc_bin, '$.desk') FROM treasury_jsonb_docs WHERE id = 1;").CombinedOutput()
-		if jbErr != nil || strings.TrimSpace(string(jbOut)) != "1|FX-G10" {
-			fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 JSONB interop FAILED: %v (%s)\n", jbErr, string(jbOut))
-			return 1
+		// SQLite JSONB & 2-argument json_valid(x, flags) require host sqlite3 >= 3.45.0.
+		if verOut, verr := exec.Command(bin, ":memory:", "SELECT sqlite_version();").CombinedOutput(); verr == nil {
+			vParts := strings.Split(strings.TrimSpace(string(verOut)), ".")
+			var maj, minVer int
+			if len(vParts) >= 2 {
+				_, _ = fmt.Sscanf(vParts[0], "%d", &maj)
+				_, _ = fmt.Sscanf(vParts[1], "%d", &minVer)
+			}
+			if maj > 3 || (maj == 3 && minVer >= 45) {
+				jbOut, jbErr := exec.Command(bin, dbPath, "SELECT json_valid(doc_bin, 4), json_extract(doc_bin, '$.desk') FROM treasury_jsonb_docs WHERE id = 1;").CombinedOutput()
+				if jbErr != nil || strings.TrimSpace(string(jbOut)) != "1|FX-G10" {
+					fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 JSONB interop FAILED: %v (%s)\n", jbErr, string(jbOut))
+					return 1
+				}
+			}
 		}
 		cliIntegrity = "ok"
 	}

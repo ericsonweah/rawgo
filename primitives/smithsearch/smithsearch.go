@@ -239,7 +239,7 @@ func PresetSmithSearchSpec(preset, scannerName string) SmithSearchSpec {
 	}
 
 	baseClean := strings.Repeat(
-		"GET /api/v2/releases/current HTTP/1.1\r\nHost: edge-alpha.rawxforge.internal\r\nX-Forwarded-Proto: https\r\nAccept: application/json\r\nUser-Agent: RawGoEdgeProbe/2.4\r\n\r\n",
+		"GET /api/v2/releases/current HTTP/1.1\r\nHost: edge-alpha.rawgocore.internal\r\nX-Forwarded-Proto: https\r\nAccept: application/json\r\nUser-Agent: RawGoEdgeProbe/2.4\r\n\r\n",
 		5,
 	)
 

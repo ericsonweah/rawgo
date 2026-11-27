@@ -321,9 +321,9 @@ func PresetTwoAlphabetSpec(preset, scannerName string) TwoAlphabetSpec {
 			ScannerName: name,
 			Preset:      p,
 			RiskCap:     45,
-			Stream: strings.Repeat("audit[rawxapp]: seccomp=STRICT_ALLOW uid=1001; ", 5) +
+			Stream: strings.Repeat("audit[svcwork]: seccomp=STRICT_ALLOW uid=1001; ", 5) +
 				"audit[probe]: sys=PTRACE_ATTACH:pid=4120; audit[probe]: sys=USERFAULTFD_PRIV; " +
-				strings.Repeat("audit[rawxapp]: seccomp=STRICT_ALLOW uid=1001; ", 3),
+				strings.Repeat("audit[svcwork]: seccomp=STRICT_ALLOW uid=1001; ", 3),
 			Rules: rules,
 		}
 	case "breach_bpf_prog_load_escape":
@@ -331,7 +331,7 @@ func PresetTwoAlphabetSpec(preset, scannerName string) TwoAlphabetSpec {
 			ScannerName: name,
 			Preset:      p,
 			RiskCap:     45,
-			Stream: "audit[rawxapp]: seccomp=STRICT_ALLOW uid=1001; " +
+			Stream: "audit[svcwork]: seccomp=STRICT_ALLOW uid=1001; " +
 				"audit[intruder]: sys=PTRACE_ATTACH:pid=1; " +
 				"audit[intruder]: sys=BPF_PROG_LOAD_UNPRIV_RWX; " +
 				"audit[intruder]: sys=BPF_PROG_LOAD_UNPRIV_RWX;",
@@ -342,7 +342,7 @@ func PresetTwoAlphabetSpec(preset, scannerName string) TwoAlphabetSpec {
 			ScannerName: name,
 			Preset:      "clean_ordered_seccomp_stream",
 			RiskCap:     45,
-			Stream:      strings.Repeat("audit[rawxapp]: seccomp=STRICT_ALLOW uid=1001 arch=x86_64; ", 8),
+			Stream:      strings.Repeat("audit[svcwork]: seccomp=STRICT_ALLOW uid=1001 arch=x86_64; ", 8),
 			Rules:       rules,
 		}
 	}

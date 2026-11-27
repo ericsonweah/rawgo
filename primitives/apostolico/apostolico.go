@@ -221,7 +221,7 @@ func PresetApostolicoSpec(preset, scannerName string) ApostolicoSpec {
 			},
 		}
 	default:
-		frame := "BUNDLE_V67::AAAB_ATTESTED_CLEAN::OCI_DIGEST_PINNED::RAWXAPP_OK|"
+		frame := "BUNDLE_V67::AAAB_ATTESTED_CLEAN::OCI_DIGEST_PINNED::SVCWORK_OK|"
 		return ApostolicoSpec{
 			ScannerName: name,
 			Preset:      "certified_apostolico_three_halves_clean",

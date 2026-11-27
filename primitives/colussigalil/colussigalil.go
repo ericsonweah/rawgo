@@ -394,7 +394,7 @@ func bruteForceMatches(text, pat []byte) []int {
 }
 
 // PresetColussiGalilSpec returns deterministic presets ("clean_seccomp_bpf_audit",
-// "warn_ptrace_drift_audit", "breach_compromised_syscall_audit") for RawXForge & MVC.
+// "warn_ptrace_drift_audit", "breach_compromised_syscall_audit") for RawGo & MVC.
 func PresetColussiGalilSpec(preset, scannerName string) ColussiGalilSpec {
 	name := strings.TrimSpace(scannerName)
 	if name == "" {

@@ -405,7 +405,7 @@ func PresetCommentzWalterSpec(preset, scannerName string) CommentzWalterSpec {
 		}
 	default:
 		streams = []string{
-			"host=srv-01 sshd=PermitRootLogin prohibit-password proto=TLSv1.3-AEAD-AES256-GCM user=rawxapp",
+			"host=srv-01 sshd=PermitRootLogin prohibit-password proto=TLSv1.3-AEAD-AES256-GCM user=svcwork",
 			"host=srv-02 ptrace=kernel.yama.ptrace_scope=2 cgroup=v2 seccomp=enforced proto=TLSv1.3-AEAD-AES256-GCM",
 		}
 	}

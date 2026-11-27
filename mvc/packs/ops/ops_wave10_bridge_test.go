@@ -16,8 +16,8 @@ import (
 func TestOpsPackWave10MLSTreeKEMReconcileAndVASSEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	pack := opspack.New()
-	if got := len(pack.Primitives()); got != 28 {
-		t.Fatalf("len(ops.Primitives()) = %d, want 28", got)
+	if got := len(pack.Primitives()); got != 41 {
+		t.Fatalf("len(ops.Primitives()) = %d, want 41", got)
 	}
 
 	cfg := config.New()

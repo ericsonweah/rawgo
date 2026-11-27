@@ -7,7 +7,7 @@ import (
 
 func TestVerifyDeploymentCutoverSafetyPresetsAndLassoCounterexamples(t *testing.T) {
 	safeRep, err := VerifyDeploymentCutoverSafety(ReleaseCutoverSpec{
-		ReleaseName: "rawxforge-v20-canary",
+		ReleaseName: "rawgocore-v20-canary",
 		Preset:      "safe_fenced_canary",
 	})
 	if err != nil {

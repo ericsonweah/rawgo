@@ -290,7 +290,7 @@ func PresetZhuTakaokaSpec(preset, scannerName string) ZhuTakaokaSpec {
 	}
 
 	baseClean := strings.Repeat(
-		"POST /api/v2/releases/activate HTTP/1.1\r\nHost: zt-edge.rawxforge.internal\r\nContent-Type: application/json\r\nX-Trace-Epoch: 512\r\n\r\n",
+		"POST /api/v2/releases/activate HTTP/1.1\r\nHost: zt-edge.rawgocore.internal\r\nContent-Type: application/json\r\nX-Trace-Epoch: 512\r\n\r\n",
 		5,
 	)
 

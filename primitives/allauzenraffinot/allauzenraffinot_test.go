@@ -59,7 +59,7 @@ func TestExhaustiveTernaryBOMOracle1092Patterns(t *testing.T) {
 }
 
 func TestZeroScanHeapAllocsAndSublinearRatio(t *testing.T) {
-	pat := []byte("rawxforge-stage-verified-v98")
+	pat := []byte("rawgocore-stage-verified-v98")
 	bom, err := BuildReverseFactorOracle(pat)
 	if err != nil {
 		t.Fatalf("BuildReverseFactorOracle: %v", err)

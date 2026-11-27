@@ -516,9 +516,13 @@ func stripJSCommentsAndTemplateLiterals(src string) string {
 
 func verifyAllHandoffChecksums(absRoot string) (int, error) {
 	checked := 0
+	archiveDir := filepath.Join(absRoot, "docs", "archive", "handoff")
 
-	// 1. Verify v0 HANDOFF_MANIFEST.json (supporting archived *-old.* paths when superseded by Nov 5 handoff)
+	// 1. Verify v0 HANDOFF_MANIFEST.json (supporting archived docs/archive/handoff and *-old.* paths)
 	manifestPath := filepath.Join(absRoot, "HANDOFF_MANIFEST.json")
+	if _, err := os.Stat(manifestPath); err != nil {
+		manifestPath = filepath.Join(archiveDir, "HANDOFF_MANIFEST.json")
+	}
 	if raw, err := os.ReadFile(manifestPath); err == nil {
 		var mf struct {
 			Files []struct {
@@ -535,6 +539,8 @@ func verifyAllHandoffChecksums(absRoot string) (int, error) {
 			candidates := []string{
 				filepath.Join(absRoot, f.Path),
 				filepath.Join(absRoot, base+"-old"+ext),
+				filepath.Join(archiveDir, f.Path),
+				filepath.Join(archiveDir, base+"-old"+ext),
 			}
 			matched := false
 			for _, cand := range candidates {
@@ -555,6 +561,9 @@ func verifyAllHandoffChecksums(absRoot string) (int, error) {
 
 	// 2. Verify Nov 5 SHA256SUMS.txt instruction & prompt files
 	sumsPath := filepath.Join(absRoot, "SHA256SUMS.txt")
+	if _, err := os.Stat(sumsPath); err != nil {
+		sumsPath = filepath.Join(archiveDir, "SHA256SUMS.txt")
+	}
 	if f, err := os.Open(sumsPath); err == nil {
 		defer func() { _ = f.Close() }()
 		sc := bufio.NewScanner(f)
@@ -569,11 +578,15 @@ func verifyAllHandoffChecksums(absRoot string) (int, error) {
 			}
 			wantHash := fields[0]
 			relPath := strings.TrimPrefix(fields[1], "*")
-			candidates := []string{filepath.Join(absRoot, relPath)}
+			candidates := []string{
+				filepath.Join(absRoot, relPath),
+				filepath.Join(archiveDir, relPath),
+			}
 			if relPath == "README.md" {
 				candidates = append(candidates,
 					filepath.Join(absRoot, "docs", "GO_STRENGTHS_HANDOFF_GUIDE.md"),
 					filepath.Join(absRoot, "README-handoff.md"),
+					filepath.Join(archiveDir, "README-handoff.md"),
 				)
 			}
 			matched := false

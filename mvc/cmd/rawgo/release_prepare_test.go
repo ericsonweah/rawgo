@@ -110,7 +110,7 @@ replace (
 	if len(plan.Phases[0].Tags) == 0 || !strings.HasPrefix(plan.Phases[0].Tags[0].GitTag, "primitives/") {
 		t.Fatalf("unexpected phase-1 tag format: %+v", plan.Phases[0])
 	}
-	if len(plan.Phases[1].Tags) != 1 || plan.Phases[1].Tags[0].GitTag != "mvc/v1.15.0" || plan.Phases[1].Tags[0].DependsOnPhase != 1 {
+	if len(plan.Phases[1].Tags) != 1 || plan.Phases[1].Tags[0].GitTag != "mvc/v1.16.0" || plan.Phases[1].Tags[0].DependsOnPhase != 1 {
 		t.Fatalf("unexpected phase-2 mvc tag: %+v", plan.Phases[1])
 	}
 

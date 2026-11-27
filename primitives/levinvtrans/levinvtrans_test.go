@@ -7,7 +7,7 @@ import (
 
 func TestLevinVPresetsBaselAndGeometricExactness(t *testing.T) {
 	eq, err := SolveLevinV(PresetLevinVSpec("levin_v_equilibrium", "unit-eq"))
-	if err != nil || !eq.GateLevinVSafe || !eq.SchemaV100Milestone || !eq.GeometricKernelExactOK || eq.Verdict != "LEVIN_V_EQUILIBRIUM" {
+	if err != nil || !eq.GateLevinVSafe || !eq.GeometricKernelCertified || !eq.GeometricKernelExactOK || eq.Verdict != "LEVIN_V_EQUILIBRIUM" {
 		t.Fatalf("unexpected equilibrium report: %+v err=%v", eq, err)
 	}
 	if eq.AbsoluteErrorUSD > 1e-9 || eq.PrecisionGainOverRaw < 1e8 {

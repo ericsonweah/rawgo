@@ -88,6 +88,19 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "crypto", ModulePath: "github.com/ericsonweah/rawgo/primitives/crypto", Version: "v0.3.0"},
 		{Name: "reconcile", ModulePath: "github.com/ericsonweah/rawgo/primitives/reconcile", Version: "v0.3.0"},
 		{Name: "vass", ModulePath: "github.com/ericsonweah/rawgo/primitives/vass", Version: "v0.2.0"},
+		{Name: "byzquorum", ModulePath: "github.com/ericsonweah/rawgo/primitives/byzquorum", Version: "v0.1.0"},
+		{Name: "cbf", ModulePath: "github.com/ericsonweah/rawgo/primitives/cbf", Version: "v0.1.0"},
+		{Name: "cegar", ModulePath: "github.com/ericsonweah/rawgo/primitives/cegar", Version: "v0.1.0"},
+		{Name: "ddl", ModulePath: "github.com/ericsonweah/rawgo/primitives/ddl", Version: "v0.1.0"},
+		{Name: "dpor", ModulePath: "github.com/ericsonweah/rawgo/primitives/dpor", Version: "v0.1.0"},
+		{Name: "garbled", ModulePath: "github.com/ericsonweah/rawgo/primitives/garbled", Version: "v0.1.0"},
+		{Name: "hyperprop", ModulePath: "github.com/ericsonweah/rawgo/primitives/hyperprop", Version: "v0.1.0"},
+		{Name: "linearlogic", ModulePath: "github.com/ericsonweah/rawgo/primitives/linearlogic", Version: "v0.1.0"},
+		{Name: "merkle", ModulePath: "github.com/ericsonweah/rawgo/primitives/merkle", Version: "v0.1.0"},
+		{Name: "ramadge", ModulePath: "github.com/ericsonweah/rawgo/primitives/ramadge", Version: "v0.1.0"},
+		{Name: "relyguarantee", ModulePath: "github.com/ericsonweah/rawgo/primitives/relyguarantee", Version: "v0.1.0"},
+		{Name: "seplogic", ModulePath: "github.com/ericsonweah/rawgo/primitives/seplogic", Version: "v0.1.0"},
+		{Name: "stlrobust", ModulePath: "github.com/ericsonweah/rawgo/primitives/stlrobust", Version: "v0.1.0"},
 	}
 }
 

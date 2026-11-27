@@ -78,7 +78,7 @@ func TestPresetsAndZeroScanHeapAllocs(t *testing.T) {
 	}
 
 	ca, _ := Compile([]byte("SYS_finit_module:UNSIGNED_KO"))
-	stream := bytes.Repeat([]byte("AAA_PROFILE=rawxapp:enforce|"), 64)
+	stream := bytes.Repeat([]byte("AAA_PROFILE=svcwork:enforce|"), 64)
 	allocs := testing.AllocsPerRun(50, func() {
 		m, c, _, _ := ca.Scan(stream)
 		if len(m) != 0 || 2*c > 3*len(stream) {
