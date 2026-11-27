@@ -3,6 +3,7 @@ package mvc
 import (
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -25,10 +26,11 @@ func TestSQLiteManagerV0140DPccpBloomAndAsofJoin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /_rawgo/sqlite/status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -47,7 +49,7 @@ func TestSQLiteManagerV0140DPccpBloomAndAsofJoin(t *testing.T) {
 	}
 
 	aliasRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(aliasRec, httptest.NewRequest(http.MethodGet, "/_sqlite/status", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, aliasRec, httptest.NewRequest(http.MethodGet, "/_sqlite/status", nil))
 	if aliasRec.Code != http.StatusOK {
 		t.Fatalf("GET /_sqlite/status = %d: %s", aliasRec.Code, aliasRec.Body.String())
 	}

@@ -3,6 +3,7 @@ package mvc
 import (
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -113,10 +114,11 @@ func TestIncrement14AndWave9MVCEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	ctx := context.Background()
-	handler := http.Handler(app)
+	handler := requesttest.BearerHandler(t, app.TokenSigner, app)
 
 	// 3. Auth v0.15.0 Endpoint + ExecuteOperation: Privacy Pass + DBSC + PQ RFC 9421 HTTP Message Signatures.
 	authOpOut, err := app.ExecuteOperation(ctx, "mvc.wave9.auth.privacypass_dbsc_pqhttpsig", map[string]any{"subject": "usr_wave9_op"})

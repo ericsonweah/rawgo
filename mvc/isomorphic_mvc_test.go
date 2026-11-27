@@ -469,6 +469,8 @@ func TestMVCIsomorphicLiveControlPlaneWSClientPwaPushHighlighterAndSdspa(t *test
 		t.Skip("node not in PATH")
 	}
 
+	studioTok := requesttest.SignBearer(t, app.TokenSigner, "studio-user")
+
 	script := requesttest.NodeCSRFSetup + `
 import { LiveBrowserControlPlane } from '../frontend/live/browser/index.js';
 import { RawSocketClient, ClientWsManifest, ClientWsRouter } from '../frontend/ws-client/index.js';
@@ -478,7 +480,7 @@ import { validateTokenResult, reconstructTokens } from '../frontend/highlighter/
 import { bootSdspa } from '../frontend/sdspa/index.js';
 
 const baseURL = process.argv[1];
-await installCSRFTransport(baseURL);
+await installCSRFTransport(baseURL, process.argv[2] || '');
 const headers = {
   'Content-Type': 'application/json',
   'X-Requested-With': 'XMLHttpRequest',
@@ -645,7 +647,7 @@ if (sdspaRuntime.snapshot().currentUrl !== '/studio/overview') {
   throw new Error('sdspaRuntime navigation failed');
 }
 `
-	cmd := exec.Command("node", "--input-type=module", "-e", script, ts.URL)
+	cmd := exec.Command("node", "--input-type=module", "-e", script, ts.URL, studioTok)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Node MVC isomorphic subsystems verification failed: %v\nOutput: %s", err, string(out))

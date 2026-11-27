@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -145,6 +146,7 @@ func TestWave11ConsensusChaosEgressAndProfilerRuntimeComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	quorum, err := raft.OpenControlPlaneQuorumCoordinator("mvc-ha", t.TempDir(), []string{"n1", "n2", "n3"}, nil)
@@ -179,7 +181,7 @@ func TestWave11ConsensusChaosEgressAndProfilerRuntimeComposition(t *testing.T) {
 	})
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "http://mvc11.rawgo.test/ping", nil)
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("X-RawGo-Chaos-GameDay") != "gd_mvc" {
 		t.Fatalf("expected 503 chaos fault on MVC route, got code=%d hdr=%q", rec.Code, rec.Header().Get("X-RawGo-Chaos-GameDay"))
 	}
@@ -195,7 +197,7 @@ func TestWave11ConsensusChaosEgressAndProfilerRuntimeComposition(t *testing.T) {
 	}
 	egRec := httptest.NewRecorder()
 	egReq := httptest.NewRequest(http.MethodGet, "http://mvc11.rawgo.test/_rawgo/egress/check?scope=env_mvc&target=http://169.254.169.254/latest/meta-data", nil)
-	app.Router.ServeHTTP(egRec, egReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, egRec, egReq)
 	if egRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 metadata egress block on /_rawgo/egress/check, got %d", egRec.Code)
 	}
@@ -220,6 +222,7 @@ func TestWave12GeoDNSEnclaveCDCAndAutoscalerRuntimeComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	bundle := app.RegisterWave12GeoDNSEnclaveCDCAndAutoscalerRuntime(nil, nil, nil)
@@ -236,7 +239,7 @@ func TestWave12GeoDNSEnclaveCDCAndAutoscalerRuntimeComposition(t *testing.T) {
 	})
 	geoRec := httptest.NewRecorder()
 	geoReq := httptest.NewRequest(http.MethodGet, "http://mvc12.rawgo.test/_rawgo/geodns/resolve?policy_id=geo_mvc&client_region=eu-central", nil)
-	app.Router.ServeHTTP(geoRec, geoReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, geoRec, geoReq)
 	if geoRec.Code != http.StatusOK || !strings.Contains(geoRec.Body.String(), `"selected_region":"eu-central"`) {
 		t.Fatalf("expected eu-central Geo-DNS resolution on MVC route, got code=%d body=%s", geoRec.Code, geoRec.Body.String())
 	}
@@ -297,6 +300,7 @@ func TestWave13MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	b := app.RegisterWave13PrivacyGatekeeperCRDTAndSandboxRuntime(nil, nil, nil, nil)
@@ -349,7 +353,7 @@ func TestWave13MVCComposition(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/crdt/status?mesh_id=mesh_mvc", nil)
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"converged":true`) {
 		t.Fatalf("unexpected /_rawgo/crdt/status response: %d %s", rec.Code, rec.Body.String())
 	}
@@ -382,6 +386,7 @@ func TestWave14MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	b := app.RegisterWave14ZKPBFTCeremonySagaAndOLAPLakehouseRuntime(nil, nil, nil, nil)
@@ -433,7 +438,7 @@ func TestWave14MVCComposition(t *testing.T) {
 	_, _ = b.Lakehouse.IngestBatch("org_mvc", olap.SyntheticTelemetryBatch("srv_mvc", 80))
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/olap/rollup?scope_id=org_mvc&group_by=region", nil)
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"matched_rows":80`) {
 		t.Fatalf("unexpected /_rawgo/olap/rollup response: %d %s", rec.Code, rec.Body.String())
 	}
@@ -450,6 +455,7 @@ func TestWave15MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	b := app.RegisterWave15FHEWasmCausalAndSudoQuorumRuntime(nil, nil, nil)
@@ -470,7 +476,7 @@ func TestWave15MVCComposition(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/fhe/aggregate?tenant_id=org_mvc", nil)
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"envelopes_aggregated":1`) {
 		t.Fatalf("unexpected /_rawgo/fhe/aggregate response: %d %s", rec.Code, rec.Body.String())
 	}
@@ -560,6 +566,7 @@ func TestWave16MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	bundle := app.RegisterWave16ErasureBuchiPIRAndSpotAuctionRuntime(nil, nil, nil)
@@ -575,7 +582,7 @@ func TestWave16MVCComposition(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/erasure/archives", nil)
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from /_rawgo/erasure/archives, got %d", rec.Code)
 	}
@@ -633,6 +640,7 @@ func TestWave17MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	bundle := app.RegisterWave17MerklePSISimAndReproRuntime(nil, nil)
@@ -644,7 +652,7 @@ func TestWave17MVCComposition(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/transparency/checkpoint", nil)
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from /_rawgo/transparency/checkpoint, got %d", rec.Code)
 	}
@@ -740,6 +748,7 @@ func TestWave18MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	bundle := app.RegisterWave18SMTORAMSinkhornAndPetriRuntime(nil)
@@ -769,7 +778,7 @@ func TestWave18MVCComposition(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/oram/labels?tenant_id=org_mvc", nil)
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	var labels []string
 	if err := json.Unmarshal(rec.Body.Bytes(), &labels); err != nil || len(labels) != 1 || labels[0] != "ROOT_HMAC_KEY" {
 		t.Fatalf("unexpected /_rawgo/oram/labels response: %v err=%v", labels, err)

@@ -1,9 +1,8 @@
 package push
 
 import (
-	"encoding/hex"
-	"os"
-	"os/exec"
+	"crypto/ecdh"
+	"encoding/json"
 	"testing"
 )
 
@@ -15,6 +14,9 @@ func TestBrowserNotificationPayloadAndVAPIDKeyParityWithFrontendPush(t *testing.
 	pub65 := vapidKey.UncompressedPublicKeyBytes()
 	if len(pub65) != 65 || pub65[0] != 0x04 {
 		t.Fatalf("unexpected uncompressed P-256 public key bytes: len=%d", len(pub65))
+	}
+	if _, err := ecdh.P256().NewPublicKey(pub65); err != nil {
+		t.Fatalf("expected valid uncompressed P-256 point for WebPush applicationServerKey: %v", err)
 	}
 
 	origin := "https://studio.rawgo.dev"
@@ -33,6 +35,13 @@ func TestBrowserNotificationPayloadAndVAPIDKeyParityWithFrontendPush(t *testing.
 	if err != nil {
 		t.Fatalf("MarshalFlatJSON: %v", err)
 	}
+	var flatMap map[string]any
+	if err := json.Unmarshal(flatBytes, &flatMap); err != nil {
+		t.Fatalf("json.Unmarshal flatBytes: %v", err)
+	}
+	if flatMap["id"] != "notif_2026_01" || flatMap["title"] != "Incident #42 Escalated" || flatMap["url"] != "/incidents/42?tab=timeline" {
+		t.Fatalf("unexpected flat JSON notification wire payload: %+v", flatMap)
+	}
 
 	// Negative path checks: traversal & disallowed prefix must be rejected by Go
 	badTraversal := NewBrowserNotificationPayload("notif_bad_1", "Alert", "Body", "/incidents/%2e%2e/admin")
@@ -42,63 +51,5 @@ func TestBrowserNotificationPayloadAndVAPIDKeyParityWithFrontendPush(t *testing.
 	badPrefix := NewBrowserNotificationPayload("notif_bad_2", "Alert", "Body", "/billing/invoices")
 	if err := badPrefix.Validate(origin, allowed); err == nil {
 		t.Fatal("expected path outside allowedPathPrefixes to be rejected")
-	}
-
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not in PATH")
-	}
-	if _, err := os.Stat("../../frontend/push/index.js"); err != nil {
-		t.Skip("sibling ../../frontend not present in standalone isolated checkout; pure-Go payload & VAPID key verified")
-	}
-
-	script := `
-import {
-  decodeNotificationPayload,
-  assertPushSubscriptionBinding,
-  exportPushSubscription,
-} from '../../frontend/push/index.js';
-
-const flatHex = process.argv[1];
-const pubKeyHex = process.argv[2];
-
-const payloadBytes = Uint8Array.from(Buffer.from(flatHex, 'hex'));
-const pubKeyBytes = Uint8Array.from(Buffer.from(pubKeyHex, 'hex'));
-
-const context = {
-  applicationOrigin: 'https://studio.rawgo.dev',
-  allowedPathPrefixes: ['/incidents', '/studio'],
-};
-
-const decoded = decodeNotificationPayload(payloadBytes, context);
-if (decoded.id !== 'notif_2026_01' || decoded.title !== 'Incident #42 Escalated' || decoded.url !== '/incidents/42?tab=timeline') {
-  throw new Error('unexpected decoded notification payload: ' + JSON.stringify(decoded));
-}
-
-// Verify 65-byte P-256 key binding and subscription export
-const authSecret = new Uint8Array(16);
-authSecret.fill(7);
-const mockSub = {
-  endpoint: 'https://fcm.googleapis.com/fcm/send/sub-123',
-  expirationTime: null,
-  options: {
-    applicationServerKey: pubKeyBytes.buffer.slice(pubKeyBytes.byteOffset, pubKeyBytes.byteOffset + pubKeyBytes.byteLength),
-  },
-  getKey(name) {
-    if (name === 'p256dh') return pubKeyBytes.buffer.slice(pubKeyBytes.byteOffset, pubKeyBytes.byteOffset + pubKeyBytes.byteLength);
-    if (name === 'auth') return authSecret.buffer;
-    return null;
-  },
-};
-
-assertPushSubscriptionBinding(mockSub, pubKeyBytes);
-const exported = exportPushSubscription(mockSub);
-if (!exported.keys.p256dh || !exported.keys.auth || exported.endpoint !== mockSub.endpoint) {
-  throw new Error('unexpected exported push subscription: ' + JSON.stringify(exported));
-}
-`
-	cmd := exec.Command("node", "--input-type=module", "-e", script, hex.EncodeToString(flatBytes), hex.EncodeToString(pub65))
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("Node frontend/push verification failed: %v\nOutput: %s", err, string(out))
 	}
 }

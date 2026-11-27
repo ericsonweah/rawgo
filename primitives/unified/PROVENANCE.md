@@ -49,6 +49,12 @@ release behavior was preserved. No sibling import or runtime dependency was adde
 See the HTTP README's file-security contract and `docs/AUDIT.md` for verification
 results and platform/durability limits.
 
+In addition, `uudp/server.go` and `primitives/udp/server.go` were synchronized so
+`ServePacketConn` and `Shutdown` wake active socket read loops via `SetReadDeadline`
+and drain in-flight datagram worker goroutines (`connWG.Wait()` / `s.wg.Wait()`)
+before closing owned `net.PacketConn` descriptors, preventing dropped replies during
+live `SCM_RIGHTS` rolling upgrades.
+
 Whenever a bug fix, security patch, or protocol enhancement is made to `primitives/http`, `primitives/tcp`, `primitives/ws`, `primitives/udp`, or `primitives/unified/{uhttp,utcp,uws,uudp}`:
 
 1. **Impact Assessment**: Determine whether the change affects protocol framing, security boundaries, connection lifecycle, or shared ergonomics.

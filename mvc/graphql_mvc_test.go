@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"strings"
 	"testing"
@@ -68,6 +69,7 @@ func TestMVCGraphQLEngineDataLoaderEloquentAndMultiprotocolWS_TCP_UDP(t *testing
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
 	}

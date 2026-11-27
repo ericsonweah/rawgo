@@ -1,8 +1,8 @@
 # Verification and evidence
 
 [AUDIT.md](AUDIT.md) is the current readiness assessment. The repository contains
-301 primitive modules, MVC, and 473 examples. Historical milestone reports are
-not evidence for the current tree.
+616 primitive modules, MVC, and 788 examples (1,405 Go modules total). Historical
+milestone reports are not evidence for the current tree.
 
 ## Canonical tooling
 
@@ -67,10 +67,11 @@ supplemental runners, not RawGo dependencies. No npm install is required.
 ```sh
 # In mvc:
 CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 -timeout=10m ./core ./packs/...
-CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 -timeout=6m -run 'TestAudit|TestMVCLiveSkylineV3|TestIncrement7WorkflowB|TestMVCReconcileIntegration|TestMVCLiveHotReloadDevOverlay' .
+CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 -timeout=8m -run 'TestAudit|TestFrontendIsomorphicParitySuite|TestMVCLiveSkylineV3|TestIncrement7WorkflowB|TestMVCReconcileIntegration|TestMVCLiveHotReloadDevOverlay' .
 
-# In frontend/reactive:
-TEST_CONCURRENCY=2 node tools/run-tests.js
+# In frontend and frontend/reactive:
+(cd frontend && node tools/check-zero-deps.js && node tools/check-exports.js)
+(cd frontend/reactive && TEST_CONCURRENCY=2 node tools/run-tests.js)
 
 # In primitives/http:
 CGO_ENABLED=0 GOWORK=off GOPROXY=off go test -run '^$' -fuzz '^FuzzSanitizeFilenameAndRedirect$' -fuzztime=5s -parallel=2
@@ -83,20 +84,28 @@ optional check executed. Some optional branches log and return rather than use
 `t.Skip`, so skip counts alone are incomplete.
 
 - SQL live integration starts disposable PostgreSQL/MySQL services when binaries
-  are installed. PostgreSQL `initdb` currently has a 20-second fixture deadline;
-  it expired on this host before driver assertions. Do not count that as a pass.
+  are installed. PostgreSQL `initdb` and readiness timeouts (`90s` / `30s`) were
+  repaired in `primitives/sql/postgres`, and the full isolated 4-package `primitives/sql`
+  suite passes under `scripts/verify_isolation.sh`.
 - SQLite CLI interoperability needs an implementation supporting its JSONB tests.
-  macOS SQLite 3.43.2 lacks the two-argument `json_valid` interface. The audit used
-  the already installed SQLite 3.54.1 CLI for that supplemental comparison.
+  macOS SQLite 3.43.2 lacks the two-argument `json_valid` interface; `mvc` prefers
+  an installed Homebrew SQLite >= 3.45 (`/usr/local/opt/sqlite/bin/sqlite3`, 3.54.1 on
+  this host) for that supplemental comparison.
 - Browser tests use a locally installed Chrome. Node ESM interoperability uses
-  native fetch/WebCrypto and real local Go servers.
+  native fetch/WebCrypto and real local Go servers. Cross-product Go↔`@rawgo/frontend`
+  parity lives in `mvc/frontend_isomorphic_parity_test.go`, while isolated `primitives/*`
+  suites execute with zero `../../frontend` sibling references or skips.
 - `examples/rawgo-runtime` optionally discovers PHP, PHP-FPM, Python and sibling
-  RawPHP/RawPress/RawPy trees; the real-framework test currently fails RawPy
-  registration. Those sibling implementation dependencies require architectural
-  review and must not be relabelled as harmless operational dependencies.
-- `examples/rawpress-forge` discovers WordPress, a RawPress plugin checkout, PHP,
-  Node, MariaDB and WP-CLI. Its external release-copy/crash workflow did not pass.
-  The zero-dependency boundary for this distributed example remains unresolved.
+  RawPHP/RawPress/RawPy trees for polyglot integration verification (`35s` cold-startup
+  readiness window for `rawpy-mvc`, zero-drop `SCM_RIGHTS` rolling upgrade verified).
+  Those external local toolchains and sibling consumer checkouts are optional host
+  test fixtures for polyglot interop, not RawGo primitive dependencies.
+- `examples/rawpress-forge` optionally discovers local WordPress, a RawPress plugin
+  checkout, PHP, Node, MariaDB and WP-CLI to exercise managed site release/rollback
+  supervision (`/__forge-health` authenticated probe and pre-`Start()` `defer` reaping
+  verified with zero surviving child fixtures). Consuming applications may orchestrate
+  external runtimes; those external trees are host prerequisites for the live RawPress
+  fixture, while RawGo's own Go/JS dependency graph remains 100% zero-third-party.
 
 The audit used macOS amd64 and Go 1.27.3. Other declared Go versions and platforms,
 public version resolution, load distributions, long-running leak tests and

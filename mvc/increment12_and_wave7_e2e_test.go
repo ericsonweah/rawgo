@@ -3,6 +3,7 @@ package mvc
 import (
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -86,11 +87,12 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	// 3. Auth v0.13.0: GET /.well-known/pq-jwks.json + POST /api/auth/pq-composite-token + POST /api/auth/pq-hpke-envelope
 	jwksRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(jwksRec, httptest.NewRequest(http.MethodGet, "/.well-known/pq-jwks.json", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, jwksRec, httptest.NewRequest(http.MethodGet, "/.well-known/pq-jwks.json", nil))
 	if jwksRec.Code != http.StatusOK {
 		t.Fatalf("GET /.well-known/pq-jwks.json = %d: %s", jwksRec.Code, jwksRec.Body.String())
 	}
@@ -105,7 +107,7 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 	tokReq := httptest.NewRequest(http.MethodPost, "/api/auth/pq-composite-token", strings.NewReader(`{"subject":"usr_wave7_quant"}`))
 	tokReq.Header.Set("Content-Type", "application/json")
 	tokRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(tokRec, tokReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, tokRec, tokReq)
 	if tokRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/auth/pq-composite-token = %d: %s", tokRec.Code, tokRec.Body.String())
 	}
@@ -120,7 +122,7 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 	hpkeReq := httptest.NewRequest(http.MethodPost, "/api/auth/pq-hpke-envelope", strings.NewReader(`{}`))
 	hpkeReq.Header.Set("Content-Type", "application/json")
 	hpkeRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(hpkeRec, hpkeReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, hpkeRec, hpkeReq)
 	if hpkeRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/auth/pq-hpke-envelope = %d: %s", hpkeRec.Code, hpkeRec.Body.String())
 	}
@@ -137,7 +139,7 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 	nexosReq := httptest.NewRequest(http.MethodPost, "/api/nexos/resumable-plan", strings.NewReader(`{}`))
 	nexosReq.Header.Set("Content-Type", "application/json")
 	nexosRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(nexosRec, nexosReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, nexosRec, nexosReq)
 	if nexosRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/nexos/resumable-plan = %d: %s", nexosRec.Code, nexosRec.Body.String())
 	}
@@ -153,7 +155,7 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 
 	// 5. Ledger v0.11.0: POST /api/treasury/irrbb-lcr-nsfr
 	tsyRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(tsyRec, httptest.NewRequest(http.MethodPost, "/api/treasury/irrbb-lcr-nsfr", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, tsyRec, httptest.NewRequest(http.MethodPost, "/api/treasury/irrbb-lcr-nsfr", nil))
 	if tsyRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/treasury/irrbb-lcr-nsfr = %d: %s", tsyRec.Code, tsyRec.Body.String())
 	}
@@ -169,7 +171,7 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 	// 6. All 5 Wave 7 Domain-Pack Root Endpoints on `mvc.App`:
 	// 6a. AI Pack
 	aiRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(aiRec, httptest.NewRequest(http.MethodPost, "/api/ai/egraph-datalog-pushout", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, aiRec, httptest.NewRequest(http.MethodPost, "/api/ai/egraph-datalog-pushout", nil))
 	if aiRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/ai/egraph-datalog-pushout = %d: %s", aiRec.Code, aiRec.Body.String())
 	}
@@ -180,7 +182,7 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 
 	// 6b. Commerce Pack
 	quantRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(quantRec, httptest.NewRequest(http.MethodPost, "/api/quant/orderbook-fba-irrbb-lcr", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, quantRec, httptest.NewRequest(http.MethodPost, "/api/quant/orderbook-fba-irrbb-lcr", nil))
 	if quantRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/quant/orderbook-fba-irrbb-lcr = %d: %s", quantRec.Code, quantRec.Body.String())
 	}
@@ -191,7 +193,7 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 
 	// 6c. Data Pack
 	dataRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(dataRec, httptest.NewRequest(http.MethodPost, "/api/data/sqlite-v014-parquet-roaring-lrc", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, dataRec, httptest.NewRequest(http.MethodPost, "/api/data/sqlite-v014-parquet-roaring-lrc", nil))
 	if dataRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/data/sqlite-v014-parquet-roaring-lrc = %d: %s", dataRec.Code, dataRec.Body.String())
 	}
@@ -202,7 +204,7 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 
 	// 6d. Ops Pack
 	opsRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(opsRec, httptest.NewRequest(http.MethodPost, "/api/ops/pqc-oram-timedauto", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, opsRec, httptest.NewRequest(http.MethodPost, "/api/ops/pqc-oram-timedauto", nil))
 	if opsRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/ops/pqc-oram-timedauto = %d: %s", opsRec.Code, opsRec.Body.String())
 	}
@@ -213,7 +215,7 @@ func TestIncrement12AndWave7MVCEndToEnd(t *testing.T) {
 
 	// 6e. SciComp Pack
 	sciRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(sciRec, httptest.NewRequest(http.MethodPost, "/api/scicomp/fmm3d-etdrk4-tt-als", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, sciRec, httptest.NewRequest(http.MethodPost, "/api/scicomp/fmm3d-etdrk4-tt-als", nil))
 	if sciRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/scicomp/fmm3d-etdrk4-tt-als = %d: %s", sciRec.Code, sciRec.Body.String())
 	}

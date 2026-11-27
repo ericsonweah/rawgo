@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,6 +33,7 @@ func TestMVCTier2DisruptorOrderBookLedgerSettlementSchemaRegCDCStreamAndGeoDBSov
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	if app.Disruptor == nil || app.SchemaReg == nil || app.GeoDB == nil {
@@ -64,7 +66,7 @@ func TestMVCTier2DisruptorOrderBookLedgerSettlementSchemaRegCDCStreamAndGeoDBSov
 	askReq := httptest.NewRequest(http.MethodPost, "/api/disruptor/order", bytes.NewReader(askBody))
 	askReq.Header.Set("Content-Type", "application/json")
 	askRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(askRec, askReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, askRec, askReq)
 	if askRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/disruptor/order ask status=%d body=%s", askRec.Code, askRec.Body.String())
 	}
@@ -118,7 +120,7 @@ func TestMVCTier2DisruptorOrderBookLedgerSettlementSchemaRegCDCStreamAndGeoDBSov
 	regReq1 := httptest.NewRequest(http.MethodPost, "/api/schemareg/register", bytes.NewReader(v1SchemaBody))
 	regReq1.Header.Set("Content-Type", "application/json")
 	regRec1 := httptest.NewRecorder()
-	app.Router.ServeHTTP(regRec1, regReq1)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, regRec1, regReq1)
 	if regRec1.Code != http.StatusOK {
 		t.Fatalf("register v1 status=%d body=%s", regRec1.Code, regRec1.Body.String())
 	}
@@ -138,7 +140,7 @@ func TestMVCTier2DisruptorOrderBookLedgerSettlementSchemaRegCDCStreamAndGeoDBSov
 	regReq2 := httptest.NewRequest(http.MethodPost, "/api/schemareg/register", bytes.NewReader(v2SchemaBody))
 	regReq2.Header.Set("Content-Type", "application/json")
 	regRec2 := httptest.NewRecorder()
-	app.Router.ServeHTTP(regRec2, regReq2)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, regRec2, regReq2)
 	if regRec2.Code != http.StatusOK {
 		t.Fatalf("register v2 status=%d body=%s", regRec2.Code, regRec2.Body.String())
 	}
@@ -187,7 +189,7 @@ func TestMVCTier2DisruptorOrderBookLedgerSettlementSchemaRegCDCStreamAndGeoDBSov
 	badGeoReq := httptest.NewRequest(http.MethodPost, "/api/geodb/route", bytes.NewReader(badGeoBody))
 	badGeoReq.Header.Set("Content-Type", "application/json")
 	badGeoRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(badGeoRec, badGeoReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, badGeoRec, badGeoReq)
 	if badGeoRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden for cross-zone sovereignty violation, got %d body=%s", badGeoRec.Code, badGeoRec.Body.String())
 	}
@@ -201,7 +203,7 @@ func TestMVCTier2DisruptorOrderBookLedgerSettlementSchemaRegCDCStreamAndGeoDBSov
 	writeGeoReq := httptest.NewRequest(http.MethodPost, "/api/geodb/route", bytes.NewReader(writeGeoBody))
 	writeGeoReq.Header.Set("Content-Type", "application/json")
 	writeGeoRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(writeGeoRec, writeGeoReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, writeGeoRec, writeGeoReq)
 	if writeGeoRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/geodb/route write status=%d body=%s", writeGeoRec.Code, writeGeoRec.Body.String())
 	}
@@ -224,7 +226,7 @@ func TestMVCTier2DisruptorOrderBookLedgerSettlementSchemaRegCDCStreamAndGeoDBSov
 	readGeoReq := httptest.NewRequest(http.MethodPost, "/api/geodb/route", bytes.NewReader(readGeoBody))
 	readGeoReq.Header.Set("Content-Type", "application/json")
 	readGeoRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(readGeoRec, readGeoReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, readGeoRec, readGeoReq)
 	if readGeoRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/geodb/route RYOW status=%d body=%s", readGeoRec.Code, readGeoRec.Body.String())
 	}

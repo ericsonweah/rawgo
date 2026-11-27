@@ -89,9 +89,13 @@ func TestMVCStorageQuotaVersioningSyncAndRangeStreaming(t *testing.T) {
 	mvcServer := httptest.NewServer(app.Router)
 	defer mvcServer.Close()
 
+	davBearer, err := app.TokenSigner.Sign("mvc-test-user", 3600*1e9, nil)
+	if err != nil {
+		t.Fatalf("TokenSigner.Sign: %v", err)
+	}
 	davClient, err := app.MountWebDAVDisk("remote_dav", storage.WebDAVConfig{
 		Endpoint:    mvcServer.URL + "/dav",
-		BearerToken: "dav-mvc-token",
+		BearerToken: davBearer,
 	})
 	if err != nil {
 		t.Fatalf("MountWebDAVDisk: %v", err)

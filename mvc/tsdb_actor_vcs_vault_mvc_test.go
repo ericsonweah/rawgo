@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,6 +33,7 @@ func TestMVCTSDBGorillaPromQLActorSupervisionMeshGitVCSAndShamirKMSVaultEndToEnd
 	if err != nil {
 		t.Fatalf("New App failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// =========================================================================
@@ -53,7 +55,7 @@ func TestMVCTSDBGorillaPromQLActorSupervisionMeshGitVCSAndShamirKMSVaultEndToEnd
 
 	reqQ := httptest.NewRequest(http.MethodGet, `/api/tsdb/query?query=sum(rate(http_requests_total{env="prod"}[1m]))&time_ms=1700000050000`, nil)
 	recQ := httptest.NewRecorder()
-	app.Router.ServeHTTP(recQ, reqQ)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recQ, reqQ)
 	if recQ.Code != http.StatusOK {
 		t.Fatalf("GET /api/tsdb/query status=%d body=%s", recQ.Code, recQ.Body.String())
 	}
@@ -135,7 +137,7 @@ func TestMVCTSDBGorillaPromQLActorSupervisionMeshGitVCSAndShamirKMSVaultEndToEnd
 	reqMerge := httptest.NewRequest(http.MethodPost, "/api/vcs/merge", bytes.NewReader(mergeBody))
 	reqMerge.Header.Set("Content-Type", "application/json")
 	recMerge := httptest.NewRecorder()
-	app.Router.ServeHTTP(recMerge, reqMerge)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recMerge, reqMerge)
 	if recMerge.Code != http.StatusOK {
 		t.Fatalf("POST /api/vcs/merge status=%d body=%s", recMerge.Code, recMerge.Body.String())
 	}
@@ -175,7 +177,7 @@ func TestMVCTSDBGorillaPromQLActorSupervisionMeshGitVCSAndShamirKMSVaultEndToEnd
 	reqEnc := httptest.NewRequest(http.MethodPost, "/api/vault/encrypt", bytes.NewReader(encReqBody))
 	reqEnc.Header.Set("Content-Type", "application/json")
 	recEnc := httptest.NewRecorder()
-	app.Router.ServeHTTP(recEnc, reqEnc)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recEnc, reqEnc)
 	if recEnc.Code != http.StatusOK {
 		t.Fatalf("POST /api/vault/encrypt status=%d body=%s", recEnc.Code, recEnc.Body.String())
 	}
@@ -200,7 +202,7 @@ func TestMVCTSDBGorillaPromQLActorSupervisionMeshGitVCSAndShamirKMSVaultEndToEnd
 	reqDec := httptest.NewRequest(http.MethodPost, "/api/vault/decrypt", bytes.NewReader(decReqBody))
 	reqDec.Header.Set("Content-Type", "application/json")
 	recDec := httptest.NewRecorder()
-	app.Router.ServeHTTP(recDec, reqDec)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recDec, reqDec)
 	if recDec.Code != http.StatusOK || !strings.Contains(recDec.Body.String(), "top-secret-signing-seed-2026") {
 		t.Fatalf("POST /api/vault/decrypt failed: status=%d body=%s", recDec.Code, recDec.Body.String())
 	}

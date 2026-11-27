@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,6 +34,7 @@ func TestMVCRoaringBitmapsQUICTransportDifferentialPrivacyAndReactiveFormulaDAGE
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	if len(IntegratedPrimitives()) < 100 {
@@ -59,7 +61,7 @@ func TestMVCRoaringBitmapsQUICTransportDifferentialPrivacyAndReactiveFormulaDAGE
 		req := httptest.NewRequest(http.MethodPost, "/api/roaring/index", bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("POST /api/roaring/index status=%d body=%s", rec.Code, rec.Body.String())
 		}
@@ -73,7 +75,7 @@ func TestMVCRoaringBitmapsQUICTransportDifferentialPrivacyAndReactiveFormulaDAGE
 	qReq := httptest.NewRequest(http.MethodPost, "/api/roaring/query", bytes.NewReader(qBody))
 	qReq.Header.Set("Content-Type", "application/json")
 	qRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(qRec, qReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, qRec, qReq)
 	if qRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/roaring/query status=%d body=%s", qRec.Code, qRec.Body.String())
 	}
@@ -111,7 +113,7 @@ func TestMVCRoaringBitmapsQUICTransportDifferentialPrivacyAndReactiveFormulaDAGE
 	qIngestReq := httptest.NewRequest(http.MethodPost, "/api/quic/ingest", bytes.NewReader(qIngestBody))
 	qIngestReq.Header.Set("Content-Type", "application/json")
 	qIngestRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(qIngestRec, qIngestReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, qIngestRec, qIngestReq)
 	if qIngestRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/quic/ingest status=%d body=%s", qIngestRec.Code, qIngestRec.Body.String())
 	}
@@ -149,7 +151,7 @@ func TestMVCRoaringBitmapsQUICTransportDifferentialPrivacyAndReactiveFormulaDAGE
 	fedReq := httptest.NewRequest(http.MethodPost, "/api/privacy/fedavg", bytes.NewReader(fedBody))
 	fedReq.Header.Set("Content-Type", "application/json")
 	fedRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(fedRec, fedReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, fedRec, fedReq)
 	if fedRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/privacy/fedavg status=%d body=%s", fedRec.Code, fedRec.Body.String())
 	}
@@ -184,7 +186,7 @@ func TestMVCRoaringBitmapsQUICTransportDifferentialPrivacyAndReactiveFormulaDAGE
 		req := httptest.NewRequest(http.MethodPost, "/api/formula/set", bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("POST /api/formula/set status=%d body=%s", rec.Code, rec.Body.String())
 		}

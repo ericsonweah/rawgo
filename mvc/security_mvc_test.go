@@ -3,6 +3,7 @@ package mvc_test
 import (
 	"bytes"
 	"errors"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,6 +27,8 @@ func TestMVCSecuritySubsystemIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 
 	// 1. Verify all security v0.2.0 subsystems are initialized on app
 	if app.SecurityAuditor == nil || app.TokenBucketLimiter == nil || app.ConcurrencyLimiter == nil || app.SSRFSafeClient == nil {
@@ -84,7 +87,7 @@ func TestMVCSecuritySubsystemIntegration(t *testing.T) {
 
 	// 7. Verify GET /api/security/audit route and telemetry counters
 	auditRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(auditRec, httptest.NewRequest(http.MethodGet, "/api/security/audit", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, auditRec, httptest.NewRequest(http.MethodGet, "/api/security/audit", nil))
 	if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), `"ssrf_blocked"`) {
 		t.Fatalf("GET /api/security/audit status=%d body=%s", auditRec.Code, auditRec.Body.String())
 	}

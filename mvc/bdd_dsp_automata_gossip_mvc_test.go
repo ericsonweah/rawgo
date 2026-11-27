@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ func TestMVCROBDDProverCooleyTukeyFFTAhoCorasickSAMAndSWIMGossipEndToEnd(t *test
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	// 1. Verify ROBDD Equivalence Prover & #SAT endpoint (/api/bdd/prove)
@@ -34,7 +36,7 @@ func TestMVCROBDDProverCooleyTukeyFFTAhoCorasickSAMAndSWIMGossipEndToEnd(t *test
 	reqBDD := httptest.NewRequest(http.MethodPost, "/api/bdd/prove", bytes.NewReader(bddBody))
 	reqBDD.Header.Set("Content-Type", "application/json")
 	recBDD := httptest.NewRecorder()
-	app.Router.ServeHTTP(recBDD, reqBDD)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recBDD, reqBDD)
 	if recBDD.Code != http.StatusOK {
 		t.Fatalf("POST /api/bdd/prove status=%d body=%s", recBDD.Code, recBDD.Body.String())
 	}
@@ -64,7 +66,7 @@ func TestMVCROBDDProverCooleyTukeyFFTAhoCorasickSAMAndSWIMGossipEndToEnd(t *test
 	reqDSP := httptest.NewRequest(http.MethodPost, "/api/dsp/analyze", bytes.NewReader(dspBody))
 	reqDSP.Header.Set("Content-Type", "application/json")
 	recDSP := httptest.NewRecorder()
-	app.Router.ServeHTTP(recDSP, reqDSP)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recDSP, reqDSP)
 	if recDSP.Code != http.StatusOK {
 		t.Fatalf("POST /api/dsp/analyze status=%d body=%s", recDSP.Code, recDSP.Body.String())
 	}
@@ -78,7 +80,7 @@ func TestMVCROBDDProverCooleyTukeyFFTAhoCorasickSAMAndSWIMGossipEndToEnd(t *test
 	reqAuto := httptest.NewRequest(http.MethodPost, "/api/automata/scan", bytes.NewReader(autoBody))
 	reqAuto.Header.Set("Content-Type", "application/json")
 	recAuto := httptest.NewRecorder()
-	app.Router.ServeHTTP(recAuto, reqAuto)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recAuto, reqAuto)
 	if recAuto.Code != http.StatusOK {
 		t.Fatalf("POST /api/automata/scan status=%d body=%s", recAuto.Code, recAuto.Body.String())
 	}
@@ -104,7 +106,7 @@ func TestMVCROBDDProverCooleyTukeyFFTAhoCorasickSAMAndSWIMGossipEndToEnd(t *test
 	reqGos := httptest.NewRequest(http.MethodPost, "/api/gossip/sync", bytes.NewReader(gossipBody))
 	reqGos.Header.Set("Content-Type", "application/json")
 	recGos := httptest.NewRecorder()
-	app.Router.ServeHTTP(recGos, reqGos)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recGos, reqGos)
 	if recGos.Code != http.StatusOK {
 		t.Fatalf("POST /api/gossip/sync status=%d body=%s", recGos.Code, recGos.Body.String())
 	}

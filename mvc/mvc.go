@@ -693,6 +693,10 @@ type App struct {
 	operationsMu      sync.RWMutex
 	operations        map[string]OperationFunc
 
+	wsSessionsMu           sync.RWMutex
+	wsSessions             map[string]trackedWSSession
+	builtInProtectedRoutes map[string]bool
+
 	broadcastMu       sync.RWMutex
 	broadcastPatterns []string
 
@@ -1570,13 +1574,13 @@ func New(opts Options) (*App, error) {
 		QueryAdapter: newStoreLiveQueryAdapter(db),
 		Presence:     presenceHub,
 		AuthorizeRoom: func(r *http.Request, room string) error {
-			if strings.HasPrefix(strings.TrimSpace(room), "inspector:") {
-				if appRef == nil {
+			if appRef == nil {
+				if strings.HasPrefix(strings.TrimSpace(room), "inspector:") {
 					return realtime.ErrUnauthorizedTopic
 				}
-				return appRef.AuthorizeRealtimeTopic(r.Context(), room, false)
+				return nil
 			}
-			return nil
+			return appRef.AuthorizeLiveHubRoom(r.Context(), room)
 		},
 	})
 	if err != nil {
@@ -3186,46 +3190,35 @@ func New(opts Options) (*App, error) {
 	rt.Use(func(next http.Handler) http.Handler {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || strings.HasPrefix(r.URL.Path, "/gnap/") || r.URL.Path == "/scim/v2" || strings.HasPrefix(r.URL.Path, "/scim/v2/") || r.URL.Path == "/ssf" || strings.HasPrefix(r.URL.Path, "/ssf/") || r.URL.Path == "/.well-known/ssf-configuration" || r.URL.Path == "/.well-known/sse-configuration" || r.URL.Path == "/.well-known/pq-jwks.json" || r.URL.Path == "/api/auth/pq-composite-token" || r.URL.Path == "/api/auth/pq-hpke-envelope" || r.URL.Path == "/api/auth/prf-rar-stepup" || r.URL.Path == "/api/auth/caep-selective-merkle" || r.URL.Path == "/api/auth/privacypass-dbsc-pqhttpsig" || r.URL.Path == "/api/auth/cwt-pop-jarm-passkey" || r.URL.Path == "/api/nexos/resumable-plan" || r.URL.Path == "/api/treasury/irrbb-lcr-nsfr" || r.URL.Path == "/api/treasury/sacva-sma-camt053" || r.URL.Path == "/api/treasury/irb-lev-lex-dvp-benders" || r.URL.Path == "/api/treasury/securitization-floor-simplex-custody" || r.URL.Path == "/api/treasury/frtb-pillar1" || r.URL.Path == "/api/treasury/camt054-intraday" || r.URL.Path == "/api/ai/directed-octagon-buchi" || r.URL.Path == "/api/ai/egraph-datalog-pushout" || r.URL.Path == "/api/ai/hopf-spectral-cdcl-grobner" || r.URL.Path == "/api/ai/freudenthal-knuthbendix-lr1" || r.URL.Path == "/api/ai/poincare-postnikov-angluin" || r.URL.Path == "/api/quant/pillar1-frost-fhe" || r.URL.Path == "/api/quant/orderbook-fba-irrbb-lcr" || r.URL.Path == "/api/quant/sacva-sma-mincostflow-camt053" || r.URL.Path == "/api/quant/irb-lev-lex-dvp-benders" || r.URL.Path == "/api/quant/securitization-floor-simplex-custody" || r.URL.Path == "/api/scicomp/nodal-dg-mgrit" || r.URL.Path == "/api/scicomp/fmm3d-etdrk4-tt-als" || r.URL.Path == "/api/scicomp/amg-fmg-wenoz-euler" || r.URL.Path == "/api/scicomp/sdp-pdhg-fvm2d" || r.URL.Path == "/api/scicomp/admm-sqp-lbm" || r.URL.Path == "/api/data/sqlite-v013-cdc-crdt" || r.URL.Path == "/api/data/sqlite-v014-parquet-roaring-lrc" || r.URL.Path == "/api/data/sqlite-v015-olap-fmindex-succinct" || r.URL.Path == "/api/data/sqlite-v016-fst-sais-csa-sharding" || r.URL.Path == "/api/data/wave10-suite" || r.URL.Path == "/api/protocol/raptor-disruptor-stm" || r.URL.Path == "/api/protocol/netcalc-webrtc" || r.URL.Path == "/api/protocol/ldpc-polar-graphql" || r.URL.Path == "/api/ops/pqc-oram-timedauto" || r.URL.Path == "/api/ops/vault-cedar-bdd-sbom-petri" || r.URL.Path == "/api/ops/acme-provenance-compliance-twopc-processmine" || r.URL.Path == "/api/ops/mls-reconcile-vass" || r.URL.Path == "/api/ops/waf-lexical-anomaly" || r.URL.Path == "/api/observability/waf-lexical-anomaly" || r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/revoke" || r.URL.Path == "/oauth/introspect" || r.URL.Path == "/oauth/par" || r.URL.Path == "/oauth/device_authorization" || r.URL.Path == "/oauth/bc-authorize" || r.URL.Path == "/oauth/register" || r.URL.Path == "/oauth/nonce" || r.URL.Path == "/oauth/credential" || r.URL.Path == "/oauth/batch_credential" || r.URL.Path == "/oauth/deferred_credential" || strings.HasPrefix(r.URL.Path, "/oauth/vci/") || strings.HasPrefix(r.URL.Path, "/oauth/ssf/") || r.URL.Path == "/oauth/vp/request" || r.URL.Path == "/oauth/vp/response" || r.URL.Path == "/oauth/vp/result" || r.URL.Path == "/oauth/userinfo" || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
-				next.ServeHTTP(w, r)
-				return
+			hasAuthSession := false
+			if sess := session.FromContext(r.Context()); sess != nil && sess.UserID() != "" {
+				hasAuthSession = true
 			}
-			if r.URL.Path == "/.well-known/openid-federation" || strings.HasPrefix(r.URL.Path, "/federation/") {
-				next.ServeHTTP(w, r)
-				return
-			}
-			if (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_rawgo/") || strings.HasPrefix(r.URL.Path, "/admin/api/") || strings.HasPrefix(r.URL.Path, "/auth/") || strings.HasPrefix(r.URL.Path, "/treasury/") || r.URL.Path == "/oauth/authorize" || r.URL.Path == "/oauth/device/verify" || r.URL.Path == "/oauth/ciba/verify") && r.Context().Value(verifiedRequestTokenKey{}) == true {
-				next.ServeHTTP(w, r)
-				return
-			}
-			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || r.URL.Path == "/v1/traces" || r.URL.Path == "/v1/metrics" || r.URL.Path == "/v1/logs" || strings.HasPrefix(r.URL.Path, "/api/auth/pqhybrid/") || strings.HasPrefix(r.URL.Path, "/api/auth/gnap/") || strings.HasPrefix(r.URL.Path, "/api/treasury/") || strings.HasPrefix(r.URL.Path, "/api/ai/") || strings.HasPrefix(r.URL.Path, "/api/quant/") || strings.HasPrefix(r.URL.Path, "/api/ops/") || strings.HasPrefix(r.URL.Path, "/_packs/") || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/") || strings.HasPrefix(r.URL.Path, "/api/cdc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdc/") || strings.HasPrefix(r.URL.Path, "/api/sagas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sagas/") || strings.HasPrefix(r.URL.Path, "/api/geo/") || strings.HasPrefix(r.URL.Path, "/_rawgo/geo/") || strings.HasPrefix(r.URL.Path, "/api/monitor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/monitor/") || strings.HasPrefix(r.URL.Path, "/api/inspector/") || strings.HasPrefix(r.URL.Path, "/_rawgo/inspector/") || strings.HasPrefix(r.URL.Path, "/api/rebac/") || strings.HasPrefix(r.URL.Path, "/_rawgo/rebac/") || strings.HasPrefix(r.URL.Path, "/api/cep/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cep/") || strings.HasPrefix(r.URL.Path, "/api/workflows/") || strings.HasPrefix(r.URL.Path, "/_rawgo/workflows/") || strings.HasPrefix(r.URL.Path, "/api/wasm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/wasm/") || strings.HasPrefix(r.URL.Path, "/api/chaos/") || strings.HasPrefix(r.URL.Path, "/_rawgo/chaos/") || strings.HasPrefix(r.URL.Path, "/api/raft/") || strings.HasPrefix(r.URL.Path, "/_rawgo/raft/") || strings.HasPrefix(r.URL.Path, "/api/rag/") || strings.HasPrefix(r.URL.Path, "/_rawgo/rag/") || strings.HasPrefix(r.URL.Path, "/api/search/") || strings.HasPrefix(r.URL.Path, "/_rawgo/search/") || strings.HasPrefix(r.URL.Path, "/api/otlp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/otlp/") || strings.HasPrefix(r.URL.Path, "/api/profiler/") || strings.HasPrefix(r.URL.Path, "/_rawgo/profiler/") || strings.HasPrefix(r.URL.Path, "/api/lsm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lsm/") || strings.HasPrefix(r.URL.Path, "/api/streams/") || strings.HasPrefix(r.URL.Path, "/_rawgo/streams/") || strings.HasPrefix(r.URL.Path, "/api/policy/") || strings.HasPrefix(r.URL.Path, "/_rawgo/policy/") || strings.HasPrefix(r.URL.Path, "/api/mesh/") || strings.HasPrefix(r.URL.Path, "/_rawgo/mesh/") || strings.HasPrefix(r.URL.Path, "/api/graph/") || strings.HasPrefix(r.URL.Path, "/_rawgo/graph/") || strings.HasPrefix(r.URL.Path, "/api/crdt/") || strings.HasPrefix(r.URL.Path, "/_rawgo/crdt/") || strings.HasPrefix(r.URL.Path, "/api/waf/") || strings.HasPrefix(r.URL.Path, "/_rawgo/waf/") || strings.HasPrefix(r.URL.Path, "/api/deploy/") || strings.HasPrefix(r.URL.Path, "/_rawgo/deploy/") || strings.HasPrefix(r.URL.Path, "/api/tsdb/") || strings.HasPrefix(r.URL.Path, "/_rawgo/tsdb/") || strings.HasPrefix(r.URL.Path, "/api/actor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/actor/") || strings.HasPrefix(r.URL.Path, "/api/vcs/") || strings.HasPrefix(r.URL.Path, "/_rawgo/vcs/") || strings.HasPrefix(r.URL.Path, "/api/vault/") || strings.HasPrefix(r.URL.Path, "/_rawgo/vault/") || strings.HasPrefix(r.URL.Path, "/api/olap/") || strings.HasPrefix(r.URL.Path, "/_rawgo/olap/") || strings.HasPrefix(r.URL.Path, "/api/servicemesh/") || strings.HasPrefix(r.URL.Path, "/_rawgo/servicemesh/") || strings.HasPrefix(r.URL.Path, "/api/eventsource/") || strings.HasPrefix(r.URL.Path, "/_rawgo/eventsource/") || strings.HasPrefix(r.URL.Path, "/api/solver/") || strings.HasPrefix(r.URL.Path, "/_rawgo/solver/") || strings.HasPrefix(r.URL.Path, "/api/tensor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/tensor/") || strings.HasPrefix(r.URL.Path, "/api/webrtc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/webrtc/") || strings.HasPrefix(r.URL.Path, "/api/ledger/") || strings.HasPrefix(r.URL.Path, "/_rawgo/ledger/") || strings.HasPrefix(r.URL.Path, "/api/analyzer/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analyzer/") || strings.HasPrefix(r.URL.Path, "/api/roaring/") || strings.HasPrefix(r.URL.Path, "/_rawgo/roaring/") || strings.HasPrefix(r.URL.Path, "/api/quic/") || strings.HasPrefix(r.URL.Path, "/_rawgo/quic/") || strings.HasPrefix(r.URL.Path, "/api/privacy/") || strings.HasPrefix(r.URL.Path, "/_rawgo/privacy/") || strings.HasPrefix(r.URL.Path, "/api/formula/") || strings.HasPrefix(r.URL.Path, "/_rawgo/formula/") || strings.HasPrefix(r.URL.Path, "/api/pqc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/pqc/") || strings.HasPrefix(r.URL.Path, "/api/sketch/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sketch/") || strings.HasPrefix(r.URL.Path, "/api/twopc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/twopc/") || strings.HasPrefix(r.URL.Path, "/api/wire/") || strings.HasPrefix(r.URL.Path, "/_rawgo/wire/") || strings.HasPrefix(r.URL.Path, "/api/parquet/") || strings.HasPrefix(r.URL.Path, "/_rawgo/parquet/") || strings.HasPrefix(r.URL.Path, "/api/stm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/stm/") || strings.HasPrefix(r.URL.Path, "/api/zkp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/zkp/") || strings.HasPrefix(r.URL.Path, "/api/sharding/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sharding/") || strings.HasPrefix(r.URL.Path, "/api/erasure/") || strings.HasPrefix(r.URL.Path, "/_rawgo/erasure/") || strings.HasPrefix(r.URL.Path, "/api/bft/") || strings.HasPrefix(r.URL.Path, "/_rawgo/bft/") || strings.HasPrefix(r.URL.Path, "/api/cdcdedup/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdcdedup/") || strings.HasPrefix(r.URL.Path, "/api/petri/") || strings.HasPrefix(r.URL.Path, "/_rawgo/petri/") || strings.HasPrefix(r.URL.Path, "/api/fhe/") || strings.HasPrefix(r.URL.Path, "/_rawgo/fhe/") || strings.HasPrefix(r.URL.Path, "/api/datalog/") || strings.HasPrefix(r.URL.Path, "/_rawgo/datalog/") || strings.HasPrefix(r.URL.Path, "/api/anomaly/") || strings.HasPrefix(r.URL.Path, "/_rawgo/anomaly/") || strings.HasPrefix(r.URL.Path, "/api/wasi/") || strings.HasPrefix(r.URL.Path, "/_rawgo/wasi/") || strings.HasPrefix(r.URL.Path, "/api/mpc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/mpc/") || strings.HasPrefix(r.URL.Path, "/api/spatial/") || strings.HasPrefix(r.URL.Path, "/_rawgo/spatial/") || strings.HasPrefix(r.URL.Path, "/api/sim/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sim/") || strings.HasPrefix(r.URL.Path, "/api/fmindex/") || strings.HasPrefix(r.URL.Path, "/_rawgo/fmindex/") || strings.HasPrefix(r.URL.Path, "/api/bdd/") || strings.HasPrefix(r.URL.Path, "/_rawgo/bdd/") || strings.HasPrefix(r.URL.Path, "/api/dsp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/dsp/") || strings.HasPrefix(r.URL.Path, "/api/automata/") || strings.HasPrefix(r.URL.Path, "/_rawgo/automata/") || strings.HasPrefix(r.URL.Path, "/api/gossip/") || strings.HasPrefix(r.URL.Path, "/_rawgo/gossip/") || strings.HasPrefix(r.URL.Path, "/api/pgm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/pgm/") || strings.HasPrefix(r.URL.Path, "/api/opt/") || strings.HasPrefix(r.URL.Path, "/_rawgo/opt/") || strings.HasPrefix(r.URL.Path, "/api/wavelet/") || strings.HasPrefix(r.URL.Path, "/_rawgo/wavelet/") || strings.HasPrefix(r.URL.Path, "/api/oram/") || strings.HasPrefix(r.URL.Path, "/_rawgo/oram/") || strings.HasPrefix(r.URL.Path, "/api/tda/") || strings.HasPrefix(r.URL.Path, "/_rawgo/tda/") || strings.HasPrefix(r.URL.Path, "/api/mechanism/") || strings.HasPrefix(r.URL.Path, "/_rawgo/mechanism/") || strings.HasPrefix(r.URL.Path, "/api/entropy/") || strings.HasPrefix(r.URL.Path, "/_rawgo/entropy/") || strings.HasPrefix(r.URL.Path, "/api/pareto/") || strings.HasPrefix(r.URL.Path, "/_rawgo/pareto/") || strings.HasPrefix(r.URL.Path, "/api/cas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cas/") || strings.HasPrefix(r.URL.Path, "/api/quantum/") || strings.HasPrefix(r.URL.Path, "/_rawgo/quantum/") || strings.HasPrefix(r.URL.Path, "/api/sessiontype/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sessiontype/") || strings.HasPrefix(r.URL.Path, "/api/causal/") || strings.HasPrefix(r.URL.Path, "/_rawgo/causal/") || strings.HasPrefix(r.URL.Path, "/api/absinterp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/absinterp/") || strings.HasPrefix(r.URL.Path, "/api/ode/") || strings.HasPrefix(r.URL.Path, "/_rawgo/ode/") || strings.HasPrefix(r.URL.Path, "/api/netcalc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/netcalc/") || strings.HasPrefix(r.URL.Path, "/api/succinct/") || strings.HasPrefix(r.URL.Path, "/_rawgo/succinct/") || strings.HasPrefix(r.URL.Path, "/api/ot/") || strings.HasPrefix(r.URL.Path, "/_rawgo/ot/") || strings.HasPrefix(r.URL.Path, "/api/fountain/") || strings.HasPrefix(r.URL.Path, "/_rawgo/fountain/") || strings.HasPrefix(r.URL.Path, "/api/egraph/") || strings.HasPrefix(r.URL.Path, "/_rawgo/egraph/") || strings.HasPrefix(r.URL.Path, "/api/dkg/") || strings.HasPrefix(r.URL.Path, "/_rawgo/dkg/") || strings.HasPrefix(r.URL.Path, "/api/processmine/") || strings.HasPrefix(r.URL.Path, "/_rawgo/processmine/") || strings.HasPrefix(r.URL.Path, "/api/sde/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sde/") || strings.HasPrefix(r.URL.Path, "/api/gametheory/") || strings.HasPrefix(r.URL.Path, "/_rawgo/gametheory/") || strings.HasPrefix(r.URL.Path, "/api/csa/") || strings.HasPrefix(r.URL.Path, "/_rawgo/csa/") || strings.HasPrefix(r.URL.Path, "/api/control/") || strings.HasPrefix(r.URL.Path, "/_rawgo/control/") || strings.HasPrefix(r.URL.Path, "/api/ipa/") || strings.HasPrefix(r.URL.Path, "/_rawgo/ipa/") || strings.HasPrefix(r.URL.Path, "/api/spectral/") || strings.HasPrefix(r.URL.Path, "/_rawgo/spectral/") || strings.HasPrefix(r.URL.Path, "/api/mtl/") || strings.HasPrefix(r.URL.Path, "/_rawgo/mtl/") || strings.HasPrefix(r.URL.Path, "/api/infogeo/") || strings.HasPrefix(r.URL.Path, "/_rawgo/infogeo/") || strings.HasPrefix(r.URL.Path, "/api/vass/") || strings.HasPrefix(r.URL.Path, "/_rawgo/vass/") || strings.HasPrefix(r.URL.Path, "/api/reedsolomon/") || strings.HasPrefix(r.URL.Path, "/_rawgo/reedsolomon/") || strings.HasPrefix(r.URL.Path, "/api/orderbook/") || strings.HasPrefix(r.URL.Path, "/_rawgo/orderbook/") || strings.HasPrefix(r.URL.Path, "/api/lattice/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lattice/") || strings.HasPrefix(r.URL.Path, "/api/provenance/") || strings.HasPrefix(r.URL.Path, "/_rawgo/provenance/") || strings.HasPrefix(r.URL.Path, "/api/queueing/") || strings.HasPrefix(r.URL.Path, "/_rawgo/queueing/") || strings.HasPrefix(r.URL.Path, "/api/delaunay/") || strings.HasPrefix(r.URL.Path, "/_rawgo/delaunay/") || strings.HasPrefix(r.URL.Path, "/api/fca/") || strings.HasPrefix(r.URL.Path, "/_rawgo/fca/") || strings.HasPrefix(r.URL.Path, "/api/evt/") || strings.HasPrefix(r.URL.Path, "/_rawgo/evt/") || strings.HasPrefix(r.URL.Path, "/api/tucker/") || strings.HasPrefix(r.URL.Path, "/_rawgo/tucker/") || strings.HasPrefix(r.URL.Path, "/api/timedauto/") || strings.HasPrefix(r.URL.Path, "/_rawgo/timedauto/") || strings.HasPrefix(r.URL.Path, "/api/gp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/gp/") || strings.HasPrefix(r.URL.Path, "/api/matroid/") || strings.HasPrefix(r.URL.Path, "/_rawgo/matroid/") || strings.HasPrefix(r.URL.Path, "/api/ukkonen/") || strings.HasPrefix(r.URL.Path, "/_rawgo/ukkonen/") || strings.HasPrefix(r.URL.Path, "/api/shapley/") || strings.HasPrefix(r.URL.Path, "/_rawgo/shapley/") || strings.HasPrefix(r.URL.Path, "/api/copula/") || strings.HasPrefix(r.URL.Path, "/_rawgo/copula/") || strings.HasPrefix(r.URL.Path, "/api/treewidth/") || strings.HasPrefix(r.URL.Path, "/_rawgo/treewidth/") || strings.HasPrefix(r.URL.Path, "/api/matching/") || strings.HasPrefix(r.URL.Path, "/_rawgo/matching/") || strings.HasPrefix(r.URL.Path, "/api/tropical/") || strings.HasPrefix(r.URL.Path, "/_rawgo/tropical/") || strings.HasPrefix(r.URL.Path, "/api/ergodic/") || strings.HasPrefix(r.URL.Path, "/_rawgo/ergodic/") || strings.HasPrefix(r.URL.Path, "/api/chordal/") || strings.HasPrefix(r.URL.Path, "/_rawgo/chordal/") || strings.HasPrefix(r.URL.Path, "/api/kalmansmooth/") || strings.HasPrefix(r.URL.Path, "/_rawgo/kalmansmooth/") || strings.HasPrefix(r.URL.Path, "/api/kolmogorov/") || strings.HasPrefix(r.URL.Path, "/_rawgo/kolmogorov/") || strings.HasPrefix(r.URL.Path, "/api/lbm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lbm/") || strings.HasPrefix(r.URL.Path, "/api/tutte/") || strings.HasPrefix(r.URL.Path, "/_rawgo/tutte/") || strings.HasPrefix(r.URL.Path, "/api/particlefilter/") || strings.HasPrefix(r.URL.Path, "/_rawgo/particlefilter/") || strings.HasPrefix(r.URL.Path, "/api/aho/") || strings.HasPrefix(r.URL.Path, "/_rawgo/aho/") || strings.HasPrefix(r.URL.Path, "/api/fem/") || strings.HasPrefix(r.URL.Path, "/_rawgo/fem/") || strings.HasPrefix(r.URL.Path, "/api/auction/") || strings.HasPrefix(r.URL.Path, "/_rawgo/auction/") || strings.HasPrefix(r.URL.Path, "/api/changepoint/") || strings.HasPrefix(r.URL.Path, "/_rawgo/changepoint/") || strings.HasPrefix(r.URL.Path, "/api/hypergraph/") || strings.HasPrefix(r.URL.Path, "/_rawgo/hypergraph/") || strings.HasPrefix(r.URL.Path, "/api/grobner/") || strings.HasPrefix(r.URL.Path, "/_rawgo/grobner/") || strings.HasPrefix(r.URL.Path, "/api/belief/") || strings.HasPrefix(r.URL.Path, "/_rawgo/belief/") || strings.HasPrefix(r.URL.Path, "/api/mincostflow/") || strings.HasPrefix(r.URL.Path, "/_rawgo/mincostflow/") || strings.HasPrefix(r.URL.Path, "/api/waveeq/") || strings.HasPrefix(r.URL.Path, "/_rawgo/waveeq/") || strings.HasPrefix(r.URL.Path, "/api/cdcl/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdcl/") || strings.HasPrefix(r.URL.Path, "/api/baumwelch/") || strings.HasPrefix(r.URL.Path, "/_rawgo/baumwelch/") || strings.HasPrefix(r.URL.Path, "/api/multigrid/") || strings.HasPrefix(r.URL.Path, "/_rawgo/multigrid/") || strings.HasPrefix(r.URL.Path, "/api/lyapunov/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lyapunov/") || strings.HasPrefix(r.URL.Path, "/api/pushrelabel/") || strings.HasPrefix(r.URL.Path, "/_rawgo/pushrelabel/") || strings.HasPrefix(r.URL.Path, "/api/ica/") || strings.HasPrefix(r.URL.Path, "/_rawgo/ica/") || strings.HasPrefix(r.URL.Path, "/api/earley/") || strings.HasPrefix(r.URL.Path, "/_rawgo/earley/") || strings.HasPrefix(r.URL.Path, "/api/fvm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/fvm/") || strings.HasPrefix(r.URL.Path, "/api/christofides/") || strings.HasPrefix(r.URL.Path, "/_rawgo/christofides/") || strings.HasPrefix(r.URL.Path, "/api/nystrom/") || strings.HasPrefix(r.URL.Path, "/_rawgo/nystrom/") || strings.HasPrefix(r.URL.Path, "/api/kripke/") || strings.HasPrefix(r.URL.Path, "/_rawgo/kripke/") || strings.HasPrefix(r.URL.Path, "/api/bem/") || strings.HasPrefix(r.URL.Path, "/_rawgo/bem/") || strings.HasPrefix(r.URL.Path, "/api/gomoryhu/") || strings.HasPrefix(r.URL.Path, "/_rawgo/gomoryhu/") || strings.HasPrefix(r.URL.Path, "/api/cca/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cca/") || strings.HasPrefix(r.URL.Path, "/api/cyk/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cyk/") || strings.HasPrefix(r.URL.Path, "/api/sph/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sph/") || strings.HasPrefix(r.URL.Path, "/api/stoerwagner/") || strings.HasPrefix(r.URL.Path, "/_rawgo/stoerwagner/") || strings.HasPrefix(r.URL.Path, "/api/nmf/") || strings.HasPrefix(r.URL.Path, "/_rawgo/nmf/") || strings.HasPrefix(r.URL.Path, "/api/lr1/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lr1/") || strings.HasPrefix(r.URL.Path, "/api/eikonal/") || strings.HasPrefix(r.URL.Path, "/_rawgo/eikonal/") || strings.HasPrefix(r.URL.Path, "/api/hopcroft/") || strings.HasPrefix(r.URL.Path, "/_rawgo/hopcroft/") || strings.HasPrefix(r.URL.Path, "/api/admm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/admm/") || strings.HasPrefix(r.URL.Path, "/api/dominator/") || strings.HasPrefix(r.URL.Path, "/_rawgo/dominator/") || strings.HasPrefix(r.URL.Path, "/api/vortex/") || strings.HasPrefix(r.URL.Path, "/_rawgo/vortex/") || strings.HasPrefix(r.URL.Path, "/api/angluin/") || strings.HasPrefix(r.URL.Path, "/_rawgo/angluin/") || strings.HasPrefix(r.URL.Path, "/api/sinkhorn/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sinkhorn/") || strings.HasPrefix(r.URL.Path, "/api/pegger/") || strings.HasPrefix(r.URL.Path, "/_rawgo/pegger/") || strings.HasPrefix(r.URL.Path, "/api/dmd/") || strings.HasPrefix(r.URL.Path, "/_rawgo/dmd/") || strings.HasPrefix(r.URL.Path, "/api/karger/") || strings.HasPrefix(r.URL.Path, "/_rawgo/karger/") || strings.HasPrefix(r.URL.Path, "/api/rpca/") || strings.HasPrefix(r.URL.Path, "/_rawgo/rpca/") || strings.HasPrefix(r.URL.Path, "/api/glushkov/") || strings.HasPrefix(r.URL.Path, "/_rawgo/glushkov/") || strings.HasPrefix(r.URL.Path, "/api/rk45/") || strings.HasPrefix(r.URL.Path, "/_rawgo/rk45/") || strings.HasPrefix(r.URL.Path, "/api/blossom/") || strings.HasPrefix(r.URL.Path, "/_rawgo/blossom/") || strings.HasPrefix(r.URL.Path, "/api/frankwolfe/") || strings.HasPrefix(r.URL.Path, "/_rawgo/frankwolfe/") || strings.HasPrefix(r.URL.Path, "/api/bwt/") || strings.HasPrefix(r.URL.Path, "/_rawgo/bwt/") || strings.HasPrefix(r.URL.Path, "/api/symplectic/") || strings.HasPrefix(r.URL.Path, "/_rawgo/symplectic/") || strings.HasPrefix(r.URL.Path, "/api/tarjan/") || strings.HasPrefix(r.URL.Path, "/_rawgo/tarjan/") || strings.HasPrefix(r.URL.Path, "/api/lbfgs/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lbfgs/") || strings.HasPrefix(r.URL.Path, "/api/lz77/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lz77/") || strings.HasPrefix(r.URL.Path, "/api/chebyshev/") || strings.HasPrefix(r.URL.Path, "/_rawgo/chebyshev/") || strings.HasPrefix(r.URL.Path, "/api/dinic/") || strings.HasPrefix(r.URL.Path, "/_rawgo/dinic/") || strings.HasPrefix(r.URL.Path, "/api/lanczos/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lanczos/") || strings.HasPrefix(r.URL.Path, "/api/knuthbendix/") || strings.HasPrefix(r.URL.Path, "/_rawgo/knuthbendix/") || strings.HasPrefix(r.URL.Path, "/api/weno/") || strings.HasPrefix(r.URL.Path, "/_rawgo/weno/") || strings.HasPrefix(r.URL.Path, "/api/johnson/") || strings.HasPrefix(r.URL.Path, "/_rawgo/johnson/") || strings.HasPrefix(r.URL.Path, "/api/arnoldi/") || strings.HasPrefix(r.URL.Path, "/_rawgo/arnoldi/") || strings.HasPrefix(r.URL.Path, "/api/arithcode/") || strings.HasPrefix(r.URL.Path, "/_rawgo/arithcode/") || strings.HasPrefix(r.URL.Path, "/api/bdf/") || strings.HasPrefix(r.URL.Path, "/_rawgo/bdf/") || strings.HasPrefix(r.URL.Path, "/api/voronoi/") || strings.HasPrefix(r.URL.Path, "/_rawgo/voronoi/") || strings.HasPrefix(r.URL.Path, "/api/riccati/") || strings.HasPrefix(r.URL.Path, "/_rawgo/riccati/") || strings.HasPrefix(r.URL.Path, "/api/chowliu/") || strings.HasPrefix(r.URL.Path, "/_rawgo/chowliu/") || strings.HasPrefix(r.URL.Path, "/api/mcts/") || strings.HasPrefix(r.URL.Path, "/_rawgo/mcts/") || strings.HasPrefix(r.URL.Path, "/_nexos/") || strings.HasPrefix(r.URL.Path, "/scim/v2/") || strings.HasPrefix(r.URL.Path, "/api/iam/") || strings.HasPrefix(r.URL.Path, "/_rawgo/iam/") || strings.HasPrefix(r.URL.Path, "/api/compliance/") || strings.HasPrefix(r.URL.Path, "/_rawgo/compliance/") || strings.HasPrefix(r.URL.Path, "/api/sbom/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sbom/") || strings.HasPrefix(r.URL.Path, "/api/disruptor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/disruptor/") || strings.HasPrefix(r.URL.Path, "/api/schemareg/") || strings.HasPrefix(r.URL.Path, "/_rawgo/schemareg/") || strings.HasPrefix(r.URL.Path, "/api/geodb/") || strings.HasPrefix(r.URL.Path, "/_rawgo/geodb/") || strings.HasPrefix(r.URL.Path, "/api/chuliu/") || strings.HasPrefix(r.URL.Path, "/_rawgo/chuliu/") || strings.HasPrefix(r.URL.Path, "/api/mehrotra/") || strings.HasPrefix(r.URL.Path, "/_rawgo/mehrotra/") || strings.HasPrefix(r.URL.Path, "/api/buchi/") || strings.HasPrefix(r.URL.Path, "/_rawgo/buchi/") || strings.HasPrefix(r.URL.Path, "/api/ldpc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/ldpc/") || strings.HasPrefix(r.URL.Path, "/api/suurballe/") || strings.HasPrefix(r.URL.Path, "/_rawgo/suurballe/") || strings.HasPrefix(r.URL.Path, "/api/bicgstab/") || strings.HasPrefix(r.URL.Path, "/_rawgo/bicgstab/") || strings.HasPrefix(r.URL.Path, "/api/myersdiff/") || strings.HasPrefix(r.URL.Path, "/_rawgo/myersdiff/") || strings.HasPrefix(r.URL.Path, "/api/radau/") || strings.HasPrefix(r.URL.Path, "/_rawgo/radau/") || strings.HasPrefix(r.URL.Path, "/api/hopcroftkarp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/hopcroftkarp/") || strings.HasPrefix(r.URL.Path, "/api/fista/") || strings.HasPrefix(r.URL.Path, "/_rawgo/fista/") || strings.HasPrefix(r.URL.Path, "/api/sais/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sais/") || strings.HasPrefix(r.URL.Path, "/api/rosenbrock/") || strings.HasPrefix(r.URL.Path, "/_rawgo/rosenbrock/") || strings.HasPrefix(r.URL.Path, "/api/yen/") || strings.HasPrefix(r.URL.Path, "/_rawgo/yen/") || strings.HasPrefix(r.URL.Path, "/api/cmaes/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cmaes/") || strings.HasPrefix(r.URL.Path, "/api/manacher/") || strings.HasPrefix(r.URL.Path, "/_rawgo/manacher/") || strings.HasPrefix(r.URL.Path, "/api/dirk/") || strings.HasPrefix(r.URL.Path, "/_rawgo/dirk/") || strings.HasPrefix(r.URL.Path, "/api/networksimplex/") || strings.HasPrefix(r.URL.Path, "/_rawgo/networksimplex/") || strings.HasPrefix(r.URL.Path, "/api/trustregion/") || strings.HasPrefix(r.URL.Path, "/_rawgo/trustregion/") || strings.HasPrefix(r.URL.Path, "/api/lyndon/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lyndon/") || strings.HasPrefix(r.URL.Path, "/api/imex/") || strings.HasPrefix(r.URL.Path, "/_rawgo/imex/") || strings.HasPrefix(r.URL.Path, "/api/vf2/") || strings.HasPrefix(r.URL.Path, "/_rawgo/vf2/") || strings.HasPrefix(r.URL.Path, "/api/pade/") || strings.HasPrefix(r.URL.Path, "/_rawgo/pade/") || strings.HasPrefix(r.URL.Path, "/api/pdr/") || strings.HasPrefix(r.URL.Path, "/_rawgo/pdr/") || strings.HasPrefix(r.URL.Path, "/api/polar/") || strings.HasPrefix(r.URL.Path, "/_rawgo/polar/") || strings.HasPrefix(r.URL.Path, "/api/dlx/") || strings.HasPrefix(r.URL.Path, "/_rawgo/dlx/") || strings.HasPrefix(r.URL.Path, "/api/broyden/") || strings.HasPrefix(r.URL.Path, "/_rawgo/broyden/") || strings.HasPrefix(r.URL.Path, "/api/smt/") || strings.HasPrefix(r.URL.Path, "/_rawgo/smt/") || strings.HasPrefix(r.URL.Path, "/api/ntt/") || strings.HasPrefix(r.URL.Path, "/_rawgo/ntt/") || strings.HasPrefix(r.URL.Path, "/api/gomory/") || strings.HasPrefix(r.URL.Path, "/_rawgo/gomory/") || strings.HasPrefix(r.URL.Path, "/api/sqp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sqp/") || strings.HasPrefix(r.URL.Path, "/api/bitap/") || strings.HasPrefix(r.URL.Path, "/_rawgo/bitap/") || strings.HasPrefix(r.URL.Path, "/api/rkc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/rkc/") || strings.HasPrefix(r.URL.Path, "/api/benders/") || strings.HasPrefix(r.URL.Path, "/_rawgo/benders/") || strings.HasPrefix(r.URL.Path, "/api/lobpcg/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lobpcg/") || strings.HasPrefix(r.URL.Path, "/api/repair/") || strings.HasPrefix(r.URL.Path, "/_rawgo/repair/") || strings.HasPrefix(r.URL.Path, "/api/etdrk4/") || strings.HasPrefix(r.URL.Path, "/_rawgo/etdrk4/") || strings.HasPrefix(r.URL.Path, "/api/planarity/") || strings.HasPrefix(r.URL.Path, "/_rawgo/planarity/") || strings.HasPrefix(r.URL.Path, "/api/sdp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sdp/") || strings.HasPrefix(r.URL.Path, "/api/fst/") || strings.HasPrefix(r.URL.Path, "/_rawgo/fst/") || strings.HasPrefix(r.URL.Path, "/api/dg/") || strings.HasPrefix(r.URL.Path, "/_rawgo/dg/") || strings.HasPrefix(r.URL.Path, "/api/sqlite/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sqlite/") || strings.HasPrefix(r.URL.Path, "/api/lsp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lsp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/mcp/") || strings.HasPrefix(r.URL.Path, "/api/bronkerbosch/") || strings.HasPrefix(r.URL.Path, "/_rawgo/bronkerbosch/") || strings.HasPrefix(r.URL.Path, "/api/pdhg/") || strings.HasPrefix(r.URL.Path, "/_rawgo/pdhg/") || strings.HasPrefix(r.URL.Path, "/api/bch/") || strings.HasPrefix(r.URL.Path, "/_rawgo/bch/") || strings.HasPrefix(r.URL.Path, "/api/fmm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/fmm/") || strings.HasPrefix(r.URL.Path, "/api/sylvester/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sylvester/") || strings.HasPrefix(r.URL.Path, "/api/gentzen/") || strings.HasPrefix(r.URL.Path, "/_rawgo/gentzen/") || strings.HasPrefix(r.URL.Path, "/api/gaussquad/") || strings.HasPrefix(r.URL.Path, "/_rawgo/gaussquad/") || strings.HasPrefix(r.URL.Path, "/api/parareal/") || strings.HasPrefix(r.URL.Path, "/_rawgo/parareal/") || strings.HasPrefix(r.URL.Path, "/api/epistemic-ai/") || strings.HasPrefix(r.URL.Path, "/_rawgo/epistemic-ai/") || strings.HasPrefix(r.URL.Path, "/api/quant-risk/") || strings.HasPrefix(r.URL.Path, "/_rawgo/quant-risk/") || strings.HasPrefix(r.URL.Path, "/api/scicomp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/scicomp/")) &&
-				(strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/json") ||
-					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/scim+json") ||
-					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/graphql") ||
-					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/xml") ||
-					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/octet-stream") ||
-					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/x-protobuf") ||
-					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/x-rawgo-ipc")) {
-				next.ServeHTTP(w, r)
-				return
-			}
-			if (strings.HasPrefix(r.URL.Path, "/dav") || strings.HasPrefix(r.URL.Path, "/api/dav")) && (r.Header.Get("X-RawGo-WebDAV") != "" || r.Header.Get("Authorization") != "") {
-				next.ServeHTTP(w, r)
-				return
-			}
-			if (strings.HasPrefix(r.URL.Path, "/webhooks/") || strings.HasPrefix(r.URL.Path, "/api/webhooks/")) &&
-				(r.Header.Get("X-Payment-Signature") != "" || r.Header.Get("Stripe-Signature") != "" || r.Header.Get("X-PayPal-Signature") != "") {
-				next.ServeHTTP(w, r)
-				return
-			}
-			if r.Header.Get(DefaultWebhookHeader) != "" &&
-				(strings.HasPrefix(r.URL.Path, "/webhooks/") || strings.HasPrefix(r.URL.Path, "/api/webhooks/")) {
-				if _, err := app.VerifyWebhookRequest(r, DefaultWebhookHeader, time.Now().UTC()); err == nil {
+			// Session-authenticated requests carry ambient browser credentials and must NEVER bypass CSRF,
+			// except when delegated to app.AdminPanel which enforces its own session-bound CSRF token.
+			if !hasAuthSession {
+				if r.Context().Value(verifiedRequestTokenKey{}) == true {
 					next.ServeHTTP(w, r)
 					return
 				}
-				http.Error(w, "invalid webhook signature", http.StatusUnauthorized)
-				return
+				if isStandardsNonSessionProtocolPath(r) {
+					next.ServeHTTP(w, r)
+					return
+				}
+				if strings.HasPrefix(r.URL.Path, "/webhooks/") || strings.HasPrefix(r.URL.Path, "/api/webhooks/") {
+					if r.Header.Get(DefaultWebhookHeader) != "" {
+						if _, err := app.VerifyWebhookRequest(r, DefaultWebhookHeader, time.Now().UTC()); err == nil {
+							next.ServeHTTP(w, r)
+							return
+						}
+						http.Error(w, "invalid webhook signature", http.StatusUnauthorized)
+						return
+					}
+					if r.Header.Get("X-Payment-Signature") != "" || r.Header.Get("Stripe-Signature") != "" || r.Header.Get("X-PayPal-Signature") != "" {
+						next.ServeHTTP(w, r)
+						return
+					}
+				}
 			}
 			if (r.URL.Path == "/admin" || (strings.HasPrefix(r.URL.Path, "/admin/") && !strings.HasPrefix(r.URL.Path, "/admin/api/resources"))) && app.AdminPanel != nil {
 				next.ServeHTTP(w, r)
@@ -3234,6 +3227,7 @@ func New(opts Options) (*App, error) {
 			csrfHandler.ServeHTTP(w, r)
 		})
 	})
+	rt.Use(app.builtInEndpointAuthMiddleware)
 	rt.Use(sdspaEngine.Wrap)
 	if app.PWA != nil {
 		rt.Use(app.PWA.Wrap)
@@ -3279,8 +3273,100 @@ func New(opts Options) (*App, error) {
 	rt.Mount("/_view/artifacts", views.BrowserArtifactHandler("/_view/artifacts"))
 
 	app.registerTestOperations()
+	app.sealBuiltInProtectedRoutes()
 
 	return app, nil
+}
+
+func isStandardsNonSessionProtocolPath(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.Method == http.MethodConnect && r.ProtoMajor == 3 {
+		return true
+	}
+	p := r.URL.Path
+	switch p {
+	case "/_mcp", "/scim/v2", "/ssf",
+		"/.well-known/ssf-configuration", "/.well-known/sse-configuration",
+		"/.well-known/pq-jwks.json", "/.well-known/openid-federation",
+		"/oauth/token", "/oauth/revoke", "/oauth/introspect", "/oauth/par",
+		"/oauth/device_authorization", "/oauth/bc-authorize", "/oauth/register",
+		"/oauth/nonce", "/oauth/credential", "/oauth/batch_credential",
+		"/oauth/deferred_credential", "/oauth/vp/request", "/oauth/vp/response",
+		"/oauth/vp/result", "/oauth/userinfo":
+		return true
+	}
+	return strings.HasPrefix(p, "/_mcp/") ||
+		strings.HasPrefix(p, "/gnap/") ||
+		strings.HasPrefix(p, "/scim/v2/") ||
+		strings.HasPrefix(p, "/ssf/") ||
+		strings.HasPrefix(p, "/federation/") ||
+		strings.HasPrefix(p, "/oauth/vci/") ||
+		strings.HasPrefix(p, "/oauth/ssf/")
+}
+
+func isPublicBuiltInRoutePattern(pattern string) bool {
+	p := strings.TrimSpace(pattern)
+	switch p {
+	case "/healthz", "/livez", "/readyz",
+		"/_view/manifest", "/ws/live", "/ws/v2", "/events/stream",
+		"/_nexos/app", "/_nexos/static", "/_nexos/stream", "/_nexos/client",
+		"/api/events/fabric", "/api/live/control-plane", "/api/live/control-plane/reconcile",
+		"/api/ws/client-manifest", "/api/pwa/client-config", "/api/pwa/worker-message",
+		"/api/push/vapid-public-key", "/api/highlight/isomorphic-tokens", "/api/sdspa/browser-config",
+		"/api/auth/pqhybrid/public-key", "/api/iam/attestation/challenge", "/api/iam/attestation/verify",
+		"/_mcp", "/scim/v2", "/ssf":
+		return true
+	}
+	for _, pfx := range []string{
+		"/assets", "/reactive", "/_frontend", "/_view/artifacts", "/_highlight/",
+		"/_rawgo/admin/thumbs/", "/_sdspa", "/_live", "/admin", "/api/editor/",
+		"/.well-known/", "/federation/", "/oauth/", "/gnap/",
+		"/scim/v2/", "/ssf/", "/_mcp/", "/auth/",
+		"/webhooks/", "/api/webhooks/",
+	} {
+		if p == strings.TrimSuffix(pfx, "/") || strings.HasPrefix(p, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+func (app *App) sealBuiltInProtectedRoutes() {
+	if app == nil || app.Router == nil {
+		return
+	}
+	protected := make(map[string]bool)
+	for _, ri := range app.Router.Routes() {
+		if isPublicBuiltInRoutePattern(ri.Pattern) {
+			continue
+		}
+		protected[ri.Method+" "+ri.Pattern] = true
+	}
+	app.builtInProtectedRoutes = protected
+}
+
+func (app *App) builtInEndpointAuthMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if app != nil && len(app.builtInProtectedRoutes) > 0 {
+			matched, ok := router.MatchedRouteFromContext(r.Context())
+			isProtected := ok && app.builtInProtectedRoutes[matched.Method+" "+matched.Pattern]
+			if !isProtected && strings.HasPrefix(r.URL.Path, "/_rawgo/") && !strings.HasPrefix(r.URL.Path, "/_rawgo/admin/thumbs/") {
+				isProtected = true
+			}
+			if isProtected {
+				uid, _, _, _ := app.extractRealtimeIdentity(r.Context())
+				if uid == "" {
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":"authentication required","code":"UNAUTHENTICATED"}`))
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func resolveReactiveDir(explicit string) string {
@@ -3376,7 +3462,10 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 		var bearerTenant string
 
 		if sess := session.FromContext(r.Context()); sess != nil {
-			userID = sess.UserID()
+			cand := sess.UserID()
+			if app.isSessionAccountActive(r.Context(), sess, cand) {
+				userID = cand
+			}
 		}
 		if userID == "" && app.AuthBridge != nil {
 			if bp, err := app.AuthBridge.LoadPrincipal(r); err == nil && bp != nil {
@@ -3530,6 +3619,19 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 					Roles:      append([]string(nil), acct.Roles...),
 					Attributes: attrs,
 				}
+			}
+		}
+		if resolvedSecPrincipal == nil && userID != "" && app.principalResolver == nil {
+			attrs := map[string]string{}
+			if bearerTenant != "" {
+				attrs["tenant_id"] = bearerTenant
+			}
+			if tokenScopes != "" {
+				attrs["token_scopes"] = tokenScopes
+			}
+			resolvedSecPrincipal = &security.Principal{
+				ID:         userID,
+				Attributes: attrs,
 			}
 		}
 		if resolvedSecPrincipal != nil {

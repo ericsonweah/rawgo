@@ -12,9 +12,9 @@
 ## 2. Standard Library Reuse vs. RawGo Native Extensions
 
 - **Reused Standard Library Packages**:
-  - `mime` (`stdmime`): Used strictly for RFC 2047 `WordDecoder` / `BEncoding` / `QEncoding` support in [`headers_and_i18n.go`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime/headers_and_i18n.go) and opt-in host OS fallback (`FallbackToOS: true`) in [`media_type_and_registry.go`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime/media_type_and_registry.go).
-  - `mime/multipart` (`stdmultipart`): Wrapped by [`MultipartReader`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime/multipart_stream.go) and [`MultipartWriter`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime/multipart_stream.go) to enforce cumulative raw/decoded byte, part-count, header-size, nesting-depth, and memory/spill budgets.
-  - `mime/quotedprintable` & `encoding/base64`: Wrapped by [`NewQuotedPrintableEncoder`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime/message_body.go), [`NewQuotedPrintableDecoder`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime/message_body.go), [`NewBase64Encoder`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime/message_body.go) (adding 76-char CRLF line wrapping), and [`NewBase64Decoder`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime/message_body.go) (adding strict/lenient whitespace filtering and `MaxDecodedBytes` enforcement).
+  - `mime` (`stdmime`): Used strictly for RFC 2047 `WordDecoder` / `BEncoding` / `QEncoding` support in [`headers_and_i18n.go`](./headers_and_i18n.go) and opt-in host OS fallback (`FallbackToOS: true`) in [`media_type_and_registry.go`](./media_type_and_registry.go).
+  - `mime/multipart` (`stdmultipart`): Wrapped by [`MultipartReader`](./multipart_stream.go) and [`MultipartWriter`](./multipart_stream.go) to enforce cumulative raw/decoded byte, part-count, header-size, nesting-depth, and memory/spill budgets.
+  - `mime/quotedprintable` & `encoding/base64`: Wrapped by [`NewQuotedPrintableEncoder`](./message_body.go), [`NewQuotedPrintableDecoder`](./message_body.go), [`NewBase64Encoder`](./message_body.go) (adding 76-char CRLF line wrapping), and [`NewBase64Decoder`](./message_body.go) (adding strict/lenient whitespace filtering and `MaxDecodedBytes` enforcement).
 - **Cross-Primitive Relationship**:
   - `rawgo-mime` imports no other RawGo primitive or MVC package.
   - Existing MIME helpers in `primitives/mail`, `primitives/storage`, `primitives/http`, and `primitives/security` remain independently maintained in their respective isolated modules.
@@ -23,7 +23,7 @@
 
 ## 3. Referenced Specifications & Registry Snapshot
 
-- **IANA Media Types Snapshot**: `iana-2026-01-rawgo-v1` (embedded in [`media_type_and_registry.go`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime/media_type_and_registry.go)).
+- **IANA Media Types Snapshot**: `iana-2026-01-rawgo-v1` (embedded in [`media_type_and_registry.go`](./media_type_and_registry.go)).
 - **RFC 6838**: Media Type Specifications and Registration Procedures (facets `vnd.`, `prs.`, `x.` and structured syntax suffixes `+json`, `+xml`, `+zip`, `+cbor`, `+gzip`).
 - **RFC 9110**: HTTP Semantics (§8.3 `Content-Type`, §12.5.1 `Accept` content negotiation, `406 Not Acceptable`, `415 Unsupported Media Type`).
 - **RFC 6266 & RFC 8187**: HTTP `Content-Disposition` and `filename*=UTF-8''...` extended parameter encoding.

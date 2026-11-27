@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -66,7 +63,7 @@ func TestUniversalEventEnvelopeBidirectionalGoAndJSFabricParity(t *testing.T) {
 		t.Fatalf("json.Marshal(goEnv): %v", err)
 	}
 
-	// Verify pure-Go round-trip ingestion & SeenEventWindow replay protection independently of sibling checkouts
+	// 2. Verify pure-Go round-trip ingestion & SeenEventWindow replay protection independently of sibling checkouts
 	pureGoBus := event.NewBus(false)
 	pureGoSeen := event.NewSeenEventWindow(128, 5*time.Minute)
 	var pureGoReceived event.Event
@@ -91,134 +88,54 @@ func TestUniversalEventEnvelopeBidirectionalGoAndJSFabricParity(t *testing.T) {
 		t.Fatalf("expected ErrUniversalEnvelopeDuplicate in pure-Go replay check, got: %v", err)
 	}
 
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not found in PATH; skipping JS UniversalEventFabric execution check")
+	// 3. Verify browser-originated UniversalEventEnvelope v3 contract ingestion & replay rejection in pure Go
+	clientEv := event.Event{
+		ID:             "evt_js_client_2002",
+		Name:           "client.checkout.confirmed",
+		Source:         "rawgo-browser",
+		Broadcast:      true,
+		BroadcastTopic: "orders",
+		Payload: map[string]any{
+			"orderId":     "1001",
+			"confirmedBy": "browser-tab-1",
+		},
+		CreatedAt: time.Now().UTC(),
 	}
-
-	fabricJSPath, err := filepath.Abs("../../frontend/events/browser/BrowserEventFabric.js")
+	clientEnv, err := clientEv.ToUniversalEnvelope(
+		event.WithEnvelopeApplication("rawgo-browser"),
+		event.WithEnvelopeChannel("orders", "broadcast", "websocket"),
+		event.WithEnvelopeSigning("events-primary", secret),
+	)
 	if err != nil {
-		t.Fatalf("filepath.Abs: %v", err)
+		t.Fatalf("clientEv.ToUniversalEnvelope: %v", err)
 	}
-	if _, err := os.Stat(fabricJSPath); err != nil {
-		t.Skip("sibling ../../frontend not present in standalone isolated checkout; pure-Go envelope round-trip verified")
-	}
-	envelopeJSPath, err := filepath.Abs("../../frontend/events/universal/envelope/UniversalEventEnvelope.js")
+	clientEnvJSON, err := json.Marshal(clientEnv)
 	if err != nil {
-		t.Fatalf("filepath.Abs: %v", err)
-	}
-	cryptoJSPath, err := filepath.Abs("../../frontend/events/browser/crypto/WebEventCrypto.js")
-	if err != nil {
-		t.Fatalf("filepath.Abs: %v", err)
+		t.Fatalf("json.Marshal(clientEnv): %v", err)
 	}
 
-	script := `
-import { BrowserEventFabric } from "` + fabricJSPath + `";
-import { UniversalEventEnvelope } from "` + envelopeJSPath + `";
-import { WebEventCrypto } from "` + cryptoJSPath + `";
-
-const secret = "` + string(secret) + `";
-const goEnvelope = JSON.parse(process.argv[1]);
-
-const cryptoProvider = new WebEventCrypto({ keyId: "events-primary", secret });
-const fabric = new BrowserEventFabric({
-	profile: "strict",
-	cryptoProvider,
-	compatibilityOverrides: {
-		allowUnknownEvents: true,
-		requireRemoteAuthentication: false
-	}
-});
-fabric.channel("orders", () => ({ allowed: true }));
-await fabric.start();
-
-let receivedPayload = null;
-fabric.dispatcher.on("order.created", (payload) => {
-	receivedPayload = payload;
-});
-
-const inboundResult = await fabric.inbound(goEnvelope, { remote: true });
-if (!inboundResult.accepted) {
-	throw new Error("JS fabric rejected Go envelope: " + JSON.stringify(inboundResult));
-}
-const dupResult = await fabric.inbound(goEnvelope, { remote: true });
-
-// Now create and sign an envelope in JS to send back to Go
-const jsEnvelope = await UniversalEventEnvelope.create({
-	id: "evt_js_client_2002",
-	name: "client.checkout.confirmed",
-	version: 1,
-	channel: "orders",
-	audience: "broadcast",
-	payload: {
-		orderId: "1001",
-		confirmedBy: "browser-tab-1"
-	}
-}, {
-	cryptoProvider,
-	sign: true,
-	application: "rawgo-browser"
-});
-
-await fabric.close();
-
-console.log(JSON.stringify({
-	accepted: inboundResult.accepted,
-	receivedPayload,
-	dupAccepted: dupResult.accepted,
-	dupCode: dupResult.code,
-	jsEnvelope
-}));
-`
-	cmd := exec.Command("node", "--input-type=module", "-e", script, string(goEnvJSON))
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("Node BrowserEventFabric test failed: %v\nOutput: %s", err, string(out))
-	}
-
-	var jsRes struct {
-		Accepted        bool            `json:"accepted"`
-		ReceivedPayload map[string]any  `json:"receivedPayload"`
-		DupAccepted     bool            `json:"dupAccepted"`
-		DupCode         string          `json:"dupCode"`
-		JSEnvelope      json.RawMessage `json:"jsEnvelope"`
-	}
-	if err := json.Unmarshal(out, &jsRes); err != nil {
-		t.Fatalf("json.Unmarshal node output: %v\nraw: %s", err, string(out))
-	}
-	if !jsRes.Accepted || jsRes.ReceivedPayload["orderId"] != "1001" {
-		t.Fatalf("unexpected JS admission result: %+v", jsRes)
-	}
-	if jsRes.DupAccepted || jsRes.DupCode != "EVENT_DUPLICATE" {
-		t.Fatalf("expected JS SeenEventWindow to reject duplicate envelope, got: %+v", jsRes)
-	}
-
-	// 2. Now ingest the JS-created and WebCrypto-signed envelope into the Go Event Bus
 	var goReceived event.Event
-	_ = bus.Subscribe("client.checkout.*", func(ctx context.Context, ev event.Event) error {
+	_ = bus.Subscribe("client.checkout.*", func(_ context.Context, ev event.Event) error {
 		goReceived = ev
 		return nil
 	})
-
-	rep, admittedEnv, err := bus.IngestUniversalEnvelope(ctx, jsRes.JSEnvelope, event.UniversalIngestOptions{
+	rep, admittedEnv, err := bus.IngestUniversalEnvelope(ctx, clientEnvJSON, event.UniversalIngestOptions{
 		Secret:           secret,
 		RequireSignature: true,
 		SeenWindow:       seen,
 		ChannelAllowlist: []string{"orders", "orders.*"},
 	})
 	if err != nil {
-		t.Fatalf("bus.IngestUniversalEnvelope failed on JS-signed envelope: %v", err)
+		t.Fatalf("bus.IngestUniversalEnvelope failed on client envelope: %v", err)
 	}
 	if rep.CompletedDeliveries != 1 || goReceived.ID != "evt_js_client_2002" || admittedEnv.Name != "client.checkout.confirmed" {
 		t.Fatalf("unexpected Go ingest report: rep=%+v ev=%+v", rep, goReceived)
 	}
-
-	// Verify duplicate rejection on Go SeenEventWindow
-	_, _, err = bus.IngestUniversalEnvelope(ctx, jsRes.JSEnvelope, event.UniversalIngestOptions{
+	if _, _, err = bus.IngestUniversalEnvelope(ctx, clientEnvJSON, event.UniversalIngestOptions{
 		Secret:           secret,
 		RequireSignature: true,
 		SeenWindow:       seen,
-	})
-	if !errors.Is(err, event.ErrUniversalEnvelopeDuplicate) {
+	}); !errors.Is(err, event.ErrUniversalEnvelopeDuplicate) {
 		t.Fatalf("expected ErrUniversalEnvelopeDuplicate on replay, got: %v", err)
 	}
 }

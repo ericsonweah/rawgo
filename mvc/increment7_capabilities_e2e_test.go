@@ -58,6 +58,8 @@ func TestIncrement7WorkflowA_SQLiteV090MergeBloomJSONBAndIncrementalVacuum(t *te
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Verify IntegratedPrimitives() and /_rawgo/sqlite/status report v0.9.0 capability flags.
@@ -75,7 +77,7 @@ func TestIncrement7WorkflowA_SQLiteV090MergeBloomJSONBAndIncrementalVacuum(t *te
 	}
 
 	statusRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, statusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("GET /_rawgo/sqlite/status code=%d body=%s", statusRec.Code, statusRec.Body.String())
 	}
@@ -266,7 +268,7 @@ func TestIncrement7WorkflowA_SQLiteV090MergeBloomJSONBAndIncrementalVacuum(t *te
 	vacReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/incremental-vacuum", bytes.NewReader(vacPayload))
 	vacReq.Header.Set("Content-Type", "application/json")
 	vacRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(vacRec, vacReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, vacRec, vacReq)
 	if vacRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sqlite/incremental-vacuum code=%d body=%s", vacRec.Code, vacRec.Body.String())
 	}
@@ -292,7 +294,7 @@ func TestIncrement7WorkflowA_SQLiteV090MergeBloomJSONBAndIncrementalVacuum(t *te
 	chkReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/verify-checksums", bytes.NewReader(chkPayload))
 	chkReq.Header.Set("Content-Type", "application/json")
 	chkRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(chkRec, chkReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, chkRec, chkReq)
 	if chkRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sqlite/verify-checksums code=%d body=%s", chkRec.Code, chkRec.Body.String())
 	}
@@ -307,8 +309,20 @@ func TestIncrement7WorkflowA_SQLiteV090MergeBloomJSONBAndIncrementalVacuum(t *te
 		t.Fatalf("unexpected verify-checksums report: %+v", chkResp)
 	}
 
-	// Supplemental check with /usr/bin/sqlite3 when present on host.
-	if sqlite3Bin, lookErr := exec.LookPath("sqlite3"); lookErr == nil {
+	// Supplemental check with sqlite3 CLI (>= 3.45 for JSONB / 2-arg json_valid) when present on host.
+	sqlite3Bin := ""
+	for _, cand := range []string{"/usr/local/opt/sqlite/bin/sqlite3", "/opt/homebrew/opt/sqlite/bin/sqlite3"} {
+		if st, stErr := os.Stat(cand); stErr == nil && !st.IsDir() {
+			sqlite3Bin = cand
+			break
+		}
+	}
+	if sqlite3Bin == "" {
+		if p, lookErr := exec.LookPath("sqlite3"); lookErr == nil {
+			sqlite3Bin = p
+		}
+	}
+	if sqlite3Bin != "" {
 		out, cmdErr := exec.CommandContext(ctx, sqlite3Bin, dbPath,
 			"PRAGMA integrity_check; SELECT json_extract(meta_jsonb, '$.desk'), json_valid(meta_jsonb, 8) FROM fx_accounts WHERE acct_code = 'ACCT-001';",
 		).CombinedOutput()
@@ -928,6 +942,7 @@ func TestIncrement7WorkflowC_LedgerV060MultilateralNettingCSAMarginAndColr(t *te
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	desk, err := app.Ledger.RegisterFXTreasuryDesk("g10", ledger.FXTreasuryConfig{
@@ -1069,7 +1084,7 @@ func TestIncrement7WorkflowC_LedgerV060MultilateralNettingCSAMarginAndColr(t *te
 	parseColr3Req := httptest.NewRequest(http.MethodPost, "/api/ledger/settlement/iso20022/colr003?mode=parse", strings.NewReader(evalResp.Colr003XML))
 	parseColr3Req.Header.Set("Content-Type", "application/xml")
 	parseColr3Rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(parseColr3Rec, parseColr3Req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, parseColr3Rec, parseColr3Req)
 	if parseColr3Rec.Code != http.StatusOK || !strings.Contains(parseColr3Rec.Body.String(), `"MC-MVC-001"`) {
 		t.Fatalf("colr003 parse failed: code=%d body=%s", parseColr3Rec.Code, parseColr3Rec.Body.String())
 	}
@@ -1149,6 +1164,7 @@ func TestIncrement7WorkflowD_UnifiedV080HitlessSCMRightsAndDeployV040RollingCana
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// -------------------------------------------------------------------------
@@ -1293,7 +1309,7 @@ func TestIncrement7WorkflowD_UnifiedV080HitlessSCMRightsAndDeployV040RollingCana
 
 	// Verify /_rawgo/unified/hitless-handoff diagnostic endpoint reflects RejectedAuthAttempts=1, AbortedHandoffs=1, CompletedHandoffs=1!
 	hhRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(hhRec, httptest.NewRequest(http.MethodGet, "/_rawgo/unified/hitless-handoff", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, hhRec, httptest.NewRequest(http.MethodGet, "/_rawgo/unified/hitless-handoff", nil))
 	if hhRec.Code != http.StatusOK ||
 		!strings.Contains(hhRec.Body.String(), `"completed_handoffs":1`) ||
 		!strings.Contains(hhRec.Body.String(), `"aborted_handoffs":1`) ||
@@ -1398,7 +1414,7 @@ func TestIncrement7WorkflowD_UnifiedV080HitlessSCMRightsAndDeployV040RollingCana
 	}
 
 	supRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(supRec, httptest.NewRequest(http.MethodGet, "/_rawgo/deploy/canary/supervisor?service_name=fx-gateway", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, supRec, httptest.NewRequest(http.MethodGet, "/_rawgo/deploy/canary/supervisor?service_name=fx-gateway", nil))
 	if supRec.Code != http.StatusOK ||
 		!strings.Contains(supRec.Body.String(), `"active_generation":2`) ||
 		!strings.Contains(supRec.Body.String(), `"promoted_count":1`) ||
@@ -1410,6 +1426,11 @@ func TestIncrement7WorkflowD_UnifiedV080HitlessSCMRightsAndDeployV040RollingCana
 func postJSONToRouter(app *App, path string, body []byte) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	if app != nil && app.TokenSigner != nil {
+		if tok, err := app.TokenSigner.Sign("mvc-test-operator", time.Hour, nil); err == nil {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
 	rec := httptest.NewRecorder()
 	app.Router.ServeHTTP(rec, req)
 	return rec

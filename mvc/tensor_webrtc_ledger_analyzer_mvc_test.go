@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,6 +31,7 @@ func TestMVCTensorAutogradWebRTCSignalingMerkleLedgerAndASTTaintAnalyzerEndToEnd
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	if len(IntegratedPrimitives()) < 96 {
@@ -51,7 +53,7 @@ func TestMVCTensorAutogradWebRTCSignalingMerkleLedgerAndASTTaintAnalyzerEndToEnd
 	trainReq := httptest.NewRequest(http.MethodPost, "/api/tensor/train", bytes.NewReader(trainBody))
 	trainReq.Header.Set("Content-Type", "application/json")
 	trainRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(trainRec, trainReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, trainRec, trainReq)
 	if trainRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/tensor/train status=%d body=%s", trainRec.Code, trainRec.Body.String())
 	}
@@ -74,7 +76,7 @@ func TestMVCTensorAutogradWebRTCSignalingMerkleLedgerAndASTTaintAnalyzerEndToEnd
 	predReq := httptest.NewRequest(http.MethodPost, "/api/tensor/predict", bytes.NewReader(predBody))
 	predReq.Header.Set("Content-Type", "application/json")
 	predRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(predRec, predReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, predRec, predReq)
 	if predRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/tensor/predict status=%d body=%s", predRec.Code, predRec.Body.String())
 	}
@@ -107,7 +109,7 @@ func TestMVCTensorAutogradWebRTCSignalingMerkleLedgerAndASTTaintAnalyzerEndToEnd
 	sigReq := httptest.NewRequest(http.MethodPost, "/api/webrtc/signal", bytes.NewReader(sigBody))
 	sigReq.Header.Set("Content-Type", "application/json")
 	sigRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(sigRec, sigReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, sigRec, sigReq)
 	if sigRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/webrtc/signal status=%d body=%s", sigRec.Code, sigRec.Body.String())
 	}
@@ -119,7 +121,7 @@ func TestMVCTensorAutogradWebRTCSignalingMerkleLedgerAndASTTaintAnalyzerEndToEnd
 	relayReq := httptest.NewRequest(http.MethodPost, "/api/webrtc/relay", bytes.NewReader(relayBody))
 	relayReq.Header.Set("Content-Type", "application/json")
 	relayRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(relayRec, relayReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, relayRec, relayReq)
 	if relayRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/webrtc/relay status=%d body=%s", relayRec.Code, relayRec.Body.String())
 	}
@@ -152,7 +154,7 @@ func TestMVCTensorAutogradWebRTCSignalingMerkleLedgerAndASTTaintAnalyzerEndToEnd
 	commitReq := httptest.NewRequest(http.MethodPost, "/api/ledger/commit", bytes.NewReader(commitBody))
 	commitReq.Header.Set("Content-Type", "application/json")
 	commitRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(commitRec, commitReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, commitRec, commitReq)
 	if commitRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/ledger/commit status=%d body=%s", commitRec.Code, commitRec.Body.String())
 	}
@@ -160,14 +162,14 @@ func TestMVCTensorAutogradWebRTCSignalingMerkleLedgerAndASTTaintAnalyzerEndToEnd
 	sealReq := httptest.NewRequest(http.MethodPost, "/api/ledger/seal", bytes.NewReader([]byte(`{}`)))
 	sealReq.Header.Set("Content-Type", "application/json")
 	sealRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(sealRec, sealReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, sealRec, sealReq)
 	if sealRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/ledger/seal status=%d body=%s", sealRec.Code, sealRec.Body.String())
 	}
 
 	proveReq := httptest.NewRequest(http.MethodGet, "/api/ledger/prove?account_id=seller_9", nil)
 	proveRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(proveRec, proveReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, proveRec, proveReq)
 	if proveRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/ledger/prove status=%d body=%s", proveRec.Code, proveRec.Body.String())
 	}
@@ -204,7 +206,7 @@ func Lookup(r *http.Request, db *sql.DB) {
 	scanReq := httptest.NewRequest(http.MethodPost, "/api/analyzer/scan", bytes.NewReader(scanBody))
 	scanReq.Header.Set("Content-Type", "application/json")
 	scanRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(scanRec, scanReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, scanRec, scanReq)
 	if scanRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/analyzer/scan status=%d body=%s", scanRec.Code, scanRec.Body.String())
 	}
@@ -231,7 +233,7 @@ func Read(p string) ([]byte, error) { return ioutil.ReadFile(p) }
 	refReq := httptest.NewRequest(http.MethodPost, "/api/analyzer/refactor", bytes.NewReader(refBody))
 	refReq.Header.Set("Content-Type", "application/json")
 	refRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(refRec, refReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, refRec, refReq)
 	if refRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/analyzer/refactor status=%d body=%s", refRec.Code, refRec.Body.String())
 	}

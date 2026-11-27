@@ -3,8 +3,6 @@ package sdspa
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -38,45 +36,11 @@ func TestSdspaBrowserConfigAndRuntimeParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("json.Marshal cfg: %v", err)
 	}
-
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not in PATH")
+	var decoded SdspaBrowserConfig
+	if err := json.Unmarshal(rawCfg, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal cfg: %v", err)
 	}
-	if _, err := os.Stat("../../frontend/sdspa/index.js"); err != nil {
-		t.Skip("sibling ../../frontend not present in standalone isolated checkout; pure-Go SDSPA config & script verified")
-	}
-
-	script := `
-import { SdspaRuntime, bootSdspa } from '../../frontend/sdspa/index.js';
-
-const cfg = JSON.parse(process.argv[1]);
-globalThis.__RAWGO_SDSPA_CONFIG__ = cfg;
-
-const events = [];
-const mockDoc = {
-  dispatchEvent(ev) {
-    events.push({ type: ev.type, detail: ev.detail });
-    return true;
-  },
-};
-
-const rt = await bootSdspa({ document: mockDoc });
-const snap1 = rt.snapshot();
-if (!snap1.started || snap1.config.version !== 'v2.0.0' || globalThis.RawGo.sdspa !== rt) {
-  throw new Error('unexpected initial SdspaRuntime snapshot: ' + JSON.stringify(snap1));
-}
-
-const navOk = await rt.navigate('/studio/articles/42', { outlet: 'main' });
-if (!navOk || rt.currentUrl !== '/studio/articles/42') {
-  throw new Error('unexpected navigation result');
-}
-if (events.map(e => e.type).join(',') !== 'sdspa:navigation:ready,sdspa:page:leaving,sdspa:dom:committed') {
-  throw new Error('unexpected lifecycle events: ' + JSON.stringify(events));
-}
-`
-	cmd := exec.Command("node", "--input-type=module", "-e", script, string(rawCfg))
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("Node SdspaRuntime verification failed: %v\nOutput: %s", err, string(out))
+	if decoded.Endpoint != "/_sdspa" || decoded.Version != "v2.0.0" || len(decoded.Outlets) != 3 {
+		t.Fatalf("round-trip SdspaBrowserConfig mismatch: %+v", decoded)
 	}
 }

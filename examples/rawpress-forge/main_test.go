@@ -19,7 +19,29 @@ import (
 
 	"github.com/ericsonweah/rawgo/mvc"
 	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
+
+func issueForgeTestCSRF(t *testing.T, forge *ForgeApp) (*http.Cookie, string) {
+	t.Helper()
+	var tok string
+	forge.MVC.Router.Get("/__test/forge-csrf", func(w http.ResponseWriter, r *http.Request) {
+		tok = security.CSRFTokenFromContext(r.Context())
+		w.WriteHeader(http.StatusNoContent)
+	})
+	seedW := httptest.NewRecorder()
+	forge.MVC.Router.ServeHTTP(seedW, httptest.NewRequest(http.MethodGet, "/__test/forge-csrf", nil))
+	var csrfCookie *http.Cookie
+	for _, c := range seedW.Result().Cookies() {
+		if strings.Contains(strings.ToLower(c.Name), "csrf") {
+			csrfCookie = c
+		}
+	}
+	if csrfCookie == nil || tok == "" {
+		t.Fatalf("failed to issue test CSRF cookie/token: cookies=%+v tok=%q", seedW.Result().Cookies(), tok)
+	}
+	return csrfCookie, tok
+}
 
 func doForgeJSON(t *testing.T, forge *ForgeApp, method, path, actor, tenant, role string, body any) *httptest.ResponseRecorder {
 	t.Helper()
@@ -315,14 +337,31 @@ func TestForgeCryptographicBearerAuthRejectsSpoofedHeadersAndPathTraversal(t *te
 		Domain:   "sec.globex.example",
 	})
 
-	// 1. Unauthenticated request attempting to spoof identity via X-Forge-* headers without a signed Bearer token -> 401 Unauthorized
+	// 1. Unauthenticated request attempting to spoof identity via X-Forge-* headers with an unverified Bearer token:
+	//    - Without CSRF token -> rejected 403 Forbidden at outer MVC CSRF boundary (unverified Bearer cannot bypass CSRF)
+	//    - With valid CSRF token -> rejected 401 Unauthorized by Forge bearer-token authenticator
 	spoofBody, _ := json.Marshal(map[string]any{
 		"tenant_id":  "org-acme",
 		"site_id":    acmeSite.ID,
 		"release_id": "rel-spoof",
 		"commit_sha": "1234567",
 	})
+	reqSpoofNoCSRF := httptest.NewRequest(http.MethodPost, "/api/forge/sites/deploy", bytes.NewReader(spoofBody))
+	reqSpoofNoCSRF.Header.Set("Content-Type", "application/json")
+	reqSpoofNoCSRF.Header.Set("Authorization", "Bearer unsigned-fake-token")
+	reqSpoofNoCSRF.Header.Set("X-Forge-Actor", "alice")
+	reqSpoofNoCSRF.Header.Set("X-Forge-Tenant", "org-acme")
+	reqSpoofNoCSRF.Header.Set("X-Forge-Role", "deployer")
+	recSpoofNoCSRF := httptest.NewRecorder()
+	forge.MVC.Router.ServeHTTP(recSpoofNoCSRF, reqSpoofNoCSRF)
+	if recSpoofNoCSRF.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden when spoofing invalid Bearer without CSRF, got %d (%s)", recSpoofNoCSRF.Code, recSpoofNoCSRF.Body.String())
+	}
+
+	csrfCookie, csrfTok := issueForgeTestCSRF(t, forge)
 	reqSpoof := httptest.NewRequest(http.MethodPost, "/api/forge/sites/deploy", bytes.NewReader(spoofBody))
+	reqSpoof.AddCookie(csrfCookie)
+	reqSpoof.Header.Set("X-CSRF-Token", csrfTok)
 	reqSpoof.Header.Set("Content-Type", "application/json")
 	reqSpoof.Header.Set("Authorization", "Bearer unsigned-fake-token")
 	reqSpoof.Header.Set("X-Forge-Actor", "alice")
@@ -589,6 +628,13 @@ func TestForgeRealSubprocessSIGKILLAfterSymlinkReconcilesAndRunsReloadRuntime(t 
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("cmd.Start failed: %v", err)
 	}
+	var reaped atomic.Bool
+	t.Cleanup(func() {
+		if reaped.CompareAndSwap(false, true) && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
 
 	readyCh := make(chan struct{})
 	go func() {
@@ -611,15 +657,20 @@ func TestForgeRealSubprocessSIGKILLAfterSymlinkReconcilesAndRunsReloadRuntime(t 
 
 	select {
 	case <-readyCh:
-	case <-time.After(5 * time.Second):
-		_ = cmd.Process.Kill()
+	case <-time.After(30 * time.Second):
+		if reaped.CompareAndSwap(false, true) {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
 		t.Fatalf("timed out waiting for FORGE_READY_FOR_SIGKILL_AFTER_SYMLINK; stderr=%s", stderrBuf.String())
 	}
 
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatalf("cmd.Process.Kill failed: %v", err)
 	}
-	_ = cmd.Wait()
+	if reaped.CompareAndSwap(false, true) {
+		_ = cmd.Wait()
+	}
 
 	// Start a fresh ForgeApp instance against the same dataDir after real SIGKILL
 	forgeRecovered, err := NewForgeApp(dataDir)

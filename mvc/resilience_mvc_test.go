@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -168,6 +169,7 @@ func TestMVCDeclarativeCDCOutboxWebhookFanOutCircuitBreakerAndDLQReplay(t *testi
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -408,4 +410,3 @@ func TestMVCDeclarativeCDCOutboxWebhookFanOutCircuitBreakerAndDLQReplay(t *testi
 		t.Fatalf("unexpected CDC status after DLQ replay: %+v", statusStats)
 	}
 }
-

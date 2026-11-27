@@ -1357,6 +1357,11 @@ func registerRoutes(app *mvc.App) {
 	}).Name("api.opsboard.schema")
 
 	rt.Get("/api/opsboard/fabric-handshake", func(w http.ResponseWriter, r *http.Request) {
+		keyID, sessSecret, err := app.DeriveSessionEventFabricKey(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
 		serverEv := event.Event{
 			ID:             "evt_opsboard_stream_ready_1",
 			Name:           "opsboard.stream.ready",
@@ -1368,7 +1373,7 @@ func registerRoutes(app *mvc.App) {
 				"version":  "2.0.0",
 			},
 		}
-		signedEnv, err := app.ExportUniversalEventEnvelope(serverEv)
+		signedEnv, err := app.ExportSessionUniversalEventEnvelope(r, serverEv)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -1377,9 +1382,10 @@ func registerRoutes(app *mvc.App) {
 		if app.Metrics != nil {
 			ingested = app.Metrics.Counter("opsboard_fabric_events_ingested_total").Value()
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		_ = router.JSON(w, http.StatusOK, map[string]any{
-			"keyId":          "events-primary",
-			"secretHex":      hex.EncodeToString(app.EventFabricSecret),
+			"keyId":          keyID,
+			"secretHex":      hex.EncodeToString(sessSecret),
 			"serverEnvelope": signedEnv,
 			"ingestedCount":  ingested,
 		})

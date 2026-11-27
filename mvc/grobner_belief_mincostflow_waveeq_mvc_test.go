@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -30,6 +31,7 @@ func TestMVCGrobnerBuchbergerBeliefDempsterMinCostFlowAndWaveEqFDTDEndToEnd(t *t
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	if app.Grobner == nil || app.Belief == nil || app.MinCostFlow == nil || app.WaveEq == nil {

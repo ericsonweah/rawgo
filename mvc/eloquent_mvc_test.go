@@ -1658,6 +1658,7 @@ func TestMVCEloquentTimeTravelDiffInspectionAuditReplayAndPointInTimeRecovery(t 
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	if err := mvc.AutoMigrate[mvcWorkspace](ctx, app); err != nil {
@@ -1923,14 +1924,14 @@ func TestMVCEloquentTimeTravelDiffInspectionAuditReplayAndPointInTimeRecovery(t 
 	httpTTReq.Header.Set("X-Requested-With", "RawGo-Test")
 	requesttest.AddCSRF(t, app.CSRF, httpTTReq)
 	httpTTRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(httpTTRec, httpTTReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, httpTTRec, httpTTReq)
 	if httpTTRec.Code != http.StatusOK || !strings.Contains(httpTTRec.Body.String(), "Chrono Core V3") {
 		t.Fatalf("HTTP /api/eloquent/time-travel failed: status=%d body=%s", httpTTRec.Code, httpTTRec.Body.String())
 	}
 
 	httpDiffReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/eloquent/tx/diff?tx_id=%d", txWSUpdateV2), nil)
 	httpDiffRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(httpDiffRec, httpDiffReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, httpDiffRec, httpDiffReq)
 	if httpDiffRec.Code != http.StatusOK || !strings.Contains(httpDiffRec.Body.String(), "Chrono Core V2") {
 		t.Fatalf("HTTP /api/eloquent/tx/diff failed: status=%d body=%s", httpDiffRec.Code, httpDiffRec.Body.String())
 	}
@@ -1943,7 +1944,7 @@ func TestMVCEloquentTimeTravelDiffInspectionAuditReplayAndPointInTimeRecovery(t 
 	httpPITRReq.Header.Set("X-Requested-With", "RawGo-Test")
 	requesttest.AddCSRF(t, app.CSRF, httpPITRReq)
 	httpPITRRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(httpPITRRec, httpPITRReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, httpPITRRec, httpPITRReq)
 	if httpPITRRec.Code != http.StatusOK {
 		t.Fatalf("HTTP /api/eloquent/pitr/recover failed: status=%d body=%s", httpPITRRec.Code, httpPITRRec.Body.String())
 	}
@@ -1988,6 +1989,7 @@ func TestMVCEloquentEncryptedColumnsBlindIndexAndKeyRotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	if app.Crypto == nil || app.Crypto.PrimaryKeyID() != "k1" {
@@ -2063,7 +2065,7 @@ func TestMVCEloquentEncryptedColumnsBlindIndexAndKeyRotation(t *testing.T) {
 	rotReq.Header.Set("X-Requested-With", "RawGo-Test")
 	requesttest.AddCSRF(t, app.CSRF, rotReq)
 	rotRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rotRec, rotReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rotRec, rotReq)
 	if rotRec.Code != http.StatusOK {
 		t.Fatalf("POST /_rawgo/crypto/rotate failed: status=%d body=%s", rotRec.Code, rotRec.Body.String())
 	}
@@ -2175,6 +2177,7 @@ func TestMVCMultiTenantRLSCryptographicIsolationLiveQueryGraphQLAndRAG(t *testin
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	if err := mvc.AutoMigrate[mvcTenantDocument](ctx, app); err != nil {
@@ -2328,7 +2331,7 @@ func TestMVCMultiTenantRLSCryptographicIsolationLiveQueryGraphQLAndRAG(t *testin
 	// Simulate a tenant already authorized by the application boundary.
 	httpReq = httpReq.WithContext(store.WithTenant(httpReq.Context(), "tenant-alpha"))
 	httpRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(httpRec, httpReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, httpRec, httpReq)
 	if httpRec.Code != http.StatusOK || httpRec.Header().Get("X-Tenant-ID") != "tenant-alpha" {
 		t.Fatalf("expected HTTP 200 with X-Tenant-ID=tenant-alpha, got status=%d body=%s", httpRec.Code, httpRec.Body.String())
 	}
@@ -2351,7 +2354,7 @@ func TestMVCMultiTenantRLSCryptographicIsolationLiveQueryGraphQLAndRAG(t *testin
 	// Simulate a tenant already authorized by the application boundary.
 	rotReq = rotReq.WithContext(store.WithTenant(rotReq.Context(), "tenant-alpha"))
 	rotRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rotRec, rotReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rotRec, rotReq)
 	if rotRec.Code != http.StatusOK {
 		t.Fatalf("per-tenant POST /_rawgo/crypto/rotate failed: status=%d body=%s", rotRec.Code, rotRec.Body.String())
 	}

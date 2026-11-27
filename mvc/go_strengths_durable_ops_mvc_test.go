@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -51,12 +52,13 @@ func TestMVCDurableRaftAndStreamsRestartAndGracefulDrainProbes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New app1: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app1.TokenSigner)
 
 	// Verify /livez and /readyz return 200 before draining
 	liveRec := httptest.NewRecorder()
-	app1.ServeHTTP(liveRec, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	requesttest.ServeBearer(t, app1.TokenSigner, app1, liveRec, httptest.NewRequest(http.MethodGet, "/livez", nil))
 	readyRec := httptest.NewRecorder()
-	app1.ServeHTTP(readyRec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	requesttest.ServeBearer(t, app1.TokenSigner, app1, readyRec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	if liveRec.Code != http.StatusOK || readyRec.Code != http.StatusOK {
 		t.Fatalf("expected /livez=200 /readyz=200, got live=%d ready=%d", liveRec.Code, readyRec.Code)
 	}
@@ -71,7 +73,7 @@ func TestMVCDurableRaftAndStreamsRestartAndGracefulDrainProbes(t *testing.T) {
 	pRec := httptest.NewRecorder()
 	pReq := httptest.NewRequest(http.MethodPost, "/api/raft/propose", bytes.NewReader(proposeReq))
 	pReq.Header.Set("Content-Type", "application/json")
-	app1.ServeHTTP(pRec, pReq)
+	requesttest.ServeBearer(t, app1.TokenSigner, app1, pRec, pReq)
 	if pRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/raft/propose failed: code=%d body=%s", pRec.Code, pRec.Body.String())
 	}
@@ -80,7 +82,7 @@ func TestMVCDurableRaftAndStreamsRestartAndGracefulDrainProbes(t *testing.T) {
 	bigRec := httptest.NewRecorder()
 	bigReq := httptest.NewRequest(http.MethodPost, "/api/raft/propose", bytes.NewReader(bytes.Repeat([]byte("x"), (1<<20)+64)))
 	bigReq.Header.Set("Content-Type", "application/json")
-	app1.ServeHTTP(bigRec, bigReq)
+	requesttest.ServeBearer(t, app1.TokenSigner, app1, bigRec, bigReq)
 	if bigRec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413 on oversized /api/raft/propose, got %d", bigRec.Code)
 	}
@@ -117,9 +119,9 @@ func TestMVCDurableRaftAndStreamsRestartAndGracefulDrainProbes(t *testing.T) {
 	// Verify graceful drain flips /readyz -> 503 while /livez remains 200
 	app1.Health.SetDraining(true)
 	drainReady := httptest.NewRecorder()
-	app1.ServeHTTP(drainReady, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	requesttest.ServeBearer(t, app1.TokenSigner, app1, drainReady, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	drainLive := httptest.NewRecorder()
-	app1.ServeHTTP(drainLive, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	requesttest.ServeBearer(t, app1.TokenSigner, app1, drainLive, httptest.NewRequest(http.MethodGet, "/livez", nil))
 	if drainReady.Code != http.StatusServiceUnavailable || drainLive.Code != http.StatusOK {
 		t.Fatalf("expected /readyz=503 and /livez=200 when draining, got ready=%d live=%d", drainReady.Code, drainLive.Code)
 	}

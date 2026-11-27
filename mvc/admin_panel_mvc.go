@@ -20,6 +20,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/router"
 	"github.com/ericsonweah/rawgo/primitives/search"
 	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/session"
 	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
@@ -99,13 +100,18 @@ func (app *App) configureAdminPanelIntegration(secretBytes []byte) error {
 			return false, "insufficient permission"
 		}),
 		CSRFExemptFunc: func(r *http.Request, _ *rawadmin.Principal) bool {
+			if sess := session.FromContext(r.Context()); sess != nil && sess.UserID() != "" {
+				return false
+			}
+			if r.Context().Value(verifiedRequestTokenKey{}) == true {
+				return true
+			}
 			if ap, ok := auth.PrincipalFromContext(r.Context()); ok && ap != nil {
 				if ap.Method == auth.MethodBearer || ap.Method == auth.MethodAPIKey || ap.Method == auth.MethodDPoP || ap.Method == auth.MethodMTLS {
 					return true
 				}
 			}
-			authHdr := strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization")))
-			return strings.HasPrefix(authHdr, "bearer ") || strings.HasPrefix(authHdr, "dpop ")
+			return false
 		},
 	})
 	if err != nil {

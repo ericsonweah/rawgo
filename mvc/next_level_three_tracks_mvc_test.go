@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"io"
 	"math/big"
 	"net"
@@ -56,15 +57,15 @@ func generateMVCHTTP3TLS(t *testing.T) (*tls.Config, *tls.Config) {
 	pool := x509.NewCertPool()
 	pool.AddCert(cert)
 	return &tls.Config{
-			Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
-			NextProtos:   []string{"h3"},
-			MinVersion:   tls.VersionTLS13,
-		}, &tls.Config{
-			RootCAs:    pool,
-			ServerName: "localhost",
-			NextProtos: []string{"h3"},
-			MinVersion: tls.VersionTLS13,
-		}
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
+		NextProtos:   []string{"h3"},
+		MinVersion:   tls.VersionTLS13,
+	}, &tls.Config{
+		RootCAs:    pool,
+		ServerName: "localhost",
+		NextProtos: []string{"h3"},
+		MinVersion: tls.VersionTLS13,
+	}
 }
 
 func TestNextLevelThreeTracksEndToEndMVCIntegration(t *testing.T) {
@@ -98,6 +99,8 @@ func TestNextLevelThreeTracksEndToEndMVCIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	if err := app.Start(ctx); err != nil {
@@ -152,7 +155,7 @@ func TestNextLevelThreeTracksEndToEndMVCIntegration(t *testing.T) {
 	inspectReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/inspect", strings.NewReader(`{"database":"orders.sqlite"}`))
 	inspectReq.Header.Set("Content-Type", "application/json")
 	inspectRec := httptest.NewRecorder()
-	app.ServeHTTP(inspectRec, inspectReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app, inspectRec, inspectReq)
 	if inspectRec.Code != http.StatusOK || !strings.Contains(inspectRec.Body.String(), `"IntegrityOK":true`) {
 		t.Fatalf("/api/sqlite/inspect status=%d body=%s", inspectRec.Code, inspectRec.Body.String())
 	}
@@ -225,7 +228,7 @@ func TestNextLevelThreeTracksEndToEndMVCIntegration(t *testing.T) {
 	lspReq := httptest.NewRequest(http.MethodPost, "/api/lsp/analyze", bytes.NewReader(invalidBody))
 	lspReq.Header.Set("Content-Type", "application/json")
 	lspRec := httptest.NewRecorder()
-	app.ServeHTTP(lspRec, lspReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app, lspRec, lspReq)
 	if lspRec.Code != http.StatusOK || !strings.Contains(lspRec.Body.String(), "orders.nonexistent") {
 		t.Fatalf("/api/lsp/analyze expected unknown-route diagnostic, got status=%d body=%s", lspRec.Code, lspRec.Body.String())
 	}

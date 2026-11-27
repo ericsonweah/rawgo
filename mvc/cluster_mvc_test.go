@@ -84,6 +84,7 @@ func TestMultiNodeClusterMeshUDPGossipHeartbeatAndTCPWALModelEventReplication(t 
 
 	// 1. Start a 3-node cluster (NodeA, NodeB, NodeC), each on its own single unified port (HTTP + WS + TCP + UDP).
 	nodeA, addrA := newClusterTestNode(t, ctx, "node-a", clusterID, sharedSecret)
+	requesttest.InstallLoopbackBearer(t, nodeA.TokenSigner)
 	defer func() {
 		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer shCancel()
@@ -579,6 +580,7 @@ func TestClusterDistributedJobQueueWorkStealingOnOneServerCronAndDLQReplay(t *te
 	const sharedSecret = "cluster-queue-sched-secret-2026"
 
 	nodeA, addrA := newClusterTestNode(t, ctx, "node-a", clusterID, sharedSecret)
+	requesttest.InstallLoopbackBearer(t, nodeA.TokenSigner)
 	defer func() {
 		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer shCancel()
@@ -1554,6 +1556,7 @@ func TestClusterDistributedBM25FAndHNSWShardReplicaSyncAndScatterGatherRAGAcross
 	secret := "rawgo-rag-secret-key-2026"
 
 	nodeA, addrA := newClusterTestNode(t, ctx, "node-a", clusterID, secret)
+	requesttest.InstallLoopbackBearer(t, nodeA.TokenSigner)
 	defer func() {
 		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer shCancel()
@@ -1805,6 +1808,7 @@ func TestClusterDistributedTracingWaterfallAndFlamegraphAcrossHTTP_WS_TCP_UDP_El
 	secret := "super-secret-telemetry-cluster-hmac-key"
 
 	nodeA, addrA := newClusterTestNode(t, ctx, "node-a", clusterID, secret)
+	requesttest.InstallLoopbackBearer(t, nodeA.TokenSigner)
 	nodeB, addrB := newClusterTestNode(t, ctx, "node-b", clusterID, secret)
 	nodeC, addrC := newClusterTestNode(t, ctx, "node-c", clusterID, secret)
 

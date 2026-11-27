@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ func TestMVCControlKalmanLQRIPABulletproofsSpectralFiedlerAndMTLRobustnessEndToE
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	if app.Control == nil || app.IPA == nil || app.Spectral == nil || app.MTL == nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -26,6 +27,7 @@ func TestMVCErgodicKemenyChordalLexBFSKalmanSmoothRTSAndKolmogorovNCDEndToEnd(t 
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	if app.Ergodic == nil || app.Chordal == nil || app.KalmanSmooth == nil || app.Kolmogorov == nil {

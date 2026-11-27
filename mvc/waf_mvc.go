@@ -3,6 +3,7 @@ package mvc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 
@@ -138,27 +139,34 @@ func (app *App) registerWAFRoutes() {
 	}
 
 	for _, prefix := range []string{"/_rawgo/waf", "/api/waf", "/_rawgo/inspector/waf"} {
-		if prefix == "/_rawgo/inspector/waf" {
-			app.Router.Post(prefix+"/inspect", func(w http.ResponseWriter, r *http.Request) {
-				if !app.requireInspectorHTTPAdmin(w, r) {
-					return
-				}
-				inspectHandler(w, r)
-			})
-			app.Router.Get(prefix+"/telemetry", func(w http.ResponseWriter, r *http.Request) {
-				if !app.requireInspectorHTTPAdmin(w, r) {
-					return
-				}
-				telemetryHandler(w, r)
-			})
-			continue
-		}
-		app.Router.Post(prefix+"/inspect", inspectHandler)
-		app.Router.Get(prefix+"/telemetry", telemetryHandler)
+		app.Router.Post(prefix+"/inspect", func(w http.ResponseWriter, r *http.Request) {
+			if !app.requireInspectorHTTPAdmin(w, r) {
+				return
+			}
+			inspectHandler(w, r)
+		})
+		app.Router.Get(prefix+"/telemetry", func(w http.ResponseWriter, r *http.Request) {
+			if !app.requireInspectorHTTPAdmin(w, r) {
+				return
+			}
+			telemetryHandler(w, r)
+		})
 	}
 
 	if app.UnifiedServer != nil {
 		app.UnifiedServer.WS().On("waf.telemetry", func(c *rawunified.WSContext) error {
+			var req struct {
+				AuthToken string `json:"auth_token,omitempty"`
+			}
+			if len(c.Envelope().Payload) > 0 {
+				_ = c.Bind(&req)
+			}
+			if err := app.verifyInspectorAdmin(c.Context(), req.AuthToken); err != nil {
+				if errors.Is(err, ErrInspectorForbidden) {
+					return c.ReplyError(403, "FORBIDDEN", err.Error())
+				}
+				return c.ReplyError(401, "UNAUTHENTICATED", err.Error())
+			}
 			return c.Reply(200, map[string]any{
 				"ok":     true,
 				"events": app.WAF.RecentAttackEvents(),

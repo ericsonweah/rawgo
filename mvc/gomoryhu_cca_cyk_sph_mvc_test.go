@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,7 @@ func TestMVCGomoryHuTreeCCAMultiViewCYKPCFGAndSPHDamBreakEndToEnd(t *testing.T) 
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	if app.GomoryHu == nil || app.CCA == nil || app.CYK == nil || app.SPH == nil {

@@ -3,6 +3,7 @@ package mvc
 import (
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -113,10 +114,11 @@ func TestIncrement16AndWave10MVCEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	ctx := context.Background()
-	handler := http.Handler(app)
+	handler := requesttest.BearerHandler(t, app.TokenSigner, app)
 
 	// 3. Auth v0.16.0 (CWT-PoP + JARM + Passkey Policy) + JWT v0.2.0 (COSE_Sign1/CWT) + Cache v0.3.0 (W-TinyLFU + Singleflight).
 	authOpOut, err := app.ExecuteOperation(ctx, "mvc.wave10.auth.cwt_pop_jarm_passkey", map[string]any{"subject": "usr_wave10_op"})

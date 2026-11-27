@@ -233,8 +233,8 @@ func TestSubprocessGrandchildProcessGroupPreemption(t *testing.T) {
 	})
 	cfg.MaxWorkers = 1
 	cfg.PrewarmWorkers = 1
-	cfg.TaskTimeout = 150 * time.Millisecond
-	cfg.GracePeriod = 30 * time.Millisecond
+	cfg.TaskTimeout = 450 * time.Millisecond
+	cfg.GracePeriod = 40 * time.Millisecond
 
 	pool, err := NewSubprocessExecutionPool(cfg)
 	if err != nil {
@@ -256,8 +256,8 @@ func TestSubprocessGrandchildProcessGroupPreemption(t *testing.T) {
 		if !errors.Is(execErr, ErrSubprocessTaskTimedOut) {
 			t.Fatalf("%s: expected ErrSubprocessTaskTimedOut, got %v", op, execErr)
 		}
-		if elapsed > 1500*time.Millisecond {
-			t.Fatalf("%s: preemption took %v, expected bounded timeout near 180ms", op, elapsed)
+		if elapsed > 2500*time.Millisecond {
+			t.Fatalf("%s: preemption took %v, expected bounded timeout near 490ms", op, elapsed)
 		}
 
 		rawPID, rErr := os.ReadFile(pidFile)

@@ -4,6 +4,7 @@ package mvc_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -47,6 +48,7 @@ func TestWave19MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	bundle := app.RegisterWave19AbsInterpGarbledSketchAndDatalogRuntime()
@@ -86,7 +88,7 @@ func TestWave19MVCComposition(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/sketch/ddos-probe?preset=organic_multi_tenant_traffic", nil)
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	var httpRep sketch.DDoSSketchTelemetryReport
 	if err := json.Unmarshal(rec.Body.Bytes(), &httpRep); err != nil || httpRep.Verdict != "NOMINAL_SUBLINEAR_CLEAN" {
 		t.Fatalf("unexpected /_rawgo/sketch/ddos-probe response: %+v err=%v", httpRep, err)
@@ -115,6 +117,7 @@ func TestWave20MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	_ = app.RegisterWave20EGraphTimedAutoTDAAndSessionTypeRuntime()
@@ -131,7 +134,7 @@ func TestWave20MVCComposition(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/egraph/optimize?preset=multi_region_header_canary_router", nil)
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	var httpRep egraph.EdgeRoutingOptimizationReport
 	if err := json.Unmarshal(rec.Body.Bytes(), &httpRep); err != nil || !httpRep.EquivalenceVerified {
 		t.Fatalf("unexpected /_rawgo/egraph/optimize response: %+v err=%v", httpRep, err)
@@ -182,6 +185,7 @@ func TestWave21MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	bundle := app.RegisterWave21KATDDLMatrixProfileAndSepLogicRuntime()
@@ -226,7 +230,7 @@ func TestWave21MVCComposition(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/kat/verify?preset=equivalent_zero_trust_vlan_refactoring", nil)
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from /_rawgo/kat/verify, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -243,6 +247,7 @@ func TestWave22MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	bundle := app.RegisterWave22CICCBFKoopmanAndRelyGuaranteeRuntime()
@@ -287,7 +292,7 @@ func TestWave22MVCComposition(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/cic/verify?preset=certified_dependent_quorum_witness", nil)
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from /_rawgo/cic/verify, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -304,6 +309,7 @@ func TestWave23MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	bundle := app.RegisterWave23HoTTRHMPCWaveletRGAndChoreographyRuntime()
@@ -349,7 +355,7 @@ func TestWave23MVCComposition(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/hott/verify?preset=commuting_cubical_pushout_diamond", nil)
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from /_rawgo/hott/verify, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -366,6 +372,7 @@ func TestWave24MVCComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.DB.Close()
 
 	bundle := app.RegisterWave24LinearLogicHInfSheafAndHyperPropRuntime()
@@ -413,7 +420,7 @@ func TestWave24MVCComposition(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/_rawgo/linearlogic/verify?preset=certified_linear_rotation_handoff", nil)
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from /_rawgo/linearlogic/verify, got %d: %s", rec.Code, rec.Body.String())
 	}

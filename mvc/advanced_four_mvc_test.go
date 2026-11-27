@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -60,6 +61,7 @@ func TestMVCAllFourAdvancedSubsystemsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New app: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := app.Start(ctx); err != nil {
@@ -154,7 +156,7 @@ func TestMVCAllFourAdvancedSubsystemsEndToEnd(t *testing.T) {
 	startReq := httptest.NewRequest(http.MethodPost, "/api/workflows/start", bytes.NewReader(startBody))
 	startReq.Header.Set("Content-Type", "application/json")
 	startRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(startRec, startReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, startRec, startReq)
 	if startRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/workflows/start status=%d body=%s", startRec.Code, startRec.Body.String())
 	}
@@ -169,7 +171,7 @@ func TestMVCAllFourAdvancedSubsystemsEndToEnd(t *testing.T) {
 	sigReq := httptest.NewRequest(http.MethodPost, "/api/workflows/signal", bytes.NewReader(sigBody))
 	sigReq.Header.Set("Content-Type", "application/json")
 	sigRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(sigRec, sigReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, sigRec, sigReq)
 	if sigRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/workflows/signal status=%d body=%s", sigRec.Code, sigRec.Body.String())
 	}
@@ -227,7 +229,7 @@ func TestMVCAllFourAdvancedSubsystemsEndToEnd(t *testing.T) {
 	expReq := httptest.NewRequest(http.MethodPost, "/api/analytics/rgcol/export", bytes.NewReader(expBody))
 	expReq.Header.Set("Content-Type", "application/json")
 	expRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(expRec, expReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, expRec, expReq)
 	if expRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/analytics/rgcol/export status=%d body=%s", expRec.Code, expRec.Body.String())
 	}
@@ -246,7 +248,7 @@ func TestMVCAllFourAdvancedSubsystemsEndToEnd(t *testing.T) {
 	qReq := httptest.NewRequest(http.MethodPost, "/api/analytics/rgcol/query", bytes.NewReader(qBody))
 	qReq.Header.Set("Content-Type", "application/json")
 	qRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(qRec, qReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, qRec, qReq)
 	if qRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/analytics/rgcol/query status=%d body=%s", qRec.Code, qRec.Body.String())
 	}
@@ -260,7 +262,7 @@ func TestMVCAllFourAdvancedSubsystemsEndToEnd(t *testing.T) {
 	// Stream RGIPC frames via GET /api/analytics/ipc/stream and ingest into orders_ipc_copy
 	ipcReq := httptest.NewRequest(http.MethodGet, "/api/analytics/ipc/stream?table=orders_col&batch_size=2", nil)
 	ipcRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(ipcRec, ipcReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, ipcRec, ipcReq)
 	if ipcRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/analytics/ipc/stream status=%d", ipcRec.Code)
 	}
@@ -268,7 +270,7 @@ func TestMVCAllFourAdvancedSubsystemsEndToEnd(t *testing.T) {
 	ingestReq := httptest.NewRequest(http.MethodPost, "/api/analytics/ipc/ingest?table=orders_ipc_copy", bytes.NewReader(ipcRec.Body.Bytes()))
 	ingestReq.Header.Set("Content-Type", "application/x-rawgo-ipc")
 	ingestRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(ingestRec, ingestReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, ingestRec, ingestReq)
 	if ingestRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/analytics/ipc/ingest status=%d body=%s", ingestRec.Code, ingestRec.Body.String())
 	}
@@ -284,7 +286,7 @@ func TestMVCAllFourAdvancedSubsystemsEndToEnd(t *testing.T) {
 	depReq := httptest.NewRequest(http.MethodPost, "/api/wasm/deploy", bytes.NewReader(deployBody))
 	depReq.Header.Set("Content-Type", "application/json")
 	depRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(depRec, depReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, depRec, depReq)
 	if depRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/wasm/deploy status=%d body=%s", depRec.Code, depRec.Body.String())
 	}
@@ -298,7 +300,7 @@ func TestMVCAllFourAdvancedSubsystemsEndToEnd(t *testing.T) {
 	udfReq := httptest.NewRequest(http.MethodPost, "/api/wasm/cep-udf", bytes.NewReader(udfBody))
 	udfReq.Header.Set("Content-Type", "application/json")
 	udfRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(udfRec, udfReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, udfRec, udfReq)
 	if udfRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/wasm/cep-udf status=%d body=%s", udfRec.Code, udfRec.Body.String())
 	}
@@ -346,7 +348,7 @@ func TestMVCAllFourAdvancedSubsystemsEndToEnd(t *testing.T) {
 	partReq := httptest.NewRequest(http.MethodPost, "/api/chaos/partition", bytes.NewReader(partBody))
 	partReq.Header.Set("Content-Type", "application/json")
 	partRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(partRec, partReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, partRec, partReq)
 	if partRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/chaos/partition status=%d", partRec.Code)
 	}

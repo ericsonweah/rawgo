@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -34,6 +35,8 @@ func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	// =========================================================================
@@ -57,7 +60,7 @@ func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(
 	scimReq := httptest.NewRequest(http.MethodPost, "/scim/v2/Users", bytes.NewReader(scimCreateBody))
 	scimReq.Header.Set("Content-Type", "application/scim+json")
 	scimRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(scimRec, scimReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, scimRec, scimReq)
 	if scimRec.Code != http.StatusCreated {
 		t.Fatalf("POST /scim/v2/Users status=%d body=%s", scimRec.Code, scimRec.Body.String())
 	}
@@ -82,7 +85,7 @@ func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(
 	patchReq.Header.Set("Content-Type", "application/scim+json")
 	patchReq.Header.Set("If-Match", createdSCIM.Meta.Version)
 	patchRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(patchRec, patchReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, patchRec, patchReq)
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("PATCH /scim/v2/Users/:id status=%d body=%s", patchRec.Code, patchRec.Body.String())
 	}
@@ -124,7 +127,7 @@ func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(
 	samlReq := httptest.NewRequest(http.MethodPost, "/api/iam/saml/acs", bytes.NewReader(samlBody))
 	samlReq.Header.Set("Content-Type", "application/json")
 	samlRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(samlRec, samlReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, samlRec, samlReq)
 	if samlRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/iam/saml/acs status=%d body=%s", samlRec.Code, samlRec.Body.String())
 	}
@@ -147,7 +150,7 @@ func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(
 	linReq := httptest.NewRequest(http.MethodPost, "/api/compliance/lineage", bytes.NewReader(lineageBody))
 	linReq.Header.Set("Content-Type", "application/json")
 	linRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(linRec, linReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, linRec, linReq)
 	if linRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/compliance/lineage status=%d body=%s", linRec.Code, linRec.Body.String())
 	}
@@ -180,7 +183,7 @@ func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(
 	// 2d. Fetch and verify Ed25519-signed ComplianceEvidenceBundle
 	evReq := httptest.NewRequest(http.MethodGet, "/api/compliance/evidence", nil)
 	evRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(evRec, evReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, evRec, evReq)
 	if evRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/compliance/evidence status=%d", evRec.Code)
 	}
@@ -197,7 +200,7 @@ func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(
 	// =========================================================================
 	spdxReq := httptest.NewRequest(http.MethodGet, "/api/sbom/spdx", nil)
 	spdxRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(spdxRec, spdxReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, spdxRec, spdxReq)
 	if spdxRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/sbom/spdx status=%d", spdxRec.Code)
 	}
@@ -218,7 +221,7 @@ func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(
 	provReq := httptest.NewRequest(http.MethodPost, "/api/sbom/provenance", bytes.NewReader(provBody))
 	provReq.Header.Set("Content-Type", "application/json")
 	provRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(provRec, provReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, provRec, provReq)
 	if provRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sbom/provenance status=%d body=%s", provRec.Code, provRec.Body.String())
 	}
@@ -238,7 +241,7 @@ func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(
 	admitReq := httptest.NewRequest(http.MethodPost, "/api/sbom/admit", bytes.NewReader(admitBody))
 	admitReq.Header.Set("Content-Type", "application/json")
 	admitRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(admitRec, admitReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, admitRec, admitReq)
 	if admitRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sbom/admit status=%d body=%s", admitRec.Code, admitRec.Body.String())
 	}

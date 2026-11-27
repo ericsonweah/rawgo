@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -57,6 +58,7 @@ func TestMVCGoStrengthsWave2DurableTSDBRemoteActorAndGossipCluster(t *testing.T)
 	if err != nil {
 		t.Fatalf("New appA: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, appA.TokenSigner)
 	appB, err := New(Options{
 		Config:  mkCfg("RawGo-Wave2-B", dirB),
 		DataDir: dirB,
@@ -79,7 +81,7 @@ func TestMVCGoStrengthsWave2DurableTSDBRemoteActorAndGossipCluster(t *testing.T)
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/api/tsdb/ingest", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		appA.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, appA.TokenSigner, appA, rec, req)
 		if rec.Code != http.StatusOK {
 			_ = appA.Shutdown(ctx)
 			t.Fatalf("POST /api/tsdb/ingest status=%d body=%s", rec.Code, rec.Body.String())
@@ -96,14 +98,14 @@ func TestMVCGoStrengthsWave2DurableTSDBRemoteActorAndGossipCluster(t *testing.T)
 	cpRec := httptest.NewRecorder()
 	cpReq := httptest.NewRequest(http.MethodPost, "/api/tsdb/checkpoint", strings.NewReader("{}"))
 	cpReq.Header.Set("Content-Type", "application/json")
-	appA.ServeHTTP(cpRec, cpReq)
+	requesttest.ServeBearer(t, appA.TokenSigner, appA, cpRec, cpReq)
 	if cpRec.Code != http.StatusOK {
 		_ = appA.Shutdown(ctx)
 		t.Fatalf("POST /api/tsdb/checkpoint status=%d body=%s", cpRec.Code, cpRec.Body.String())
 	}
 
 	mRec := httptest.NewRecorder()
-	appA.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/api/tsdb/metrics", nil))
+	requesttest.ServeBearer(t, appA.TokenSigner, appA, mRec, httptest.NewRequest(http.MethodGet, "/api/tsdb/metrics", nil))
 	if mRec.Code != http.StatusOK || !strings.Contains(mRec.Body.String(), `mvc_http_latency_ms{env="prod",service="orders"} 100`) {
 		_ = appA.Shutdown(ctx)
 		t.Fatalf("unexpected /api/tsdb/metrics: code=%d body=%s", mRec.Code, mRec.Body.String())

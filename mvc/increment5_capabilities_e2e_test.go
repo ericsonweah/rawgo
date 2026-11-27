@@ -207,9 +207,9 @@ func TestIncrement5WorkflowA_JARAndRARWithDPoPAndFrontendESM(t *testing.T) {
 	redirectURI := "http://127.0.0.1:18080/fx/callback"
 	if err := app.OAuth2Server.RegisterClient(auth.OAuthClientConfig{
 		ClientID:                   "fx-dealer-terminal",
-		Public:                    true,
-		RedirectURIs:              []string{redirectURI},
-		AllowedGrantTypes:         []string{auth.GrantTypeAuthorizationCode, auth.GrantTypeRefreshToken},
+		Public:                     true,
+		RedirectURIs:               []string{redirectURI},
+		AllowedGrantTypes:          []string{auth.GrantTypeAuthorizationCode, auth.GrantTypeRefreshToken},
 		AllowedScopes:              []string{"openid", "fx:trade"},
 		JWKS:                       []map[string]any{ecPublicJWKMap(&jarKey.PublicKey, "fx-jar-k1")},
 		RequireSignedRequestObject: true,
@@ -399,12 +399,12 @@ func TestIncrement5WorkflowA_JARAndRARWithDPoPAndFrontendESM(t *testing.T) {
 				}
 				_ = json.NewDecoder(r.Body).Decode(&body)
 				regErr := app.OAuth2Server.RegisterClient(auth.OAuthClientConfig{
-					ClientID:                  body.ClientID,
-					Public:                    true,
-					RedirectURIs:              []string{redirectURI},
-					AllowedGrantTypes:         []string{auth.GrantTypeAuthorizationCode},
+					ClientID:                   body.ClientID,
+					Public:                     true,
+					RedirectURIs:               []string{redirectURI},
+					AllowedGrantTypes:          []string{auth.GrantTypeAuthorizationCode},
 					AllowedScopes:              []string{"openid", "fx:trade"},
-					JWKS:                      body.JWKS,
+					JWKS:                       body.JWKS,
 					RequireSignedRequestObject: true,
 					AuthorizationDetailsTypes:  []string{"fx_pvp_settlement"},
 				})
@@ -489,6 +489,7 @@ func TestIncrement5WorkflowB_MultiCurrencyFXTreasuryPvPAndPacs009(t *testing.T) 
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	srv := httptest.NewServer(app.Router)
@@ -678,11 +679,12 @@ func TestIncrement5WorkflowC_SQLiteV070JoinPlannerHintsGroupsAndScheduledHotBack
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Verify /_rawgo/sqlite/status reports v0.7.0 and all three v0.7.0 feature flags.
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /_rawgo/sqlite/status: %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -862,6 +864,7 @@ func TestIncrement5WorkflowD_UnifiedAdaptiveConcurrencyCgroupFallbackAndOpsBundl
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Verify DynamicCertRotator loaded gen1 and hot-rotates to gen2 without dropping listeners.
@@ -889,7 +892,7 @@ func TestIncrement5WorkflowD_UnifiedAdaptiveConcurrencyCgroupFallbackAndOpsBundl
 
 	for i := 0; i < 8; i++ {
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/adaptive-ping", nil))
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, httptest.NewRequest(http.MethodGet, "/api/adaptive-ping", nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("adaptive-ping[%d]: status=%d", i, rec.Code)
 		}
@@ -926,7 +929,7 @@ func TestIncrement5WorkflowD_UnifiedAdaptiveConcurrencyCgroupFallbackAndOpsBundl
 	rec := httptest.NewRecorder()
 	opsReq := httptest.NewRequest(http.MethodPost, "/api/deploy/ops-bundle", bytes.NewReader(reqPayload))
 	opsReq.Header.Set("Content-Type", "application/json")
-	app.Router.ServeHTTP(rec, opsReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, opsReq)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/deploy/ops-bundle: %d (%s)", rec.Code, rec.Body.String())
 	}

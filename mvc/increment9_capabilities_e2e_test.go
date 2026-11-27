@@ -48,6 +48,8 @@ func TestIncrement9WorkflowA_SQLiteV0110WALStreamRTreeKNNAndGroupingSetsMVC(t *t
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Verify IntegratedPrimitives() & GET /_rawgo/sqlite/status report v0.11.0 capabilities.
@@ -64,7 +66,7 @@ func TestIncrement9WorkflowA_SQLiteV0110WALStreamRTreeKNNAndGroupingSetsMVC(t *t
 	}
 
 	statusRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, statusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("GET /_rawgo/sqlite/status code=%d body=%s", statusRec.Code, statusRec.Body.String())
 	}
@@ -87,9 +89,8 @@ func TestIncrement9WorkflowA_SQLiteV0110WALStreamRTreeKNNAndGroupingSetsMVC(t *t
 		}
 		req := httptest.NewRequest(http.MethodPost, route, bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer internal-test")
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 		return rec
 	}
 
@@ -1014,6 +1015,7 @@ func TestIncrement9WorkflowC_SACCRBACVAAndCamt052IntradaySweepMVC(t *testing.T) 
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	postJSON := func(route string, payload any) *httptest.ResponseRecorder {
@@ -1025,7 +1027,7 @@ func TestIncrement9WorkflowC_SACCRBACVAAndCamt052IntradaySweepMVC(t *testing.T) 
 		req := httptest.NewRequest(http.MethodPost, route, bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 		return rec
 	}
 
@@ -1054,8 +1056,8 @@ func TestIncrement9WorkflowC_SACCRBACVAAndCamt052IntradaySweepMVC(t *testing.T) 
 		CounterpartyID:  "Barclays Bank PLC",
 		CounterpartyBIC: "BARCGB22XXX",
 		BaseCurrency:    "USD",
-		ThresholdMinor: 1_000_000_00,
-		RoundingMinor:  50_000_00,
+		ThresholdMinor:  1_000_000_00,
+		RoundingMinor:   50_000_00,
 		EligibleCollateral: []ledger.CollateralHaircutSpec{
 			{AssetCode: "USD", Currency: "USD"},
 		},
@@ -1308,6 +1310,7 @@ func TestIncrement9WorkflowD_TenantFairQueueDeadlineBudgetAndRegionFencingRollou
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Multi-Tenant Weighted Fair-Queue (`TenantFairQueueMiddleware`) + Cross-Transport `DeadlineBudgetMiddleware`:
@@ -1354,7 +1357,7 @@ func TestIncrement9WorkflowD_TenantFairQueueDeadlineBudgetAndRegionFencingRollou
 	tightReq := httptest.NewRequest(http.MethodGet, "/api/increment9/fair-probe", nil)
 	tightReq.Header.Set(rawunified.HeaderTimeoutMs, "2")
 	tightRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(tightRec, tightReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, tightRec, tightReq)
 	if tightRec.Code != http.StatusGatewayTimeout ||
 		tightRec.Header().Get(rawunified.HeaderDeadlineShed) != rawunified.DeadlineShedInsufficientBudget ||
 		handlerInvocations.Load() != 0 {
@@ -1370,7 +1373,7 @@ func TestIncrement9WorkflowD_TenantFairQueueDeadlineBudgetAndRegionFencingRollou
 		defer wg.Done()
 		r := httptest.NewRequest(http.MethodGet, "/api/increment9/fair-probe?block=1", nil)
 		r.Header.Set(rawunified.DefaultTenantHeader, "tenant-noisy")
-		app.Router.ServeHTTP(httptest.NewRecorder(), r)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, httptest.NewRecorder(), r)
 	}()
 	<-enteredBlocker
 
@@ -1381,7 +1384,7 @@ func TestIncrement9WorkflowD_TenantFairQueueDeadlineBudgetAndRegionFencingRollou
 		r := httptest.NewRequest(http.MethodGet, "/api/increment9/fair-probe", nil)
 		r.Header.Set(rawunified.DefaultTenantHeader, "tenant-noisy")
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, r)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, r)
 		noisyQueuedDone <- rec.Code
 	}()
 	deadlineWait := time.Now().Add(200 * time.Millisecond)
@@ -1396,7 +1399,7 @@ func TestIncrement9WorkflowD_TenantFairQueueDeadlineBudgetAndRegionFencingRollou
 	noisyCapReq := httptest.NewRequest(http.MethodGet, "/api/increment9/fair-probe", nil)
 	noisyCapReq.Header.Set(rawunified.DefaultTenantHeader, "tenant-noisy")
 	noisyCapRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(noisyCapRec, noisyCapReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, noisyCapRec, noisyCapReq)
 	if noisyCapRec.Code != http.StatusTooManyRequests ||
 		noisyCapRec.Header().Get(rawunified.FairQueueRejectedHeader) != rawunified.FairQueueRejectTenantCap {
 		t.Fatalf("expected 429 tenant_cap for excess noisy tenant, got code=%d hdr=%q",
@@ -1410,7 +1413,7 @@ func TestIncrement9WorkflowD_TenantFairQueueDeadlineBudgetAndRegionFencingRollou
 		r.Header.Set(rawunified.DefaultTenantHeader, "tenant-vip")
 		r.Header.Set(rawunified.HeaderGrpcTimeout, "1500m")
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, r)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, r)
 		vipDone <- rec
 	}()
 	time.Sleep(5 * time.Millisecond)
@@ -1428,7 +1431,7 @@ func TestIncrement9WorkflowD_TenantFairQueueDeadlineBudgetAndRegionFencingRollou
 	// Verify diagnostic observability endpoints `/_rawgo/unified/fair-queue-status` & `/_rawgo/unified/deadline-budget-status`!
 	for _, diagPath := range []string{"/_rawgo/unified/fair-queue-status", "/_rawgo/unified/deadline-budget-status"} {
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, diagPath, nil))
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, httptest.NewRequest(http.MethodGet, diagPath, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s code=%d body=%s", diagPath, rec.Code, rec.Body.String())
 		}
@@ -1441,7 +1444,7 @@ func TestIncrement9WorkflowD_TenantFairQueueDeadlineBudgetAndRegionFencingRollou
 		req := httptest.NewRequest(http.MethodPost, route, bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 		return rec
 	}
 

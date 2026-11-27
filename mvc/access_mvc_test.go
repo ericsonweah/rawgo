@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -263,6 +264,8 @@ func TestMVCZanzibarReBACTupleGraphComputedPermissionsMultiTenantRLSAndEloquentG
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer app.Shutdown(ctx)
 
 	if err := store.AutoMigrate[mvcReBACDocument](ctx, app.DB); err != nil {

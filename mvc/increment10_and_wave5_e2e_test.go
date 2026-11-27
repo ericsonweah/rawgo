@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"io"
 	"math"
 	"net/http"
@@ -48,6 +49,7 @@ func TestIncrement10AndWave5_FullEndToEndMVC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	srv := httptest.NewServer(app.Router)
@@ -98,7 +100,7 @@ func TestIncrement10AndWave5_FullEndToEndMVC(t *testing.T) {
 		if payload != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		req.Header.Set("Authorization", "Bearer wave5-e2e-test")
+		requesttest.AddBearer(t, app.TokenSigner, req)
 		resp, dErr := httpClient.Do(req)
 		if dErr != nil {
 			t.Fatalf("HTTP %s %s failed: %v", method, path, dErr)
@@ -417,8 +419,8 @@ func TestIncrement10AndWave5_FullEndToEndMVC(t *testing.T) {
 			t.Fatalf("POST /api/auth/pqhybrid/token status=%d body=%s", tokCode, string(tokBytes))
 		}
 		var pqTokOut struct {
-			OK           bool                       `json:"ok"`
-			CompactToken string                     `json:"compact_token"`
+			OK           bool                        `json:"ok"`
+			CompactToken string                      `json:"compact_token"`
 			Verified     *auth.VerifiedPQHybridToken `json:"verified"`
 		}
 		if err := json.Unmarshal(tokBytes, &pqTokOut); err != nil {
@@ -488,7 +490,7 @@ func TestIncrement10AndWave5_FullEndToEndMVC(t *testing.T) {
 		frtbCode, frtbBytes := doJSON(http.MethodPost, "/api/treasury/frtb-sbm", map[string]any{
 			"desk": "wave5-desk",
 			"desk_evaluation": ledger.DeskFRTBEvaluationRequest{
-				PortfolioID:   "WAVE5-LIVE-DESK-BOOK",
+				PortfolioID:      "WAVE5-LIVE-DESK-BOOK",
 				RatesToReporting: map[string]int64{"EUR": 1_10000000, "GBP": 1_25000000},
 				AdditionalSensitivities: []ledger.FRTBSensitivity{
 					{
@@ -564,9 +566,9 @@ func TestIncrement10AndWave5_FullEndToEndMVC(t *testing.T) {
 			t.Fatalf("POST /api/treasury/pacs004-return status=%d body=%s", retCode, string(retBytes))
 		}
 		var retOut struct {
-			OK         bool                                      `json:"ok"`
-			Result     ledger.CorrespondentPaymentReturnResult   `json:"result"`
-			Pacs004XML string                                    `json:"pacs004_xml"`
+			OK         bool                                    `json:"ok"`
+			Result     ledger.CorrespondentPaymentReturnResult `json:"result"`
+			Pacs004XML string                                  `json:"pacs004_xml"`
 		}
 		if err := json.Unmarshal(retBytes, &retOut); err != nil {
 			t.Fatalf("unmarshal pacs004-return: %v", err)
@@ -619,13 +621,13 @@ func TestIncrement10AndWave5_FullEndToEndMVC(t *testing.T) {
 		// 5b. POST /api/quant/frtb-solvency-3d-rde
 		seedMinor := int64(25_000_000)
 		qCode, qBytes := doJSON(http.MethodPost, "/api/quant/frtb-solvency-3d-rde", map[string]any{
-			"tx_id":                    "wave5-quant-frtb-zkp-01",
-			"idempotency_key":          "wave5-quant-frtb-zkp-01",
-			"currency":                 "USD",
-			"source_account_id":        "acct_wave5_quant_cash",
-			"portfolio_notional_minor": 5_000_000,
-			"seed_minor":               seedMinor,
-			"customer_liabilities":     []int64{4_000_000, 6_000_000},
+			"tx_id":                     "wave5-quant-frtb-zkp-01",
+			"idempotency_key":           "wave5-quant-frtb-zkp-01",
+			"currency":                  "USD",
+			"source_account_id":         "acct_wave5_quant_cash",
+			"portfolio_notional_minor":  5_000_000,
+			"seed_minor":                seedMinor,
+			"customer_liabilities":      []int64{4_000_000, 6_000_000},
 			"min_solvency_buffer_minor": 1_000_000,
 		})
 		if qCode != http.StatusOK {

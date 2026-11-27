@@ -380,7 +380,7 @@ func TestIncrement14WorkflowB_OpenIDFederationAttestationAndCaveatedLeopardMVC(t
 
 func TestIncrement14WorkflowC_BurnRateCanaryCoDelLifoAndCostAdmissionMVC(t *testing.T) {
 	app, srv := newIncrement14TestApp(t)
-	client := srv.Client()
+	client := requesttest.WrapClient(t, app.TokenSigner, srv.Client())
 
 	// 1. Deploy v0.7.0: TrafficSplitCanaryController + CanaryTrafficRouter via MVC.
 	now := time.Date(2026, 11, 15, 23, 30, 0, 0, time.UTC)

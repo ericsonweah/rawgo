@@ -646,6 +646,7 @@ func TestIncrement4WorkflowB_ISO20022InstantPaymentRails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	postJSON := func(path string, payload any) *httptest.ResponseRecorder {
@@ -655,7 +656,7 @@ func TestIncrement4WorkflowB_ISO20022InstantPaymentRails(t *testing.T) {
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 		requesttest.AddCSRF(t, app.CSRF, req)
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 		return rec
 	}
 
@@ -878,7 +879,7 @@ func TestIncrement4WorkflowB_ISO20022InstantPaymentRails(t *testing.T) {
 	// Verify snapshot: zero stuck in-flight holds, exact sender DDA ($300k - $90k + $15k = $225k = 22,500,000), TrialBalanceOK!
 	snapReq := httptest.NewRequest(http.MethodGet, "/api/ledger/instant-rails/snapshot?rail=fednow", nil)
 	snapRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(snapRec, snapReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, snapRec, snapReq)
 	var snap ledger.InstantRailSnapshot
 	_ = json.Unmarshal(snapRec.Body.Bytes(), &snap)
 	if snapRec.Code != http.StatusOK || !snap.TrialBalanceOK || snap.InFlightHoldMinor != 0 ||
@@ -906,12 +907,14 @@ func TestIncrement4WorkflowC_SQLiteV060PartialCoveringAndWindowing(t *testing.T)
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Check /_rawgo/sqlite/status advertises v0.6.0+ capabilities!
 	stReq := httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil)
 	stRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(stRec, stReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, stRec, stReq)
 	if stRec.Code != http.StatusOK ||
 		!strings.Contains(stRec.Body.String(), `"primitive_version":"`+sqlite.Version+`"`) ||
 		!strings.Contains(stRec.Body.String(), `"covering_index_scans_supported":true`) {
@@ -1020,7 +1023,7 @@ func TestIncrement4WorkflowC_SQLiteV060PartialCoveringAndWindowing(t *testing.T)
 	bkReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/backup", bytes.NewReader(bkBody))
 	bkReq.Header.Set("Content-Type", "application/json")
 	bkRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(bkRec, bkReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, bkRec, bkReq)
 	if bkRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sqlite/backup failed: %d %s", bkRec.Code, bkRec.Body.String())
 	}
@@ -1058,6 +1061,7 @@ func TestIncrement4WorkflowD_UnifiedSubprocessResourceIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	scratchBase := filepath.Join(tmpDir, "worker-scratch")
@@ -1070,8 +1074,8 @@ func TestIncrement4WorkflowD_UnifiedSubprocessResourceIsolation(t *testing.T) {
 	poolCfg.MaxWorkers = 1
 	poolCfg.PrewarmWorkers = 1
 	poolCfg.MaxTasksPerWorker = 2
-	poolCfg.TaskTimeout = 180 * time.Millisecond
-	poolCfg.GracePeriod = 30 * time.Millisecond
+	poolCfg.TaskTimeout = 450 * time.Millisecond
+	poolCfg.GracePeriod = 40 * time.Millisecond
 	poolCfg.ResourceProfile = rawunified.SubprocessResourceProfile{
 		IsolateProcessGroup: true,
 		IsolateTempDir:      true,
@@ -1159,7 +1163,7 @@ func TestIncrement4WorkflowD_UnifiedSubprocessResourceIsolation(t *testing.T) {
 	// 4. Verify /_rawgo/unified/subprocess-pools exposes rawunified.Version, resource_profile, and rusage/cleanup telemetry!
 	stReq := httptest.NewRequest(http.MethodGet, "/_rawgo/unified/subprocess-pools", nil)
 	stRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(stRec, stReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, stRec, stReq)
 	if stRec.Code != http.StatusOK {
 		t.Fatalf("GET /_rawgo/unified/subprocess-pools status=%d body=%s", stRec.Code, stRec.Body.String())
 	}

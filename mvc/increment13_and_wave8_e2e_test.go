@@ -3,6 +3,7 @@ package mvc
 import (
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -110,9 +111,10 @@ func TestIncrement13AndWave8MVCEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
-	handler := http.Handler(app)
+	handler := requesttest.BearerHandler(t, app.TokenSigner, app)
 
 	// 3. Auth v0.14.0 Endpoint #1: POST /api/auth/prf-rar-stepup (stateless CSRF-exempt check via app.ServeHTTP).
 	prfReq := httptest.NewRequest(http.MethodPost, "/api/auth/prf-rar-stepup", strings.NewReader(`{"subject":"usr_wave8_fx_chief"}`))

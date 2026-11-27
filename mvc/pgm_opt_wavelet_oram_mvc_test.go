@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ func TestMVCPGMBayesianHMMOptHungarianWaveletPHashAndPathORAMPIREndToEnd(t *test
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	// 1. Verify PGM Variable Elimination & HMM Viterbi endpoint (/api/pgm/infer)
@@ -34,7 +36,7 @@ func TestMVCPGMBayesianHMMOptHungarianWaveletPHashAndPathORAMPIREndToEnd(t *test
 	reqPGM := httptest.NewRequest(http.MethodPost, "/api/pgm/infer", bytes.NewReader(pgmBody))
 	reqPGM.Header.Set("Content-Type", "application/json")
 	recPGM := httptest.NewRecorder()
-	app.Router.ServeHTTP(recPGM, reqPGM)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recPGM, reqPGM)
 	if recPGM.Code != http.StatusOK {
 		t.Fatalf("POST /api/pgm/infer status=%d body=%s", recPGM.Code, recPGM.Body.String())
 	}
@@ -62,7 +64,7 @@ func TestMVCPGMBayesianHMMOptHungarianWaveletPHashAndPathORAMPIREndToEnd(t *test
 	reqOpt := httptest.NewRequest(http.MethodPost, "/api/opt/solve", bytes.NewReader(optBody))
 	reqOpt.Header.Set("Content-Type", "application/json")
 	recOpt := httptest.NewRecorder()
-	app.Router.ServeHTTP(recOpt, reqOpt)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recOpt, reqOpt)
 	if recOpt.Code != http.StatusOK {
 		t.Fatalf("POST /api/opt/solve status=%d body=%s", recOpt.Code, recOpt.Body.String())
 	}
@@ -87,7 +89,7 @@ func TestMVCPGMBayesianHMMOptHungarianWaveletPHashAndPathORAMPIREndToEnd(t *test
 	reqWav := httptest.NewRequest(http.MethodPost, "/api/wavelet/transform", bytes.NewReader(wavBody))
 	reqWav.Header.Set("Content-Type", "application/json")
 	recWav := httptest.NewRecorder()
-	app.Router.ServeHTTP(recWav, reqWav)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recWav, reqWav)
 	if recWav.Code != http.StatusOK {
 		t.Fatalf("POST /api/wavelet/transform status=%d body=%s", recWav.Code, recWav.Body.String())
 	}
@@ -112,7 +114,7 @@ func TestMVCPGMBayesianHMMOptHungarianWaveletPHashAndPathORAMPIREndToEnd(t *test
 	reqORAM := httptest.NewRequest(http.MethodPost, "/api/oram/access", bytes.NewReader(oramBody))
 	reqORAM.Header.Set("Content-Type", "application/json")
 	recORAM := httptest.NewRecorder()
-	app.Router.ServeHTTP(recORAM, reqORAM)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recORAM, reqORAM)
 	if recORAM.Code != http.StatusOK {
 		t.Fatalf("POST /api/oram/access status=%d body=%s", recORAM.Code, recORAM.Body.String())
 	}

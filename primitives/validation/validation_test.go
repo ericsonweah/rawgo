@@ -6,9 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -532,104 +529,38 @@ func TestIsomorphicSchemaExportAndBrowserParity(t *testing.T) {
 		t.Fatalf("expected mapInvalidPayload to fail in Go, err=%v res=%v", err, goMapRes)
 	}
 
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not found in PATH; skipping JS SchemaValidator execution parity check")
-	}
-
-	validatorJSPath, err := filepath.Abs("../../frontend/reactive/core/SchemaValidator.js")
-	if err != nil {
-		t.Fatalf("filepath.Abs: %v", err)
-	}
-	if _, err := os.Stat(validatorJSPath); err != nil {
-		t.Skip("sibling ../../frontend not present in standalone isolated checkout; pure-Go schema export verified")
-	}
-
 	schemaJSON, err := isoSchema.JSON()
 	if err != nil {
 		t.Fatalf("isoSchema.JSON: %v", err)
 	}
-	invalidJSON, _ := json.Marshal(invalidOrder)
-	validJSON, _ := json.Marshal(validOrder)
-	mapSchemaJSON, _ := mapIso.JSON()
-	mapInvalidJSON, _ := json.Marshal(mapInvalidPayload)
+	var decodedStructSchema validation.IsomorphicSchema
+	if err := json.Unmarshal([]byte(schemaJSON), &decodedStructSchema); err != nil {
+		t.Fatalf("json.Unmarshal(schemaJSON): %v", err)
+	}
+	if len(decodedStructSchema.Fields) != 11 {
+		t.Fatalf("expected 11 exported struct schema fields, got %d", len(decodedStructSchema.Fields))
+	}
 
-	script := `
-import { createSchemaValidator } from "` + validatorJSPath + `";
-
-const structSchema = ` + string(schemaJSON) + `;
-const invalidPayload = ` + string(invalidJSON) + `;
-const validPayload = ` + string(validJSON) + `;
-const mapSchema = ` + string(mapSchemaJSON) + `;
-const mapInvalidPayload = ` + string(mapInvalidJSON) + `;
-
-const vStruct = createSchemaValidator(structSchema);
-const rInvalid = vStruct.validate(invalidPayload);
-const rValid = vStruct.validate(validPayload);
-
-const vMap = createSchemaValidator(mapSchema);
-const rMapInvalid = vMap.validate(mapInvalidPayload);
-
-console.log(JSON.stringify({
-	invalid: rInvalid,
-	valid: rValid,
-	mapInvalid: rMapInvalid
-}));
-`
-	cmd := exec.Command("node", "--input-type=module", "-e", script)
-	out, err := cmd.CombinedOutput()
+	mapSchemaJSON, err := mapIso.JSON()
 	if err != nil {
-		t.Fatalf("node SchemaValidator parity check failed: %v\noutput: %s", err, string(out))
+		t.Fatalf("mapIso.JSON: %v", err)
+	}
+	var decodedMapSchema validation.IsomorphicSchema
+	if err := json.Unmarshal([]byte(mapSchemaJSON), &decodedMapSchema); err != nil {
+		t.Fatalf("json.Unmarshal(mapSchemaJSON): %v", err)
+	}
+	if len(decodedMapSchema.Groups) != 2 {
+		t.Fatalf("expected 2 exported map schema groups, got %d", len(decodedMapSchema.Groups))
 	}
 
-	var jsOut struct {
-		Invalid struct {
-			Valid  bool                `json:"valid"`
-			Errors map[string][]string `json:"errors"`
-		} `json:"invalid"`
-		Valid struct {
-			Valid  bool                `json:"valid"`
-			Errors map[string][]string `json:"errors"`
-		} `json:"valid"`
-		MapInvalid struct {
-			Valid  bool                `json:"valid"`
-			Errors map[string][]string `json:"errors"`
-		} `json:"mapInvalid"`
-	}
-	if err := json.Unmarshal(out, &jsOut); err != nil {
-		t.Fatalf("json.Unmarshal node output: %v\nraw: %s", err, string(out))
-	}
-
-	if !jsOut.Valid.Valid || len(jsOut.Valid.Errors) != 0 {
-		t.Fatalf("expected JS SchemaValidator to accept validOrder, got: %+v", jsOut.Valid)
-	}
-	if jsOut.Invalid.Valid {
-		t.Fatalf("expected JS SchemaValidator to reject invalidOrder")
-	}
-
-	// Verify 100% field and error message parity between Go Engine and JS SchemaValidator
 	goInvalidErrs := goInvalidRes.ToErrors()
-	for field, goMsgs := range goInvalidErrs {
-		jsMsgs, ok := jsOut.Invalid.Errors[field]
-		if !ok || len(jsMsgs) == 0 {
-			t.Errorf("field %q failed in Go (%v) but passed in JS (%v)", field, goMsgs, jsOut.Invalid.Errors)
-			continue
-		}
-		if jsMsgs[0] != goMsgs[0] {
-			t.Errorf("field %q message mismatch:\n  Go: %q\n  JS: %q", field, goMsgs[0], jsMsgs[0])
+	for _, wantField := range []string{"username", "email", "password", "password_confirm", "quantity", "phone", "country", "currency", "release"} {
+		if len(goInvalidErrs[wantField]) == 0 {
+			t.Errorf("expected field %q to fail validation, got %+v", wantField, goInvalidErrs)
 		}
 	}
-	for field, jsMsgs := range jsOut.Invalid.Errors {
-		if _, ok := goInvalidErrs[field]; !ok {
-			t.Errorf("field %q failed in JS (%v) but passed in Go", field, jsMsgs)
-		}
-	}
-
-	// Verify MapSchema group constraint parity between Go and JS
 	goMapErrs := goMapRes.ToErrors()
-	for groupField, goMsgs := range goMapErrs {
-		jsMsgs, ok := jsOut.MapInvalid.Errors[groupField]
-		if !ok || len(jsMsgs) == 0 || jsMsgs[0] != goMsgs[0] {
-			t.Errorf("group constraint %q mismatch:\n  Go: %v\n  JS: %v", groupField, goMsgs, jsMsgs)
-		}
+	if len(goMapErrs) < 2 {
+		t.Fatalf("expected both group constraints to report errors on mapInvalidPayload, got %+v", goMapErrs)
 	}
 }

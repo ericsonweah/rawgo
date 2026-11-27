@@ -3,6 +3,7 @@ package mvc_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -28,6 +29,7 @@ func TestMVCUDPIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -96,7 +98,7 @@ func TestMVCUDPIntegration(t *testing.T) {
 
 	// 3. Verify HTTP /api/udp/metrics endpoint
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/udp/metrics", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, httptest.NewRequest(http.MethodGet, "/api/udp/metrics", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/udp/metrics status=%d body=%s", rec.Code, rec.Body.String())
 	}

@@ -234,8 +234,60 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	})
 
+	extractTCPToken := func(c *rawunified.TCPContext) (string, string) {
+		if c == nil || c.Envelope == nil || c.Envelope.Meta == nil {
+			return "", ""
+		}
+		getMeta := func(key string) string {
+			for k, v := range c.Envelope.Meta {
+				if strings.EqualFold(k, key) {
+					return strings.TrimSpace(v)
+				}
+			}
+			return ""
+		}
+		tok := getMeta("authorization")
+		if tok == "" {
+			tok = getMeta("auth_token")
+		}
+		reqTenant := getMeta("x-tenant-id")
+		if reqTenant == "" {
+			reqTenant = getMeta("tenant_id")
+		}
+		return tok, reqTenant
+	}
+	extractUDPToken := func(c *rawunified.UDPContext) (string, string) {
+		tok := strings.TrimSpace(c.Metadata("authorization"))
+		if tok == "" {
+			tok = strings.TrimSpace(c.Metadata("auth_token"))
+		}
+		reqTenant := strings.TrimSpace(c.Metadata("x-tenant-id"))
+		if reqTenant == "" {
+			reqTenant = strings.TrimSpace(c.Metadata("tenant_id"))
+		}
+		return tok, reqTenant
+	}
+
 	srv.TCP().Route("ELOQUENT.SUBSCRIBE :pattern", func(c *rawunified.TCPContext) error {
-		tenantID := store.CurrentTenantID(c.Context())
+		tok, reqTenant := extractTCPToken(c)
+		if reqTenant == "" && len(c.Envelope.Payload) > 0 {
+			var body struct {
+				TenantID  string `json:"tenant_id,omitempty"`
+				AuthToken string `json:"auth_token,omitempty"`
+			}
+			if c.Bind(&body) == nil {
+				if body.TenantID != "" {
+					reqTenant = body.TenantID
+				}
+				if tok == "" {
+					tok = body.AuthToken
+				}
+			}
+		}
+		tenantID, err := app.AuthorizeUnifiedTransportTenant(c.Context(), nil, tok, reqTenant)
+		if err != nil {
+			return c.ReplyString(403, err.Error())
+		}
 		pat := app.ModelEventHub.SubscribeTCPWithTenant(c.Conn, c.Param("pattern"), tenantID)
 		return c.ReplyJSON(200, map[string]any{
 			"status":    "subscribed",
@@ -257,7 +309,25 @@ func (app *App) configureUnifiedIntegration() error {
 
 	srv.UDP().Route("ELOQUENT.SUBSCRIBE :pattern", func(c *rawunified.UDPContext) error {
 		c.MarkPeerVerified()
-		tenantID := store.CurrentTenantID(c.Context())
+		tok, reqTenant := extractUDPToken(c)
+		if reqTenant == "" && len(c.Payload) > 0 {
+			var body struct {
+				TenantID  string `json:"tenant_id,omitempty"`
+				AuthToken string `json:"auth_token,omitempty"`
+			}
+			if c.BindJSON(&body) == nil {
+				if body.TenantID != "" {
+					reqTenant = body.TenantID
+				}
+				if tok == "" {
+					tok = body.AuthToken
+				}
+			}
+		}
+		tenantID, err := app.AuthorizeUnifiedTransportTenant(c.Context(), nil, tok, reqTenant)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeForbidden, err.Error())
+		}
 		pat := app.ModelEventHub.SubscribeUDPWithTenant(c.PacketConn, c.RemoteAddr, c.Param("pattern"), tenantID)
 		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
 			"status":    "subscribed",
@@ -283,7 +353,16 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.Bind(&spec); err != nil {
 			return c.ReplyError(400, "BAD_REQUEST", err.Error())
 		}
-		snap, err := app.ModelEventHub.SubscribeLiveQueryWS(c.Context(), c.Session(), c.Conn(), spec)
+		tenantID, err := app.AuthorizeUnifiedWSSubscription(c, spec.TenantID)
+		if err != nil {
+			return c.ReplyError(403, "FORBIDDEN", err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		snap, err := app.ModelEventHub.SubscribeLiveQueryWS(qCtx, c.Session(), c.Conn(), spec)
 		if err != nil {
 			return c.ReplyError(400, "LIVE_QUERY_FAILED", err.Error())
 		}
@@ -313,7 +392,23 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.Bind(&spec); err != nil {
 			return c.ReplyString(400, err.Error())
 		}
-		snap, err := app.ModelEventHub.SubscribeLiveQueryTCP(c.Context(), c.Conn, spec)
+		tok, hdrTenant := extractTCPToken(c)
+		reqTenant := spec.TenantID
+		if reqTenant == "" {
+			reqTenant = hdrTenant
+		} else if hdrTenant != "" && hdrTenant != reqTenant {
+			return c.ReplyString(403, "conflicting tenant selection")
+		}
+		tenantID, err := app.AuthorizeUnifiedTransportTenant(c.Context(), nil, tok, reqTenant)
+		if err != nil {
+			return c.ReplyString(403, err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		snap, err := app.ModelEventHub.SubscribeLiveQueryTCP(qCtx, c.Conn, spec)
 		if err != nil {
 			return c.ReplyString(400, err.Error())
 		}
@@ -340,7 +435,23 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.BindJSON(&spec); err != nil {
 			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
 		}
-		snap, err := app.ModelEventHub.SubscribeLiveQueryUDP(c.Context(), c.PacketConn, c.RemoteAddr, spec)
+		tok, hdrTenant := extractUDPToken(c)
+		reqTenant := spec.TenantID
+		if reqTenant == "" {
+			reqTenant = hdrTenant
+		} else if hdrTenant != "" && hdrTenant != reqTenant {
+			return c.ReplyError(rawunified.UDPErrCodeForbidden, "conflicting tenant selection")
+		}
+		tenantID, err := app.AuthorizeUnifiedTransportTenant(c.Context(), nil, tok, reqTenant)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeForbidden, err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		snap, err := app.ModelEventHub.SubscribeLiveQueryUDP(qCtx, c.PacketConn, c.RemoteAddr, spec)
 		if err != nil {
 			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
 		}
@@ -497,7 +608,16 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.Bind(&spec); err != nil {
 			return c.ReplyError(400, "BAD_REQUEST", err.Error())
 		}
-		page, err := app.ModelEventHub.CursorPaginateSpec(c.Context(), spec)
+		tenantID, err := app.AuthorizeUnifiedWSSubscription(c, spec.Query.TenantID)
+		if err != nil {
+			return c.ReplyError(403, "FORBIDDEN", err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.Query.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		page, err := app.ModelEventHub.CursorPaginateSpec(qCtx, spec)
 		if err != nil {
 			return c.ReplyError(400, "CURSOR_PAGINATE_FAILED", err.Error())
 		}
@@ -509,7 +629,16 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.Bind(&spec); err != nil {
 			return c.ReplyError(400, "BAD_REQUEST", err.Error())
 		}
-		values, err := app.ModelEventHub.PluckSpec(c.Context(), spec)
+		tenantID, err := app.AuthorizeUnifiedWSSubscription(c, spec.Query.TenantID)
+		if err != nil {
+			return c.ReplyError(403, "FORBIDDEN", err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.Query.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		values, err := app.ModelEventHub.PluckSpec(qCtx, spec)
 		if err != nil {
 			return c.ReplyError(400, "PLUCK_FAILED", err.Error())
 		}
@@ -526,7 +655,16 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.Bind(&spec); err != nil {
 			return c.ReplyError(400, "BAD_REQUEST", err.Error())
 		}
-		summary, err := app.ModelEventHub.StreamQueryWS(c.Context(), c.Session(), c.Conn(), spec)
+		tenantID, err := app.AuthorizeUnifiedWSSubscription(c, spec.Query.TenantID)
+		if err != nil {
+			return c.ReplyError(403, "FORBIDDEN", err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.Query.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		summary, err := app.ModelEventHub.StreamQueryWS(qCtx, c.Session(), c.Conn(), spec)
 		if err != nil {
 			return c.ReplyError(400, "STREAM_FAILED", err.Error())
 		}
@@ -538,7 +676,23 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.Bind(&spec); err != nil {
 			return c.ReplyString(400, err.Error())
 		}
-		page, err := app.ModelEventHub.CursorPaginateSpec(c.Context(), spec)
+		tok, hdrTenant := extractTCPToken(c)
+		reqTenant := spec.Query.TenantID
+		if reqTenant == "" {
+			reqTenant = hdrTenant
+		} else if hdrTenant != "" && hdrTenant != reqTenant {
+			return c.ReplyString(403, "conflicting tenant selection")
+		}
+		tenantID, err := app.AuthorizeUnifiedTransportTenant(c.Context(), nil, tok, reqTenant)
+		if err != nil {
+			return c.ReplyString(403, err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.Query.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		page, err := app.ModelEventHub.CursorPaginateSpec(qCtx, spec)
 		if err != nil {
 			return c.ReplyString(400, err.Error())
 		}
@@ -550,7 +704,23 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.Bind(&spec); err != nil {
 			return c.ReplyString(400, err.Error())
 		}
-		values, err := app.ModelEventHub.PluckSpec(c.Context(), spec)
+		tok, hdrTenant := extractTCPToken(c)
+		reqTenant := spec.Query.TenantID
+		if reqTenant == "" {
+			reqTenant = hdrTenant
+		} else if hdrTenant != "" && hdrTenant != reqTenant {
+			return c.ReplyString(403, "conflicting tenant selection")
+		}
+		tenantID, err := app.AuthorizeUnifiedTransportTenant(c.Context(), nil, tok, reqTenant)
+		if err != nil {
+			return c.ReplyString(403, err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.Query.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		values, err := app.ModelEventHub.PluckSpec(qCtx, spec)
 		if err != nil {
 			return c.ReplyString(400, err.Error())
 		}
@@ -567,7 +737,23 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.Bind(&spec); err != nil {
 			return c.ReplyString(400, err.Error())
 		}
-		summary, err := app.ModelEventHub.StreamQueryTCP(c.Context(), c.Conn, spec)
+		tok, hdrTenant := extractTCPToken(c)
+		reqTenant := spec.Query.TenantID
+		if reqTenant == "" {
+			reqTenant = hdrTenant
+		} else if hdrTenant != "" && hdrTenant != reqTenant {
+			return c.ReplyString(403, "conflicting tenant selection")
+		}
+		tenantID, err := app.AuthorizeUnifiedTransportTenant(c.Context(), nil, tok, reqTenant)
+		if err != nil {
+			return c.ReplyString(403, err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.Query.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		summary, err := app.ModelEventHub.StreamQueryTCP(qCtx, c.Conn, spec)
 		if err != nil {
 			return c.ReplyString(400, err.Error())
 		}
@@ -580,7 +766,23 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.BindJSON(&spec); err != nil {
 			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
 		}
-		page, err := app.ModelEventHub.CursorPaginateSpec(c.Context(), spec)
+		tok, hdrTenant := extractUDPToken(c)
+		reqTenant := spec.Query.TenantID
+		if reqTenant == "" {
+			reqTenant = hdrTenant
+		} else if hdrTenant != "" && hdrTenant != reqTenant {
+			return c.ReplyError(rawunified.UDPErrCodeForbidden, "conflicting tenant selection")
+		}
+		tenantID, err := app.AuthorizeUnifiedTransportTenant(c.Context(), nil, tok, reqTenant)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeForbidden, err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.Query.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		page, err := app.ModelEventHub.CursorPaginateSpec(qCtx, spec)
 		if err != nil {
 			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
 		}
@@ -593,7 +795,23 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.BindJSON(&spec); err != nil {
 			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
 		}
-		values, err := app.ModelEventHub.PluckSpec(c.Context(), spec)
+		tok, hdrTenant := extractUDPToken(c)
+		reqTenant := spec.Query.TenantID
+		if reqTenant == "" {
+			reqTenant = hdrTenant
+		} else if hdrTenant != "" && hdrTenant != reqTenant {
+			return c.ReplyError(rawunified.UDPErrCodeForbidden, "conflicting tenant selection")
+		}
+		tenantID, err := app.AuthorizeUnifiedTransportTenant(c.Context(), nil, tok, reqTenant)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeForbidden, err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.Query.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		values, err := app.ModelEventHub.PluckSpec(qCtx, spec)
 		if err != nil {
 			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
 		}
@@ -611,7 +829,23 @@ func (app *App) configureUnifiedIntegration() error {
 		if err := c.BindJSON(&spec); err != nil {
 			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
 		}
-		summary, err := app.ModelEventHub.StreamQueryUDP(c.Context(), c.PacketConn, c.RemoteAddr, spec)
+		tok, hdrTenant := extractUDPToken(c)
+		reqTenant := spec.Query.TenantID
+		if reqTenant == "" {
+			reqTenant = hdrTenant
+		} else if hdrTenant != "" && hdrTenant != reqTenant {
+			return c.ReplyError(rawunified.UDPErrCodeForbidden, "conflicting tenant selection")
+		}
+		tenantID, err := app.AuthorizeUnifiedTransportTenant(c.Context(), nil, tok, reqTenant)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeForbidden, err.Error())
+		}
+		qCtx := c.Context()
+		if tenantID != "" {
+			spec.Query.TenantID = tenantID
+			qCtx = store.WithTenant(qCtx, tenantID)
+		}
+		summary, err := app.ModelEventHub.StreamQueryUDP(qCtx, c.PacketConn, c.RemoteAddr, spec)
 		if err != nil {
 			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
 		}

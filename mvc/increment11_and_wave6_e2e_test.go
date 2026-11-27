@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -86,6 +87,8 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	if app.SCIM == nil || app.SSF == nil {
@@ -98,7 +101,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	for _, discPath := range []string{"/scim/v2/ServiceProviderConfig", "/scim/v2/Schemas", "/scim/v2/ResourceTypes"} {
 		req := httptest.NewRequest(http.MethodGet, discPath, nil)
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s status=%d body=%s", discPath, rec.Code, rec.Body.String())
 		}
@@ -120,7 +123,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	createReq := httptest.NewRequest(http.MethodPost, "/scim/v2/Users", bytes.NewReader(createBody))
 	createReq.Header.Set("Content-Type", auth.SCIMMediaType)
 	createRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(createRec, createReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, createRec, createReq)
 	if createRec.Code != http.StatusCreated {
 		t.Fatalf("POST /scim/v2/Users status=%d body=%s", createRec.Code, createRec.Body.String())
 	}
@@ -137,7 +140,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	filterExpr := `userName eq "clara.quant@rawgo.internal" and active eq true`
 	filterReq := httptest.NewRequest(http.MethodGet, "/scim/v2/Users?filter="+url.QueryEscape(filterExpr), nil)
 	filterRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(filterRec, filterReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, filterRec, filterReq)
 	if filterRec.Code != http.StatusOK {
 		t.Fatalf("GET /scim/v2/Users?filter=... status=%d body=%s", filterRec.Code, filterRec.Body.String())
 	}
@@ -175,7 +178,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	bulkReq := httptest.NewRequest(http.MethodPost, "/scim/v2/Bulk", bytes.NewReader(bulkPayload))
 	bulkReq.Header.Set("Content-Type", auth.SCIMMediaType)
 	bulkRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(bulkRec, bulkReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, bulkRec, bulkReq)
 	if bulkRec.Code != http.StatusOK {
 		t.Fatalf("POST /scim/v2/Bulk status=%d body=%s", bulkRec.Code, bulkRec.Body.String())
 	}
@@ -193,7 +196,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	staleReq.Header.Set("Content-Type", auth.SCIMMediaType)
 	staleReq.Header.Set("If-Match", `W/"deadbeef0000staleetag"`)
 	staleRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(staleRec, staleReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, staleRec, staleReq)
 	if staleRec.Code != http.StatusPreconditionFailed {
 		t.Fatalf("expected 412 Precondition Failed for stale If-Match, got %d (%s)", staleRec.Code, staleRec.Body.String())
 	}
@@ -203,7 +206,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	patchReq.Header.Set("Content-Type", auth.SCIMMediaType)
 	patchReq.Header.Set("If-Match", etag1)
 	patchRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(patchRec, patchReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, patchRec, patchReq)
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("PATCH /scim/v2/Users/:id status=%d body=%s", patchRec.Code, patchRec.Body.String())
 	}
@@ -211,7 +214,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	// 2f. OpenID SSF Discovery + JWKS + Poll for session-revoked SET + Push SET delivery
 	ssfDiscReq := httptest.NewRequest(http.MethodGet, "/.well-known/ssf-configuration", nil)
 	ssfDiscRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(ssfDiscRec, ssfDiscReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, ssfDiscRec, ssfDiscReq)
 	if ssfDiscRec.Code != http.StatusOK || !strings.Contains(ssfDiscRec.Body.String(), "/ssf/jwks.json") {
 		t.Fatalf("GET /.well-known/ssf-configuration status=%d body=%s", ssfDiscRec.Code, ssfDiscRec.Body.String())
 	}
@@ -219,7 +222,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	pollReq := httptest.NewRequest(http.MethodPost, "/ssf/poll", strings.NewReader(`{"returnImmediately":true}`))
 	pollReq.Header.Set("Content-Type", "application/json")
 	pollRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(pollRec, pollReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, pollRec, pollReq)
 	if pollRec.Code != http.StatusOK {
 		t.Fatalf("POST /ssf/poll status=%d body=%s", pollRec.Code, pollRec.Body.String())
 	}
@@ -256,7 +259,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	pushReq := httptest.NewRequest(http.MethodPost, "/ssf/events", strings.NewReader(pushSET))
 	pushReq.Header.Set("Content-Type", auth.SecurityEventTokenMediaType)
 	pushRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(pushRec, pushReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, pushRec, pushReq)
 	if pushRec.Code != http.StatusAccepted {
 		t.Fatalf("POST /ssf/events status=%d body=%s", pushRec.Code, pushRec.Body.String())
 	}
@@ -267,12 +270,12 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	p1Req := httptest.NewRequest(http.MethodPost, "/api/treasury/frtb-pillar1", strings.NewReader(`{}`))
 	p1Req.Header.Set("Content-Type", "application/json")
 	p1Rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(p1Rec, p1Req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, p1Rec, p1Req)
 	if p1Rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/treasury/frtb-pillar1 status=%d body=%s", p1Rec.Code, p1Rec.Body.String())
 	}
 	var p1Out struct {
-		OK     bool                       `json:"ok"`
+		OK     bool                      `json:"ok"`
 		Report *ledger.FRTBPillar1Report `json:"report"`
 	}
 	if err := json.Unmarshal(p1Rec.Body.Bytes(), &p1Out); err != nil || !p1Out.OK || p1Out.Report == nil {
@@ -286,13 +289,13 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	camtReq := httptest.NewRequest(http.MethodPost, "/api/treasury/camt054-intraday", strings.NewReader(`{}`))
 	camtReq.Header.Set("Content-Type", "application/json")
 	camtRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(camtRec, camtReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, camtRec, camtReq)
 	if camtRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/treasury/camt054-intraday status=%d body=%s", camtRec.Code, camtRec.Body.String())
 	}
 	var camtOut struct {
-		OK             bool                                 `json:"ok"`
-		Camt054XML     string                               `json:"camt054_xml"`
+		OK             bool                                `json:"ok"`
+		Camt054XML     string                              `json:"camt054_xml"`
 		IntradayLadder *ledger.BCBS248IntradayLadderReport `json:"intraday_ladder"`
 	}
 	if err := json.Unmarshal(camtRec.Body.Bytes(), &camtOut); err != nil || !camtOut.OK || camtOut.IntradayLadder == nil {
@@ -308,7 +311,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	// 4a. POST /api/quant/pillar1-frost-fhe
 	quantReq := httptest.NewRequest(http.MethodPost, "/api/quant/pillar1-frost-fhe", nil)
 	quantRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(quantRec, quantReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, quantRec, quantReq)
 	if quantRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/quant/pillar1-frost-fhe status=%d body=%s", quantRec.Code, quantRec.Body.String())
 	}
@@ -320,7 +323,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	// 4b. POST /api/data/sqlite-v013-cdc-crdt
 	dataReq := httptest.NewRequest(http.MethodPost, "/api/data/sqlite-v013-cdc-crdt", nil)
 	dataRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(dataRec, dataReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, dataRec, dataReq)
 	if dataRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/data/sqlite-v013-cdc-crdt status=%d body=%s", dataRec.Code, dataRec.Body.String())
 	}
@@ -332,7 +335,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	// 4c. POST /api/ai/directed-octagon-buchi
 	aiReq := httptest.NewRequest(http.MethodPost, "/api/ai/directed-octagon-buchi", nil)
 	aiRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(aiRec, aiReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, aiRec, aiReq)
 	if aiRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/ai/directed-octagon-buchi status=%d body=%s", aiRec.Code, aiRec.Body.String())
 	}
@@ -344,7 +347,7 @@ func TestIncrement11AndWave6MVCEndToEnd(t *testing.T) {
 	// 4d. POST /api/scicomp/nodal-dg-mgrit
 	sciReq := httptest.NewRequest(http.MethodPost, "/api/scicomp/nodal-dg-mgrit", nil)
 	sciRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(sciRec, sciReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, sciRec, sciReq)
 	if sciRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/scicomp/nodal-dg-mgrit status=%d body=%s", sciRec.Code, sciRec.Body.String())
 	}

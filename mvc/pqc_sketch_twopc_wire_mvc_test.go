@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -30,6 +31,7 @@ func TestMVCPostQuantumLatticeCryptoProbabilisticSketchesTwoPhaseCommitAndZeroCo
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	if len(IntegratedPrimitives()) < 104 {
@@ -54,7 +56,7 @@ func TestMVCPostQuantumLatticeCryptoProbabilisticSketchesTwoPhaseCommitAndZeroCo
 	signReq := httptest.NewRequest(http.MethodPost, "/api/pqc/sign", bytes.NewReader(signBody))
 	signReq.Header.Set("Content-Type", "application/json")
 	signRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(signRec, signReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, signRec, signReq)
 	if signRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/pqc/sign status=%d body=%s", signRec.Code, signRec.Body.String())
 	}
@@ -76,7 +78,7 @@ func TestMVCPostQuantumLatticeCryptoProbabilisticSketchesTwoPhaseCommitAndZeroCo
 	obsReq := httptest.NewRequest(http.MethodPost, "/api/sketch/observe", bytes.NewReader(obsBody))
 	obsReq.Header.Set("Content-Type", "application/json")
 	obsRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(obsRec, obsReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, obsRec, obsReq)
 	if obsRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sketch/observe status=%d body=%s", obsRec.Code, obsRec.Body.String())
 	}
@@ -108,7 +110,7 @@ func TestMVCPostQuantumLatticeCryptoProbabilisticSketchesTwoPhaseCommitAndZeroCo
 	twopcReq := httptest.NewRequest(http.MethodPost, "/api/twopc/execute", bytes.NewReader(twopcBody))
 	twopcReq.Header.Set("Content-Type", "application/json")
 	twopcRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(twopcRec, twopcReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, twopcRec, twopcReq)
 	if twopcRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/twopc/execute status=%d body=%s", twopcRec.Code, twopcRec.Body.String())
 	}
@@ -138,7 +140,7 @@ func TestMVCPostQuantumLatticeCryptoProbabilisticSketchesTwoPhaseCommitAndZeroCo
 	sReq := httptest.NewRequest(http.MethodPost, "/api/wire/schema", bytes.NewReader(schemaV1))
 	sReq.Header.Set("Content-Type", "application/json")
 	sRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(sRec, sReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, sRec, sReq)
 	if sRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/wire/schema status=%d body=%s", sRec.Code, sRec.Body.String())
 	}
@@ -153,7 +155,7 @@ func TestMVCPostQuantumLatticeCryptoProbabilisticSketchesTwoPhaseCommitAndZeroCo
 	encReq := httptest.NewRequest(http.MethodPost, "/api/wire/encode", bytes.NewReader(encBody))
 	encReq.Header.Set("Content-Type", "application/json")
 	encRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(encRec, encReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, encRec, encReq)
 	if encRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/wire/encode status=%d body=%s", encRec.Code, encRec.Body.String())
 	}

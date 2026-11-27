@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -46,6 +47,7 @@ func TestMVCRaftConsensusHybridBM25HNSWRAGAndOTLPProfilerRootCauseEndToEnd(t *te
 	if err != nil {
 		t.Fatalf("New app: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	ctx := context.Background()
@@ -402,7 +404,9 @@ func TestMVCRaftConsensusHybridBM25HNSWRAGAndOTLPProfilerRootCauseEndToEnd(t *te
 	}
 
 	// Verify automated Root-Cause Analysis (RCA) correlation in /_rawgo/inspector/rca (401 anonymous, 200 admin)
-	anonRcaResp, err := http.Get(srv.URL + "/_rawgo/inspector/rca?trace_id=" + traceID)
+	anonClient := &http.Client{Transport: &http.Transport{}}
+	defer anonClient.CloseIdleConnections()
+	anonRcaResp, err := anonClient.Get(srv.URL + "/_rawgo/inspector/rca?trace_id=" + traceID)
 	if err != nil {
 		t.Fatalf("anonymous GET /_rawgo/inspector/rca: %v", err)
 	}

@@ -54,17 +54,30 @@ func TestMVCNexosJSIntegration(t *testing.T) {
 	ts := httptest.NewServer(app.Router)
 	defer ts.Close()
 
+	studioTok, err := app.TokenSigner.Sign("nexos-operator", 3600*1e9, nil)
+	if err != nil {
+		t.Fatalf("TokenSigner.Sign: %v", err)
+	}
+
 	for _, tc := range []struct {
 		path   string
 		substr string
+		auth   bool
 	}{
-		{"/_nexos/app", `data-nexos-island="mvc-status-island"`},
-		{"/_nexos/static", `data-nexos-static="true"`},
-		{"/_nexos/stream", `data-nexos-stream-chunk="chunk-1"`},
-		{"/_nexos/client", `data-nexos-client-root="true"`},
-		{"/_nexos/studio?area=overview", `"kind":"nexos.aggregate-studio"`},
+		{"/_nexos/app", `data-nexos-island="mvc-status-island"`, false},
+		{"/_nexos/static", `data-nexos-static="true"`, false},
+		{"/_nexos/stream", `data-nexos-stream-chunk="chunk-1"`, false},
+		{"/_nexos/client", `data-nexos-client-root="true"`, false},
+		{"/_nexos/studio?area=overview", `"kind":"nexos.aggregate-studio"`, true},
 	} {
-		resp, err := http.Get(ts.URL + tc.path)
+		req, err := http.NewRequest(http.MethodGet, ts.URL+tc.path, nil)
+		if err != nil {
+			t.Fatalf("NewRequest %s failed: %v", tc.path, err)
+		}
+		if tc.auth {
+			req.Header.Set("Authorization", "Bearer "+studioTok)
+		}
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatalf("GET %s failed: %v", tc.path, err)
 		}

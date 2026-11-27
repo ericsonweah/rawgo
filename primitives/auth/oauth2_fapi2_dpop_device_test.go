@@ -15,9 +15,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -980,18 +977,6 @@ func TestOAuth2DynamicClientRegistrationAndDiscovery(t *testing.T) {
 }
 
 func TestDPoPWebCryptoLiveGoInterop(t *testing.T) {
-	if os.Getenv("RAWGO_SKIP_NODE") == "1" {
-		t.Skip("skipping live Node WebCrypto DPoP interop test because RAWGO_SKIP_NODE=1")
-	}
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("skipping live Node WebCrypto DPoP interop test because node is not in PATH")
-	}
-	scriptPath := filepath.Clean(filepath.Join("..", "..", "frontend", "tools", "test-dpop-webcrypto.mjs"))
-	if _, err := os.Stat(scriptPath); err != nil {
-		t.Skipf("skipping interop test; script not found at %s", scriptPath)
-	}
-
 	ctx := context.Background()
 	authn, err := NewAuthenticator(DefaultConfig())
 	if err != nil {
@@ -1016,12 +1001,11 @@ func TestDPoPWebCryptoLiveGoInterop(t *testing.T) {
 		t.Fatalf("AuthenticatePassword: %v", err)
 	}
 
-	var srv *OAuth2Server
 	topMux := http.NewServeMux()
 	ts := httptest.NewServer(topMux)
 	defer ts.Close()
 
-	srv, err = NewOAuth2Server(OAuth2ServerConfig{
+	srv, err := NewOAuth2Server(OAuth2ServerConfig{
 		Issuer:           ts.URL,
 		DefaultAudience:  ts.URL + "/api",
 		Store:            authn.Store(),
@@ -1067,19 +1051,129 @@ func TestDPoPWebCryptoLiveGoInterop(t *testing.T) {
 		})
 	})))
 
-	cmd := exec.CommandContext(
-		ctx,
-		nodeBin,
-		scriptPath,
-		"--go-server", ts.URL,
-		"--client-id", "spa-fapi2",
-		"--redirect-uri", "http://127.0.0.1:5173/callback",
-	)
-	out, err := cmd.CombinedOutput()
+	// Pure-Go RFC 9449 + FAPI 2.0 PAR + PKCE + DPoP-Nonce + Resource Server end-to-end flow (zero sibling dependencies)
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("live WebCrypto DPoPClient <-> Go OAuth2Server interop failed: %v\nOutput:\n%s", err, string(out))
+		t.Fatalf("GenerateKey: %v", err)
 	}
-	t.Logf("%s", strings.TrimSpace(string(out)))
+	expectedJKT, err := ComputeJWKThumbprintSHA256(testECPublicJWK(&priv.PublicKey))
+	if err != nil {
+		t.Fatalf("ComputeJWKThumbprintSHA256: %v", err)
+	}
+	verifier := "dpop-fapi2-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+	s256 := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(s256[:])
+
+	parForm := url.Values{
+		"client_id":             {"spa-fapi2"},
+		"response_type":         {"code"},
+		"redirect_uri":          {"http://127.0.0.1:5173/callback"},
+		"scope":                 {"openid profile orders:read"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"state":                 {"state-fapi2-1"},
+	}
+
+	// 1. PAR without nonce -> 400 use_dpop_nonce + DPoP-Nonce header
+	parProof1 := signTestDPoPES256(t, priv, nil, http.MethodPost, ts.URL+"/oauth/par", time.Now().UTC(), "jti-par-1", "", "", false)
+	parReq1, _ := http.NewRequest(http.MethodPost, ts.URL+"/oauth/par", strings.NewReader(parForm.Encode()))
+	parReq1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	parReq1.Header.Set("DPoP", parProof1)
+	parResp1, err := ts.Client().Do(parReq1)
+	if err != nil {
+		t.Fatalf("PAR 1 Do: %v", err)
+	}
+	_ = parResp1.Body.Close()
+	nonce1 := strings.TrimSpace(parResp1.Header.Get("DPoP-Nonce"))
+	if parResp1.StatusCode != http.StatusBadRequest || nonce1 == "" {
+		t.Fatalf("expected 400 + DPoP-Nonce on initial PAR, got status=%d nonce=%q", parResp1.StatusCode, nonce1)
+	}
+
+	// 2. Retry PAR with server-issued DPoP-Nonce -> 201 Created
+	parProof2 := signTestDPoPES256(t, priv, nil, http.MethodPost, ts.URL+"/oauth/par", time.Now().UTC(), "jti-par-2", "", nonce1, false)
+	parReq2, _ := http.NewRequest(http.MethodPost, ts.URL+"/oauth/par", strings.NewReader(parForm.Encode()))
+	parReq2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	parReq2.Header.Set("DPoP", parProof2)
+	parResp2, err := ts.Client().Do(parReq2)
+	if err != nil {
+		t.Fatalf("PAR 2 Do: %v", err)
+	}
+	var parOut struct {
+		RequestURI string `json:"request_uri"`
+	}
+	_ = json.NewDecoder(parResp2.Body).Decode(&parOut)
+	_ = parResp2.Body.Close()
+	if parResp2.StatusCode != http.StatusCreated || parOut.RequestURI == "" {
+		t.Fatalf("expected 201 + request_uri on PAR retry, got status=%d out=%+v", parResp2.StatusCode, parOut)
+	}
+
+	// 3. Authorize using PAR request_uri -> 302 with authorization code
+	noRedir := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	authzURL := ts.URL + "/oauth/authorize?client_id=spa-fapi2&request_uri=" + url.QueryEscape(parOut.RequestURI)
+	authzResp, err := noRedir.Get(authzURL)
+	if err != nil {
+		t.Fatalf("Authorize GET: %v", err)
+	}
+	_ = authzResp.Body.Close()
+	loc, err := url.Parse(authzResp.Header.Get("Location"))
+	if err != nil || loc.Query().Get("code") == "" {
+		t.Fatalf("expected redirect with code, got status=%d loc=%q", authzResp.StatusCode, authzResp.Header.Get("Location"))
+	}
+	authCode := loc.Query().Get("code")
+
+	// 4. Token exchange with DPoP proof + nonce -> sender-constrained access token
+	tokForm := url.Values{
+		"grant_type":    {GrantTypeAuthorizationCode},
+		"client_id":     {"spa-fapi2"},
+		"code":          {authCode},
+		"redirect_uri":  {"http://127.0.0.1:5173/callback"},
+		"code_verifier": {verifier},
+	}
+	tokNonce := strings.TrimSpace(parResp2.Header.Get("DPoP-Nonce"))
+	if tokNonce == "" {
+		tokNonce = nonce1
+	}
+	tokProof := signTestDPoPES256(t, priv, nil, http.MethodPost, ts.URL+"/oauth/token", time.Now().UTC(), "jti-tok-1", "", tokNonce, false)
+	tokReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/oauth/token", strings.NewReader(tokForm.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokReq.Header.Set("DPoP", tokProof)
+	tokResp, err := ts.Client().Do(tokReq)
+	if err != nil {
+		t.Fatalf("Token Do: %v", err)
+	}
+	var tokOut struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+	}
+	_ = json.NewDecoder(tokResp.Body).Decode(&tokOut)
+	_ = tokResp.Body.Close()
+	if tokResp.StatusCode != http.StatusOK || !strings.EqualFold(tokOut.TokenType, "DPoP") || tokOut.AccessToken == "" {
+		t.Fatalf("expected 200 DPoP token, got status=%d out=%+v", tokResp.StatusCode, tokOut)
+	}
+
+	// 5. Call DPoP-protected resource server (challenge for resource nonce if required, then 200 OK)
+	resNonce := strings.TrimSpace(tokResp.Header.Get("DPoP-Nonce"))
+	callOrders := func(jti, n string) (*http.Response, map[string]any) {
+		p := signTestDPoPES256(t, priv, nil, http.MethodGet, ts.URL+"/api/orders", time.Now().UTC(), jti, tokOut.AccessToken, n, false)
+		r, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/orders", nil)
+		r.Header.Set("Authorization", "DPoP "+tokOut.AccessToken)
+		r.Header.Set("DPoP", p)
+		resp, dErr := ts.Client().Do(r)
+		if dErr != nil {
+			t.Fatalf("GET /api/orders: %v", dErr)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		_ = resp.Body.Close()
+		return resp, body
+	}
+	resResp, resBody := callOrders("jti-api-1", resNonce)
+	if resResp.StatusCode == http.StatusUnauthorized && resResp.Header.Get("DPoP-Nonce") != "" {
+		resResp, resBody = callOrders("jti-api-2", resResp.Header.Get("DPoP-Nonce"))
+	}
+	if resResp.StatusCode != http.StatusOK || resBody["jkt"] != expectedJKT || resBody["account_id"] != loginRes.Principal.AccountID {
+		t.Fatalf("expected 200 OK from /api/orders with matching JKT, got status=%d body=%+v", resResp.StatusCode, resBody)
+	}
 }
 
 func BenchmarkComputeJWKThumbprintSHA256(b *testing.B) {

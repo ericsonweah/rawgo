@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -67,6 +68,7 @@ func TestMVCGoStrengthsWave3AndSQLiteV040EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New appA: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, appA.TokenSigner)
 	appAClosed := false
 	defer func() {
 		if !appAClosed {
@@ -114,7 +116,7 @@ func TestMVCGoStrengthsWave3AndSQLiteV040EndToEnd(t *testing.T) {
 
 	inspReq := httptest.NewRequest(http.MethodGet, "/api/lsm/inspect", nil)
 	inspRec := httptest.NewRecorder()
-	appA.Router.ServeHTTP(inspRec, inspReq)
+	requesttest.ServeBearer(t, appA.TokenSigner, appA.Router, inspRec, inspReq)
 	if inspRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/lsm/inspect = %d: %s", inspRec.Code, inspRec.Body.String())
 	}
@@ -193,7 +195,7 @@ func TestMVCGoStrengthsWave3AndSQLiteV040EndToEnd(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 		return rec
 	}
 

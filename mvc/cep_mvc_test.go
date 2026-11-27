@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +37,7 @@ func TestMVCCEPWindowedPipelinesWatermarksLateRefinementsTemporalPatternsStreamJ
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
 	}

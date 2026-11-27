@@ -8,14 +8,14 @@ Per `AGENTS.md` ("RawGo-owned implementation may be incorporated from one primit
 
 | Concept in `primitives/push` | RawGo Origin | Adaptations Specific to `rawgo-push` |
 |---|---|---|
-| Outbound SSRF & DNS-Rebinding Guard ([`DestinationPolicy`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/push/security_boundary.go)) | Evolved from RawGo-owned patterns in [`primitives/security/outbound_and_upload.go`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/security/outbound_and_upload.go) (`SSRFSafePolicy`) and [`primitives/discovery/security.go`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/discovery/security.go) (`DestinationPolicy`) | Tailored for RFC 8030 capability endpoints: HTTPS-only default, port 443 default, mandatory non-root capability path check, default `3xx` redirect blocking (`ErrRedirectBlocked`), cross-origin `Authorization`/`Crypto-Key` stripping, and injectable `LookupIP` pre-connect DNS rebinding verification. |
-| ES256 Fixed 64-Byte `R \|\| S` JWS Signing & Verification ([`vapid.go`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/push/vapid.go)) | Evolved from RawGo-owned JWS ES256 patterns in [`primitives/jwt/algorithms.go`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/jwt/algorithms.go) and [`primitives/security/jwt.go`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/security/jwt.go) | Specialized for RFC 8292 VAPID (`{"typ":"JWT","alg":"ES256"}`), `aud` origin validation, `mailto:`/`https:` `sub` validation, `<= 24h` `exp` enforcement, `Authorization: vapid t=..., k=...` formatting, and origin-isolated `VAPIDTokenCache`. |
+| Outbound SSRF & DNS-Rebinding Guard ([`DestinationPolicy`](./security_boundary.go)) | Evolved from RawGo-owned patterns in [`primitives/security/outbound_and_upload.go`](../security/outbound_and_upload.go) (`SSRFSafePolicy`) and [`primitives/discovery/security.go`](../discovery/security.go) (`DestinationPolicy`) | Tailored for RFC 8030 capability endpoints: HTTPS-only default, port 443 default, mandatory non-root capability path check, default `3xx` redirect blocking (`ErrRedirectBlocked`), cross-origin `Authorization`/`Crypto-Key` stripping, and injectable `LookupIP` pre-connect DNS rebinding verification. |
+| ES256 Fixed 64-Byte `R \|\| S` JWS Signing & Verification ([`vapid.go`](./vapid.go)) | Evolved from RawGo-owned JWS ES256 patterns in [`primitives/jwt/algorithms.go`](../jwt/algorithms.go) and [`primitives/security/jwt.go`](../security/jwt.go) | Specialized for RFC 8292 VAPID (`{"typ":"JWT","alg":"ES256"}`), `aud` origin validation, `mailto:`/`https:` `sub` validation, `<= 24h` `exp` enforcement, `Authorization: vapid t=..., k=...` formatting, and origin-isolated `VAPIDTokenCache`. |
 
 ---
 
 ## 2. Authoritative Published Test Vector Provenance
 
-All cryptographic interoperability vectors in [`rfc_vectors_test.go`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/push/rfc_vectors_test.go) are taken directly from published IETF RFC specifications:
+All cryptographic interoperability vectors in [`rfc_vectors_test.go`](./rfc_vectors_test.go) are taken directly from published IETF RFC specifications:
 
 1. **RFC 8291 Section 5 & Appendix A** (*Message Encryption for Web Push*):
    - Plaintext: `"When I grow up, I want to be a watermelon"`

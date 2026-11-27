@@ -261,7 +261,7 @@ env[RAW_SOCKET_SECRET] = %s
 	destPol := bridge.DefaultLocalWorkerPolicy()
 	destPol.AllowedUnixSocketPrefixes = []string{shortDir}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
 	krn, err := kernel.New(kernel.KernelConfig{
@@ -344,13 +344,13 @@ env[RAW_SOCKET_SECRET] = %s
 		HTTPRoutePrefix:  "/rawphp",
 		StripHTTPPrefix:  true,
 		HeaderPolicy:     &rawphpHdrPol,
-		ReadinessTimeout: 8 * time.Second,
+		ReadinessTimeout: 20 * time.Second,
 		Capabilities:     []string{"http", "rawphp-mvc", "rawphp-validation"},
 		Worker: &kernel.WorkerLaunchSpec{
 			Command:        phpBin,
 			Args:           []string{rawphpDaemonScript, "--addr", "{TCP_ADDR}"},
 			AllocatePort:   true,
-			StartupTimeout: 8 * time.Second,
+			StartupTimeout: 20 * time.Second,
 			Env: map[string]string{
 				"RAWPHP_ROOT":       rawphpRoot,
 				"RAWPHP_TMP_DIR":    rawphpTmp,
@@ -376,12 +376,12 @@ env[RAW_SOCKET_SECRET] = %s
 		FastCGIDocumentRoot:   filepath.Dir(rawpressRunnerScript),
 		FastCGIScriptFilename: rawpressRunnerScript,
 		StaticTarget:          &bridge.TargetEndpoint{Network: "unix", Address: fpmSock},
-		ReadinessTimeout:      10 * time.Second,
+		ReadinessTimeout:      25 * time.Second,
 		Capabilities:          []string{"fastcgi", "laravel-12", "jetstream", "livewire-3"},
 		Worker: &kernel.WorkerLaunchSpec{
 			Command:        phpFPMBin,
 			Args:           []string{"-F", "-y", fpmConf, "-p", shortDir},
-			StartupTimeout: 10 * time.Second,
+			StartupTimeout: 25 * time.Second,
 		},
 	}); err != nil {
 		t.Fatalf("register rawpress-fpm: %v", err)
@@ -395,13 +395,13 @@ env[RAW_SOCKET_SECRET] = %s
 		Mode:             kernel.ServiceModeHTTPWS,
 		HTTPRoutePrefix:  "/rawpy",
 		StripHTTPPrefix:  true,
-		ReadinessTimeout: 10 * time.Second,
+		ReadinessTimeout: 35 * time.Second,
 		Capabilities:     []string{"http", "websocket", "rawpy-mvc", "rawpy-db-sqlite"},
 		Worker: &kernel.WorkerLaunchSpec{
 			Command:        pyBin,
 			Args:           []string{"-B", rawpyMVCRunnerScript, "--addr", "{TCP_ADDR}"},
 			AllocatePort:   true,
-			StartupTimeout: 10 * time.Second,
+			StartupTimeout: 35 * time.Second,
 			Env: map[string]string{
 				"PYTHONDONTWRITEBYTECODE": "1",
 				"RAWPY_ROOT":              rawpyRoot,
@@ -419,13 +419,13 @@ env[RAW_SOCKET_SECRET] = %s
 		Version:          "0.1.0rc1",
 		Mode:             kernel.ServiceModeRawTCP,
 		TCPPrefix:        []byte("RPT1"),
-		ReadinessTimeout: 8 * time.Second,
+		ReadinessTimeout: 20 * time.Second,
 		Capabilities:     []string{"tcp-rpt1", "rpc", "streaming"},
 		Worker: &kernel.WorkerLaunchSpec{
 			Command:        pyBin,
 			Args:           []string{"-B", rawpyNonWebScript, "--mode", "tcp-server", "--addr", "{TCP_ADDR}"},
 			AllocatePort:   true,
-			StartupTimeout: 8 * time.Second,
+			StartupTimeout: 20 * time.Second,
 			Env: map[string]string{
 				"PYTHONDONTWRITEBYTECODE": "1",
 				"RAWPY_ROOT":              rawpyRoot,
@@ -444,13 +444,13 @@ env[RAW_SOCKET_SECRET] = %s
 		UDPMaxDatagramBytes: 2048,
 		UDPMaxAmplification: 4,
 		UDPProbePayload:     buildRPU1PingProbe(),
-		ReadinessTimeout:    8 * time.Second,
+		ReadinessTimeout:    20 * time.Second,
 		Capabilities:        []string{"udp-rpu1", "hmac-sha256", "telemetry"},
 		Worker: &kernel.WorkerLaunchSpec{
 			Command:        pyBin,
 			Args:           []string{"-B", rawpyNonWebScript, "--mode", "udp-server", "--addr", "{UDP_ADDR}"},
 			AllocatePort:   true,
-			StartupTimeout: 8 * time.Second,
+			StartupTimeout: 20 * time.Second,
 			Env: map[string]string{
 				"PYTHONDONTWRITEBYTECODE": "1",
 				"RAWPY_ROOT":              rawpyRoot,

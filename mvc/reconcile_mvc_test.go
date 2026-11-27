@@ -331,6 +331,7 @@ func TestMVCDistributedSagaCompensatingTransactionsPivotSemanticsIdempotentKeysA
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	if err := AutoMigrate[SagaTestOrder](ctx, app); err != nil {
 		t.Fatalf("AutoMigrate SagaTestOrder: %v", err)
 	}
@@ -454,7 +455,7 @@ func TestMVCDistributedSagaCompensatingTransactionsPivotSemanticsIdempotentKeysA
 	// Simulate a tenant already authorized by the application boundary.
 	reqExec = reqExec.WithContext(store.WithTenant(reqExec.Context(), "tenant-alpha"))
 	recExec := httptest.NewRecorder()
-	app.ServeHTTP(recExec, reqExec)
+	requesttest.ServeBearer(t, app.TokenSigner, app, recExec, reqExec)
 	if recExec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sagas/execute failed: code=%d body=%s", recExec.Code, recExec.Body.String())
 	}
@@ -472,7 +473,7 @@ func TestMVCDistributedSagaCompensatingTransactionsPivotSemanticsIdempotentKeysA
 	// Simulate a tenant already authorized by the application boundary.
 	reqInspectBeta = reqInspectBeta.WithContext(store.WithTenant(reqInspectBeta.Context(), "tenant-beta"))
 	recInspectBeta := httptest.NewRecorder()
-	app.ServeHTTP(recInspectBeta, reqInspectBeta)
+	requesttest.ServeBearer(t, app.TokenSigner, app, recInspectBeta, reqInspectBeta)
 	if recInspectBeta.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden when tenant-beta inspects tenant-alpha's saga, got %d (%s)", recInspectBeta.Code, recInspectBeta.Body.String())
 	}
@@ -550,7 +551,7 @@ func TestMVCDistributedSagaCompensatingTransactionsPivotSemanticsIdempotentKeysA
 	reqComp := httptest.NewRequest(http.MethodPost, "/api/sagas/compensate", bytes.NewReader(compBody))
 	reqComp.Header.Set("Content-Type", "application/json")
 	recComp := httptest.NewRecorder()
-	app.ServeHTTP(recComp, reqComp)
+	requesttest.ServeBearer(t, app.TokenSigner, app, recComp, reqComp)
 	if recComp.Code != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict when compensating post-pivot saga, got %d (%s)", recComp.Code, recComp.Body.String())
 	}

@@ -883,6 +883,7 @@ func TestUpgradeProgramWorkflowC_FinancialLoansAndUnifiedCPUBudgetFairness(t *te
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 
 	// Configure tight CPUExecutionBudget (MaxConcurrent=2, MaxQueued=4) to verify deterministic fairness & 503 shedding.
 	app.CPUBudget = rawunified.NewCPUExecutionBudget(rawunified.CPUExecutionConfig{
@@ -896,7 +897,7 @@ func TestUpgradeProgramWorkflowC_FinancialLoansAndUnifiedCPUBudgetFairness(t *te
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 		return rec
 	}
 
@@ -1009,7 +1010,7 @@ func TestUpgradeProgramWorkflowC_FinancialLoansAndUnifiedCPUBudgetFairness(t *te
 
 	// Verify Trial Balance & Balance Sheet accounting equation (Balanced == true)!
 	recTB := httptest.NewRecorder()
-	app.Router.ServeHTTP(recTB, httptest.NewRequest(http.MethodGet, "/api/ledger/trial-balance?currency=USD", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recTB, httptest.NewRequest(http.MethodGet, "/api/ledger/trial-balance?currency=USD", nil))
 	var tb ledger.TrialBalanceReport
 	_ = json.Unmarshal(recTB.Body.Bytes(), &tb)
 	if !tb.Balanced || tb.TotalDebitMinor != tb.TotalCreditMinor {
@@ -1017,7 +1018,7 @@ func TestUpgradeProgramWorkflowC_FinancialLoansAndUnifiedCPUBudgetFairness(t *te
 	}
 
 	recBS := httptest.NewRecorder()
-	app.Router.ServeHTTP(recBS, httptest.NewRequest(http.MethodGet, "/api/ledger/balance-sheet?currency=USD", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, recBS, httptest.NewRequest(http.MethodGet, "/api/ledger/balance-sheet?currency=USD", nil))
 	var bs ledger.BalanceSheetReport
 	_ = json.Unmarshal(recBS.Body.Bytes(), &bs)
 	if !bs.Balanced {
@@ -1156,6 +1157,7 @@ func TestUpgradeProgramWorkflowD_StandaloneVsMVCPublicAPIParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	state := map[string]any{
@@ -1208,7 +1210,7 @@ func TestUpgradeProgramWorkflowD_StandaloneVsMVCPublicAPIParity(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/ledger/loans/amortize", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	var mvcSched ledger.AmortizationSchedule
 	_ = json.Unmarshal(rec.Body.Bytes(), &mvcSched)
 	if standSched.TotalInterestMinor != mvcSched.TotalInterestMinor || len(standSched.Installments) != len(mvcSched.Installments) {

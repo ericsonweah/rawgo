@@ -43,12 +43,14 @@ func TestSQLiteV020MVCIntegration_WALCTEsAlterAndForeignKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	// 1. Verify /_rawgo/sqlite/status reports v0.4.0 and all graduated SQLite capabilities.
 	statusReq := httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil)
 	statusRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(statusRec, statusReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, statusRec, statusReq)
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("GET /_rawgo/sqlite/status = %d: %s", statusRec.Code, statusRec.Body.String())
 	}
@@ -234,7 +236,7 @@ func TestSQLiteV020MVCIntegration_WALCTEsAlterAndForeignKeys(t *testing.T) {
 	inspectReq.Header.Set("X-Requested-With", "XMLHttpRequest")
 	requesttest.AddCSRF(t, app.CSRF, inspectReq)
 	inspectRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(inspectRec, inspectReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, inspectRec, inspectReq)
 	if inspectRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sqlite/inspect = %d: %s", inspectRec.Code, inspectRec.Body.String())
 	}
@@ -554,6 +556,8 @@ func TestSQLiteV030MVCIntegration_TriggersViewsFTS5AndAttachDatabase(t *testing.
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -680,7 +684,7 @@ func TestSQLiteV030MVCIntegration_TriggersViewsFTS5AndAttachDatabase(t *testing.
 	inspectReq.Header.Set("X-Requested-With", "XMLHttpRequest")
 	requesttest.AddCSRF(t, app.CSRF, inspectReq)
 	inspectRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(inspectRec, inspectReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, inspectRec, inspectReq)
 	if inspectRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sqlite/inspect = %d: %s", inspectRec.Code, inspectRec.Body.String())
 	}

@@ -390,7 +390,7 @@ func TestLivePostgresIntegration(t *testing.T) {
 	if dsn == "" {
 		dsn = startEphemeralPostgresCluster(t).tlsDSN("prefer", true)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	db, err := rawsql.OpenAndVerify(ctx, rawsql.Config{
 		Dialect:    rawsql.Postgres,

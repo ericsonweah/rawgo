@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -30,6 +31,7 @@ func TestMVCLSMStorageStreamBrokerPolicyEngineAndNoiseMeshTunnelEndToEnd(t *test
 	if err != nil {
 		t.Fatalf("New app: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	ctx := context.Background()
@@ -83,7 +85,7 @@ func TestMVCLSMStorageStreamBrokerPolicyEngineAndNoiseMeshTunnelEndToEnd(t *test
 	// Verify HTTP /api/lsm/scan endpoint
 	scanReq := httptest.NewRequest(http.MethodGet, "/api/lsm/scan?prefix=tenant:acme:account:00", nil)
 	scanRec := httptest.NewRecorder()
-	app.ServeHTTP(scanRec, scanReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app, scanRec, scanReq)
 	if scanRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/lsm/scan status=%d body=%s", scanRec.Code, scanRec.Body.String())
 	}
@@ -194,7 +196,7 @@ func TestMVCLSMStorageStreamBrokerPolicyEngineAndNoiseMeshTunnelEndToEnd(t *test
 	evalReq := httptest.NewRequest(http.MethodPost, "/api/policy/evaluate", bytes.NewReader(evalBody))
 	evalReq.Header.Set("Content-Type", "application/json")
 	evalRec := httptest.NewRecorder()
-	app.ServeHTTP(evalRec, evalReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app, evalRec, evalReq)
 	if evalRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/policy/evaluate status=%d body=%s", evalRec.Code, evalRec.Body.String())
 	}
@@ -223,7 +225,7 @@ func TestMVCLSMStorageStreamBrokerPolicyEngineAndNoiseMeshTunnelEndToEnd(t *test
 	rekeyReq := httptest.NewRequest(http.MethodPost, "/api/mesh/rekey", bytes.NewReader(rekeyBody))
 	rekeyReq.Header.Set("Content-Type", "application/json")
 	rekeyRec := httptest.NewRecorder()
-	app.ServeHTTP(rekeyRec, rekeyReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app, rekeyRec, rekeyReq)
 	if rekeyRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/mesh/rekey status=%d body=%s", rekeyRec.Code, rekeyRec.Body.String())
 	}
@@ -236,7 +238,7 @@ func TestMVCLSMStorageStreamBrokerPolicyEngineAndNoiseMeshTunnelEndToEnd(t *test
 	sendReq := httptest.NewRequest(http.MethodPost, "/api/mesh/send", bytes.NewReader(sendBody))
 	sendReq.Header.Set("Content-Type", "application/json")
 	sendRec := httptest.NewRecorder()
-	app.ServeHTTP(sendRec, sendReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app, sendRec, sendReq)
 	if sendRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/mesh/send status=%d body=%s", sendRec.Code, sendRec.Body.String())
 	}

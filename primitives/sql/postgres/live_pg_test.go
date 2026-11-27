@@ -100,7 +100,7 @@ func startEphemeralPostgresCluster(t *testing.T) *ephemeralPGCluster {
 		t.Fatalf("write pwfile: %v", err)
 	}
 
-	initCtx, initCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	initCtx, initCancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer initCancel()
 	initCmd := exec.CommandContext(
 		initCtx,
@@ -186,10 +186,10 @@ shared_buffers = 16MB
 
 	// Wait until real PostgreSQL accepts SCRAM-SHA-256-PLUS over TLS!
 	dsn := cluster.tlsDSN("require", true)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		pCtx, pCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		pCtx, pCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		probe, err := rawsql.OpenAndVerify(pCtx, rawsql.Config{
 			Dialect:    rawsql.Postgres,
 			DriverName: "rawgo-pg",

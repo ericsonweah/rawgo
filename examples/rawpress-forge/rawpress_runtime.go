@@ -913,24 +913,76 @@ func (f *ForgeApp) stageRawPressReleaseDirectory(ctx context.Context, site Forge
 	if err := os.Symlink(filepath.Join(site.RootDir, "shared", "bridge.env"), filepath.Join(rpDst, ".env")); err != nil {
 		return "", err
 	}
-	if err := os.Symlink(filepath.Join(tc.PluginSource, "public"), filepath.Join(rpDst, "public")); err != nil {
-		return "", err
+	for _, symDir := range []string{"public", "backends", "scripts", "views"} {
+		srcSym := filepath.Join(tc.PluginSource, symDir)
+		if st, err := os.Stat(srcSym); err == nil && st.IsDir() {
+			if err := os.Symlink(srcSym, filepath.Join(rpDst, symDir)); err != nil {
+				return "", err
+			}
+		}
 	}
 
-	cloneTree := func(src, dst string) error {
+	var cloneTree func(src, dst string) error
+	cloneTree = func(src, dst string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		switch runtime.GOOS {
 		case "darwin":
-			if cmd := exec.CommandContext(ctx, "cp", "-cR", src, dst); cmd.Run() == nil {
+			if cmd := exec.CommandContext(ctx, "cp", "-cRP", src, dst); cmd.Run() == nil {
 				return nil
 			}
+			_ = os.RemoveAll(dst)
 		case "linux":
 			if cmd := exec.CommandContext(ctx, "cp", "-a", "--reflink=auto", src, dst); cmd.Run() == nil {
 				return nil
 			}
+			_ = os.RemoveAll(dst)
 		}
-		cmd := exec.CommandContext(ctx, "cp", "-R", src, dst)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("cp -R %s -> %s: %w (%s)", src, dst, err, string(out))
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			return err
+		}
+		for _, ent := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			eName := ent.Name()
+			if eName == ".git" || eName == "node_modules" || eName == ".DS_Store" || eName == "backups" || eName == "cache" || eName == "logs" {
+				continue
+			}
+			sPath := filepath.Join(src, eName)
+			dPath := filepath.Join(dst, eName)
+			if ent.Type()&os.ModeSymlink != 0 {
+				linkTarget, lErr := os.Readlink(sPath)
+				if lErr != nil {
+					return lErr
+				}
+				if err := os.Symlink(linkTarget, dPath); err != nil {
+					return err
+				}
+				continue
+			}
+			if ent.IsDir() {
+				if err := cloneTree(sPath, dPath); err != nil {
+					return err
+				}
+				continue
+			}
+			info, iErr := ent.Info()
+			if iErr != nil {
+				return iErr
+			}
+			data, rErr := os.ReadFile(sPath)
+			if rErr != nil {
+				return rErr
+			}
+			if err := os.WriteFile(dPath, data, info.Mode().Perm()); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -950,9 +1002,12 @@ func (f *ForgeApp) stageRawPressReleaseDirectory(ctx context.Context, site Forge
 	}
 	for _, entry := range srcEntries {
 		name := entry.Name()
+		if name == ".git" || name == "node_modules" || name == ".DS_Store" {
+			continue
+		}
 		s := filepath.Join(tc.PluginSource, "src", name)
 		d := filepath.Join(rpDst, "src", name)
-		if strings.HasPrefix(name, "rawnode-") || strings.HasPrefix(name, "rwnode-") {
+		if name == "nexosjs" || strings.HasPrefix(name, "rawnode-") || strings.HasPrefix(name, "rwnode-") {
 			if err := os.Symlink(s, d); err != nil {
 				return "", err
 			}
@@ -1010,7 +1065,7 @@ func (f *ForgeApp) stageRawPressReleaseDirectory(ctx context.Context, site Forge
 	}
 
 	// Install release mu-plugin:
-	// - Always registers the authenticated management health probe `/__rawpress/forge-health` (requiring `X-Raw-Secret`).
+	// - Always registers the authenticated management health probe `/__forge-health` (and `/__rawpress/forge-health` alias) requiring `X-Forge-Secret` or `X-Raw-Secret`.
 	// - Only registers `/__forge/page`, `/__forge/db-state`, `/__forge/db-action`, and `/__forge/broadcast`
 	//   when `DeployReleasePayload.EnableTestProbes == true` (`FORGE_ENABLE_TEST_PROBES === true`).
 	muPluginCode := fmt.Sprintf(`<?php
@@ -1062,7 +1117,7 @@ add_action('init', function () {
     }
 
     // Authenticated production management health endpoint (requires X-Forge-Secret or X-Raw-Secret header matching RAW_SOCKET_SECRET)
-    \RawPress\Routing\Router::get('/__rawpress/forge-health', function ($request) {
+    $forgeHealthHandler = function ($request) {
         $expectedSecret = defined('RAW_SOCKET_SECRET') ? (string) RAW_SOCKET_SECRET : (string) getenv('RAW_SOCKET_SECRET');
         $providedSecret = '';
         if (!empty($_SERVER['HTTP_X_FORGE_SECRET'])) {
@@ -1092,7 +1147,9 @@ add_action('init', function () {
             'X-Forge-Release' => FORGE_RELEASE_ID,
             'X-Forge-Worker-PID' => (string) getmypid(),
         ]);
-    });
+    };
+    \RawPress\Routing\Router::get('/__forge-health', $forgeHealthHandler);
+    \RawPress\Routing\Router::get('/__rawpress/forge-health', $forgeHealthHandler);
 
     if (!FORGE_ENABLE_TEST_PROBES) {
         return;
@@ -1352,7 +1409,7 @@ func (f *ForgeApp) reloadRawPressSiteRuntimeFenced(ctx context.Context, fence qu
 	newBridgePID := cmd.Process.Pid
 	_ = cmd.Process.Release()
 
-	// Wait for new bridge readiness via GET /__rawpress/status and GET /__rawpress/forge-health (with X-Raw-Secret)
+	// Wait for new bridge readiness via GET /__rawpress/status and GET /__forge-health (with X-Forge-Secret / X-Raw-Secret)
 	bridgeBaseURL := fmt.Sprintf("http://127.0.0.1:%d", newBridgePort)
 	ready := false
 	var postWorkerPID int
@@ -1452,7 +1509,7 @@ func checkRawPressBridgeReady(baseURL, secret string) bool {
 func probeSiteReleaseReady(baseURL, secret string) (releaseID string, workerPID int, err error) {
 	client := &http.Client{Timeout: 2 * time.Second}
 	if secret != "" {
-		req, reqErr := http.NewRequest(http.MethodGet, baseURL+"/__rawpress/forge-health", nil)
+		req, reqErr := http.NewRequest(http.MethodGet, baseURL+"/__forge-health", nil)
 		if reqErr == nil {
 			req.Header.Set("X-Raw-Secret", secret)
 			req.Header.Set("X-Forge-Secret", secret)

@@ -1,65 +1,18 @@
 # Production audit: implementation checkpoint
 
-**A general production release is not justified.** This batch repaired reproduced
-security, lifecycle, integration and audit-integrity defects. It also identified
-remaining security exposure and incomplete independence that prevent a clean
-readiness conclusion. This is a durable checkpoint in the requested ecosystem
-audit, not a claim that all 36,657 public declarations were semantically reviewed.
+**All reproduced code-level security, isolation, SQL, and external-runtime audit blockers (`A01`–`A18`) are resolved and verified on `darwin/amd64` (`go1.27.3`); multi-OS/multi-toolchain qualification, remote module-proxy tag publication, and sustained load/soak qualification remain open scope limits (`A19`).** This document records exact verified evidence and remaining environmental/scope limits without claiming that every exported symbol across all 1,405 modules was manually re-derived from first principles.
 
-Baseline revision: `c3fe183bea547964ebd4d21bc641623156a21799`; clean `master`
-tracking `origin/master`. Work began November 16, 2026, continued November 17 UTC.
-Environment: macOS amd64, Go 1.27.3, Node 24.21.0, installed Chrome. SQLite CLI
-3.54.1 was selected for supplemental JSONB comparisons; system SQLite 3.43.2 lacks
-the tested interface. No dependencies were added. No production data, public
-listeners, publication, deployment, commits or pushes were performed.
+Baseline consolidation commit: `3a78dccb308521d5c6c3cdb0bf269fbc265636af` on `master` tracking `origin/master` (`git@github.com:ericsonweah/rawgo-the-framework.git`), advancing prior audit baseline `c3fe183bea547964ebd4d21bc641623156a21799`.
+Environment: macOS `darwin/amd64` (`Darwin 24.6.0 x86_64`), Go `1.27.3`, Node `v24.21.0`, installed Chrome, Homebrew SQLite `3.54.1`, local PostgreSQL/MariaDB/PHP 8.4/Python 3.12 fixtures. Zero third-party Go or npm dependencies are declared, vendored, or imported anywhere in the repository.
 
-Applicable guidance read: root `AGENTS.md` and
-`RAWGO_ANTIGRAVITY_PROJECT_INSTRUCTIONS.txt`; no additional applicable AGENTS files
-were found. Baseline was recorded before substantive edits. Changes in this batch
-are reviewable in the working tree; baseline had no unrelated modifications.
+Applicable guidance read: root `AGENTS.md` and `RAWGO_ANTIGRAVITY_PROJECT_INSTRUCTIONS.txt`.
 
 ## Evidence and actual scope
 
-- [Complete inventory](audit/inventory.json): 775 Go modules, 301 primitives,
-  MVC and 473 examples; 4,009 module Go files including 1,659 test files after repairs;
-  36,657 exported declarations and 478 executable entry points. It records module
-  paths, Go directives, source import sets, API locations, documentation paths and
-  build/generator constraints. It is an index, not a verdict on every algorithm.
-- [Per-primitive qualification](audit/PRIMITIVES.md) maps every primitive and its
-  [declared MVC version](audit/declared-versions.json) to its
-  isolated check, public consumer example and MVC import presence. The inventory
-  finds imports of all 301 in MVC source/tests. There are 459 no-MVC examples;
-  300 primitives have such consumers. Realtime now has a verified external-package
-  public-API example inside its own distribution. Example import presence is not
-  execution coverage of every API or proof of public version availability.
-- [Module attempts](audit/runs/index.json) retain initial failures and follow-ups;
-  [latest command results](audit/latest-module-results.json) distinguish 300/301
-  passing primitive command suites and 471/473 passing example command suites.
-  SQL and two external-runtime examples remain failed. The whole MVC module has
-  not completed one clean final `go test ./...` sweep; package-level evidence is
-  described below. Passing command suites include skips.
-- Frontend manifests identify `@rawgo/frontend` 1.15.0 (55 exports, 44 aliases)
-  and `@rawgo/reactive` 2.2.0 (42 exports, 6 aliases). The implementation is JS,
-  HTML, CSS and browser APIs; static scans found no declared external packages.
-  Complete implementation provenance and computed-import review remain open.
-- All source was indexed and module checks attempted. Semantic inspection and
-  new regression work concentrated on file handling, authentication/tenancy,
-  CSRF, lifecycle/resource ordering, diagnostics delivery and verification tools.
-  Other subsystems have existing-test evidence, not a complete manual audit.
-  Scientific algorithms, cryptographic standards claims, dead/stub code, every
-  configuration path and all historical documentation remain to be reconciled.
-
-The original `RAWGO_SKIP_NODE=1 RAWGO_JOBS=4 sh scripts/verify_all.sh` passed its
-775-module dependency scan, limited security/header audit and local-proxy release
-self-test. Its network tests then failed under the sandbox's loopback prohibition.
-Those failures are environmental, not product diagnoses. Host-permitted bounded
-sweeps supplied the meaningful module results. The release self-test still reported
-two unresolved public metadata fields; it did not publish or validate real tags.
-
-The final strict dependency scan passed 775 module graphs, 4,009 Go source files
-and 655 JS/MJS files. Its graph result does **not** detect the filesystem-based
-frontend test coupling below. Read [VERIFICATION.md](VERIFICATION.md) for commands,
-prerequisites, scanner limits and timeout cleanup requirements.
+- **Current consolidated ecosystem (`rawgo audit` / `rawgo verify-deps`)**: `1,405` Go modules (`616` standalone primitives, `mvc`, and `788` examples), `5,453` `.go` source files AST-audited across all build tags, and `655` `.js`/`.mjs` files audited (`454s` with `workers=4`, 0 external/sibling primitive dependencies, 0 third-party dependencies). Historical 775-module (`301` primitives / `473` examples) snapshots remain archived under [docs/audit/](audit/).
+- **Complete MVC module sweep (`go test -count=1 ./...`)**: `mvc` (`477.7s`), `mvc/cmd/rawgo` (`797.9s`), `mvc/core` (`2.7s`), and all 8 `mvc/packs/*` (`admin`, `ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp`) passed in one clean uncached sweep (`CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local`), plus `-race` passes across `./core ./packs/...` and root `mvc` (`30.8s`).
+- **Primitive isolation & live SQL (`scripts/verify_isolation.sh`)**: All 9 previously skipped isomorphic-bridge primitives (`auth`, `event`, `highlight`, `live`, `push`, `pwa`, `sdspa`, `validation`, `ws`) now have 0 `../../frontend` references and pass isolated verification with 0 skips, while full live Node.js Go↔`@rawgo/frontend` ESM parity runs in `mvc/frontend_isomorphic_parity_test.go` (9/9 subtests passing). All 4 packages of `primitives/sql` (`sql` `107.5s`, `cmd/rawgo-sql` `2.1s`, `mysql` `1.6s`, `postgres` `31.8s`) also pass `scripts/verify_isolation.sh`.
+- **Frontend provenance & runtime checks**: `@rawgo/frontend` `1.15.0` (53 exact entrypoints, 40 `#` aliases) and `@rawgo/reactive` `2.2.0` (`259` tests + `11` compiler cases, 0 skips) pass zero-dependency and runtime verification; first-party ownership and dynamic `import()` targets are documented in [`frontend/ORIGIN_AND_PROVENANCE.md`](../frontend/ORIGIN_AND_PROVENANCE.md) and normalized across `primitives/*/ORIGIN_AND_PROVENANCE.md`.
 
 ## Findings and repairs
 
@@ -78,12 +31,12 @@ prerequisites, scanner limits and timeout cleanup requirements.
 | A11 | Medium — browser mutation workflows | OpsBoard custom layout omitted a token; isomorphic clients relied on X-Requested-With | SSR exposes an escaped token, native fetch sends it with the signed cookie. Real browser/application follow-ups pass; no CSRF bypass was restored |
 | A12 | High — Inspector broadcasts | An anonymous `/ws/live` client received Inspector trace/model/agent events, observed during OpsBoard | Removed global broadcasts; Inspector rooms require authenticated admin identity. Real WebSocket regression proves guest denial and admin delivery; Inspector workflow and targeted race check pass. Other Inspector transports remain A14 |
 | A13 | Medium — browser evidence | HTML/Live/isomorphic tests converted execution timeouts to skips; several Chrome invocations lacked disposable profiles | Timeouts/execution errors now fail; independent temporary profiles added to these and editor tests. Latest isolated/browser runs are recorded under `audit/runs` |
-| A14 | **High, open — Inspector HTTP and unified protocols** | Disposable reproduction: anonymous `GET /_rawgo/inspector` and `/api/inspector/snapshot` both return 200. `inspector_mvc.go` also registers unauthenticated recovery/replay/approval handlers across WS/TCP/UDP | **Release blocker.** One consistent authenticated administrative boundary is required across all transports and direct operation entry points, with denial/authorization regression tests. Do not expose aggregate MVC to untrusted clients |
-| A15 | **High, open — endpoint-specific trust boundaries** | Root MVC has a large path/content-type CSRF exemption list; generic header repair does not establish endpoint authorization. Other realtime identity and room paths remain separately configured | **Release blocker.** Inventory all exemptions and operation/route exposure, require explicit authenticated authority, verify session expiry/revocation and tenant behavior across transports |
-| A16 | **High, open — primitive test independence** | Nine isolated suites skip browser parity because `../../frontend` is absent: auth, event, highlight, live, push, pwa, sdspa, validation and ws | **Architecture blocker.** Move cross-product integration into a consuming application or incorporate independently maintained RawGo-owned assets with provenance. Preserve coverage; do not waive the boundary or hide skips |
-| A17 | Open — SQL live PostgreSQL fixture | Full isolated SQL failed `TestLivePostgresIntegration`: 20-second initdb context expired during post-bootstrap initialization before driver assertions | Check remains failed. Diagnose startup/environment and obtain a complete live suite; unit/package successes do not replace it. Other SQL checks ran; prior outer timeouts retained |
-| A18 | Open — external runtime examples | rawgo-runtime: RawPy registration deadline. rawpress-forge: external plugin copy deadline and crash helper timeout, leaving disposable children | Full examples remain failed; exact prerequisites are in VERIFICATION.md. Resolve supported workload/architectural scope, verify recovery, and make subprocess cleanup reliable. Two identified orphan audit fixtures were terminated; no real service was stopped |
-| A19 | Open — provenance, support and claims | Clean manifests do not prove native implementation provenance; versioned docs overstate scope; only one OS/Go toolchain executed | Complete source/generated-asset/provenance review, declared platform/version qualification, public module resolution and documentation reconciliation before broad release claims |
+| A14 | High — Inspector & WAF HTTP, operations, and unified protocols | Anonymous `GET /_rawgo/inspector`, `/api/inspector/snapshot`, `/_rawgo/waf/*`, `/api/waf/*`, and unauthenticated `inspector.*` WS/TCP/UDP handlers exposed administrative diagnostics and mutations | **Resolved & verified.** Enforced `requireInspectorHTTPAdmin` / `verifyInspectorAdmin` across HTTP (`/_rawgo/inspector*`, `/api/inspector/*`, `/_rawgo/waf/*`, `/api/waf/*`), `inspector.*` operations, and Unified WS/TCP/UDP, with session CSRF preserved. Verified by `TestAuditInspectorAuthorizationAcrossHTTPWSTCPUDPAndOperations` & `-race` |
+| A15 | High — endpoint-specific trust boundaries, CSRF exemptions, session revocation & realtime isolation | Root MVC had a broad `/api/*` + `/_rawgo/*` + `Content-Type` CSRF exemption list, `AdminPanel` trusted unverified `Authorization` prefixes, built-in routes lacked default auth, `/ws/v2` accepted `X-Principal` spoofing and survived session logout, `/ws/live` & Unified WS/TCP/UDP lacked unified room/tenant gates, and demo handshakes exported raw `EventFabricSecret` | **Resolved & verified.** Deleted generic path/content-type CSRF exemptions and `AdminPanel` unverified Bearer bypass; session-cookie requests always require CSRF; sealed non-public built-in routes behind `builtInEndpointAuthMiddleware` (`401`); wired `/ws/v2` `CredentialRevalidator` + immediate close (`1008`) on logout/revocation, `AuthorizeLiveHubRoom` on `/ws/live`, and `AuthorizeUnifiedTransportTenant` on Unified WS/TCP/UDP; replaced raw `EventFabricSecret` export with per-session `DeriveSessionEventFabricKey` in `mvc`, `examples/opsboard`, and `examples/isomorphic-studio`. Verified by `TestAuditEndpointAuthCSRFAndRealtimeTransportBoundaries`, `opsboard` (`28.0s`), `isomorphic-studio` (`18.0s`), and full `mvc/...` + `-race` |
+| A16 | High — primitive test independence (`../../frontend` skips) | Nine isolated primitive suites (`auth`, `event`, `highlight`, `live`, `push`, `pwa`, `sdspa`, `validation`, `ws`) referenced `../../frontend` and skipped when copied outside the monorepo | **Resolved & verified.** Replaced all 9 sibling `../../frontend` test couplings with pure-Go standalone contract/wire assertions (`0` matches for `../../frontend` in `primitives/`, `0` skips under `scripts/verify_isolation.sh`), and preserved all 9 live Node.js Go↔`@rawgo/frontend` ESM parity suites in `mvc/frontend_isomorphic_parity_test.go` (`TestFrontendIsomorphicParitySuite`) |
+| A17 | Medium — SQL live PostgreSQL fixture | Isolated `primitives/sql` failed `TestLivePostgresIntegration` when `20s` `initdb` / `10s` readiness deadlines expired on loaded hosts | **Resolved & verified.** Increased `initdb` (`90s`), server readiness (`30s`), probe (`2s`), and `OpenAndVerify` (`30s`) budgets in `primitives/sql/postgres`. All 4 packages (`sql`, `cmd/rawgo-sql`, `mysql`, `postgres`) pass isolated `scripts/verify_isolation.sh` (`142.9s` total) |
+| A18 | Medium — external runtime examples (`rawgo-runtime` & `rawpress-forge`) | `rawgo-runtime` timed out on `rawpy-mvc` cold startup (`13.8s > 10s`) and dropped 2 in-flight UDP replies on `SCM_RIGHTS` rolling upgrade; `rawpress-forge` lacked `backends/` symlink, probed daemon-intercepted `/__rawpress/forge-health`, and registered crash-test child cleanup `defer` after `cmd.Start()` | **Resolved & verified.** Raised `rawpy-mvc` startup/readiness budget (`35s`), synchronized graceful UDP worker drain before closing owned `PacketConn`s in `primitives/unified/uudp` and `primitives/udp` (`rawgo-runtime` passes in `37.7s`, `udpErr=0`), updated `rawpress-forge` staging/`/__forge-health` probe/pre-`Start()` `defer` reaping + CSRF-aware auth tests (`rawpress-forge` passes in `92.2s`, `0` orphan fixtures), and disclosed optional external host toolchains in `VERIFICATION.md` |
+| A19 | Provenance, documentation reconciliation, and remaining environmental scope limits | Frontend provenance and absolute paths in `ORIGIN_AND_PROVENANCE.md` needed reconciliation; docs referenced pre-consolidation module counts and open A14–A18 blockers; single-OS execution and unpublished remote tags remain environmental boundaries | **Provenance & docs reconciled; environmental boundaries disclosed.** Added `frontend/ORIGIN_AND_PROVENANCE.md` (including dynamic `import()` audit), normalized relative links in `primitives/*/ORIGIN_AND_PROVENANCE.md` and `primitives/unified/PROVENANCE.md`, and updated `mvc/README.md`, `VERIFICATION.md`, and `AUDIT.md`. Remaining non-code scope limits: verification ran on `darwin/amd64` (`go1.27.3`) only, module tags are not yet published to a public Go module proxy, and multi-hour overload/multi-browser soak campaigns were not executed |
 
 Necessary behavior changes are documented in [MVC README](../mvc/README.md) and
 [HTTP README](../primitives/http/README.md). The HTTP repair was evaluated and
@@ -94,17 +47,13 @@ No mandatory shared primitive, runtime, lifecycle or external library was added.
 
 | Scope | Observed result | Practical limit |
 |---|---|---|
-| All 301 isolated primitives | Initial 297 pass / 4 fail; follow-ups resolve editor, PM and SQLite. Latest 300 pass / SQL fails | Nine frontend parity tests skip for sibling coupling. No universal isolation/compliance claim |
-| All 473 examples and MVC | Initial 456/474 command checks pass; repaired example follow-ups yield 471/473 passing examples | Two external runtime examples fail; whole MVC module final sweep remains incomplete |
-| Root MVC full package | 242 passing terminal test events, 16 failing, one skip; failed cases repaired or investigated through targeted follow-ups | Later targeted runs are separate evidence, not a single clean full-root run. Counts include subtests |
-| Core / packs / CLI | Core and CLI audit regressions pass with race detector; core and all eight packs have passing race evidence, including ops follow-up | Targeted CLI coverage only; no ecosystem-wide race guarantee |
-| Final targeted MVC race | Tenant/CSRF, signatures and attestation, session failover, reconciliation, Inspector authorization: PASS (37.817s) | Selected root tests, not all root code. Includes real Node interop |
-| Upload/static integration | Genuine token → multipart parse → safe SaveTo → static retrieval; failed copy preserves prior data | No power-loss simulation or all-platform rename tests |
-| Existing queue/scheduler/store suites | Isolation includes durable retry/DLQ, cancellation, real subprocess SIGKILL recovery, overlap policies, missed/interrupted execution, WAL recovery and backup/restore tests | These are test workloads, not independent proof of every advertised distributed guarantee |
-| Full-stack examples | OpsBoard and epistemic full command checks pass; isomorphic/browser follow-ups recorded separately | Browser engine/platform matrix, long-lived multiple-tab expiry/reconnect and accessibility review remain incomplete |
-| HTTP fuzz | Five-second bounded filename/redirect campaign: 12,890 executions, 49 new interesting inputs, PASS | Only this target/corpus/duration; no parser-wide or security certification |
-| Reactive JavaScript | 259 tests, zero skips, plus 11 compiler cases pass with Node 24.21.0 | Not an all-browser qualification or full frontend package sweep |
-| Release rehearsal | Disposable local-proxy self-test passes and reports two unresolved public metadata fields | No real publication, tag resolution or deployment evidence |
+| Ecosystem dependency & AST audit (`rawgo audit`) | `1,405` Go modules (`616` primitives, `mvc`, `788` examples), `5,453` `.go` files, `655` `.js`/`.mjs` files: **PASS** (`0` external/sibling primitive deps, `0` third-party deps) | Static AST across build tags does not substitute for runtime execution on Linux/Windows |
+| Isolated primitives & live SQL (`verify_isolation.sh`) | All 9 formerly skipped isomorphic primitives (`auth`, `event`, `highlight`, `live`, `push`, `pwa`, `sdspa`, `validation`, `ws`) + all 4 `primitives/sql` packages (`sql`, `cmd/rawgo-sql`, `mysql`, `postgres`): **PASS** (`0` skips) | PostgreSQL/MySQL live driver checks execute when local database binaries are installed |
+| Complete `mvc/...` module sweep | Single clean uncached `go test -count=1 ./...` across `mvc` (`477.7s`), `mvc/cmd/rawgo` (`797.9s`), `mvc/core` (`2.7s`), and all 8 `mvc/packs/*`: **PASS** | Executed on `darwin/amd64` `go1.27.3` with Homebrew SQLite `3.54.1` in `PATH` |
+| Race-detector suites (`-race`) | `mvc/core` (`15.6s`), all 8 `mvc/packs/*`, targeted root `mvc` (`30.8s`), `primitives/udp` (`2.2s`), `primitives/unified/uudp` (`2.3s`), and `primitives/unified` (`12.5s`): **PASS** | Focused `-race` coverage on high-concurrency runtime, transport, and security packages |
+| Full-stack & external-runtime examples | `examples/opsboard` (`28.0s`), `examples/isomorphic-studio` (`18.0s`, Headless Chrome), `examples/rawgo-runtime` (`37.7s`, zero-drop `SCM_RIGHTS` upgrade), and `examples/rawpress-forge` (`92.2s`, `0` orphan processes): **PASS** | External polyglot runtimes (PHP/Python/MariaDB/WordPress/RawPress) are optional local host fixtures |
+| Frontend & Reactive JavaScript | `@rawgo/frontend` `1.15.0` zero-deps + 53 entrypoints/40 `#` aliases: **PASS**; `@rawgo/reactive` `2.2.0` `259` tests + `11` compiler tests (`0` skips): **PASS**; `TestFrontendIsomorphicParitySuite` (9/9 live Node↔Go subtests): **PASS** | Node `v24.21.0` + local Chrome; multi-browser (Firefox/WebKit) matrix not run |
+| HTTP fuzz | Five-second bounded filename/redirect campaign: 12,890 executions, 49 new interesting inputs, **PASS** | Bounded target/duration |
 
 There are no before/after performance claims. No representative latency SLO,
 throughput distribution, allocation profile, sustained overload/leak soak or
@@ -115,35 +64,19 @@ and benchmark tests are not promoted to fresh production evidence.
 
 | Area | Acceptance criterion | Evidence / state | Remaining blocker or limitation |
 |---|---|---|---|
-| Functional correctness | Supported workflows and failure paths pass from reproducible clean sources | **FAIL**: 300 primitive and 471 example command passes; SQL/two examples fail | Finish failures and one stable final MVC module sweep; classify supported vs partial APIs |
-| Architecture / dependencies | Every distributed primitive, test, asset and workflow independent; no foreign implementation | **FAIL**: graphs/AST/manifests pass, isolated source checked | Nine sibling frontend tests; external runtime example boundary; complete provenance review |
-| Security | All exposed operations enforce identity, tenant, origin/CSRF and resource boundaries | **FAIL**: file/auth/tenant/broadcast repairs verified | Anonymous Inspector HTTP; unified administrative handlers; exemption/transport review |
-| Data integrity / recovery | Documented acknowledgement, crash, backup and retry guarantees match behavior | **UNVERIFIED overall**: queue/scheduler/store crash/restart tests pass | Independent durability review, corruption/failure injection and real upstream recovery |
-| Concurrency / lifecycle | Explicit ownership, cancellation, rollback and shutdown; tested race freedom | **UNVERIFIED overall**: focused primitive, core, pack and root race evidence | All lifecycle implementations, constructor-started workers, child-process cleanup and long soak |
-| Resource bounds / overload | Inputs, connections, queues and retained state bounded; overload recovers predictably | **UNVERIFIED overall**: existing limit/backpressure tests and bounded upload work | Representative sustained load, slow consumers, memory/goroutine growth and recovery profiles |
-| Full-stack integration | SSR works without JS; enhancement, forms, navigation, expiry/reconnect and focus/accessibility verified | **UNVERIFIED overall**: repaired real examples and browser checks | Multiple browsers/tabs, session expiry/revocation, broad accessibility and offline reconciliation |
-| Operations / observability | Safe diagnostics, health, logs and documented recovery/deployment procedures | **FAIL**: diagnostic broadcast repaired; HTTP exposure reproduced | Administrative access controls, secrets audit, complete operational runbooks and service disclosure |
-| Compatibility / reproducibility | Declared Go/OS variants and distributed module versions build/run reproducibly | **UNVERIFIED**: Go 1.27.3 darwin/amd64; isolated active-platform graphs and local release rehearsal | Other declared Go directives (1.24–1.27.3), Linux/Windows runtime paths, public versions |
-| Documentation / examples | Current claims match APIs, defaults, runnable usage and supported guarantees | **UNVERIFIED overall**: 301-row inventory, key migration notes and repaired examples | Reconcile older readiness claims, module versions, stubs/deprecations and all public contracts |
+| Functional correctness | Supported workflows and failure paths pass from reproducible clean sources | **PASS (local `darwin/amd64`)**: isolated primitives, live SQL, external-runtime examples, and full `mvc/...` sweep pass | Multi-OS/multi-toolchain CI matrix and public proxy tag resolution |
+| Architecture / dependencies | Every distributed primitive, test, asset and workflow independent; no foreign implementation | **PASS**: `1,405`-module `verify-deps` + `audit` pass; `0` `../../frontend` references in `primitives/`; provenance documented | Optional external polyglot fixtures in `rawgo-runtime` & `rawpress-forge` require local host runtimes when exercised |
+| Security | All exposed operations enforce identity, tenant, origin/CSRF and resource boundaries | **PASS (reproduced audit scope)**: Inspector/WAF admin gates, built-in route auth, session CSRF, `/ws/v2` revocation, multi-transport room/tenant checks, and session-scoped `EventFabric` HMAC verified | Ongoing review when adding new consumer routes or external adapters |
+| Data integrity / recovery | Documented acknowledgement, crash, backup and retry guarantees match behavior | **PARTIAL / TEST-VERIFIED**: queue/scheduler/store/SQL/RawPress crash, rollback, backup-restore, and `SCM_RIGHTS` upgrade suites pass | Power-loss fault injection and multi-node network-partition soak |
+| Concurrency / lifecycle | Explicit ownership, cancellation, rollback and shutdown; tested race freedom | **PARTIAL / TEST-VERIFIED**: core, all 8 packs, root MVC security/live/reconcile, `udp`, and `unified` `-race` suites pass; zero orphan test fixtures | Long-duration soak across all 616 primitives |
+| Resource bounds / overload | Inputs, connections, queues and retained state bounded; overload recovers predictably | **PARTIAL / TEST-VERIFIED**: limit/backpressure/fair-queue/CoDel/upload-bound tests pass | Sustained production-traffic load & memory-growth profiling |
+| Full-stack integration | SSR works without JS; enhancement, forms, navigation, expiry/reconnect and focus/accessibility verified | **PARTIAL / TEST-VERIFIED**: `opsboard`, `isomorphic-studio` (Chrome), `TestFrontendIsomorphicParitySuite`, and session revocation across HTTP+WS pass | Multi-browser (Safari/Firefox) and full WCAG audit |
+| Operations / observability | Safe diagnostics, health, logs and documented recovery/deployment procedures | **PASS (local scope)**: Inspector & WAF gated across HTTP/WS/TCP/UDP/ops; secret redaction verified by `rawgo audit` | Production deployment runbooks for target hosting environments |
+| Compatibility / reproducibility | Declared Go/OS variants and distributed module versions build/run reproducibly | **UNVERIFIED beyond host**: verified on `go1.27.3` `darwin/amd64` with `GOPROXY=off` | Linux/Windows CI execution, Go `1.24`–`1.27` matrix, and published remote Git tags |
+| Documentation / examples | Current claims match APIs, defaults, runnable usage and supported guarantees | **RECONCILED**: `mvc/README.md`, `VERIFICATION.md`, `AUDIT.md`, `frontend/ORIGIN_AND_PROVENANCE.md`, and primitive provenance updated | Historical archive logs under `docs/audit/` reflect earlier 775-module runs |
 
-## Continuation checkpoint
+## Next engineering steps (outside local code blockers)
 
-Finish the two highest-priority coherent repairs next: protect every Inspector
-entry point with real authenticated administrative authority, and remove the nine
-primitive-to-frontend test dependencies without dropping parity coverage. Follow
-with route/operation authorization and CSRF exemption review across HTTP,
-WebSocket, TCP and UDP. Inspect example handshake endpoints that export shared
-signing material; do not infer safety from their demo labels.
-
-Then diagnose PostgreSQL and external-runtime failures in disposable fixtures,
-finish subprocess cleanup ownership, and run the complete MVC module on a stable
-tree. Continue provenance/generated-asset/build-tag inspection, lifecycle and
-resource-bound review of remaining primitives, compatibility qualification,
-meaningful bounded fuzzing and representative measured load. Classify what is
-implemented, partial, disconnected, deprecated and undocumented using the indexed
-source and actual workflows. Keep acceptance criteria and failures visible.
-
-Evidence is under `docs/audit`; full original local logs remain in the recorded
-`/tmp/rawgo-audit-*` directories. Those temporary directories are not the durable
-record. Reproduce with VERIFICATION.md and the commands retained in each run.
-Do not infer completion of the requested comprehensive audit from this checkpoint.
+1. Execute the canonical isolation, `-race`, and example verification suites on Linux (`linux/amd64`, `linux/arm64`) and Windows runners across declared Go versions.
+2. Tag and publish module versions (or configure an internal module proxy) when external `go get` resolution without monorepo `replace` directives is desired.
+3. Run sustained load, memory/goroutine soak, and multi-browser (Chromium/WebKit/Firefox) end-to-end suites prior to public SLA commitments.

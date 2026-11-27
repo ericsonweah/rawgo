@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -25,6 +26,7 @@ func TestMVCPaillierFHEDatalogFixpointHoltWintersAnomalyAndWASISandboxEndToEnd(t
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	if len(IntegratedPrimitives()) < 116 {
@@ -41,7 +43,7 @@ func TestMVCPaillierFHEDatalogFixpointHoltWintersAnomalyAndWASISandboxEndToEnd(t
 	fheReq := httptest.NewRequest(http.MethodPost, "/api/fhe/linear", bytes.NewReader(fheBody))
 	fheReq.Header.Set("Content-Type", "application/json")
 	fheRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(fheRec, fheReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, fheRec, fheReq)
 	if fheRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/fhe/linear status=%d body=%s", fheRec.Code, fheRec.Body.String())
 	}
@@ -67,7 +69,7 @@ func TestMVCPaillierFHEDatalogFixpointHoltWintersAnomalyAndWASISandboxEndToEnd(t
 	dlReq := httptest.NewRequest(http.MethodPost, "/api/datalog/query", bytes.NewReader(dlBody))
 	dlReq.Header.Set("Content-Type", "application/json")
 	dlRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(dlRec, dlReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, dlRec, dlReq)
 	if dlRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/datalog/query status=%d body=%s", dlRec.Code, dlRec.Body.String())
 	}
@@ -93,7 +95,7 @@ func TestMVCPaillierFHEDatalogFixpointHoltWintersAnomalyAndWASISandboxEndToEnd(t
 	anomReq := httptest.NewRequest(http.MethodPost, "/api/anomaly/detect", bytes.NewReader(anomBody))
 	anomReq.Header.Set("Content-Type", "application/json")
 	anomRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(anomRec, anomReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, anomRec, anomReq)
 	if anomRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/anomaly/detect status=%d body=%s", anomRec.Code, anomRec.Body.String())
 	}
@@ -112,7 +114,7 @@ func TestMVCPaillierFHEDatalogFixpointHoltWintersAnomalyAndWASISandboxEndToEnd(t
 	escapeReq := httptest.NewRequest(http.MethodPost, "/api/wasi/exec-vfs", bytes.NewReader(escapeBody))
 	escapeReq.Header.Set("Content-Type", "application/json")
 	escapeRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(escapeRec, escapeReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, escapeRec, escapeReq)
 	if escapeRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden (ENOTCAPABLE) on WASI path traversal, got %d (%s)", escapeRec.Code, escapeRec.Body.String())
 	}
@@ -124,7 +126,7 @@ func TestMVCPaillierFHEDatalogFixpointHoltWintersAnomalyAndWASISandboxEndToEnd(t
 	validReq := httptest.NewRequest(http.MethodPost, "/api/wasi/exec-vfs", bytes.NewReader(validBody))
 	validReq.Header.Set("Content-Type", "application/json")
 	validRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(validRec, validReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, validRec, validReq)
 	if validRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/wasi/exec-vfs status=%d body=%s", validRec.Code, validRec.Body.String())
 	}

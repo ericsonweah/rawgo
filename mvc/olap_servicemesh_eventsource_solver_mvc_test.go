@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +34,7 @@ func TestMVCOLAPPlannerServiceMeshSidecarEventSourcingTimeTravelAndConstraintSol
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	if len(IntegratedPrimitives()) < 92 {
@@ -87,7 +89,7 @@ func TestMVCOLAPPlannerServiceMeshSidecarEventSourcingTimeTravelAndConstraintSol
 	olapReq := httptest.NewRequest(http.MethodPost, "/api/olap/query", bytes.NewReader(olapReqBody))
 	olapReq.Header.Set("Content-Type", "application/json")
 	olapRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(olapRec, olapReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, olapRec, olapReq)
 	if olapRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/olap/query status=%d body=%s", olapRec.Code, olapRec.Body.String())
 	}
@@ -146,7 +148,7 @@ func TestMVCOLAPPlannerServiceMeshSidecarEventSourcingTimeTravelAndConstraintSol
 	snapReq := httptest.NewRequest(http.MethodPost, "/api/servicemesh/snapshot", bytes.NewReader(snapBody))
 	snapReq.Header.Set("Content-Type", "application/json")
 	snapRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(snapRec, snapReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, snapRec, snapReq)
 	if snapRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/servicemesh/snapshot status=%d body=%s", snapRec.Code, snapRec.Body.String())
 	}
@@ -163,7 +165,7 @@ func TestMVCOLAPPlannerServiceMeshSidecarEventSourcingTimeTravelAndConstraintSol
 	routeReq := httptest.NewRequest(http.MethodPost, "/api/servicemesh/route", bytes.NewReader(routeBody))
 	routeReq.Header.Set("Content-Type", "application/json")
 	routeRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(routeRec, routeReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, routeRec, routeReq)
 	if routeRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/servicemesh/route status=%d body=%s", routeRec.Code, routeRec.Body.String())
 	}
@@ -230,7 +232,7 @@ func TestMVCOLAPPlannerServiceMeshSidecarEventSourcingTimeTravelAndConstraintSol
 	ttReq := httptest.NewRequest(http.MethodGet, "/_rawgo/inspector/eventsource/timetravel?stream_id=wallet-77&version=2&compare_to=3", nil)
 	ttReq.Header.Set("Authorization", "Bearer "+esAdminTok)
 	ttRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(ttRec, ttReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, ttRec, ttReq)
 	if ttRec.Code != http.StatusOK {
 		t.Fatalf("GET /_rawgo/inspector/eventsource/timetravel status=%d body=%s", ttRec.Code, ttRec.Body.String())
 	}
@@ -266,7 +268,7 @@ func TestMVCOLAPPlannerServiceMeshSidecarEventSourcingTimeTravelAndConstraintSol
 	milpReq := httptest.NewRequest(http.MethodPost, "/api/solver/milp", bytes.NewReader(milpBody))
 	milpReq.Header.Set("Content-Type", "application/json")
 	milpRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(milpRec, milpReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, milpRec, milpReq)
 	if milpRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/solver/milp status=%d body=%s", milpRec.Code, milpRec.Body.String())
 	}
@@ -295,7 +297,7 @@ func TestMVCOLAPPlannerServiceMeshSidecarEventSourcingTimeTravelAndConstraintSol
 	placeReq := httptest.NewRequest(http.MethodPost, "/api/solver/placement", bytes.NewReader(placeBody))
 	placeReq.Header.Set("Content-Type", "application/json")
 	placeRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(placeRec, placeReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, placeRec, placeReq)
 	if placeRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/solver/placement status=%d body=%s", placeRec.Code, placeRec.Body.String())
 	}

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -51,6 +52,8 @@ func TestIncrement8WorkflowA_SQLiteChangesetEncryptionAndUpdateFrom(t *testing.T
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Verify IntegratedPrimitives() & GET /_rawgo/sqlite/status report v0.10.0 capabilities.
@@ -67,7 +70,7 @@ func TestIncrement8WorkflowA_SQLiteChangesetEncryptionAndUpdateFrom(t *testing.T
 	}
 
 	statusRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, statusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("GET /_rawgo/sqlite/status code=%d body=%s", statusRec.Code, statusRec.Body.String())
 	}
@@ -173,9 +176,8 @@ func TestIncrement8WorkflowA_SQLiteChangesetEncryptionAndUpdateFrom(t *testing.T
 	})
 	inspectReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/changeset/inspect", bytes.NewReader(inspectPayload))
 	inspectReq.Header.Set("Content-Type", "application/json")
-	inspectReq.Header.Set("Authorization", "Bearer internal-test")
 	inspectRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(inspectRec, inspectReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, inspectRec, inspectReq)
 	if inspectRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sqlite/changeset/inspect code=%d body=%s", inspectRec.Code, inspectRec.Body.String())
 	}
@@ -195,9 +197,8 @@ func TestIncrement8WorkflowA_SQLiteChangesetEncryptionAndUpdateFrom(t *testing.T
 	})
 	abortReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/changeset/apply", bytes.NewReader(abortPayload))
 	abortReq.Header.Set("Content-Type", "application/json")
-	abortReq.Header.Set("Authorization", "Bearer internal-test")
 	abortRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(abortRec, abortReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, abortRec, abortReq)
 	if abortRec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict on ConflictAbort, got %d (%s)", abortRec.Code, abortRec.Body.String())
 	}
@@ -209,9 +210,8 @@ func TestIncrement8WorkflowA_SQLiteChangesetEncryptionAndUpdateFrom(t *testing.T
 	})
 	replaceReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/changeset/apply", bytes.NewReader(replacePayload))
 	replaceReq.Header.Set("Content-Type", "application/json")
-	replaceReq.Header.Set("Authorization", "Bearer internal-test")
 	replaceRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(replaceRec, replaceReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, replaceRec, replaceReq)
 	if replaceRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sqlite/changeset/apply (replace) code=%d body=%s", replaceRec.Code, replaceRec.Body.String())
 	}
@@ -265,9 +265,8 @@ func TestIncrement8WorkflowA_SQLiteChangesetEncryptionAndUpdateFrom(t *testing.T
 	})
 	rekeyReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/cipher/rekey", bytes.NewReader(rekeyBody))
 	rekeyReq.Header.Set("Content-Type", "application/json")
-	rekeyReq.Header.Set("Authorization", "Bearer internal-test")
 	rekeyRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rekeyRec, rekeyReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rekeyRec, rekeyReq)
 	if rekeyRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sqlite/cipher/rekey code=%d body=%s", rekeyRec.Code, rekeyRec.Body.String())
 	}
@@ -816,6 +815,7 @@ func TestIncrement8WorkflowC_UMRSIMMAndCamt056Recall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	postJSON := func(path string, payload any) *httptest.ResponseRecorder {
@@ -823,9 +823,8 @@ func TestIncrement8WorkflowC_UMRSIMMAndCamt056Recall(t *testing.T) {
 		raw, _ := json.Marshal(payload)
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer internal-treasury")
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 		return rec
 	}
 
@@ -1061,6 +1060,7 @@ func TestIncrement8WorkflowD_DrainBackpressureAndQuorumRollout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Verify DrainController & DrainLoadShedMiddleware: in-flight completes 200 with Connection: close + X-RawGo-Drain-State,
@@ -1084,7 +1084,7 @@ func TestIncrement8WorkflowD_DrainBackpressureAndQuorumRollout(t *testing.T) {
 
 	// Steady-state request succeeds 200 without drain headers.
 	steadyRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(steadyRec, httptest.NewRequest(http.MethodGet, "/api/increment8/drain-probe", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, steadyRec, httptest.NewRequest(http.MethodGet, "/api/increment8/drain-probe", nil))
 	if steadyRec.Code != http.StatusOK || steadyRec.Header().Get(rawunified.DrainStateHeader) != "" {
 		t.Fatalf("unexpected steady-state response: code=%d hdr=%v", steadyRec.Code, steadyRec.Header())
 	}
@@ -1093,7 +1093,7 @@ func TestIncrement8WorkflowD_DrainBackpressureAndQuorumRollout(t *testing.T) {
 	inFlightDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/increment8/drain-probe?hold=1", nil))
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, httptest.NewRequest(http.MethodGet, "/api/increment8/drain-probe?hold=1", nil))
 		inFlightDone <- rec
 	}()
 	<-enteredInFlight
@@ -1102,7 +1102,7 @@ func TestIncrement8WorkflowD_DrainBackpressureAndQuorumRollout(t *testing.T) {
 
 	// New request arriving while draining is immediately shed with 503 + Retry-After: 3 + Connection: close!
 	shedRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(shedRec, httptest.NewRequest(http.MethodGet, "/api/increment8/drain-probe", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, shedRec, httptest.NewRequest(http.MethodGet, "/api/increment8/drain-probe", nil))
 	if shedRec.Code != http.StatusServiceUnavailable ||
 		shedRec.Header().Get("Retry-After") != "3" ||
 		shedRec.Header().Get("Connection") != "close" ||
@@ -1120,7 +1120,7 @@ func TestIncrement8WorkflowD_DrainBackpressureAndQuorumRollout(t *testing.T) {
 	}
 
 	drainStatusRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(drainStatusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/unified/drain-status", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, drainStatusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/unified/drain-status", nil))
 	if drainStatusRec.Code != http.StatusOK || !strings.Contains(drainStatusRec.Body.String(), `"edge-gateway"`) {
 		t.Fatalf("unexpected /_rawgo/unified/drain-status: %d %s", drainStatusRec.Code, drainStatusRec.Body.String())
 	}
@@ -1234,7 +1234,7 @@ func TestIncrement8WorkflowD_DrainBackpressureAndQuorumRollout(t *testing.T) {
 	}
 
 	qStatusRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(qStatusRec, httptest.NewRequest(http.MethodGet, "/api/deploy/quorum/status", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, qStatusRec, httptest.NewRequest(http.MethodGet, "/api/deploy/quorum/status", nil))
 	if qStatusRec.Code != http.StatusOK ||
 		!strings.Contains(qStatusRec.Body.String(), `"fx-mesh-healthy"`) ||
 		!strings.Contains(qStatusRec.Body.String(), `"fx-mesh-breach"`) {

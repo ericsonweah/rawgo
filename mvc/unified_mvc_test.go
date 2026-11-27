@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"io"
 	"net"
 	"net/http"
@@ -32,6 +33,7 @@ func TestMVCUnifiedAllFourProtocolsAndAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 
 	// Register a reusable MVC domain operation invoked across HTTP, WS, TCP, and UDP on the same port.
 	app.RegisterOperation("order.quote", func(_ context.Context, _ *mvc.App, input map[string]any) (any, error) {

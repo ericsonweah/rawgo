@@ -3,6 +3,7 @@ package mvc_test
 import (
 	"context"
 	"fmt"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,7 @@ func TestMVCTCPIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	defer func() { _ = app.Shutdown(ctx) }()
@@ -79,7 +81,7 @@ func TestMVCTCPIntegration(t *testing.T) {
 	// 4. Verify /api/tcp/metrics endpoint on app.Router.
 	req := httptest.NewRequest(http.MethodGet, "/api/tcp/metrics", nil)
 	rec := httptest.NewRecorder()
-	app.Router.ServeHTTP(rec, req)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from /api/tcp/metrics, got %d", rec.Code)
 	}

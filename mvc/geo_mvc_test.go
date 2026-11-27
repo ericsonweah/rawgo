@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"strings"
 	"testing"
@@ -43,6 +44,7 @@ func TestMVCGeospatialRTreeEloquentGeoQueriesAndLiveGeofenceTransitionsAcrossHTT
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
 	}
@@ -192,7 +194,7 @@ func TestMVCGeospatialRTreeEloquentGeoQueriesAndLiveGeofenceTransitionsAcrossHTT
 
 	// 7. Insert more vehicles and test Eloquent WhereWithinRadius, WhereInPolygon, and OrderByDistance
 	moreVehicles := []mvcFleetVehicle{
-		{ID: "veh_2", Callsign: "BRAVO-2", Location: store.NewGeoPoint(37.7950, -122.3940)}, // SF Ferry
+		{ID: "veh_2", Callsign: "BRAVO-2", Location: store.NewGeoPoint(37.7950, -122.3940)},   // SF Ferry
 		{ID: "veh_3", Callsign: "CHARLIE-3", Location: store.NewGeoPoint(37.7785, -122.4056)}, // SF SoMa
 		{ID: "veh_4", Callsign: "DELTA-4", Location: store.NewGeoPoint(37.3639, -121.9289)},   // San Jose
 	}

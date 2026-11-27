@@ -15,12 +15,23 @@ middleware before binding `store.WithTenant`; role names alone do not authorize
 switching.
 
 Generic MVC API mutations require the normal CSRF cookie plus `_csrf` or `X-CSRF-Token`,
-or a bearer token that the authentication middleware actually verified.
-`X-Requested-With` and an unverified Authorization header no longer bypass CSRF.
-Session-authenticated requests still need CSRF even when they include a bearer
-header. Explicitly delegated subsystem routes retain their own checks.
-Route-specific CSRF exemptions and transport-specific authorization still need
-review; passing these regressions does not certify every built-in endpoint.
+or a bearer/DPoP token that the authentication middleware cryptographically verified on a
+stateless request without an active session cookie. `X-Requested-With`, path/content-type
+lists (`/api/*`, `/_rawgo/*`, `application/json`, `application/octet-stream`, etc.), and
+unverified `Authorization` headers no longer bypass CSRF in root `mvc` or `AdminPanel`.
+Session-authenticated requests always require CSRF even when they include a bearer header.
+Built-in non-public MVC routes registered during `mvc.New` require an authenticated
+principal (`401 UNAUTHENTICATED`), and session revocation/expiry is enforced across HTTP
+and `/ws/v2` (`Close(1008, "session revoked")`) as well as `/ws/live` and Unified
+WebSocket/TCP/UDP room and tenant subscriptions (`AuthorizeLiveHubRoom` and
+`AuthorizeUnifiedTransportTenant`). Browser `EventFabric` handshakes use per-session
+derived HMAC keys (`DeriveSessionEventFabricKey`, `keyId: "session:<prefix>"`) rather
+than exporting `app.EventFabricSecret`.
+
+Inspector HTTP (`/_rawgo/inspector*`, `/api/inspector/*`), WAF (`/_rawgo/waf/*`,
+`/api/waf/*`), Live (`inspector:*` rooms), reusable `inspector.*` operations, and
+Unified WebSocket/TCP/UDP administrative routes all enforce one consistent
+authenticated admin (`admin` role or `inspector.admin` permission) boundary.
 
 Core `Start`, `Shutdown`, and extension attachment are serialized. A lifecycle
 call waiting on another respects its context. Failed startup closes the app,
@@ -47,11 +58,10 @@ replicate sessions. The caller owns the supplied store's lifecycle. The failover
 test uses one public `session.FileStore` instance across two apps; cross-process
 file coordination and distributed-store failover are separate, unverified claims.
 
-Inspector Live events now require an explicit `inspector:*` room subscription
-and an authenticated admin principal. Anonymous connections no longer receive
-global query/model/agent diagnostics. The existing Inspector toolbar already joins
-these rooms. Separate HTTP and unified-protocol Inspector endpoints still need an
-access-control repair; do not expose the aggregate MVC server to untrusted clients.
+Inspector Live events require an explicit `inspector:*` room subscription and an
+authenticated admin principal (`admin` role or `inspector.admin` permission), matching
+the HTTP, operation, and Unified WS/TCP/UDP Inspector boundaries above. Anonymous and
+non-admin connections are rejected across all Inspector and WAF diagnostic entry points.
 
 `rawgo verify-deps` now checks the actual manifests with `-mod=readonly`. Fix stale
 module declarations instead of relying on synthesized local replacements. Root

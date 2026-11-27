@@ -993,26 +993,26 @@ func TestRealRawPressReleaseWorkflowCutoverRollbackAndFaults(t *testing.T) {
 		}
 	}
 
-	// 4. Verify `/__rawpress/forge-health` requires `X-Forge-Secret` (403 without secret, 200 with secret)
-	unauthHealthResp, err := httpClient.Get(baseURL + "/__rawpress/forge-health")
+	// 4. Verify `/__forge-health` requires `X-Forge-Secret` (403 without secret, 200 with secret)
+	unauthHealthResp, err := httpClient.Get(baseURL + "/__forge-health")
 	if err != nil {
-		t.Fatalf("GET /__rawpress/forge-health unauthenticated failed: %v", err)
+		t.Fatalf("GET /__forge-health unauthenticated failed: %v", err)
 	}
 	_, _ = io.ReadAll(unauthHealthResp.Body)
 	_ = unauthHealthResp.Body.Close()
 	if unauthHealthResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 Forbidden on unauthenticated /__rawpress/forge-health, got %d", unauthHealthResp.StatusCode)
+		t.Fatalf("expected 403 Forbidden on unauthenticated /__forge-health, got %d", unauthHealthResp.StatusCode)
 	}
-	authHealthReq, _ := http.NewRequest(http.MethodGet, baseURL+"/__rawpress/forge-health", nil)
+	authHealthReq, _ := http.NewRequest(http.MethodGet, baseURL+"/__forge-health", nil)
 	authHealthReq.Header.Set("X-Forge-Secret", stateAfterIngressHeal.SocketSecret)
 	authHealthResp, err := httpClient.Do(authHealthReq)
 	if err != nil {
-		t.Fatalf("GET /__rawpress/forge-health authenticated failed: %v", err)
+		t.Fatalf("GET /__forge-health authenticated failed: %v", err)
 	}
 	authHealthBody, _ := io.ReadAll(authHealthResp.Body)
 	_ = authHealthResp.Body.Close()
 	if authHealthResp.StatusCode != http.StatusOK || !strings.Contains(string(authHealthBody), `"release_id":"rel-008-prod-hardened"`) {
-		t.Fatalf("expected 200 OK with release_id=rel-008-prod-hardened on authenticated /__rawpress/forge-health, got status=%d body=%s",
+		t.Fatalf("expected 200 OK with release_id=rel-008-prod-hardened on authenticated /__forge-health, got status=%d body=%s",
 			authHealthResp.StatusCode, string(authHealthBody))
 	}
 
@@ -1024,7 +1024,7 @@ func TestRealRawPressReleaseWorkflowCutoverRollbackAndFaults(t *testing.T) {
 	if strings.Contains(statusRec.Body.String(), "socket_secret") || strings.Contains(statusRec.Body.String(), stateAfterIngressHeal.SocketSecret) {
 		t.Fatalf("expected socket_secret to be redacted from /api/forge/sites/runtime-status response, got %s", statusRec.Body.String())
 	}
-	t.Logf("Verified production-mode test probe exclusion (enable_test_probes=false), authenticated /__rawpress/forge-health, and SocketSecret redaction")
+	t.Logf("Verified production-mode test probe exclusion (enable_test_probes=false), authenticated /__forge-health, and SocketSecret redaction")
 
 	// =========================================================================
 	// 6. Process-Group Cleanup on Cancelled Build Subprocess Tree
@@ -1156,6 +1156,23 @@ func TestRealRawPressSubprocessSIGKILLAfterRuntimeReloadAndIndependentSiteSurviv
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 
+	defer func() {
+		forgeCleanup, err := NewForgeApp(dataDir)
+		if err == nil {
+			forgeCleanup.RegisterSite(ForgeSite{
+				ID:               "site-rawpress-crash",
+				TenantID:         "org-acme",
+				ServerID:         "srv-crash-real",
+				Domain:           "crash.rawpress.local",
+				RuntimeMode:      "rawpress",
+				AllowTestProbes:  true,
+				AllowRootFixture: true,
+			})
+			_ = forgeCleanup.StopSiteRuntime("site-rawpress-crash")
+			_ = forgeCleanup.MVC.Shutdown(context.Background())
+		}
+	}()
+
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("cmd.Start failed: %v", err)
 	}
@@ -1207,22 +1224,6 @@ func TestRealRawPressSubprocessSIGKILLAfterRuntimeReloadAndIndependentSiteSurviv
 	if err != nil {
 		t.Fatalf("readSiteRuntimeState while Forge dead failed: %v", err)
 	}
-	defer func() {
-		forgeCleanup, err := NewForgeApp(dataDir)
-		if err == nil {
-			forgeCleanup.RegisterSite(ForgeSite{
-				ID:               "site-rawpress-crash",
-				TenantID:         "org-acme",
-				ServerID:         "srv-crash-real",
-				Domain:           "crash.rawpress.local",
-				RuntimeMode:      "rawpress",
-				AllowTestProbes:  true,
-				AllowRootFixture: true,
-			})
-			_ = forgeCleanup.StopSiteRuntime("site-rawpress-crash")
-			_ = forgeCleanup.MVC.Shutdown(ctx)
-		}
-	}()
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", stateWhileForgeDead.IngressPort)
 	httpClient := &http.Client{Timeout: 5 * time.Second}

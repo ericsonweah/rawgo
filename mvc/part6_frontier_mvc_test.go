@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -32,6 +33,7 @@ func TestPart6FrontierMVCEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	ctx := context.Background()
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
@@ -48,7 +50,7 @@ func TestPart6FrontierMVCEndToEnd(t *testing.T) {
 		{"/_rawgo/scicomp/status", []string{"hyperdual_hessian_self_ok", "variational_symplectic_ok"}},
 	} {
 		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		requesttest.ServeBearer(t, app.TokenSigner, app, rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s failed: %d (%s)", tc.path, rec.Code, rec.Body.String())
 		}
@@ -165,6 +167,7 @@ func TestPart6FrontierV100MVCEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	ctx := context.Background()
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
@@ -181,7 +184,7 @@ func TestPart6FrontierV100MVCEndToEnd(t *testing.T) {
 		{"/_rawgo/scicomp/status", []string{"infogeo_pythagorean_self_ok"}},
 	} {
 		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		requesttest.ServeBearer(t, app.TokenSigner, app, rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s failed: %d (%s)", tc.path, rec.Code, rec.Body.String())
 		}
@@ -254,6 +257,7 @@ func TestPart6FrontierV110MVCEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	ctx := context.Background()
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
@@ -270,7 +274,7 @@ func TestPart6FrontierV110MVCEndToEnd(t *testing.T) {
 		{"/_rawgo/scicomp/status", "hjb_isaacs_saddle_self_ok"},
 	} {
 		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		requesttest.ServeBearer(t, app.TokenSigner, app, rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s failed: %d (%s)", tc.path, rec.Code, rec.Body.String())
 		}
@@ -333,6 +337,7 @@ func TestPart6FrontierV130MVCEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	ctx := context.Background()
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
@@ -349,7 +354,7 @@ func TestPart6FrontierV130MVCEndToEnd(t *testing.T) {
 		{"/_rawgo/scicomp/status", "dec_hodge_mfg_self_ok"},
 	} {
 		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		requesttest.ServeBearer(t, app.TokenSigner, app, rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s failed: %d (%s)", tc.path, rec.Code, rec.Body.String())
 		}
@@ -415,6 +420,7 @@ func TestPart6FrontierV140MVCEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	ctx := context.Background()
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
@@ -431,7 +437,7 @@ func TestPart6FrontierV140MVCEndToEnd(t *testing.T) {
 		{"/_rawgo/scicomp/status", "sheaf_jko_koopman_self_ok"},
 	} {
 		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		requesttest.ServeBearer(t, app.TokenSigner, app, rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s failed: %d (%s)", tc.path, rec.Code, rec.Body.String())
 		}

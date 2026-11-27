@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -471,6 +472,30 @@ func (app *App) PublishMandatoryAudit(ctx context.Context, name string, payload 
 	return app.Events.PublishAudit(ctx, ev)
 }
 
+func (app *App) isSessionAccountActive(ctx context.Context, sess *session.Session, uid string) bool {
+	if strings.TrimSpace(uid) == "" {
+		return false
+	}
+	if app == nil || app.Auth == nil || app.Auth.Store() == nil {
+		return true
+	}
+	acct, err := app.Auth.Store().GetAccountByID(ctx, strings.TrimSpace(uid))
+	if err != nil || acct == nil {
+		return true
+	}
+	if acct.Status != auth.StatusActive {
+		return false
+	}
+	if sess != nil {
+		if ep := strings.TrimSpace(sess.Get("security_epoch")); ep != "" {
+			if strconv.FormatInt(acct.SecurityEpoch, 10) != ep {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // extractRealtimeIdentity extracts (userID, tenantID, roles, authenticated) consistently from r.Context().
 func (app *App) extractRealtimeIdentity(ctx context.Context) (userID string, tenantID string, roles []string, isAdmin bool) {
 	if ctx == nil {
@@ -484,7 +509,7 @@ func (app *App) extractRealtimeIdentity(ctx context.Context) (userID string, ten
 			tenantID = strings.TrimSpace(sp.Attributes["tenant_id"])
 		}
 	}
-	if ap, ok := auth.PrincipalFromContext(ctx); ok && ap.AccountID != "" {
+	if ap, ok := auth.PrincipalFromContext(ctx); ok && ap != nil && ap.AccountID != "" {
 		if userID == "" {
 			userID = ap.AccountID
 		}
@@ -500,9 +525,12 @@ func (app *App) extractRealtimeIdentity(ctx context.Context) (userID string, ten
 	}
 	if sess := session.FromContext(ctx); sess != nil {
 		if userID == "" {
-			userID = strings.TrimSpace(sess.UserID())
+			cand := strings.TrimSpace(sess.UserID())
+			if app.isSessionAccountActive(ctx, sess, cand) {
+				userID = cand
+			}
 		}
-		if tenantID == "" {
+		if tenantID == "" && userID != "" {
 			tenantID = strings.TrimSpace(sess.Get("tenant_id"))
 		}
 	}
@@ -647,49 +675,119 @@ func (app *App) AuthorizeLiveRoom(ctx context.Context, p live.Principal, room st
 	return nil
 }
 
-// AuthorizeUnifiedWSSubscription enforces tenant & authentication rules on UnifiedServer WebSocket
-// "eloquent.subscribe" requests while preserving development-mode default-tenant ergonomics.
-func (app *App) AuthorizeUnifiedWSSubscription(c *rawunified.WSContext, requestedTenantID string) (string, error) {
-	ctx := c.Context()
+// AuthorizeLiveHubRoom enforces consistent room boundaries on realtime.LiveHub (/ws/live).
+func (app *App) AuthorizeLiveHubRoom(ctx context.Context, room string) error {
+	r := strings.TrimSpace(room)
+	if r == "" {
+		return realtime.ErrUnauthorizedTopic
+	}
+	if strings.HasPrefix(r, "public:") {
+		return nil
+	}
+	protectedNamespace := strings.HasPrefix(r, "inspector:") ||
+		r == "admin" || strings.HasPrefix(r, "admin:") ||
+		strings.HasPrefix(r, "tenant:") ||
+		strings.HasPrefix(r, "user:") ||
+		strings.HasPrefix(r, "private:")
+	requireAuth := protectedNamespace
+	if !requireAuth && app != nil && app.Config != nil {
+		env := strings.ToLower(strings.TrimSpace(app.Config.String("APP_ENV", "development")))
+		if env == "production" || app.configBool("REQUIRE_REALTIME_AUTH", false) {
+			requireAuth = true
+		}
+	}
+	if !requireAuth {
+		return nil
+	}
+	return app.AuthorizeRealtimeTopic(ctx, r, false)
+}
+
+func (app *App) verifyUnifiedTokenIdentity(ctx context.Context, rawToken string) (userID, tenantID string, roles []string, isAdmin bool) {
+	tok := strings.TrimSpace(rawToken)
+	if len(tok) >= 7 && strings.EqualFold(tok[:7], "Bearer ") {
+		tok = strings.TrimSpace(tok[7:])
+	}
+	if tok == "" || app == nil {
+		return "", "", nil, false
+	}
+	if strings.HasPrefix(tok, "rgo_live_") && app.Auth != nil {
+		if p, _, err := app.Auth.VerifyAPIKey(ctx, tok); err == nil && p != nil {
+			userID = p.AccountID
+			tenantID = strings.TrimSpace(p.TenantID)
+			roles = append(roles, p.Roles...)
+		}
+	} else if app.OAuth2Server != nil {
+		if p, claims, err := app.OAuth2Server.VerifyAccessTokenPrincipal(ctx, tok, "", "", nil); err == nil && claims != nil && (claims.Confirmation == nil || claims.Confirmation.JKT == "") {
+			if p != nil && p.AccountID != "" {
+				userID = p.AccountID
+				roles = append(roles, p.Roles...)
+			} else {
+				userID = claims.Subject
+			}
+			if claims.TenantID != "" {
+				tenantID = strings.TrimSpace(claims.TenantID)
+			}
+		}
+	}
+	if userID == "" {
+		if strings.Count(tok, ".") == 2 {
+			if app.JWTService != nil {
+				if vt, err := app.JWTService.VerifyAccessToken(ctx, tok); err == nil {
+					userID = vt.Registered.Subject
+				}
+			}
+			if userID == "" && app.JWT != nil {
+				if jc, _, err := app.JWT.VerifyRegistered(tok); err == nil && jc.TokenUse != "refresh" {
+					userID = jc.Subject
+				}
+			}
+		} else if !strings.HasPrefix(tok, "rgo_live_") && app.TokenSigner != nil {
+			if claims, err := app.TokenSigner.Verify(tok); err == nil {
+				userID = claims.Subject
+			}
+		}
+	}
+	if userID != "" && app.principalResolver != nil {
+		if sp, err := app.principalResolver(ctx, userID); err == nil && sp != nil {
+			roles = append(roles, sp.Roles...)
+			if sp.HasRole("admin") {
+				isAdmin = true
+			}
+			if tenantID == "" && sp.Attributes != nil {
+				tenantID = strings.TrimSpace(sp.Attributes["tenant_id"])
+			}
+		}
+	}
+	if userID != "" && len(roles) == 0 && app.Auth != nil && app.Auth.Store() != nil {
+		if acct, err := app.Auth.Store().GetAccountByID(ctx, userID); err == nil && acct != nil && acct.Status == auth.StatusActive {
+			roles = append(roles, acct.Roles...)
+			if tenantID == "" {
+				tenantID = strings.TrimSpace(acct.TenantID)
+			}
+		}
+	}
+	for _, r := range roles {
+		if r == "admin" {
+			isAdmin = true
+			break
+		}
+	}
+	return userID, tenantID, roles, isAdmin
+}
+
+// AuthorizeUnifiedTransportTenant enforces consistent authentication and tenant isolation across
+// UnifiedServer WebSocket, TCP Envelope v1, and UDP Envelope v1 subscriptions and queries.
+func (app *App) AuthorizeUnifiedTransportTenant(ctx context.Context, wsSess *rawunified.WSSession, authToken string, requestedTenantID string) (string, error) {
 	reqTenant := strings.TrimSpace(requestedTenantID)
 
 	userID, principalTenant, roles, isAdmin := app.extractRealtimeIdentity(ctx)
-	if userID == "" && c.Session() != nil {
-		meta := c.Session().Metadata()
-		if uid := strings.TrimSpace(meta["user_id"]); uid != "" {
-			userID = uid
-		}
-		if principalTenant == "" {
-			principalTenant = strings.TrimSpace(meta["tenant_id"])
-		}
-		if strings.TrimSpace(meta["role"]) == "admin" {
-			isAdmin = true
-			roles = append(roles, "admin")
-		}
-		if tok := strings.TrimSpace(meta["access_token"]); tok != "" && userID == "" && app != nil {
-			if strings.HasPrefix(tok, "rgo_live_") && app.Auth != nil {
-				if p, _, err := app.Auth.VerifyAPIKey(ctx, tok); err == nil && p != nil {
-					userID = p.AccountID
-					principalTenant = p.TenantID
-					roles = append(roles, p.Roles...)
-				}
-			} else if app.OAuth2Server != nil {
-				if p, claims, err := app.OAuth2Server.VerifyAccessTokenPrincipal(ctx, tok, "", "", nil); err == nil && claims != nil && (claims.Confirmation == nil || claims.Confirmation.JKT == "") {
-					if p != nil && p.AccountID != "" {
-						userID = p.AccountID
-						roles = append(roles, p.Roles...)
-					} else {
-						userID = claims.Subject
-					}
-					if claims.TenantID != "" {
-						principalTenant = claims.TenantID
-					}
-				}
-			} else if app.TokenSigner != nil {
-				if claims, err := app.TokenSigner.Verify(tok); err == nil {
-					userID = claims.Subject
-				}
-			}
+	if userID == "" && strings.TrimSpace(authToken) != "" {
+		userID, principalTenant, roles, isAdmin = app.verifyUnifiedTokenIdentity(ctx, authToken)
+	}
+	if userID == "" && wsSess != nil {
+		meta := wsSess.Metadata()
+		if tok := strings.TrimSpace(meta["access_token"]); tok != "" {
+			userID, principalTenant, roles, isAdmin = app.verifyUnifiedTokenIdentity(ctx, tok)
 		}
 	}
 
@@ -701,12 +799,8 @@ func (app *App) AuthorizeUnifiedWSSubscription(c *rawunified.WSContext, requeste
 		}
 	}
 
-	// Explicit non-default tenant subscriptions ALWAYS require an authorized principal for that tenant!
-	if reqTenant != "" && reqTenant != "default" {
-		if userID == "" {
-			return "", fmt.Errorf("authentication required to subscribe to tenant %q", reqTenant)
-		}
-		if !isAdmin && principalTenant != reqTenant {
+	if userID != "" {
+		if reqTenant != "" && reqTenant != principalTenant && !isAdmin {
 			allowed := false
 			if app != nil && app.Access != nil {
 				dec := app.evaluateAccess(ctx,
@@ -720,22 +814,35 @@ func (app *App) AuthorizeUnifiedWSSubscription(c *rawunified.WSContext, requeste
 				return "", fmt.Errorf("forbidden cross-tenant subscription to %q", reqTenant)
 			}
 		}
-		return reqTenant, nil
+		if reqTenant != "" {
+			return reqTenant, nil
+		}
+		if principalTenant != "" {
+			return principalTenant, nil
+		}
+		return store.CurrentTenantID(ctx), nil
 	}
 
-	if requireAuth && userID == "" {
+	// Anonymous caller: never allow explicit non-default tenant selection, nor overriding a context tenant.
+	if ctxTenant := strings.TrimSpace(store.CurrentTenantID(ctx)); ctxTenant != "" && reqTenant != "" && reqTenant != ctxTenant {
+		return "", fmt.Errorf("forbidden cross-tenant subscription to %q", reqTenant)
+	}
+	if reqTenant != "" && reqTenant != "default" {
+		return "", fmt.Errorf("authentication required to subscribe to tenant %q", reqTenant)
+	}
+	if requireAuth {
 		return "", errors.New("authentication required for realtime subscription")
 	}
-
-	effectiveTenant := reqTenant
-	if effectiveTenant == "" {
-		if principalTenant != "" {
-			effectiveTenant = principalTenant
-		} else {
-			effectiveTenant = store.CurrentTenantID(ctx)
-		}
+	if reqTenant != "" {
+		return reqTenant, nil
 	}
-	return effectiveTenant, nil
+	return store.CurrentTenantID(ctx), nil
+}
+
+// AuthorizeUnifiedWSSubscription enforces tenant & authentication rules on UnifiedServer WebSocket
+// "eloquent.subscribe" requests while preserving development-mode default-tenant ergonomics.
+func (app *App) AuthorizeUnifiedWSSubscription(c *rawunified.WSContext, requestedTenantID string) (string, error) {
+	return app.AuthorizeUnifiedTransportTenant(c.Context(), c.Session(), "", requestedTenantID)
 }
 
 // ExecuteCPUBounded runs CPU-intensive work (model training, quadrature, ODE/discrete-event simulation,

@@ -2,6 +2,7 @@ package mvc_test
 
 import (
 	"context"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,6 +49,7 @@ func TestMVCHTTPIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
 	}
@@ -85,7 +87,7 @@ func TestMVCHTTPIntegration(t *testing.T) {
 
 	// 1. Test /api/http/protocols endpoint
 	recProto := httptest.NewRecorder()
-	app.HTTPServer.ServeHTTP(recProto, httptest.NewRequest(http.MethodGet, "/api/http/protocols", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.HTTPServer, recProto, httptest.NewRequest(http.MethodGet, "/api/http/protocols", nil))
 	if recProto.Code != http.StatusOK || !strings.Contains(recProto.Body.String(), "HTTP/2") {
 		t.Fatalf("unexpected /api/http/protocols response: %d %q", recProto.Code, recProto.Body.String())
 	}
@@ -95,7 +97,7 @@ func TestMVCHTTPIntegration(t *testing.T) {
 	reqOrder.Header.Set("Origin", "https://portal.rawgo.local")
 	// Add valid CSRF token or test via CSRF cookie/header
 	getFormRec := httptest.NewRecorder()
-	app.HTTPServer.ServeHTTP(getFormRec, httptest.NewRequest(http.MethodGet, "/api/http/protocols", nil))
+	app.HTTPServer.ServeHTTP(getFormRec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	for _, ck := range getFormRec.Result().Cookies() {
 		reqOrder.AddCookie(ck)
 		if ck.Name == "rawgo_csrf" {
@@ -114,7 +116,7 @@ func TestMVCHTTPIntegration(t *testing.T) {
 
 	// 3. Test /api/http/metrics snapshot
 	recMetrics := httptest.NewRecorder()
-	app.HTTPServer.ServeHTTP(recMetrics, httptest.NewRequest(http.MethodGet, "/api/http/metrics", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.HTTPServer, recMetrics, httptest.NewRequest(http.MethodGet, "/api/http/metrics", nil))
 	if recMetrics.Code != http.StatusOK || !strings.Contains(recMetrics.Body.String(), `"total_requests"`) {
 		t.Fatalf("unexpected /api/http/metrics response: %d %q", recMetrics.Code, recMetrics.Body.String())
 	}

@@ -46,11 +46,13 @@ func TestIncrement6WorkflowA_SQLiteV080Stat4AutoIndexAndFTS5(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Verify /_rawgo/sqlite/status reports v0.8.0 capability flags.
 	statusRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, statusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("GET /_rawgo/sqlite/status code=%d body=%s", statusRec.Code, statusRec.Body.String())
 	}
@@ -158,7 +160,7 @@ func TestIncrement6WorkflowA_SQLiteV080Stat4AutoIndexAndFTS5(t *testing.T) {
 	analyzeReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/analyze", bytes.NewReader(analyzeBody))
 	analyzeReq.Header.Set("Content-Type", "application/json")
 	analyzeRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(analyzeRec, analyzeReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, analyzeRec, analyzeReq)
 	if analyzeRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sqlite/analyze code=%d body=%s", analyzeRec.Code, analyzeRec.Body.String())
 	}
@@ -851,6 +853,7 @@ func TestIncrement6WorkflowC_LedgerV050Camt053ReconcileCamt054AndBCBS248Stress(t
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	t0 := time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
@@ -944,7 +947,7 @@ func TestIncrement6WorkflowC_LedgerV050Camt053ReconcileCamt054AndBCBS248Stress(t
 	encReq := httptest.NewRequest(http.MethodPost, "/api/ledger/fx-treasury/camt053/encode", bytes.NewReader(encBody))
 	encReq.Header.Set("Content-Type", "application/json")
 	encRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(encRec, encReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, encRec, encReq)
 	if encRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/ledger/fx-treasury/camt053/encode code=%d body=%s", encRec.Code, encRec.Body.String())
 	}
@@ -969,7 +972,7 @@ func TestIncrement6WorkflowC_LedgerV050Camt053ReconcileCamt054AndBCBS248Stress(t
 	reconReq := httptest.NewRequest(http.MethodPost, "/api/ledger/fx-treasury/nostro/reconcile", bytes.NewReader(reconPayload))
 	reconReq.Header.Set("Content-Type", "application/json")
 	reconRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(reconRec, reconReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, reconRec, reconReq)
 	if reconRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/ledger/fx-treasury/nostro/reconcile code=%d body=%s", reconRec.Code, reconRec.Body.String())
 	}
@@ -995,7 +998,7 @@ func TestIncrement6WorkflowC_LedgerV050Camt053ReconcileCamt054AndBCBS248Stress(t
 	conflictReq := httptest.NewRequest(http.MethodPost, "/api/ledger/fx-treasury/nostro/reconcile", bytes.NewReader(conflictPayload))
 	conflictReq.Header.Set("Content-Type", "application/json")
 	conflictRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(conflictRec, conflictReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, conflictRec, conflictReq)
 	if conflictRec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict on mutated statement ID, got %d (%s)", conflictRec.Code, conflictRec.Body.String())
 	}
@@ -1026,7 +1029,7 @@ func TestIncrement6WorkflowC_LedgerV050Camt053ReconcileCamt054AndBCBS248Stress(t
 	ntfReq := httptest.NewRequest(http.MethodPost, "/api/ledger/fx-treasury/camt054/ingest", bytes.NewReader(camt054Payload))
 	ntfReq.Header.Set("Content-Type", "application/json")
 	ntfRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(ntfRec, ntfReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, ntfRec, ntfReq)
 	if ntfRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/ledger/fx-treasury/camt054/ingest code=%d body=%s", ntfRec.Code, ntfRec.Body.String())
 	}
@@ -1072,7 +1075,7 @@ func TestIncrement6WorkflowC_LedgerV050Camt053ReconcileCamt054AndBCBS248Stress(t
 	simReq := httptest.NewRequest(http.MethodPost, "/api/ledger/fx-treasury/liquidity/simulate", bytes.NewReader(simPayload))
 	simReq.Header.Set("Content-Type", "application/json")
 	simRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(simRec, simReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, simRec, simReq)
 	if simRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/ledger/fx-treasury/liquidity/simulate code=%d body=%s", simRec.Code, simRec.Body.String())
 	}
@@ -1107,6 +1110,7 @@ func TestIncrement6WorkflowD_UnifiedV070CgroupV2HierarchyProbeAndTelemetry(t *te
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Verify synthetic multi-level cgroup v2 hierarchy probe + MemoryHighBytes + pressure/throttle telemetry + cgroup.kill.
@@ -1206,7 +1210,7 @@ func TestIncrement6WorkflowD_UnifiedV070CgroupV2HierarchyProbeAndTelemetry(t *te
 	}
 
 	diagRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(diagRec, httptest.NewRequest(http.MethodGet, "/_rawgo/unified/subprocess-pools", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, diagRec, httptest.NewRequest(http.MethodGet, "/_rawgo/unified/subprocess-pools", nil))
 	if diagRec.Code != http.StatusOK {
 		t.Fatalf("GET /_rawgo/unified/subprocess-pools code=%d body=%s", diagRec.Code, diagRec.Body.String())
 	}

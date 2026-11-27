@@ -455,6 +455,7 @@ func TestIncrement3WorkflowB_RegulatedFinancialRailsAndSCRA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	postJSON := func(path string, payload any) *httptest.ResponseRecorder {
@@ -464,7 +465,7 @@ func TestIncrement3WorkflowB_RegulatedFinancialRailsAndSCRA(t *testing.T) {
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 		requesttest.AddCSRF(t, app.CSRF, req)
 		rec := httptest.NewRecorder()
-		app.Router.ServeHTTP(rec, req)
+		requesttest.ServeBearer(t, app.TokenSigner, app.Router, rec, req)
 		return rec
 	}
 
@@ -750,11 +751,13 @@ func TestIncrement3WorkflowC_SQLiteV050AnalyzeGeneratedAndHotBackup(t *testing.T
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.GrantOperatorAdmin(app.SetPrincipalResolver)
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Verify /_rawgo/sqlite/status reports v0.5.0 capabilities.
 	statusRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, statusRec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
 	if statusRec.Code != http.StatusOK || !strings.Contains(statusRec.Body.String(), sqlite.Version) ||
 		!strings.Contains(statusRec.Body.String(), `"analyze_stat1_supported":true`) {
 		t.Fatalf("unexpected /_rawgo/sqlite/status: %d %s", statusRec.Code, statusRec.Body.String())
@@ -809,7 +812,7 @@ func TestIncrement3WorkflowC_SQLiteV050AnalyzeGeneratedAndHotBackup(t *testing.T
 	anReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/analyze", bytes.NewReader(anBody))
 	anReq.Header.Set("Content-Type", "application/json")
 	anRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(anRec, anReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, anRec, anReq)
 	if anRec.Code != http.StatusOK || !strings.Contains(anRec.Body.String(), "idx_settlements_customer_high") {
 		t.Fatalf("POST /api/sqlite/analyze failed: %d %s", anRec.Code, anRec.Body.String())
 	}
@@ -841,7 +844,7 @@ func TestIncrement3WorkflowC_SQLiteV050AnalyzeGeneratedAndHotBackup(t *testing.T
 	bkReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/backup", bytes.NewReader(bkBody))
 	bkReq.Header.Set("Content-Type", "application/json")
 	bkRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(bkRec, bkReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, bkRec, bkReq)
 	if bkRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sqlite/backup failed: %d %s", bkRec.Code, bkRec.Body.String())
 	}
@@ -883,6 +886,7 @@ func TestIncrement3WorkflowD_UnifiedSubprocessPreemptiveSupervision(t *testing.T
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	// 1. Register a managed SubprocessExecutionPool on app and verify zero OS processes exist before Start(ctx).

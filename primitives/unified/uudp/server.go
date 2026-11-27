@@ -314,7 +314,10 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 		RemoteAddr: addrString(pc.LocalAddr()),
 	})
 
+	var connWG sync.WaitGroup
+
 	defer func() {
+		connWG.Wait()
 		s.mu.Lock()
 		delete(s.conns, pc)
 		s.mu.Unlock()
@@ -333,11 +336,7 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 	go func() {
 		select {
 		case <-ctx.Done():
-			if ownConn {
-				_ = pc.Close()
-			} else {
-				_ = pc.SetReadDeadline(time.Now())
-			}
+			_ = pc.SetReadDeadline(time.Now())
 		case <-stopDone:
 		}
 	}()
@@ -557,7 +556,7 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 		case OverloadBlock:
 			select {
 			case sem <- struct{}{}:
-				s.spawnWorker(ctx, pc, bufPtr, n, addr, truncated, preVerified, sem)
+				s.spawnWorker(ctx, pc, &connWG, bufPtr, n, addr, truncated, preVerified, sem)
 			case <-ctx.Done():
 				s.bufPool.Put(bufPtr)
 				return nil
@@ -565,7 +564,7 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 		case OverloadReject:
 			select {
 			case sem <- struct{}{}:
-				s.spawnWorker(ctx, pc, bufPtr, n, addr, truncated, preVerified, sem)
+				s.spawnWorker(ctx, pc, &connWG, bufPtr, n, addr, truncated, preVerified, sem)
 			default:
 				s.metrics.OverloadDropped.Add(1)
 				s.emitEvent(Event{
@@ -592,7 +591,7 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 		default: // OverloadDrop
 			select {
 			case sem <- struct{}{}:
-				s.spawnWorker(ctx, pc, bufPtr, n, addr, truncated, preVerified, sem)
+				s.spawnWorker(ctx, pc, &connWG, bufPtr, n, addr, truncated, preVerified, sem)
 			default:
 				s.metrics.OverloadDropped.Add(1)
 				s.emitEvent(Event{
@@ -607,14 +606,20 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 	}
 }
 
-func (s *Server) spawnWorker(ctx context.Context, pc net.PacketConn, bufPtr *[]byte, n int, addr net.Addr, truncated bool, preVerified bool, sem chan struct{}) {
+func (s *Server) spawnWorker(ctx context.Context, pc net.PacketConn, connWG *sync.WaitGroup, bufPtr *[]byte, n int, addr net.Addr, truncated bool, preVerified bool, sem chan struct{}) {
 	s.wg.Add(1)
+	if connWG != nil {
+		connWG.Add(1)
+	}
 	s.metrics.ActiveInFlight.Add(1)
 	go func(bp *[]byte, size int, peer net.Addr, trunc bool, verified bool) {
 		defer func() {
 			s.bufPool.Put(bp)
 			<-sem
 			s.metrics.ActiveInFlight.Add(-1)
+			if connWG != nil {
+				connWG.Done()
+			}
 			s.wg.Done()
 		}()
 		s.dispatchDatagram(ctx, pc, (*bp)[:size], peer, trunc, verified)
@@ -858,14 +863,20 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.shuttingDown.Store(true)
 
 	s.mu.Lock()
+	ownedConns := make([]net.PacketConn, 0, len(s.conns))
 	for _, mc := range s.conns {
 		if mc.owned {
-			_ = mc.pc.Close()
-		} else {
-			_ = mc.pc.SetReadDeadline(time.Now())
+			ownedConns = append(ownedConns, mc.pc)
 		}
+		_ = mc.pc.SetReadDeadline(time.Now())
 	}
 	s.mu.Unlock()
+
+	closeOwned := func() {
+		for _, pc := range ownedConns {
+			_ = pc.Close()
+		}
+	}
 
 	done := make(chan struct{})
 	go func() {
@@ -875,6 +886,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	select {
 	case <-done:
+		closeOwned()
 		return nil
 	case <-ctx.Done():
 		// Cancel any remaining in-flight handlers that have not completed before the shutdown deadline.
@@ -886,6 +898,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			delete(s.inFlightCancels, k)
 		}
 		s.cancelMu.Unlock()
+		closeOwned()
 		return ctx.Err()
 	}
 }

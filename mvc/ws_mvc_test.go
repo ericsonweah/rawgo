@@ -11,6 +11,7 @@ import (
 
 	"github.com/ericsonweah/rawgo/mvc"
 	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/security"
 	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
@@ -61,10 +62,21 @@ func TestMVCWebSocketIntegrationEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	app.SetPrincipalResolver(func(_ context.Context, userID string) (*security.Principal, error) {
+		return &security.Principal{
+			ID:         userID,
+			Attributes: map[string]string{"tenant_id": "prod-us"},
+		}, nil
+	})
+	wsTok, err := app.TokenSigner.Sign("oncall-engineer", time.Hour, nil)
+	if err != nil {
+		t.Fatalf("TokenSigner.Sign: %v", err)
+	}
+
 	cli, err := app.DialWS(ctx, wsURL, func(cCfg *rawws.ClientConfig) {
 		cCfg.Headers = http.Header{
-			"X-Principal": []string{"oncall-engineer"},
-			"X-Tenant":    []string{"prod-us"},
+			"Authorization": []string{"Bearer " + wsTok},
+			"X-Tenant":      []string{"prod-us"},
 		}
 	})
 	if err != nil {
@@ -106,7 +118,12 @@ func TestMVCWebSocketIntegrationEndToEnd(t *testing.T) {
 	}
 	_ = jsResp.Body.Close()
 
-	metricsResp, err := http.Get(ts.URL + "/api/ws/metrics")
+	metricsReq, err := http.NewRequest(http.MethodGet, ts.URL+"/api/ws/metrics", nil)
+	if err != nil {
+		t.Fatalf("NewRequest /api/ws/metrics: %v", err)
+	}
+	metricsReq.Header.Set("Authorization", "Bearer "+wsTok)
+	metricsResp, err := http.DefaultClient.Do(metricsReq)
 	if err != nil || metricsResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/ws/metrics failed: status=%v err=%v", metricsResp, err)
 	}

@@ -144,7 +144,7 @@ func (app *App) configureIsomorphicEventsAndData(secretBytes []byte) error {
 			http.Error(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
-		rep, env, err := app.IngestUniversalEventEnvelope(r.Context(), body)
+		rep, env, err := app.IngestUniversalEventEnvelopeRequest(r, body)
 		if err != nil {
 			status := http.StatusBadRequest
 			if errors.Is(err, event.ErrUniversalEnvelopeSignatureInvalid) || errors.Is(err, event.ErrUniversalEnvelopeSignatureRequired) {
@@ -173,8 +173,51 @@ func (app *App) configureIsomorphicEventsAndData(secretBytes []byte) error {
 	return nil
 }
 
+// DeriveSessionEventFabricKey derives a session-scoped HMAC-SHA256 signing key for a browser
+// client session so the application's global EventFabricSecret is never exported over HTTP.
+func (app *App) DeriveSessionEventFabricKey(r *http.Request) (keyID string, secret []byte, err error) {
+	if app == nil || len(app.EventFabricSecret) == 0 {
+		return "", nil, errors.New("mvc: event fabric secret not configured")
+	}
+	sess := app.Session(r)
+	if sess == nil && app.Sessions != nil && r != nil {
+		sess, err = app.Sessions.LoadRequest(r)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if sess == nil || strings.TrimSpace(sess.ID()) == "" {
+		return "", nil, errors.New("mvc: active session required for browser event fabric key")
+	}
+	if !sess.Has("_fabric_hs") {
+		sess.Set("_fabric_hs", "1")
+	}
+	sid := strings.TrimSpace(sess.ID())
+	pfx := sid
+	if len(pfx) > 16 {
+		pfx = pfx[:16]
+	}
+	derived, err := security.DeriveKey(app.EventFabricSecret, "rawgo-mvc-session-event-fabric:"+sid, 32)
+	if err != nil {
+		return "", nil, err
+	}
+	return "session:" + pfx, derived, nil
+}
+
+// ExportSessionUniversalEventEnvelope signs a UniversalEventEnvelope v3 using the caller's
+// derived per-session browser fabric key instead of the global EventFabricSecret.
+func (app *App) ExportSessionUniversalEventEnvelope(r *http.Request, ev event.Event, extraOpts ...event.UniversalEnvelopeOption) (event.UniversalEventEnvelope, error) {
+	keyID, secret, err := app.DeriveSessionEventFabricKey(r)
+	if err != nil {
+		return event.UniversalEventEnvelope{}, err
+	}
+	opts := append([]event.UniversalEnvelopeOption{}, extraOpts...)
+	opts = append(opts, event.WithEnvelopeSigning(keyID, secret))
+	return app.ExportUniversalEventEnvelope(ev, opts...)
+}
+
 // ExportUniversalEventEnvelope converts a Go event.Event into a signed v3 UniversalEventEnvelope
-// using app.EventFabricSecret.
+// using app.EventFabricSecret (unless overridden via extraOpts).
 func (app *App) ExportUniversalEventEnvelope(ev event.Event, extraOpts ...event.UniversalEnvelopeOption) (event.UniversalEventEnvelope, error) {
 	appName := "rawgo-app"
 	if app != nil && app.Config != nil {
@@ -197,6 +240,44 @@ func (app *App) ExportUniversalEventEnvelope(ev event.Event, extraOpts ...event.
 	return ev.ToUniversalEnvelope(opts...)
 }
 
+// IngestUniversalEventEnvelopeRequest verifies an HTTP-submitted UniversalEventEnvelope v3
+// using either the caller's session-derived fabric key (for "session:<prefix>" keyIds) or
+// app.EventFabricSecret, always enforcing cryptographic signature verification.
+func (app *App) IngestUniversalEventEnvelopeRequest(r *http.Request, rawJSON []byte) (event.PublishReport, event.UniversalEventEnvelope, error) {
+	if app == nil || app.Events == nil {
+		return event.PublishReport{}, event.UniversalEventEnvelope{}, event.ErrNilBus
+	}
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
+	secret := app.EventFabricSecret
+	var probe struct {
+		KeyID    string `json:"keyId"`
+		Security struct {
+			KeyID string `json:"keyId"`
+		} `json:"security"`
+	}
+	if json.Unmarshal(rawJSON, &probe) == nil {
+		kid := strings.TrimSpace(probe.Security.KeyID)
+		if kid == "" {
+			kid = strings.TrimSpace(probe.KeyID)
+		}
+		if strings.HasPrefix(kid, "session:") {
+			wantKID, sessSecret, err := app.DeriveSessionEventFabricKey(r)
+			if err != nil || kid != wantKID {
+				return event.PublishReport{}, event.UniversalEventEnvelope{}, event.ErrUniversalEnvelopeSignatureInvalid
+			}
+			secret = sessSecret
+		}
+	}
+	return app.Events.IngestUniversalEnvelope(ctx, rawJSON, event.UniversalIngestOptions{
+		Secret:           secret,
+		RequireSignature: len(secret) > 0,
+		SeenWindow:       app.EventFabricSeen,
+	})
+}
+
 // IngestUniversalEventEnvelope verifies, deduplicates, and dispatches an inbound UniversalEventEnvelope
 // onto app.Events.
 func (app *App) IngestUniversalEventEnvelope(ctx context.Context, rawJSON []byte) (event.PublishReport, event.UniversalEventEnvelope, error) {
@@ -205,7 +286,7 @@ func (app *App) IngestUniversalEventEnvelope(ctx context.Context, rawJSON []byte
 	}
 	return app.Events.IngestUniversalEnvelope(ctx, rawJSON, event.UniversalIngestOptions{
 		Secret:           app.EventFabricSecret,
-		RequireSignature: false, // Verifies signature whenever present or when signed with EventFabricSecret
+		RequireSignature: len(app.EventFabricSecret) > 0,
 		SeenWindow:       app.EventFabricSeen,
 	})
 }

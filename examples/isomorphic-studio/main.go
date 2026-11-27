@@ -1136,6 +1136,16 @@ func (s *StudioApp) registerRoutes() {
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
 			return
 		}
+		if sessEnv, sErr := app.ExportSessionUniversalEventEnvelope(r, event.Event{
+			Name:           fmt.Sprintf("data.%s.upsert", "studio_articles_"+backend),
+			Source:         "mvc.data." + backend,
+			Broadcast:      true,
+			BroadcastTopic: "data.studio_articles_" + backend,
+			CoalesceKey:    "studio_articles_" + backend + ":" + mutRes.ID,
+			Payload:        mutRes.Envelope.Content.Payload,
+		}); sErr == nil {
+			mutRes.Envelope = sessEnv
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(mutRes)
@@ -1143,6 +1153,18 @@ func (s *StudioApp) registerRoutes() {
 
 	// 3. Universal Event Fabric handshake & latest server-signed envelope endpoint
 	app.Router.Get("/api/studio/fabric-handshake", func(w http.ResponseWriter, r *http.Request) {
+		sess := app.Session(r)
+		if sess == nil || strings.TrimSpace(sess.UserID()) == "" {
+			if p, ok := security.PrincipalFromContext(r.Context()); !ok || p == nil || strings.TrimSpace(p.ID) == "" {
+				http.Error(w, "authentication required", http.StatusUnauthorized)
+				return
+			}
+		}
+		keyID, sessSecret, err := app.DeriveSessionEventFabricKey(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
 		serverEv := event.Event{
 			ID:             "evt_server_welcome_1",
 			Name:           "studio.workspace.ready",
@@ -1154,15 +1176,16 @@ func (s *StudioApp) registerRoutes() {
 				"version": "1.0.0",
 			},
 		}
-		signedEnv, err := app.ExportUniversalEventEnvelope(serverEv)
+		signedEnv, err := app.ExportSessionUniversalEventEnvelope(r, serverEv)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"keyId":          "events-primary",
-			"secretHex":      hex.EncodeToString(app.EventFabricSecret),
+			"keyId":          keyID,
+			"secretHex":      hex.EncodeToString(sessSecret),
 			"serverEnvelope": signedEnv,
 			"ingestedCount":  len(s.ReceivedStudioEvents()),
 		})

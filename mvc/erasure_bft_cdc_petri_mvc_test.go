@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -26,6 +27,7 @@ func TestMVCErasureCodingPBFTQuorumFastCDCDedupAndPetriNetModelCheckerEndToEnd(t
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	if len(IntegratedPrimitives()) < 112 {
@@ -43,7 +45,7 @@ func TestMVCErasureCodingPBFTQuorumFastCDCDedupAndPetriNetModelCheckerEndToEnd(t
 	encReq := httptest.NewRequest(http.MethodPost, "/api/erasure/encode", bytes.NewReader(encBody))
 	encReq.Header.Set("Content-Type", "application/json")
 	encRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(encRec, encReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, encRec, encReq)
 	if encRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/erasure/encode status=%d body=%s", encRec.Code, encRec.Body.String())
 	}
@@ -56,7 +58,7 @@ func TestMVCErasureCodingPBFTQuorumFastCDCDedupAndPetriNetModelCheckerEndToEnd(t
 	healReq := httptest.NewRequest(http.MethodPost, "/api/erasure/heal", bytes.NewReader(healBody))
 	healReq.Header.Set("Content-Type", "application/json")
 	healRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(healRec, healReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, healRec, healReq)
 	if healRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/erasure/heal status=%d body=%s", healRec.Code, healRec.Body.String())
 	}
@@ -75,7 +77,7 @@ func TestMVCErasureCodingPBFTQuorumFastCDCDedupAndPetriNetModelCheckerEndToEnd(t
 	propReq := httptest.NewRequest(http.MethodPost, "/api/bft/propose", bytes.NewReader(propBody))
 	propReq.Header.Set("Content-Type", "application/json")
 	propRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(propRec, propReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, propRec, propReq)
 	if propRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/bft/propose status=%d body=%s", propRec.Code, propRec.Body.String())
 	}
@@ -95,7 +97,7 @@ func TestMVCErasureCodingPBFTQuorumFastCDCDedupAndPetriNetModelCheckerEndToEnd(t
 			vReq := httptest.NewRequest(http.MethodPost, "/api/bft/vote", bytes.NewReader(vBody))
 			vReq.Header.Set("Content-Type", "application/json")
 			vRec := httptest.NewRecorder()
-			app.Router.ServeHTTP(vRec, vReq)
+			requesttest.ServeBearer(t, app.TokenSigner, app.Router, vRec, vReq)
 			if vRec.Code != http.StatusOK {
 				t.Fatalf("POST /api/bft/vote (%s, %s) status=%d body=%s", phase, vID, vRec.Code, vRec.Body.String())
 			}
@@ -121,7 +123,7 @@ func TestMVCErasureCodingPBFTQuorumFastCDCDedupAndPetriNetModelCheckerEndToEnd(t
 	deltaReq := httptest.NewRequest(http.MethodPost, "/api/cdcdedup/delta", bytes.NewReader(deltaBody))
 	deltaReq.Header.Set("Content-Type", "application/json")
 	deltaRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(deltaRec, deltaReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, deltaRec, deltaReq)
 	if deltaRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/cdcdedup/delta status=%d body=%s", deltaRec.Code, deltaRec.Body.String())
 	}
@@ -151,7 +153,7 @@ func TestMVCErasureCodingPBFTQuorumFastCDCDedupAndPetriNetModelCheckerEndToEnd(t
 	petriReq := httptest.NewRequest(http.MethodPost, "/api/petri/verify", bytes.NewReader(petriBody))
 	petriReq.Header.Set("Content-Type", "application/json")
 	petriRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(petriRec, petriReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, petriRec, petriReq)
 	if petriRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/petri/verify status=%d body=%s", petriRec.Code, petriRec.Body.String())
 	}

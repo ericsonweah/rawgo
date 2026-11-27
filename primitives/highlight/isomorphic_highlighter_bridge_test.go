@@ -3,8 +3,6 @@ package highlight
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -23,9 +21,28 @@ func TestIsomorphicHighlighterTokenContractAndDocsCodeParity(t *testing.T) {
 		t.Fatalf("unexpected IsomorphicTokenEnvelope: %+v", env)
 	}
 
+	// Verify strict lossless source reconstruction & token contract invariants
+	var reconstructed strings.Builder
+	for i, tok := range env.Tokens {
+		if tok.Type == "" {
+			t.Fatalf("token[%d] has empty Type: %+v", i, tok)
+		}
+		reconstructed.WriteString(tok.Value)
+	}
+	if reconstructed.String() != env.Source || env.Source != src {
+		t.Fatalf("reconstructed token stream mismatch:\ngot:  %q\nwant: %q", reconstructed.String(), src)
+	}
+
 	rawEnv, err := json.Marshal(env)
 	if err != nil {
 		t.Fatalf("json.Marshal env: %v", err)
+	}
+	var roundTrip IsomorphicTokenEnvelope
+	if err := json.Unmarshal(rawEnv, &roundTrip); err != nil {
+		t.Fatalf("json.Unmarshal env: %v", err)
+	}
+	if roundTrip.TokenSchema != 2 || len(roundTrip.Tokens) != len(env.Tokens) {
+		t.Fatalf("unexpected round-trip envelope: %+v", roundTrip)
 	}
 
 	docsHTML := RenderDocsCodeElement(src, DocsCodeOptions{
@@ -37,45 +54,5 @@ func TestIsomorphicHighlighterTokenContractAndDocsCodeParity(t *testing.T) {
 	})
 	if !strings.Contains(docsHTML, `<docs-code lang="go" theme="vs-modern"`) || !strings.Contains(docsHTML, `highlight-lines="4-6"`) {
 		t.Fatalf("unexpected docsHTML: %s", docsHTML)
-	}
-
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not in PATH")
-	}
-	if _, err := os.Stat("../../frontend/highlighter/core/TokenContract.js"); err != nil {
-		t.Skip("sibling ../../frontend not present in standalone isolated checkout; pure-Go token export verified")
-	}
-
-	script := `
-import {
-  validateTokenResult,
-  enrichTokenPositions,
-  reconstructTokens,
-} from '../../frontend/highlighter/core/TokenContract.js';
-import { HtmlRenderer } from '../../frontend/highlighter/core/HtmlRenderer.js';
-
-const env = JSON.parse(process.argv[1]);
-
-// Validate Go-exported tokens against TokenContract.js strict mode (preserveSource: true, strict: true)
-const validated = validateTokenResult(env.source, env.tokens, {
-  preserveSource: true,
-  strict: true,
-});
-
-if (reconstructTokens(validated) !== env.source) {
-  throw new Error('reconstructed source mismatch');
-}
-
-const positioned = enrichTokenPositions(validated);
-const renderer = new HtmlRenderer();
-const html = renderer.render(positioned, { wrapLines: true, startLine: 1 });
-if (!html.includes('Greeting') || !html.includes('package')) {
-  throw new Error('unexpected rendered HTML: ' + html);
-}
-`
-	cmd := exec.Command("node", "--input-type=module", "-e", script, string(rawEnv))
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("Node TokenContract + HtmlRenderer verification failed: %v\nOutput: %s", err, string(out))
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"io"
 	"math"
 	"net/http"
@@ -152,6 +153,7 @@ func TestMVCGorillaTimeSeriesAnomalyDetectionDeclarativeSLOBurnRateAlertsAndAuto
 	if err != nil {
 		t.Fatalf("mvc.New: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
 	}
@@ -465,4 +467,3 @@ func TestMVCGorillaTimeSeriesAnomalyDetectionDeclarativeSLOBurnRateAlertsAndAuto
 		t.Fatalf("timed out waiting for alert broadcast over /ws/live")
 	}
 }
-

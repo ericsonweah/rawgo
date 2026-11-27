@@ -157,9 +157,18 @@ func TestMVCGraphDatabaseCRDTSyncL7WAFAndOCICanaryDeployerEndToEnd(t *testing.T)
 			AcceptLanguage: "",
 		},
 	})
+	app.SetPrincipalResolver(func(_ context.Context, userID string) (*security.Principal, error) {
+		return &security.Principal{ID: userID, Roles: []string{"admin"}}, nil
+	})
+	wafAdminTok, err := app.TokenSigner.Sign("waf-admin", time.Minute, nil)
+	if err != nil {
+		t.Fatalf("TokenSigner.Sign: %v", err)
+	}
+
 	wafRec := httptest.NewRecorder()
 	wafReq := httptest.NewRequest(http.MethodPost, "/api/waf/inspect", bytes.NewReader(attackPayload))
 	wafReq.Header.Set("Content-Type", "application/json")
+	wafReq.Header.Set("Authorization", "Bearer "+wafAdminTok)
 	app.ServeHTTP(wafRec, wafReq)
 	if wafRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden from /api/waf/inspect, got %d (%s)", wafRec.Code, wafRec.Body.String())
@@ -172,14 +181,6 @@ func TestMVCGraphDatabaseCRDTSyncL7WAFAndOCICanaryDeployerEndToEnd(t *testing.T)
 	app.ServeHTTP(anonTelRec, anonTelReq)
 	if anonTelRec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 Unauthorized from anonymous /_rawgo/inspector/waf/telemetry, got %d", anonTelRec.Code)
-	}
-
-	app.SetPrincipalResolver(func(_ context.Context, userID string) (*security.Principal, error) {
-		return &security.Principal{ID: userID, Roles: []string{"admin"}}, nil
-	})
-	wafAdminTok, err := app.TokenSigner.Sign("waf-admin", time.Minute, nil)
-	if err != nil {
-		t.Fatalf("TokenSigner.Sign: %v", err)
 	}
 
 	telRec := httptest.NewRecorder()

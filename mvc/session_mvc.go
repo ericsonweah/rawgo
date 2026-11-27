@@ -63,8 +63,11 @@ func (app *App) LogoutSession(r *http.Request) error {
 	}
 	sid := sess.ID()
 	err := sess.Destroy(r.Context())
-	if app.LiveEngine != nil && sid != "" {
-		app.LiveEngine.RevokeSession(sid)
+	if sid != "" {
+		if app.LiveEngine != nil {
+			app.LiveEngine.RevokeSession(sid)
+		}
+		app.revokeWSSession(sid)
 	}
 	return err
 }
@@ -115,10 +118,14 @@ func (app *App) RevokeOtherUserDevices(r *http.Request) (int, error) {
 		}
 	}
 	n, err := sess.DestroyOtherSessions(r.Context())
-	if app.LiveEngine != nil {
-		for _, id := range otherIDs {
+	for _, id := range otherIDs {
+		if app.LiveEngine != nil {
 			app.LiveEngine.RevokeSession(id)
 		}
+		app.revokeWSSession(id)
+	}
+	if sess.UserID() != "" {
+		app.revokeWSUser(sess.UserID(), sess.ID())
 	}
 	return n, err
 }
@@ -126,8 +133,11 @@ func (app *App) RevokeOtherUserDevices(r *http.Request) (int, error) {
 // RevokeAllUserDevices revokes all active sessions for userID across all devices.
 func (app *App) RevokeAllUserDevices(ctx context.Context, userID string) (int, error) {
 	n, err := app.Sessions.DestroyUserSessions(ctx, userID)
-	if app.LiveEngine != nil && strings.TrimSpace(userID) != "" {
-		app.LiveEngine.RevokeUser(strings.TrimSpace(userID))
+	if strings.TrimSpace(userID) != "" {
+		if app.LiveEngine != nil {
+			app.LiveEngine.RevokeUser(strings.TrimSpace(userID))
+		}
+		app.revokeWSUser(strings.TrimSpace(userID))
 	}
 	return n, err
 }
@@ -145,8 +155,11 @@ func (app *App) BumpUserSecurityEpoch(ctx context.Context, userID string) (uint6
 		return 0, errors.New("mvc: session manager not initialized")
 	}
 	ep, err := app.Sessions.BumpUserSecurityEpoch(ctx, userID)
-	if err == nil && app.LiveEngine != nil && strings.TrimSpace(userID) != "" {
-		app.LiveEngine.RevokeUser(strings.TrimSpace(userID))
+	if err == nil && strings.TrimSpace(userID) != "" {
+		if app.LiveEngine != nil {
+			app.LiveEngine.RevokeUser(strings.TrimSpace(userID))
+		}
+		app.revokeWSUser(strings.TrimSpace(userID))
 	}
 	return ep, err
 }
@@ -164,8 +177,11 @@ func (app *App) RotatePasswordAndPreserveSession(r *http.Request) (uint64, error
 	}
 	uid := strings.TrimSpace(sess.UserID())
 	ep, err := app.Sessions.RotatePasswordAndPreserveCurrent(r.Context(), sess)
-	if err == nil && app.LiveEngine != nil && uid != "" {
-		app.LiveEngine.ClearRevocation(sess.ID(), uid)
+	if err == nil && uid != "" {
+		if app.LiveEngine != nil {
+			app.LiveEngine.ClearRevocation(sess.ID(), uid)
+		}
+		app.revokeWSUser(uid, sess.ID())
 	}
 	return ep, err
 }

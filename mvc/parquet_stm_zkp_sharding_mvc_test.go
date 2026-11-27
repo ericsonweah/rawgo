@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -28,6 +29,7 @@ func TestMVCParquetColumnarArchiveSTMConcurrencyZKPCircuitAndShardingRouterEndTo
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(ctx) }()
 
 	if len(IntegratedPrimitives()) < 108 {
@@ -66,7 +68,7 @@ func TestMVCParquetColumnarArchiveSTMConcurrencyZKPCircuitAndShardingRouterEndTo
 	scanReq := httptest.NewRequest(http.MethodPost, "/api/parquet/scan", bytes.NewReader(scanBody))
 	scanReq.Header.Set("Content-Type", "application/json")
 	scanRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(scanRec, scanReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, scanRec, scanReq)
 	if scanRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/parquet/scan status=%d body=%s", scanRec.Code, scanRec.Body.String())
 	}
@@ -91,7 +93,7 @@ func TestMVCParquetColumnarArchiveSTMConcurrencyZKPCircuitAndShardingRouterEndTo
 	stmReq := httptest.NewRequest(http.MethodPost, "/api/stm/transfer", bytes.NewReader(stmBody))
 	stmReq.Header.Set("Content-Type", "application/json")
 	stmRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(stmRec, stmReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, stmRec, stmReq)
 	if stmRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/stm/transfer status=%d body=%s", stmRec.Code, stmRec.Body.String())
 	}
@@ -120,7 +122,7 @@ func TestMVCParquetColumnarArchiveSTMConcurrencyZKPCircuitAndShardingRouterEndTo
 	zkpReq := httptest.NewRequest(http.MethodPost, "/api/zkp/prove-factors", bytes.NewReader(zkpBody))
 	zkpReq.Header.Set("Content-Type", "application/json")
 	zkpRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(zkpRec, zkpReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, zkpRec, zkpReq)
 	if zkpRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/zkp/prove-factors status=%d body=%s", zkpRec.Code, zkpRec.Body.String())
 	}
@@ -143,7 +145,7 @@ func TestMVCParquetColumnarArchiveSTMConcurrencyZKPCircuitAndShardingRouterEndTo
 	shardReq := httptest.NewRequest(http.MethodPost, "/api/sharding/route", bytes.NewReader(shardBody))
 	shardReq.Header.Set("Content-Type", "application/json")
 	shardRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(shardRec, shardReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, shardRec, shardReq)
 	if shardRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sharding/route status=%d body=%s", shardRec.Code, shardRec.Body.String())
 	}

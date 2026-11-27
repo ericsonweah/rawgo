@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ericsonweah/rawgo/mvc/internal/requesttest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -25,6 +26,7 @@ func TestMVCBeaverMPCHilbertRTreeErlangCSimAndFMIndexMyersEndToEnd(t *testing.T)
 	if err != nil {
 		t.Fatalf("mvc.New failed: %v", err)
 	}
+	requesttest.InstallLoopbackBearer(t, app.TokenSigner)
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	if len(IntegratedPrimitives()) < 120 {
@@ -40,7 +42,7 @@ func TestMVCBeaverMPCHilbertRTreeErlangCSimAndFMIndexMyersEndToEnd(t *testing.T)
 	mpcReq := httptest.NewRequest(http.MethodPost, "/api/mpc/multiply", bytes.NewReader(mpcBody))
 	mpcReq.Header.Set("Content-Type", "application/json")
 	mpcRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(mpcRec, mpcReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, mpcRec, mpcReq)
 	if mpcRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/mpc/multiply status=%d body=%s", mpcRec.Code, mpcRec.Body.String())
 	}
@@ -66,7 +68,7 @@ func TestMVCBeaverMPCHilbertRTreeErlangCSimAndFMIndexMyersEndToEnd(t *testing.T)
 	spatialReq := httptest.NewRequest(http.MethodPost, "/api/spatial/clip-triangulate", bytes.NewReader(spatialBody))
 	spatialReq.Header.Set("Content-Type", "application/json")
 	spatialRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(spatialRec, spatialReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, spatialRec, spatialReq)
 	if spatialRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/spatial/clip-triangulate status=%d body=%s", spatialRec.Code, spatialRec.Body.String())
 	}
@@ -86,7 +88,7 @@ func TestMVCBeaverMPCHilbertRTreeErlangCSimAndFMIndexMyersEndToEnd(t *testing.T)
 	simReq := httptest.NewRequest(http.MethodPost, "/api/sim/mmc", bytes.NewReader(simBody))
 	simReq.Header.Set("Content-Type", "application/json")
 	simRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(simRec, simReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, simRec, simReq)
 	if simRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sim/mmc status=%d body=%s", simRec.Code, simRec.Body.String())
 	}
@@ -100,7 +102,7 @@ func TestMVCBeaverMPCHilbertRTreeErlangCSimAndFMIndexMyersEndToEnd(t *testing.T)
 	fmReq := httptest.NewRequest(http.MethodPost, "/api/fmindex/search", bytes.NewReader(fmBody))
 	fmReq.Header.Set("Content-Type", "application/json")
 	fmRec := httptest.NewRecorder()
-	app.Router.ServeHTTP(fmRec, fmReq)
+	requesttest.ServeBearer(t, app.TokenSigner, app.Router, fmRec, fmReq)
 	if fmRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/fmindex/search status=%d body=%s", fmRec.Code, fmRec.Body.String())
 	}
