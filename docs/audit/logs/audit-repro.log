@@ -1,0 +1,14 @@
+--- FAIL: TestAuditRejectsWhitespaceManifestDirectives (0.00s)
+    audit_integrity_test.go:11: directive bypass: "require\texample.org/x v1.0.0"
+    audit_integrity_test.go:11: directive bypass: "replace\texample.org/x => ../x"
+    audit_integrity_test.go:11: directive bypass: "require\n(\nexample.org/x v1.0.0\n)"
+--- FAIL: TestAuditIncludesTestdataAndForeignBuildImports (0.79s)
+    --- FAIL: TestAuditIncludesTestdataAndForeignBuildImports/testdata/generator.go (0.28s)
+        audit_integrity_test.go:27: dependency audit accepted forbidden source
+    --- FAIL: TestAuditIncludesTestdataAndForeignBuildImports/future_windows.go (0.21s)
+        audit_integrity_test.go:27: dependency audit accepted forbidden source
+    --- FAIL: TestAuditIncludesTestdataAndForeignBuildImports/generator.go (0.30s)
+        audit_integrity_test.go:27: dependency audit accepted forbidden source
+FAIL
+FAIL	github.com/ericsonweah/rawgo/mvc/cmd/rawgo	10.136s
+FAIL

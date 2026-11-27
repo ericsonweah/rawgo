@@ -1,0 +1,57 @@
+{
+  "schema_version": "rawxforge.commercial/v1",
+  "product": "RawXForge",
+  "vendor": "FIRST PRINCIPLE LAB, LLC",
+  "currency": "USD",
+  "billing_mode": "sandbox_only_pre_launch_template",
+  "customer_cloud_cost_note": "Placeholder sandbox figures for local/sandbox engineering verification ONLY (final commercial pricing requires executive sign-off before live gateway activation). RawXForge charges ONLY for the optional server provisioning, deployment orchestration, and operations control plane. Customers contract with and pay their chosen cloud/VPS providers directly; RawXCloud company-hosted compute metering is a separate product.",
+  "expired_entitlement_policy": "read_and_export_only_running_workloads_untouched",
+  "grace_period_hours": 168,
+  "plans": [
+    {
+      "code": "starter",
+      "name": "Starter (Sandbox Pre-Launch Template)",
+      "monthly_amount_minor": 1900,
+      "included_servers": 3,
+      "included_projects": 10,
+      "included_environments": 20,
+      "frameworks_allowed": "all_8_first_principle_frameworks",
+      "features": [
+        "All 8 frameworks (NexosJs, RawNode, RawGo, RawPy, RawPHP, RawPress, RawRust, RawCPP)",
+        "BYOS & DigitalOcean provisioning",
+        "Automated TLS, backups & rollback",
+        "Full offboarding export & standalone survival"
+      ]
+    },
+    {
+      "code": "growth",
+      "name": "Growth (Sandbox Pre-Launch Template)",
+      "monthly_amount_minor": 4900,
+      "included_servers": 15,
+      "included_projects": 40,
+      "included_environments": 80,
+      "frameworks_allowed": "all_8_first_principle_frameworks",
+      "features": [
+        "All 8 frameworks & multi-framework projects",
+        "Multi-member RBAC (Owner, Admin, Operator, Developer, Billing, Viewer)",
+        "Disposable backup restore verification",
+        "Full offboarding export & standalone survival"
+      ]
+    },
+    {
+      "code": "scale",
+      "name": "Scale (Sandbox Pre-Launch Template)",
+      "monthly_amount_minor": 14900,
+      "included_servers": 100,
+      "included_projects": 200,
+      "included_environments": 500,
+      "frameworks_allowed": "all_8_first_principle_frameworks",
+      "features": [
+        "100 managed customer servers",
+        "Priority durable queue leases",
+        "Full audit trail & offboarding export",
+        "All 8 frameworks & multi-protocol routing"
+      ]
+    }
+  ]
+}

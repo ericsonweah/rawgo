@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rawgo-js Static HTML Example (No Go Server Required)</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { max-width: 44rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+    .card { border: 1px solid #8884; border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem; }
+    .active-badge { font-weight: 700; color: #0b6e4f; }
+    button { padding: 0.45rem 0.85rem; margin-right: 0.4rem; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main id="static-app" class="card" data-rg-state='{"tickets":2,"urgent":false,"note":"All systems nominal"}'>
+    <h1>Static HTML + <code>rawgo-js</code></h1>
+    <p>Open Tickets: <strong id="ticket-count" data-rg-text="tickets">2</strong></p>
+    <p data-rg-show="urgent" class="active-badge">URGENT ESCALATION ACTIVE</p>
+    <p>Note: <span id="note-out" data-rg-text="note">All systems nominal</span></p>
+    <div>
+      <label for="note-input">Update Note:</label>
+      <input id="note-input" type="text" data-rg-model="note">
+    </div>
+    <div style="margin-top: 1rem;">
+      <button id="add-ticket" type="button" data-rg-on:click="tickets++">Add Ticket</button>
+      <button id="clear-tickets" type="button" data-rg-on:click="tickets = 0" data-rg-bind:disabled="tickets === 0">Clear</button>
+      <button id="toggle-urgent" type="button" data-rg-on:click="urgent = !urgent">Toggle Urgent</button>
+    </div>
+  </main>
+
+  <script src="../../../primitives/js/assets/rawgo-js.iife.js" data-rg-auto-mount="#static-app"></script>
+</body>
+</html>

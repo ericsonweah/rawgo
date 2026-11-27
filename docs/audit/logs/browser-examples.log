@@ -1,0 +1,3 @@
+pass examples/isomorphic-studio (1m8.841s)
+pass examples/live-showcase (11.437s)
+2 modules: 2 passed, 0 failed; /tmp/rawgo-audit-browser-examples/report.json

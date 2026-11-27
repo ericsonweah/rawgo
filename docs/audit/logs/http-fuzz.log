@@ -1,0 +1,6 @@
+fuzz: elapsed: 0s, gathering baseline coverage: 0/3 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 3/3 completed, now fuzzing with 2 workers
+fuzz: elapsed: 3s, execs: 8802 (2933/sec), new interesting: 35 (total: 38)
+fuzz: elapsed: 5s, execs: 12890 (1877/sec), new interesting: 49 (total: 52)
+PASS
+ok  	github.com/ericsonweah/rawgo/primitives/http	29.899s

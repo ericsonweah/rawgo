@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en" @sdspa>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="live-csrf" content="{{ $csrfToken }}">
+  <title>@yield('title', $Title)</title>
+  <link rel="stylesheet" href="{{ asset('rawgo.css') }}">
+  <link rel="stylesheet" href="/api/editor/assets/rawgo-editor.css">
+  {!! rawgoFrontendImportMap('/_frontend') !!}
+  @stack('head')
+</head>
+<body>
+  <header class="raw-nav">
+    @persist('global-brand')
+      <div id="opsboard-brand-shell">
+        <strong>RawGo OpsBoard</strong>
+        @if($User)
+          <span style="margin-inline-start:1rem;">Signed in as <strong>{{ $User->Username }}</strong> ({{ $User->Email }})</span>
+        @endif
+      </div>
+    @endpersist
+    <nav style="display:flex; gap:0.75rem; align-items:center;">
+      @if($User)
+        <a href="/dashboard" id="nav-link-dashboard" class="raw-btn secondary" @navigate('hover')>Dashboard</a>
+        <a href="/incidents/new" id="nav-link-new-incident" class="raw-btn" @navigate('hover')>Report Incident</a>
+        <a href="/metrics?format=prometheus" class="raw-btn secondary" data-raw-navigate="false">OpenMetrics</a>
+        <button type="button" class="raw-btn secondary" data-raw-dialog-open="#quick-help-dialog">SLA Guide</button>
+        <form method="POST" action="/logout" style="margin:0;" data-raw-navigate="false">
+          @csrf
+          <button type="submit" class="raw-btn secondary">Sign Out</button>
+        </form>
+      @endif
+    </nav>
+  </header>
+
+  <main class="raw-container" @spaOutlet>
+    @foreach($Flashes as $flash)
+      <x-flash-banner :kind="$flash->Kind">{{ $flash->Message }}</x-flash-banner>
+    @endforeach
+    @yield('content')
+  </main>
+
+  <dialog id="quick-help-dialog" closedby="any" aria-labelledby="sla-dialog-title">
+    <form method="dialog">
+      <h2 id="sla-dialog-title">OpsBoard SLA Response Guide</h2>
+      <p>Critical and High severity incidents are automatically assigned to <strong>priority-1</strong> SLA and trigger immediate multi-channel notifications.</p>
+      <button type="submit">Close Guide</button>
+    </form>
+  </dialog>
+
+  <script src="{{ asset('rawgo.js') }}" defer></script>
+  <script src="/api/editor/assets/rawgo-editor.js" defer></script>
+  <script type="module" src="{{ asset('rawgo-reactive.js') }}"></script>
+  <script type="module" src="{{ asset('opsboard-isomorphic.js') }}"></script>
+  @stack('scripts')
+</body>
+</html>

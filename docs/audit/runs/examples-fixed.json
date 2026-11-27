@@ -1,0 +1,811 @@
+{
+  "Started": "2026-11-17T03:57:48.744042Z",
+  "Revision": "c3fe183bea547964ebd4d21bc641623156a21799",
+  "WorkingTree": "M README.md\n M docs/ARCHITECTURE.md\n M docs/VERIFICATION.md\n M examples/csa-showcase/go.mod\n M examples/fst-showcase/go.mod\n M examples/fvm-showcase/go.mod\n M examples/knuthbendix-showcase/go.mod\n M examples/mcp-showcase/main.go\n M examples/mcp-showcase/main_test.go\n M examples/processmine-showcase/go.mod\n M examples/provenance-showcase/go.mod\n M examples/rawdesk/app.go\n M examples/sais-showcase/go.mod\n M examples/sdp-showcase/go.mod\n M examples/sovereign-aerospace/main.go\n M examples/sovereign-lyapunov-flight/main.go\n M examples/sovereign-planarity-kuratowski/main.go\n M examples/spatial-showcase/main.go\n M examples/sqlite-showcase/main_test.go\n M examples/tutte-showcase/main.go\n M examples/waf-showcase/go.mod\n M mvc/README.md\n M mvc/cmd/rawgo/main.go\n M mvc/cmd/rawgo/verify_and_inspect.go\n M mvc/core/core.go\n M mvc/packs/ai/ai_test.go\n M mvc/packs/ai/ai_wave10_bridge_test.go\n M mvc/packs/ai/ai_wave6_bridge_test.go\n M mvc/packs/ai/ai_wave7_bridge_test.go\n M mvc/packs/ai/ai_wave8_bridge_test.go\n M mvc/packs/ai/ai_wave9_bridge_test.go\n M mvc/packs/commerce/commerce_wave10_bridge_test.go\n M mvc/packs/commerce/commerce_wave6_bridge_test.go\n M mvc/packs/commerce/commerce_wave7_bridge_test.go\n M mvc/packs/commerce/commerce_wave8_bridge_test.go\n M mvc/packs/commerce/commerce_wave9_bridge_test.go\n M mvc/packs/data/data_wave10_bridge_test.go\n M mvc/packs/data/data_wave6_bridge_test.go\n M mvc/packs/data/data_wave7_bridge_test.go\n M mvc/packs/data/data_wave8_bridge_test.go\n M mvc/packs/data/data_wave9_bridge_test.go\n M mvc/packs/ops/all_packs_test.go\n M mvc/packs/ops/ops_wave10_bridge_test.go\n M mvc/packs/ops/ops_wave7_bridge_test.go\n M mvc/packs/ops/ops_wave8_bridge_test.go\n M mvc/packs/ops/ops_wave9_bridge_test.go\n M mvc/packs/protocol/protocol_wave10_bridge_test.go\n M mvc/packs/protocol/protocol_wave8_bridge_test.go\n M mvc/packs/protocol/protocol_wave9_bridge_test.go\n M mvc/packs/scicomp/scicomp_test.go\n M mvc/packs/scicomp/scicomp_wave10_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave6_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave7_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave8_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave9_bridge_test.go\n M primitives/http/README.md\n M primitives/http/files_uploads_streaming.go\n M primitives/realtime/README.md\n M primitives/unified/PROVENANCE.md\n M primitives/unified/uhttp/files_uploads_streaming.go\n?? docs/AUDIT.md\n?? mvc/cmd/rawgo/audit_integrity_test.go\n?? mvc/core/audit_regression_test.go\n?? mvc/internal/\n?? primitives/http/upload_security_test.go\n?? primitives/realtime/example_test.go\n?? primitives/unified/uhttp/upload_security_test.go\n?? scripts/audit/",
+  "Toolchain": "go version go1.27.3 darwin/amd64",
+  "Platform": "darwin/amd64",
+  "Mode": "test",
+  "Results": [
+    {
+      "Module": "examples/csa-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 8463861631,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_csa-showcase.log"
+    },
+    {
+      "Module": "examples/fst-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 13676760001,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_fst-showcase.log"
+    },
+    {
+      "Module": "examples/fvm-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 9418456928,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_fvm-showcase.log"
+    },
+    {
+      "Module": "examples/knuthbendix-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 5529123661,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_knuthbendix-showcase.log"
+    },
+    {
+      "Module": "examples/mcp-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 8637653589,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_mcp-showcase.log"
+    },
+    {
+      "Module": "examples/processmine-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 5511763158,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_processmine-showcase.log"
+    },
+    {
+      "Module": "examples/provenance-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 8495856199,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_provenance-showcase.log"
+    },
+    {
+      "Module": "examples/sais-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 5798794870,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_sais-showcase.log"
+    },
+    {
+      "Module": "examples/sdp-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 6102100785,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_sdp-showcase.log"
+    },
+    {
+      "Module": "examples/sovereign-aerospace",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 6445776793,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_sovereign-aerospace.log"
+    },
+    {
+      "Module": "examples/sovereign-lyapunov-flight",
+      "Status": "fail",
+      "Error": "exit status 1",
+      "Duration": 2668202048,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ]
+      ],
+      "Log": "examples_sovereign-lyapunov-flight.log"
+    },
+    {
+      "Module": "examples/sovereign-planarity-kuratowski",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 6378437977,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_sovereign-planarity-kuratowski.log"
+    },
+    {
+      "Module": "examples/spatial-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 4467905450,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_spatial-showcase.log"
+    },
+    {
+      "Module": "examples/sqlite-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 7137299972,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_sqlite-showcase.log"
+    },
+    {
+      "Module": "examples/tutte-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 2856980414,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_tutte-showcase.log"
+    },
+    {
+      "Module": "examples/waf-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 5988116336,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_waf-showcase.log"
+    }
+  ],
+  "EvidenceNote": "Terminal Go test events retained below; raw diagnostic output remains in the original local directory. Dirty source may differ between attempts. Module passes can include skips and optional branches that log and return.",
+  "TestEvidence": [
+    {
+      "Module": "examples/csa-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:57:56.85159-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/csa-showcase",
+          "Test": "TestCSAShowcase",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:56.851733-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/csa-showcase",
+          "Elapsed": 0.847
+        }
+      ]
+    },
+    {
+      "Module": "examples/fst-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:58:09.754251-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/fst-showcase",
+          "Test": "TestFSTShowcaseHealthz",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:09.755462-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/fst-showcase",
+          "Elapsed": 1.064
+        }
+      ]
+    },
+    {
+      "Module": "examples/fvm-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:58:19.330951-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/fvm-showcase",
+          "Test": "TestFVMShowcase",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:19.331724-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/fvm-showcase",
+          "Elapsed": 0.903
+        }
+      ]
+    },
+    {
+      "Module": "examples/knuthbendix-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:58:26.196064-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/knuthbendix-showcase",
+          "Test": "TestKnuthBendixShowcase",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:58:26.197142-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/knuthbendix-showcase",
+          "Elapsed": 0.918
+        }
+      ]
+    },
+    {
+      "Module": "examples/mcp-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:58:34.908098-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/mcp-showcase",
+          "Test": "TestRunDemo",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:58:34.912359-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/mcp-showcase",
+          "Test": "TestExplicitProtocolNegotiation/2025-03-26",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:34.917-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/mcp-showcase",
+          "Test": "TestExplicitProtocolNegotiation/2025-06-18",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:34.91704-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/mcp-showcase",
+          "Test": "TestExplicitProtocolNegotiation",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:58:34.918794-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/mcp-showcase",
+          "Elapsed": 1.011
+        }
+      ]
+    },
+    {
+      "Module": "examples/processmine-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:58:40.139128-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/processmine-showcase",
+          "Test": "TestProcessMineShowcase",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:40.139736-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/processmine-showcase",
+          "Elapsed": 0.901
+        }
+      ]
+    },
+    {
+      "Module": "examples/provenance-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:58:48.132984-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/provenance-showcase",
+          "Test": "TestProvenanceShowcaseEndToEnd",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.133791-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/provenance-showcase",
+          "Elapsed": 1.7890000000000001
+        }
+      ]
+    },
+    {
+      "Module": "examples/sais-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:58:54.815468-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sais-showcase",
+          "Test": "TestSAISShowcase",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:54.816216-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sais-showcase",
+          "Elapsed": 1.067
+        }
+      ]
+    },
+    {
+      "Module": "examples/sdp-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:59:00.879244-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sdp-showcase",
+          "Test": "TestSDPShowcaseHealthz",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:00.880808-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sdp-showcase",
+          "Elapsed": 0.971
+        }
+      ]
+    },
+    {
+      "Module": "examples/sovereign-aerospace",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:59:07.30342-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sovereign-aerospace",
+          "Test": "TestSovereignAerospaceSpatialRadarAndPostQuantumCommandMeshEndToEnd",
+          "Elapsed": 0.07
+        },
+        {
+          "Time": "2026-11-16T20:59:07.304787-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sovereign-aerospace",
+          "Elapsed": 1.855
+        }
+      ]
+    },
+    {
+      "Module": "examples/sovereign-lyapunov-flight",
+      "TerminalEvents": []
+    },
+    {
+      "Module": "examples/sovereign-planarity-kuratowski",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:59:16.36637-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sovereign-planarity-kuratowski",
+          "Test": "TestSovereignPlanarityKuratowskiFlagship",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:59:16.369042-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sovereign-planarity-kuratowski",
+          "Elapsed": 1.74
+        }
+      ]
+    },
+    {
+      "Module": "examples/spatial-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:59:20.808193-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/spatial-showcase",
+          "Test": "TestSpatialShowcase",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:20.808974-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/spatial-showcase",
+          "Elapsed": 1.988
+        }
+      ]
+    },
+    {
+      "Module": "examples/sqlite-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:59:28.007711-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sqlite-showcase",
+          "Test": "TestRunShowcaseEndToEnd",
+          "Elapsed": 2.43
+        },
+        {
+          "Time": "2026-11-16T20:59:28.01027-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sqlite-showcase",
+          "Elapsed": 3.35
+        }
+      ]
+    },
+    {
+      "Module": "examples/tutte-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:59:30.886627-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/tutte-showcase",
+          "Test": "TestTutteShowcase",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:30.887481-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/tutte-showcase",
+          "Elapsed": 0.776
+        }
+      ]
+    },
+    {
+      "Module": "examples/waf-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:59:36.84111-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/waf-showcase",
+          "Test": "TestWAFShowcase",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.842095-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/waf-showcase",
+          "Elapsed": 2.934
+        }
+      ]
+    }
+  ]
+}

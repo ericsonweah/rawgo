@@ -1,0 +1,131 @@
+@extends('layouts.app')
+@section('content')
+<div id="opsboard-uv-root" data-rawgo-view-root="uv-opsboard-dashboard" data-rn-view-root="uv-opsboard-dashboard">
+@reactiveState($Data.ReactiveState, $Data.ReactiveSignals)
+<div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:1rem; margin-block-end:1.25rem;" data-rn-hydrate="opsboard-stats">
+  <x-stat-card label="Total Incidents" signal="totalIncidents" statId="stat-total-incidents">{{ $Data.Stats.TotalIncidents }}</x-stat-card>
+  <x-stat-card label="Critical Incidents" signal="criticalIncidents" statId="stat-critical-incidents" :danger="true">{{ $Data.Stats.CriticalIncidents }}</x-stat-card>
+  <x-stat-card label="Generated Digest Exports" signal="totalExports" statId="stat-total-exports">{{ $Data.Stats.TotalExports }}</x-stat-card>
+  <div class="raw-card" style="margin:0;" data-raw-sse="/events/stream?topic=incidents">
+    <div>Live Realtime Feed (<span data-raw-sse-status>Ready</span>)</div>
+    <ul data-raw-sse-list style="margin:0.5rem 0 0 0; padding-inline-start:1.25rem; font-size:0.875rem;"></ul>
+  </div>
+</div>
+
+<section class="raw-card" data-rn-directives>
+  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:1rem; margin-block-end:1rem;">
+    <h2 style="margin:0;">Active Incidents (<span id="incident-visible-count">{{ count($Data.Incidents) }}</span>) <span id="opsboard-uv-badge" class="hint" data-uv-verified="false" style="font-size:0.8rem; margin-inline-start:0.5rem;">Universal View SSR Baseline</span></h2>
+    <div style="min-inline-size:260px;">
+      <label for="incident-live-filter" class="hint" style="margin:0 0 0.25rem 0;">Instant Reactive Filter (@rawgo/reactive signal)</label>
+      <input
+        type="search"
+        id="incident-live-filter"
+        placeholder="Filter by title, severity, status..."
+        data-rn-filter-input="tr[data-rn-incident-row]"
+        data-rn-filter-count="#incident-visible-count"
+        autocomplete="off"
+      >
+    </div>
+  </div>
+  <div tabindex="0" role="region" aria-labelledby="incidents-table-caption" class="table-wrapper">
+    <table style="--label-2: 'Severity'; --label-3: 'Status'; --label-4: 'SLA Tier';">
+      <caption id="incidents-table-caption" style="text-align:start; padding:0.75rem 1rem; font-weight:600;">Current operational incidents across services</caption>
+      <thead>
+        <tr>
+          <th scope="col">Incident Title</th>
+          <th scope="col">Severity</th>
+          <th scope="col">Status</th>
+          <th scope="col">SLA Tier</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        @forelse($Data.Incidents as $inc)
+          <tr data-rn-incident-row data-rn-filter-text="{{ $inc.title }} {{ $inc.severity }} {{ $inc.status }} {{ $inc.sla_tier }}">
+            <th scope="row">{{ $inc.title }} <div class="hint">{{ $inc.summary }}</div></th>
+            <td><strong>{{ $inc.severity }}</strong></td>
+            <td>{{ $inc.status }}</td>
+            <td>{{ $inc.sla_tier }}</td>
+            <td>
+              <a href="{{ route('incidents.edit', 'id', $inc.id) }}" class="raw-btn secondary" style="margin-inline-end:0.5rem;">Edit <span class="sr-only">{{ $inc.title }}</span></a>
+              <form method="POST" action="/incidents/{{ $inc.id }}" style="display:inline;">
+                @csrf
+                @method('PATCH')
+                <input type="hidden" name="status" value="resolved">
+                <button type="submit" class="secondary">Mark Resolved</button>
+              </form>
+            </td>
+          </tr>
+        @empty
+          <tr>
+            <th scope="row" colspan="5">No incidents recorded yet.</th>
+          </tr>
+        @endforelse
+      </tbody>
+    </table>
+  </div>
+</section>
+
+@live('ops-live-triage', ['id' => 'ops-live-triage-console'])
+
+<section class="raw-card" id="opsboard-isomorphic-postmortem-section">
+  <h2>Incident Postmortem Studio, Live Control Plane v5 &amp; Universal Event Fabric</h2>
+  <script id="opsboard-incident-validation-schema" type="application/json">{!! $Data.IncidentSchemaJSON !!}</script>
+  <div style="margin-block-end:1rem;">
+    {!! $Data.LiveControlPlaneRoot !!}
+  </div>
+  <div class="field">
+    <label for="opsboard-postmortem-editor">Collaborative Incident Postmortem Runbook (<code>&lt;raw-editor&gt;</code>)</label>
+    <textarea id="opsboard-postmortem-editor" data-rawgo-editor="true" data-mode="markdown" data-language="markdown" data-document-id="opsboard-postmortem"># OpsBoard Incident Postmortem</textarea>
+  </div>
+  <div style="margin-block-start:1rem;">
+    {!! $Data.RunbookCodeBlock !!}
+  </div>
+  <pre id="opsboard-isomorphic-status" style="margin-block-start:0.75rem; font-size:0.8rem;">SSR_BASELINE</pre>
+</section>
+
+<section class="raw-card">
+  <h2>Your Notification Inbox</h2>
+  <ul>
+    @forelse($Data.Notifications as $notif)
+      <li>
+        <strong>{{ $notif.Title }}</strong> — {{ $notif.Body }}
+        @if($notif.Read)
+          <span>(Read)</span>
+        @else
+          <form method="POST" action="/notifications/{{ $notif.ID }}/read" style="display:inline;">
+            @csrf
+            <button type="submit" class="secondary">Mark Read</button>
+          </form>
+        @endif
+      </li>
+    @empty
+      <li>No notifications in your inbox.</li>
+    @endforelse
+  </ul>
+</section>
+
+<section class="raw-card">
+  <h2>Enterprise TOTP Multi-Factor Security (RFC 6238)</h2>
+  <p class="hint">Verify a 6-digit TOTP authenticator code with automatic replay protection.</p>
+  <form method="POST" action="/mfa/verify" style="max-inline-size:360px;">
+    @csrf
+    <div class="field">
+      <label for="mfa-code">6-Digit Authenticator Code</label>
+      <input
+        type="text"
+        id="mfa-code"
+        name="code"
+        inputmode="numeric"
+        pattern="[0-9]{6}"
+        maxlength="6"
+        autocomplete="one-time-code"
+        required
+      >
+    </div>
+    <button type="submit" class="secondary">Verify TOTP Code</button>
+  </form>
+</section>
+{!! $Data.UniversalViewScripts !!}
+</div>
+@endsection

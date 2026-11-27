@@ -1,0 +1,12 @@
+--- FAIL: TestUploadMIMECannotBeAuthorizedByClientHeader (0.00s)
+    upload_security_test.go:36: forged MIME header admitted HTML: <nil>
+--- FAIL: TestUploadSaveDoesNotFollowExistingLinks (0.01s)
+    --- FAIL: TestUploadSaveDoesNotFollowExistingLinks/symlink (0.01s)
+        upload_security_test.go:58: outside file overwritten: "new upload" (<nil>), save error <nil>
+    --- FAIL: TestUploadSaveDoesNotFollowExistingLinks/hardlink (0.01s)
+        upload_security_test.go:58: outside file overwritten: "new upload" (<nil>), save error <nil>
+--- FAIL: TestUploadShortReadPreservesDestination (0.00s)
+    upload_security_test.go:75: short copy reported success: <nil>
+FAIL
+FAIL	github.com/ericsonweah/rawgo/primitives/http	2.908s
+FAIL

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "title": "RawGo Antigravity Handoff",
+  "target_workspace": "/Users/ericsonweah/Sites/projects/GoLang/RawGo",
+  "contents": "Engineering instructions and launch messages; no RawGo implementation or runtime qualification results.",
+  "entrypoint": "START_HERE.md",
+  "initial_launch_prompt": "START_PROMPT.txt",
+  "continuation_prompt": "CONTINUE_PROMPT.txt",
+  "standing_policy": "AGENTS.md",
+  "active_assignment": "RAWGO_ANTIGRAVITY_ASSIGNMENT.md",
+  "acceptance_criteria": "RAWGO_ACCEPTANCE_CRITERIA.md",
+  "policy_basis": {
+    "filename": "RAWGO_CHATGPT_PROJECT_INSTRUCTIONS.txt",
+    "version": "2",
+    "sha256": "4125bb49af350baee9734611427398c18a3b21379458636da4cfb54359f3e3b4"
+  },
+  "files": [
+    {
+      "path": "START_HERE.md",
+      "bytes": 4430,
+      "sha256": "8c50d5d398e0c4517b8f483eec4ec52aa514d1fc54f7fe4befe9c92a08e5d436"
+    },
+    {
+      "path": "AGENTS.md",
+      "bytes": 13279,
+      "sha256": "8c40f741968a57d7def116aabd2b21bd1f0984cacb326ac688b9bfa1dd4f6b6d"
+    },
+    {
+      "path": "RAWGO_ANTIGRAVITY_ASSIGNMENT.md",
+      "bytes": 10280,
+      "sha256": "81a7b897e519f7c2a43cba50e5162a0e0f0699733d30fddaf9bad6708deaf19b"
+    },
+    {
+      "path": "RAWGO_ACCEPTANCE_CRITERIA.md",
+      "bytes": 18156,
+      "sha256": "a8d73b03f92ed67fb87592fadd6eb74a0c9769a1231492be69813b00fe11520b"
+    },
+    {
+      "path": "START_PROMPT.txt",
+      "bytes": 2177,
+      "sha256": "fe6dcf3167829ca9f32721fbe152d7cd0416f50574c147defa83ec561bc34cf1"
+    },
+    {
+      "path": "CONTINUE_PROMPT.txt",
+      "bytes": 1865,
+      "sha256": "126ea94a7caafbdece971621f6a3718c88ef3da1292a68b09aa39f59ddc52bdc"
+    }
+  ]
+}

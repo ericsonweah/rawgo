@@ -1,0 +1,3 @@
+pass primitives/editor (20.086s)
+pass primitives/html (12.475s)
+2 modules: 2 passed, 0 failed; /tmp/rawgo-audit-browser-isolation/report.json

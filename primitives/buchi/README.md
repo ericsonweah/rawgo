@@ -1,0 +1,9 @@
+# `github.com/ericsonweah/rawgo/primitives/buchi`
+
+Standalone zero-dependency Go primitive implementing **Linear Temporal Logic (`LTL`) to Generalized & Nondeterministic Büchi Automata (`GPVW` Tableau + Counting-Track Degeneralization)** and **Courcoubetis–Vardi–Wolper–Yannakakis Two-Color Nested-DFS (`NDFS`) $\omega$-Regular Model Checking & Lasso Synthesis (`v0.2.0`)**.
+
+## Highlights
+
+- **Full Propositional LTL AST, Parser & Negation Normal Form (`ParseLTL`, `LTLFormula`)**: Recursive-descent parser, programmatic AST constructors, and Negation Normal Form compiler (`NNF()`, `NegateNNF()`, `IsNNF()`) supporting `true`, `false`, atoms, `!` / `~`, `&` / `&&`, `|` / `||`, `->`, `<->` (biconditional equivalence), `X` (Next), `U` (Until), `R` (Release), `F` (`true U phi`), and `G` (`false R phi`).
+- **Gerth–Peled–Vardi–Wolper Tableau & Degeneralization (`BuildGPVWTableau`, `DegeneralizeGBA`, `LTLToBuchi`)**: Synthesizes explicit Generalized Büchi Automata (`GeneralizedBuchiAutomaton`) with one acceptance set per `U`-subformula ensuring no $\varphi \mathbin{U} \psi$ postpones $\psi$ forever, and degeneralizes via counting tracks $0 \dots k-1$ into standard Nondeterministic Büchi Automata (`BuchiAutomaton`, `AcceptsLasso`).
+- **On-the-Fly Synchronous Product, Two-Color Nested-DFS & Verified Lasso Counterexamples (`ModelCheckLTL`, `VerifyLassoCounterexample`, `VerifySettlementLivenessSuite`)**: Checks $M \models \varphi$ over $M \otimes \mathcal{B}_{\neg \varphi}$ in linear time via Blue/Red `NDFS`, synthesizing machine-verified $\omega$-lassos (`Prefix`, `Cycle` closing back to `Cycle[0]` through an accepting product state) and proving settlement protocol liveness `G(submitted -> F(settled || refunded))` under bounded retry/timeout while extracting exact starvation lassos when timeout/fairness is removed.

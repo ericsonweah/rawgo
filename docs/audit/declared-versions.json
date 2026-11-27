@@ -1,0 +1,1612 @@
+{
+  "Core": [
+    {
+      "name": "dotenv",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dotenv",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "config",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/config",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "observe",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/observe",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "hash",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/hash",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "jwt",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/jwt",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "security",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/security",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "auth",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/auth",
+      "version": "v0.16.0"
+    },
+    {
+      "name": "access",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/access",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "session",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/session",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "validation",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/validation",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "router",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/router",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "http",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/http",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "store",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/store",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "cache",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cache",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "view",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/view",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "assets",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/assets",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "event",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/event",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "queue",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/queue",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "scheduler",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/scheduler",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "console",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/console",
+      "version": "v0.1.0"
+    }
+  ],
+  "MVC": [
+    {
+      "name": "dotenv",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dotenv",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "config",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/config",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "console",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/console",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "colors",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/colors",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "concurrency",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/concurrency",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "resilience",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/resilience",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "assets",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/assets",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "css",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/css",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "discovery",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/discovery",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "bson",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bson",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "hash",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/hash",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "jwt",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/jwt",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "auth",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/auth",
+      "version": "v0.16.0"
+    },
+    {
+      "name": "access",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/access",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "faker",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/faker",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "observe",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/observe",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "monitor",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/monitor",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "validation",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/validation",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "support",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/support",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "helpers",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/helpers",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "cicd",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cicd",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "highlight",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/highlight",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "html",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/html",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "editor",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/editor",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "mime",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mime",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "http",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/http",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "tcp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tcp",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "udp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/udp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ws",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ws",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "unified",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/unified",
+      "version": "v0.12.0"
+    },
+    {
+      "name": "security",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/security",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "session",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/session",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "router",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/router",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "store",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/store",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "sql",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sql",
+      "version": "v0.4.0"
+    },
+    {
+      "name": "rawmongo",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/rawmongo",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "cache",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cache",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "redis",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/redis",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "view",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/view",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "js",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/js",
+      "version": "v1.0.0"
+    },
+    {
+      "name": "sdspa",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sdspa",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "queue",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/queue",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "scheduler",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/scheduler",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "event",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/event",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "realtime",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/realtime",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "live",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/live",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "mail",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mail",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "notify",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/notify",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "push",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/push",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "pwa",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pwa",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "storage",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/storage",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "microservice",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/microservice",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "phone",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/phone",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "payment",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/payment",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "pm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pm",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "journal",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/journal",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "logger",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/logger",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "rpc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/rpc",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "proxy",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/proxy",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "bridge",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bridge",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "reconcile",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/reconcile",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "test",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/test",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ai",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ai",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "search",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/search",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "i18n",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/i18n",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "feature",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/feature",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "vector",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/vector",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "pdf",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pdf",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "image",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/image",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "graphql",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/graphql",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "telemetry",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/telemetry",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "crypto",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/crypto",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "analytics",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/analytics",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "geo",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/geo",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "workflow",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/workflow",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "wasm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/wasm",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "raft",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/raft",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "lsm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lsm",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "stream",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/stream",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "policy",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/policy",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "mesh",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mesh",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "graph",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/graph",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "crdt",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/crdt",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "waf",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/waf",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "deploy",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/deploy",
+      "version": "v0.7.0"
+    },
+    {
+      "name": "tsdb",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tsdb",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "actor",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/actor",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "vcs",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/vcs",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "vault",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/vault",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "olap",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/olap",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "servicemesh",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/servicemesh",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "eventsource",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/eventsource",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "solver",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/solver",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "tensor",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tensor",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "webrtc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/webrtc",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "ledger",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ledger",
+      "version": "v0.14.0"
+    },
+    {
+      "name": "analyzer",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/analyzer",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "roaring",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/roaring",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "quic",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/quic",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "privacy",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/privacy",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "formula",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/formula",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "pqc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pqc",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "sketch",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sketch",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "twopc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/twopc",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "wire",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/wire",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "parquet",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/parquet",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "stm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/stm",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "zkp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/zkp",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "sharding",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sharding",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "erasure",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/erasure",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "bft",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bft",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "cdc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cdc",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "petri",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/petri",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "fhe",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fhe",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "datalog",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/datalog",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "anomaly",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/anomaly",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "wasi",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/wasi",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "mpc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mpc",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "spatial",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/spatial",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sim",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sim",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "fmindex",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fmindex",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "bdd",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bdd",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "dsp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dsp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "automata",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/automata",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gossip",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gossip",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "pgm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pgm",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "opt",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/opt",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "wavelet",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/wavelet",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "oram",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/oram",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "tda",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tda",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "mechanism",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mechanism",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "entropy",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/entropy",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "pareto",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pareto",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cas",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cas",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "quantum",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/quantum",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sessiontype",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sessiontype",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "causal",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/causal",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "absinterp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/absinterp",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "ode",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ode",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "netcalc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/netcalc",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "succinct",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/succinct",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "ot",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ot",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "fountain",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fountain",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "egraph",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/egraph",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "dkg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dkg",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "processmine",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/processmine",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "sde",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sde",
+      "version": "v0.4.0"
+    },
+    {
+      "name": "gametheory",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gametheory",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "csa",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/csa",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "control",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/control",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "ipa",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ipa",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "spectral",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/spectral",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "mtl",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mtl",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "infogeo",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/infogeo",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "vass",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/vass",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "reedsolomon",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/reedsolomon",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "orderbook",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/orderbook",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "lattice",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lattice",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "provenance",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/provenance",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "queueing",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/queueing",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "delaunay",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/delaunay",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "fca",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fca",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "evt",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/evt",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "tucker",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tucker",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "timedauto",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/timedauto",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "gp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "matroid",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/matroid",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ukkonen",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ukkonen",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "shapley",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/shapley",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "copula",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/copula",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "treewidth",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/treewidth",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "matching",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/matching",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "tropical",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tropical",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ergodic",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ergodic",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "chordal",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/chordal",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kalmansmooth",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kalmansmooth",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kolmogorov",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kolmogorov",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "lbm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lbm",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "tutte",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tutte",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "particlefilter",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/particlefilter",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "aho",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/aho",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "fem",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fem",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "auction",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/auction",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "changepoint",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/changepoint",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "hypergraph",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/hypergraph",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "grobner",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/grobner",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "belief",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/belief",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "mincostflow",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mincostflow",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "waveeq",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/waveeq",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cdcl",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cdcl",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "baumwelch",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/baumwelch",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "multigrid",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/multigrid",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "lyapunov",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lyapunov",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "pushrelabel",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pushrelabel",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "ica",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ica",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "earley",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/earley",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "fvm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fvm",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "christofides",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/christofides",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "nystrom",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/nystrom",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "kripke",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/kripke",
+      "version": "v0.5.0"
+    },
+    {
+      "name": "bem",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bem",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gomoryhu",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gomoryhu",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cca",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cca",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cyk",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cyk",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sph",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sph",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "stoerwagner",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/stoerwagner",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "nmf",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/nmf",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "lr1",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lr1",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "eikonal",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/eikonal",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "hopcroft",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/hopcroft",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "admm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/admm",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "dominator",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dominator",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "vortex",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/vortex",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "angluin",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/angluin",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "sinkhorn",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sinkhorn",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "pegger",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pegger",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "dmd",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dmd",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "karger",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/karger",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "rpca",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/rpca",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "glushkov",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/glushkov",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "rk45",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/rk45",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "blossom",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/blossom",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "frankwolfe",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/frankwolfe",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bwt",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bwt",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "symplectic",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/symplectic",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "tarjan",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/tarjan",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "lbfgs",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lbfgs",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "lz77",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lz77",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "chebyshev",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/chebyshev",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "dinic",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dinic",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "lanczos",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lanczos",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "knuthbendix",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/knuthbendix",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "weno",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/weno",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "johnson",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/johnson",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "arnoldi",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/arnoldi",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "arithcode",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/arithcode",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "bdf",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bdf",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "voronoi",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/voronoi",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "riccati",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/riccati",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "chowliu",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/chowliu",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "mcts",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mcts",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "nexosjs",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/nexosjs",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "iam",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/iam",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "compliance",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/compliance",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "sbom",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sbom",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "disruptor",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/disruptor",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "schemareg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/schemareg",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "geodb",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/geodb",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "chuliu",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/chuliu",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "mehrotra",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mehrotra",
+      "version": "v0.4.0"
+    },
+    {
+      "name": "buchi",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/buchi",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "ldpc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ldpc",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "suurballe",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/suurballe",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "bicgstab",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bicgstab",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "myersdiff",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/myersdiff",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "radau",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/radau",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "hopcroftkarp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/hopcroftkarp",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "fista",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fista",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sais",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sais",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "rosenbrock",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/rosenbrock",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "yen",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/yen",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "cmaes",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/cmaes",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "manacher",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/manacher",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "dirk",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dirk",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "networksimplex",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/networksimplex",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "trustregion",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/trustregion",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "lyndon",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lyndon",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "imex",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/imex",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gomory",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gomory",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sqp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sqp",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "bitap",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bitap",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "rkc",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/rkc",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "vf2",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/vf2",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "pade",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pade",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "pdr",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pdr",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "polar",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/polar",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "dlx",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dlx",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "broyden",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/broyden",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "smt",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/smt",
+      "version": "v0.3.0"
+    },
+    {
+      "name": "ntt",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/ntt",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "benders",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/benders",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "lobpcg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lobpcg",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "repair",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/repair",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "etdrk4",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/etdrk4",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "planarity",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/planarity",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "sdp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sdp",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "fst",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fst",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "dg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/dg",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "acme",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/acme",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "sqlite",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sqlite",
+      "version": "v0.17.0"
+    },
+    {
+      "name": "mcp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/mcp",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "lsp",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/lsp",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "bronkerbosch",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bronkerbosch",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "pdhg",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/pdhg",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "bch",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/bch",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "fmm",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/fmm",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "sylvester",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/sylvester",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "gentzen",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gentzen",
+      "version": "v0.11.0"
+    },
+    {
+      "name": "gaussquad",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/gaussquad",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "parareal",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/parareal",
+      "version": "v0.2.0"
+    },
+    {
+      "name": "admin",
+      "module_path": "github.com/ericsonweah/rawgo/primitives/admin",
+      "version": "v0.5.0"
+    }
+  ],
+  "Note": "Versions declared by MVC APIs, not proof of published tags or actual local source version."
+}

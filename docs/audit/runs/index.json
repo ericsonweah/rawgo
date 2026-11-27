@@ -1,0 +1,125 @@
+[
+  {
+    "run": "isolation.json",
+    "started": "2026-11-17T03:03:44.54647Z",
+    "mode": "isolation",
+    "modules": 301,
+    "statusCounts": {
+      "pass": 297,
+      "fail": 4
+    }
+  },
+  {
+    "run": "applications.json",
+    "started": "2026-11-17T03:08:11.990831Z",
+    "mode": "test",
+    "modules": 474,
+    "statusCounts": {
+      "pass": 456,
+      "fail": 18
+    }
+  },
+  {
+    "run": "isolation-followup.json",
+    "started": "2026-11-17T03:54:59.539128Z",
+    "mode": "isolation",
+    "modules": 4,
+    "statusCounts": {
+      "fail": 3,
+      "pass": 1
+    }
+  },
+  {
+    "run": "examples-fixed.json",
+    "started": "2026-11-17T03:57:48.744042Z",
+    "mode": "test",
+    "modules": 16,
+    "statusCounts": {
+      "pass": 15,
+      "fail": 1
+    }
+  },
+  {
+    "run": "security-race.json",
+    "started": "2026-11-17T03:57:50.036679Z",
+    "mode": "isolation",
+    "modules": 4,
+    "statusCounts": {
+      "pass": 4
+    }
+  },
+  {
+    "run": "applications-followup.json",
+    "started": "2026-11-17T04:05:02.314652Z",
+    "mode": "test",
+    "modules": 6,
+    "statusCounts": {
+      "fail": 2,
+      "pass": 4
+    }
+  },
+  {
+    "run": "sqlite-followup.json",
+    "started": "2026-11-17T04:05:03.663372Z",
+    "mode": "isolation",
+    "modules": 1,
+    "statusCounts": {
+      "fail": 1
+    }
+  },
+  {
+    "run": "sqlite-current-cli.json",
+    "started": "2026-11-17T04:16:03.82146Z",
+    "mode": "isolation",
+    "modules": 1,
+    "statusCounts": {
+      "pass": 1
+    }
+  },
+  {
+    "run": "sql-followup-final.json",
+    "started": "2026-11-17T04:51:42.006302Z",
+    "mode": "isolation",
+    "modules": 1,
+    "statusCounts": {
+      "fail": 1
+    }
+  },
+  {
+    "run": "csrf-applications.json",
+    "started": "2026-11-17T04:51:43.624207Z",
+    "mode": "test",
+    "modules": 4,
+    "statusCounts": {
+      "pass": 2,
+      "fail": 2
+    }
+  },
+  {
+    "run": "applications-final.json",
+    "started": "2026-11-17T05:03:31.816008Z",
+    "mode": "test",
+    "modules": 2,
+    "statusCounts": {
+      "pass": 2
+    }
+  },
+  {
+    "run": "browser-isolation.json",
+    "started": "2026-11-17T05:09:50.427919Z",
+    "mode": "isolation",
+    "modules": 2,
+    "statusCounts": {
+      "pass": 2
+    }
+  },
+  {
+    "run": "browser-examples.json",
+    "started": "2026-11-17T05:09:55.461448Z",
+    "mode": "test",
+    "modules": 2,
+    "statusCounts": {
+      "pass": 2
+    }
+  }
+]

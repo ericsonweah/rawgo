@@ -1,0 +1,15 @@
+=== RawGo Standalone Primitive & Frontend Suite Isolation Proof ===
+Host:                Darwin 24.6.0 x86_64
+Go Toolchain:        go version go1.27.3 darwin/amd64
+Supplemental Node:   not installed (canonical pure-Go verification only)
+Isolated Temp Root:  /var/folders/40/vbyqdlc14vv7612wv0pr64t00000gn/T//rawgo-isolation-proof.swtXTP
+Fresh GOMODCACHE:    /var/folders/40/vbyqdlc14vv7612wv0pr64t00000gn/T//rawgo-isolation-proof.swtXTP/empty-gomodcache
+
+--> [Canonical Isolation Proof] github.com/ericsonweah/rawgo/primitives/http
+ok  	github.com/ericsonweah/rawgo/primitives/http	1.412s
+--> [Canonical Isolation Proof] github.com/ericsonweah/rawgo/primitives/realtime
+ok  	github.com/ericsonweah/rawgo/primitives/realtime	0.928s
+--> [Canonical Pure-Go Frontend Audit] parsed dependency manifests and node_modules check
+Frontend dependency manifests: PASS (source/import provenance is a separate check)
+
+SUCCESS: 2 standalone Go primitive(s) passed canonical isolated verification (CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local, fresh GOMODCACHE, no sibling modules).

@@ -1,0 +1,4 @@
+export class MorphCoordinator { constructor(options?: Record<string, unknown>); morph(from: Node, to: Node | string, options?: Record<string, unknown>): Promise<{ node: Node; operations: number; durationMs?: number; fallback?: boolean; error?: unknown }>; }
+export class ExpressionInterpreter { constructor(options?: Record<string, unknown>); compile(expression: string): (scope?: Record<string, unknown>) => unknown; evaluate(expression: string, scope?: Record<string, unknown>): unknown; }
+export class StringRenderer { constructor(options?: Record<string, unknown>); render(value: unknown, context?: Record<string, unknown>): Promise<string>; }
+export class DomRenderer { constructor(options?: Record<string, unknown>); render(target: Element, value: unknown, options?: Record<string, unknown>): Promise<unknown>; }

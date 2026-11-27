@@ -1,0 +1,222 @@
+{
+  "contract_version": "1.0.0",
+  "shared_templates": {
+    "layouts/main": "<!DOCTYPE html><html><head><title>@yield('title', 'Default')</title></head><body><main>@section('content')<p>Base</p>@show</main></body></html>",
+    "components/card": "<section {{ $attributes->merge(['class' => 'card p-2']) }}><h2>{{ $title }}</h2><div class=\"body\">{{ $slot }}</div></section>",
+    "components/panel": "<div class=\"panel\"><header>{{ $header }}</header><div class=\"content\">{{ $slot }}</div>@hasslot('footer')<footer>{{ $footer }}</footer>@endhasslot</div>",
+    "partials/item": "<li data-id=\"{{ $item->id }}\">{{ $item->label }}</li>"
+  },
+  "render_cases": [
+    {
+      "id": "01_php_arrow_and_nullsafe",
+      "template": "<div class=\"profile\"><span>{{ $user->name }}</span><em>{{ $user?->profile?->bio ?? 'No bio' }}</em><small>{{ $missing?->deep?->field ?? 'Fallback' }}</small></div>",
+      "state": {
+        "user": {
+          "name": "Ada Lovelace",
+          "profile": {
+            "bio": "Analytical Engine Pioneer"
+          }
+        }
+      },
+      "expected_normalized": "<div class=\"profile\"><span>Ada Lovelace</span><em>Analytical Engine Pioneer</em><small>Fallback</small></div>"
+    },
+    {
+      "id": "02_array_and_map_access",
+      "template": "<div>{{ $items[0]->title }} ({{ $items[1]['qty'] * 10 }})</div>",
+      "state": {
+        "items": [
+          { "title": "Tensor Node", "qty": 2 },
+          { "title": "Ledger Shard", "qty": 4 }
+        ]
+      },
+      "expected_normalized": "<div>Tensor Node (40)</div>"
+    },
+    {
+      "id": "03_control_flow_if_elseif_else",
+      "template": "@if($score >= 90)<span class=\"tier\">A</span>@elseif($score >= 75)<span class=\"tier\">B</span>@else<span class=\"tier\">C</span>@endif",
+      "state": {
+        "score": 82
+      },
+      "expected_normalized": "<span class=\"tier\">B</span>"
+    },
+    {
+      "id": "04_foreach_loop_metadata",
+      "template": "<ul>@foreach($tags as $tag)<li data-pos=\"{{ $loop->iteration }}\" data-edge=\"{{ $loop->first ? 'first' : ($loop->last ? 'last' : 'mid') }}\">{{ $tag }}</li>@endforeach</ul>",
+      "state": {
+        "tags": ["go", "zero-deps", "isomorphic"]
+      },
+      "expected_normalized": "<ul><li data-edge=\"first\" data-pos=\"1\">go</li><li data-edge=\"mid\" data-pos=\"2\">zero-deps</li><li data-edge=\"last\" data-pos=\"3\">isomorphic</li></ul>"
+    },
+    {
+      "id": "05_forelse_empty_state",
+      "template": "<div class=\"list\">@forelse($records as $r)<span>{{ $r }}</span>@empty<p class=\"empty\">No records found</p>@endforelse</div>",
+      "state": {
+        "records": []
+      },
+      "expected_normalized": "<div class=\"list\"><p class=\"empty\">No records found</p></div>"
+    },
+    {
+      "id": "06_switch_case_default",
+      "template": "@switch($status)@case('settled')<b>Settled</b>@break@case('pending')<i>Pending</i>@break@default<span>Unknown</span>@endswitch",
+      "state": {
+        "status": "settled"
+      },
+      "expected_normalized": "<b>Settled</b>"
+    },
+    {
+      "id": "07_component_props_and_attributes_merge",
+      "template": "<x-card :title=\"$heading\" class=\"mt-4\" id=\"hero-card\"><p>Body copy for {{ $owner->handle }}</p></x-card>",
+      "state": {
+        "heading": "System Overview",
+        "owner": { "handle": "@rawgo" }
+      },
+      "expected_normalized": "<section class=\"card p-2 mt-4\" id=\"hero-card\" title=\"System Overview\"><h2>System Overview</h2><div class=\"body\"><p>Body copy for @rawgo</p></div></section>"
+    },
+    {
+      "id": "08_component_named_slots",
+      "template": "<x-panel><x-slot:header><h3>Account</h3></x-slot:header><p>Main details</p><x-slot name=\"footer\"><small>Verified</small></x-slot></x-panel>",
+      "state": {},
+      "expected_normalized": "<div class=\"panel\"><header><h3>Account</h3></header><div class=\"content\"><p>Main details</p></div><footer><small>Verified</small></footer></div>"
+    },
+    {
+      "id": "09_layout_extends_and_parent",
+      "template": "@extends('layouts/main')@section('title', $pageTitle)@section('content')@parent<article>{{ $headline }}</article>@endsection",
+      "state": {
+        "pageTitle": "Dashboard",
+        "headline": "Live Telemetry"
+      },
+      "expected_normalized": "<!DOCTYPE html><html><head><title>Dashboard</title></head><body><main><p>Base</p><article>Live Telemetry</article></main></body></html>"
+    },
+    {
+      "id": "10_macro_and_call",
+      "template": "@macro('pill', $label, $kind)<span class=\"pill pill-{{ $kind }}\">{{ $label }}</span>@endmacro<div>{{ pill('Healthy', 'ok') }}</div>",
+      "state": {},
+      "expected_normalized": "<div><span class=\"pill pill-ok\">Healthy</span></div>"
+    },
+    {
+      "id": "11_include_partial_with_data",
+      "template": "<ul>@foreach($entries as $entry)@include('partials/item', ['item' => $entry])@endforeach</ul>",
+      "state": {
+        "entries": [
+          { "id": 10, "label": "Alpha" },
+          { "id": 20, "label": "Beta" }
+        ]
+      },
+      "expected_normalized": "<ul><li data-id=\"10\">Alpha</li><li data-id=\"20\">Beta</li></ul>"
+    },
+    {
+      "id": "12_markdown_headings_emphasis_and_links",
+      "template": "<article>@markdown\n# Release {{ $version }}\n\nWelcome **{{ $author }}** to _RawGo_ ~~legacy~~ [Docs](https://rawgo.dev/docs).\n@endmarkdown</article>",
+      "state": {
+        "version": "2.4",
+        "author": "Grace"
+      },
+      "expected_normalized": "<article><h1 id=\"release-2-4\">Release 2.4</h1><p>Welcome<strong>Grace</strong>to<em>RawGo</em><del>legacy</del><a href=\"https://rawgo.dev/docs\">Docs</a>.</p></article>"
+    },
+    {
+      "id": "13_markdown_gfm_table_and_task_list",
+      "template": "@markdown\n| Primitive | Status |\n| :--- | :---: |\n| view | Ready |\n| ledger | Exact |\n\n- [x] Zero deps\n- [ ] External SDK\n@endmarkdown",
+      "state": {},
+      "expected_normalized": "<table><thead><tr><th align=\"left\">Primitive</th><th align=\"center\">Status</th></tr></thead><tbody><tr><td align=\"left\">view</td><td align=\"center\">Ready</td></tr><tr><td align=\"left\">ledger</td><td align=\"center\">Exact</td></tr></tbody></table><ul><li class=\"task-list-item\"><input checked disabled type=\"checkbox\">Zero deps</li><li class=\"task-list-item\"><input disabled type=\"checkbox\">External SDK</li></ul>"
+    },
+    {
+      "id": "14_markdown_code_fence_protects_blade_syntax",
+      "template": "@markdown\nExample snippet:\n\n```blade\n{{ $shouldRemainLiteral }}\n@if($unclosedInCodeFence\n```\n@endmarkdown",
+      "state": {
+        "shouldRemainLiteral": "EVALUATED_WRONG"
+      },
+      "expected_normalized": "<p>Example snippet:</p><pre><code class=\"language-blade\">{{ $shouldRemainLiteral }}\n@if($unclosedInCodeFence</code></pre>"
+    },
+    {
+      "id": "15_markdown_xss_and_unsafe_url_sanitization",
+      "template": "@markdown\nHello {{ $attacker }}! Try [Click](javascript:alert(1)) or ![Img](data:text/html,evil).\n@endmarkdown",
+      "state": {
+        "attacker": "<script>alert(1)</script>"
+      },
+      "expected_normalized": "<p>Hello &lt;script&gt;alert(1)&lt;/script&gt;! Try Click or Img.</p>"
+    },
+    {
+      "id": "16_markdown_inline_directive_and_component",
+      "template": "<div class=\"md-a\">@markdown($summary)</div><div class=\"md-b\"><x-markdown>## Note for {{ $team }}</x-markdown></div>",
+      "state": {
+        "summary": "Status: **Green**",
+        "team": "Core"
+      },
+      "expected_normalized": "<div class=\"md-a\"><p>Status:<strong>Green</strong></p></div><div class=\"md-b\"><h2 id=\"note-for-core\">Note for Core</h2></div>"
+    },
+    {
+      "id": "17_lossless_int64_and_bigint_arithmetic",
+      "template": "<div data-seq=\"{{ $ledgerSeq }}\" data-next=\"{{ $ledgerSeq + 2 }}\">{{ $ledgerSeq > 9007199254740992 ? 'exact64' : 'truncated' }}</div>",
+      "state": {
+        "ledgerSeq": {
+          "$rawgo_type": "int64",
+          "value": "9007199254740993"
+        }
+      },
+      "expected_normalized": "<div data-next=\"9007199254740995\" data-seq=\"9007199254740993\">exact64</div>"
+    },
+    {
+      "id": "18_lossless_portable_money",
+      "template": "<div class=\"balance\"><span>{{ $usdTotal }}</span><span>{{ formatMoney($jpyTotal) }}</span></div>",
+      "state": {
+        "usdTotal": {
+          "$rawgo_type": "money",
+          "amount_minor": "125099",
+          "currency": "USD",
+          "scale": 2,
+          "decimal": "1250.99"
+        },
+        "jpyTotal": {
+          "$rawgo_type": "money",
+          "amount_minor": "5000",
+          "currency": "JPY",
+          "scale": 0,
+          "decimal": "5000"
+        }
+      },
+      "expected_normalized": "<div class=\"balance\"><span>USD 1250.99</span><span>JPY 5000</span></div>"
+    },
+    {
+      "id": "19_safe_json_and_conditional_class_style",
+      "template": "<div @class(['box', 'is-live' => $live, 'is-idle' => !$live]) @style(['font-weight: 700' => $live]) data-cfg='@json($cfg)'>Ready</div>",
+      "state": {
+        "live": true,
+        "cfg": {
+          "tag": "<x>&y",
+          "ok": true
+        }
+      },
+      "expected_normalized": "<div class=\"box is-live\" data-cfg=\"{&quot;ok&quot;:true,&quot;tag&quot;:&quot;\\u003cx\\u003e\\u0026y&quot;}\" style=\"font-weight: 700\">Ready</div>"
+    }
+  ],
+  "diagnostic_cases": [
+    {
+      "id": "20_diag_unclosed_expression",
+      "view": "broken/unclosed-expr",
+      "target": "browser",
+      "template": "<div>{{ $user->name </div>",
+      "expected_code": "RAWGO_VIEW_UNCLOSED_EXPRESSION"
+    },
+    {
+      "id": "21_diag_unclosed_directive",
+      "view": "broken/unclosed-if",
+      "target": "browser",
+      "template": "@if($ready)<p>Hi</p>",
+      "expected_code": "RAWGO_VIEW_UNCLOSED_DIRECTIVE"
+    },
+    {
+      "id": "22_diag_server_only_directive",
+      "view": "admin/server-only",
+      "target": "browser",
+      "template": "@php($secret = 42)<div>{{ $secret }}</div>",
+      "expected_code": "RAWGO_VIEW_SERVER_ONLY_DIRECTIVE"
+    },
+    {
+      "id": "23_diag_path_traversal",
+      "view": "../etc/passwd",
+      "target": "browser",
+      "template": "<p>Traversal</p>",
+      "expected_code": "RAWGO_VIEW_PATH_TRAVERSAL"
+    }
+  ]
+}

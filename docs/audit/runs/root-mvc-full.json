@@ -1,0 +1,1821 @@
+[
+  {
+    "Time": "2026-11-16T21:15:46.672034-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCAbsInterpDBMFixpointODESymplecticNetCalcPBOOAndSuccinctWaveletEndToEnd",
+    "Elapsed": 3.16
+  },
+  {
+    "Time": "2026-11-16T21:15:53.121917-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCAllFourAdvancedSubsystemsEndToEnd",
+    "Elapsed": 6.45
+  },
+  {
+    "Time": "2026-11-16T21:15:54.658221-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCAngluinLStarSinkhornOTPeggerPackratAndDMDKoopmanEndToEnd",
+    "Elapsed": 1.54
+  },
+  {
+    "Time": "2026-11-16T21:15:56.78612-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCAssetsCompositionPipelineAndRollback",
+    "Elapsed": 2.13
+  },
+  {
+    "Time": "2026-11-16T21:15:58.555601-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCAuthIntegration_SessionBridgeMFAAPIKeyAndEpochRevocation",
+    "Elapsed": 1.75
+  },
+  {
+    "Time": "2026-11-16T21:16:00.481899-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCAuthIntegration_PasskeyAndOAuth2SSOSessionBridge",
+    "Elapsed": 1.92
+  },
+  {
+    "Time": "2026-11-16T21:16:01.93295-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCROBDDProverCooleyTukeyFFTAhoCorasickSAMAndSWIMGossipEndToEnd",
+    "Elapsed": 1.47
+  },
+  {
+    "Time": "2026-11-16T21:16:03.980498-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCBendersLOBPCGRePairSLGAndETDRK4EndToEnd",
+    "Elapsed": 2.05
+  },
+  {
+    "Time": "2026-11-16T21:16:05.684187-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCBlossomMatchingFrankWolfeOptBWTSAISAndSymplecticYoshidaEndToEnd",
+    "Elapsed": 1.71
+  },
+  {
+    "Time": "2026-11-16T21:16:07.182522-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCBridgeUnifiedCompositionThroughPublicAPIs",
+    "Elapsed": 1.5
+  },
+  {
+    "Time": "2026-11-16T21:16:08.678562-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCCASGroebnerQuantumGroverSessionTypeDualityAndCausalDoCalculusEndToEnd",
+    "Elapsed": 1.47
+  },
+  {
+    "Time": "2026-11-16T21:16:10.241609-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCCDCLSATBaumWelchHMMMultigridVCycleAndLyapunovH2EndToEnd",
+    "Elapsed": 1.59
+  },
+  {
+    "Time": "2026-11-16T21:16:11.950265-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCChristofidesTSPNystromKernelKripkeCTLMilestone200AndBEMEndToEnd",
+    "Elapsed": 1.71
+  },
+  {
+    "Time": "2026-11-16T21:16:13.517433-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCChuLiuArborescenceMehrotraIPMBuchiLTLAndLDPCGallagerEndToEnd",
+    "Elapsed": 1.57
+  },
+  {
+    "Time": "2026-11-16T21:16:25.579559-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMultiNodeClusterMeshUDPGossipHeartbeatAndTCPWALModelEventReplication",
+    "Elapsed": 12.06
+  },
+  {
+    "Time": "2026-11-16T21:16:34.06453-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestClusterConsensusLeaderElectionQuorumWritesFailoverAndSplitBrainFencing",
+    "Elapsed": 8.49
+  },
+  {
+    "Time": "2026-11-16T21:16:40.991935-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestClusterDistributedJobQueueWorkStealingOnOneServerCronAndDLQReplay",
+    "Elapsed": 6.93
+  },
+  {
+    "Time": "2026-11-16T21:16:49.142337-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestClusterRealtimePresenceTypingCursorAndCRDTMeshAcrossWS_TCP_UDP",
+    "Elapsed": 8.15
+  },
+  {
+    "Time": "2026-11-16T21:16:53.494033-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCReactiveBladePresenceAndCRDTDirectivesAcrossClusterMeshAndWSLive",
+    "Elapsed": 4.35
+  },
+  {
+    "Time": "2026-11-16T21:17:02.868698-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestClusterDistributedBM25FAndHNSWShardReplicaSyncAndScatterGatherRAGAcrossHTTP_WS_TCP_UDP",
+    "Elapsed": 9.37
+  },
+  {
+    "Time": "2026-11-16T21:17:13.013911-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestClusterDistributedTracingWaterfallAndFlamegraphAcrossHTTP_WS_TCP_UDP_Eloquent_Queue",
+    "Elapsed": 10.13
+  },
+  {
+    "Time": "2026-11-16T21:17:15.216858-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCConcurrencyIntegrationLifecycleOperationsAndHTTP",
+    "Elapsed": 2.22
+  },
+  {
+    "Time": "2026-11-16T21:17:17.34789-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCControlKalmanLQRIPABulletproofsSpectralFiedlerAndMTLRobustnessEndToEnd",
+    "Elapsed": 2.13
+  },
+  {
+    "Time": "2026-11-16T21:17:19.135538-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCCopulaTailDependenceTreewidthMWISEdmondsBlossomAndTropicalKarpEndToEnd",
+    "Elapsed": 1.77
+  },
+  {
+    "Time": "2026-11-16T21:17:21.05318-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCDinicMaxFlowLanczosRitzKnuthBendixAndWENO5EndToEnd",
+    "Elapsed": 1.94
+  },
+  {
+    "Time": "2026-11-16T21:17:23.708272-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCDiscoveryIntegrationAndBridge",
+    "Elapsed": 2.63
+  },
+  {
+    "Time": "2026-11-16T21:17:27.149041-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCDLXExactCoverBroydenAndersonDPLLTSMTAndNTTRingEndToEnd",
+    "Elapsed": 3.46
+  },
+  {
+    "Time": "2026-11-16T21:17:30.778043-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCEditorIntegration",
+    "Elapsed": 3.63
+  },
+  {
+    "Time": "2026-11-16T21:17:34.658366-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCErasureCodingPBFTQuorumFastCDCDedupAndPetriNetModelCheckerEndToEnd",
+    "Elapsed": 3.88
+  },
+  {
+    "Time": "2026-11-16T21:17:38.216845-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCErgodicKemenyChordalLexBFSKalmanSmoothRTSAndKolmogorovNCDEndToEnd",
+    "Elapsed": 3.56
+  },
+  {
+    "Time": "2026-11-16T21:17:42.565319-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCFCALatticeEVTPeaksOverThresholdTuckerHOSVDAndTimedAutoDBMEndToEnd",
+    "Elapsed": 4.34
+  },
+  {
+    "Time": "2026-11-16T21:17:47.135432-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCFeatureIntegration_DurableRestart_Operations_AndRouteGuard",
+    "Elapsed": 4.57
+  },
+  {
+    "Time": "2026-11-16T21:17:49.167949-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCFEMEllipticAuctionVCGChangepointPELTAndHypergraphBergeEndToEnd",
+    "Elapsed": 2.03
+  },
+  {
+    "Time": "2026-11-16T21:17:51.375578-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCPaillierFHEDatalogFixpointHoltWintersAnomalyAndWASISandboxEndToEnd",
+    "Elapsed": 2.21
+  },
+  {
+    "Time": "2026-11-16T21:17:54.588647-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCStorageQuotaVersioningSyncAndRangeStreaming",
+    "Elapsed": 3.21
+  },
+  {
+    "Time": "2026-11-16T21:18:00.526067-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCDurableRaftAndStreamsRestartAndGracefulDrainProbes",
+    "Elapsed": 5.94
+  },
+  {
+    "Time": "2026-11-16T21:18:06.973189-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGoStrengthsWave2DurableTSDBRemoteActorAndGossipCluster",
+    "Elapsed": 6.45
+  },
+  {
+    "Time": "2026-11-16T21:18:09.307625-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGomoryCutsSQPBitapMyersAndRKC2EndToEnd",
+    "Elapsed": 2.33
+  },
+  {
+    "Time": "2026-11-16T21:18:11.112077-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGomoryHuTreeCCAMultiViewCYKPCFGAndSPHDamBreakEndToEnd",
+    "Elapsed": 1.8
+  },
+  {
+    "Time": "2026-11-16T21:18:12.715501-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGPKrigingMatroidIntersectionUkkonenSuffixTreeAndShapleyCoreEndToEnd",
+    "Elapsed": 1.6
+  },
+  {
+    "Time": "2026-11-16T21:18:16.279685-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGraphDatabaseCRDTSyncL7WAFAndOCICanaryDeployerEndToEnd",
+    "Elapsed": 3.56
+  },
+  {
+    "Time": "2026-11-16T21:18:19.08205-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGrobnerBuchbergerBeliefDempsterMinCostFlowAndWaveEqFDTDEndToEnd",
+    "Elapsed": 2.8
+  },
+  {
+    "Time": "2026-11-16T21:18:23.320204-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCHashIntegrationAndUpgrade",
+    "Elapsed": 4.24
+  },
+  {
+    "Time": "2026-11-16T21:18:26.538882-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCHopcroftDFAMinADMMOptDominatorSSAAndVortexBiotSavartEndToEnd",
+    "Elapsed": 3.22
+  },
+  {
+    "Time": "2026-11-16T21:18:29.248625-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCHopcroftKarpDMFISTASAISAndRosenbrockRODAS4EndToEnd",
+    "Elapsed": 2.71
+  },
+  {
+    "Time": "2026-11-16T21:18:31.983331-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCI18nIntegration_Negotiation_Operations_AndBrowserBundle",
+    "Elapsed": 2.71
+  },
+  {
+    "Time": "2026-11-16T21:18:34.263992-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCImageIntegrationAndViewHelpers",
+    "Elapsed": 2.3
+  },
+  {
+    "Time": "2026-11-16T21:18:36.276968-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement10AndWave5_FullEndToEndMVC/SQLiteV0120_Strict_ExpressionIndex_Percentiles",
+    "Elapsed": 0.36
+  },
+  {
+    "Time": "2026-11-16T21:18:36.299655-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement10AndWave5_FullEndToEndMVC/AuthV0110_GNAP_And_X25519MLKEM768_MVC",
+    "Elapsed": 0.03
+  },
+  {
+    "Time": "2026-11-16T21:18:36.299783-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement10AndWave5_FullEndToEndMVC/LedgerV090_FRTBSBM_And_Pacs004Return_MVC",
+    "Elapsed": 0.01
+  },
+  {
+    "Time": "2026-11-16T21:18:37.57253-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement10AndWave5_FullEndToEndMVC/Wave5_DomainPack_Endpoints_MVC",
+    "Elapsed": 1.26
+  },
+  {
+    "Time": "2026-11-16T21:18:37.658586-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement10AndWave5_FullEndToEndMVC/UnifiedV0110_ResilientOutboundTransport_HedgingAndCircuitBreaker",
+    "Elapsed": 0.08
+  },
+  {
+    "Time": "2026-11-16T21:18:38.786314-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement10AndWave5_FullEndToEndMVC/FrontendV1100_GNAP_And_PQHybrid_NodeSuite",
+    "Elapsed": 1.15
+  },
+  {
+    "Time": "2026-11-16T21:18:39.699814-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement10AndWave5_FullEndToEndMVC",
+    "Elapsed": 5.44
+  },
+  {
+    "Time": "2026-11-16T21:18:44.364817-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement11AndWave6MVCEndToEnd",
+    "Elapsed": 4.66
+  },
+  {
+    "Time": "2026-11-16T21:18:49.879473-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement12AndWave7MVCEndToEnd",
+    "Elapsed": 5.49
+  },
+  {
+    "Time": "2026-11-16T21:18:55.85644-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement13AndWave8MVCEndToEnd",
+    "Elapsed": 6
+  },
+  {
+    "Time": "2026-11-16T21:18:59.747578-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement14AndWave9MVCEndToEnd",
+    "Elapsed": 3.87
+  },
+  {
+    "Time": "2026-11-16T21:18:59.767322-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement15ManifestAndCoreVersions",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:19:01.893802-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement15WorkflowA_DurableSagaMerkleAndResilience",
+    "Elapsed": 2.17
+  },
+  {
+    "Time": "2026-11-16T21:19:03.551521-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement15WorkflowB_ProxyMaglevShadowAndSessionEpochFleet",
+    "Elapsed": 1.66
+  },
+  {
+    "Time": "2026-11-16T21:19:06.350514-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement15WorkflowC_CacheWTinyLFUXFetchCuckooAndSchedulerDAG",
+    "Elapsed": 2.78
+  },
+  {
+    "Time": "2026-11-16T21:19:10.66253-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement16AndWave10MVCEndToEnd",
+    "Elapsed": 4.33
+  },
+  {
+    "Time": "2026-11-16T21:19:10.66263-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement16ManifestAndCoreVersions",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:19:12.660834-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement16WorkflowA_WorkStealingNurseryMerkleJournalAndTailSamplingAudit",
+    "Elapsed": 1.98
+  },
+  {
+    "Time": "2026-11-16T21:19:14.632399-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement16WorkflowB_RedisTrackingFederationGatewayAndBlockMaxWAND",
+    "Elapsed": 1.99
+  },
+  {
+    "Time": "2026-11-16T21:19:17.224921-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement16WorkflowC_StreamAEADHierarchyRotatingKeySetPoPAndGuardedConfig",
+    "Elapsed": 2.59
+  },
+  {
+    "Time": "2026-11-16T21:19:17.225126-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSubprocessWorkerHelper",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:19:19.614456-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement3WorkflowA_FAPI2DPoPPARDeviceAndWebCrypto",
+    "Elapsed": 2.39
+  },
+  {
+    "Time": "2026-11-16T21:19:23.714731-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement3WorkflowB_RegulatedFinancialRailsAndSCRA",
+    "Elapsed": 4.1
+  },
+  {
+    "Time": "2026-11-16T21:19:27.328639-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement3WorkflowC_SQLiteV050AnalyzeGeneratedAndHotBackup",
+    "Elapsed": 3.61
+  },
+  {
+    "Time": "2026-11-16T21:19:29.909258-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement3WorkflowD_UnifiedSubprocessPreemptiveSupervision",
+    "Elapsed": 2.56
+  },
+  {
+    "Time": "2026-11-16T21:19:29.909583-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCIsolatedSubprocessWorkerHelper",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:19:29.909665-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGrandchildSleeperHelper",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:19:33.934537-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement4WorkflowA_MTLSAndOpenIDCIBA",
+    "Elapsed": 4.04
+  },
+  {
+    "Time": "2026-11-16T21:19:37.478091-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement4WorkflowB_ISO20022InstantPaymentRails",
+    "Elapsed": 3.52
+  },
+  {
+    "Time": "2026-11-16T21:19:41.530118-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement4WorkflowC_SQLiteV060PartialCoveringAndWindowing",
+    "Elapsed": 4.07
+  },
+  {
+    "Time": "2026-11-16T21:19:45.247835-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement4WorkflowD_UnifiedSubprocessResourceIsolation",
+    "Elapsed": 3.72
+  },
+  {
+    "Time": "2026-11-16T21:19:47.989029-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement5WorkflowA_JARAndRARWithDPoPAndFrontendESM",
+    "Elapsed": 2.74
+  },
+  {
+    "Time": "2026-11-16T21:19:50.112489-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement5WorkflowB_MultiCurrencyFXTreasuryPvPAndPacs009",
+    "Elapsed": 2.12
+  },
+  {
+    "Time": "2026-11-16T21:20:02.550131-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement5WorkflowC_SQLiteV070JoinPlannerHintsGroupsAndScheduledHotBackup",
+    "Elapsed": 12.44
+  },
+  {
+    "Time": "2026-11-16T21:20:05.276902-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement5WorkflowD_UnifiedAdaptiveConcurrencyCgroupFallbackAndOpsBundle",
+    "Elapsed": 2.71
+  },
+  {
+    "Time": "2026-11-16T21:20:08.124291-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement6WorkflowA_SQLiteV080Stat4AutoIndexAndFTS5",
+    "Elapsed": 2.87
+  },
+  {
+    "Time": "2026-11-16T21:20:10.694637-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement6WorkflowB_AuthV070EncryptedJARSdJwtOpenID4VCIAndPasskeyPRF",
+    "Elapsed": 2.57
+  },
+  {
+    "Time": "2026-11-16T21:20:12.668558-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement6WorkflowC_LedgerV050Camt053ReconcileCamt054AndBCBS248Stress",
+    "Elapsed": 1.97
+  },
+  {
+    "Time": "2026-11-16T21:20:14.545895-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement6WorkflowD_UnifiedV070CgroupV2HierarchyProbeAndTelemetry",
+    "Elapsed": 1.86
+  },
+  {
+    "Time": "2026-11-16T21:20:17.21108-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement7WorkflowA_SQLiteV090MergeBloomJSONBAndIncrementalVacuum",
+    "Elapsed": 2.69
+  },
+  {
+    "Time": "2026-11-16T21:20:19.0351-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement7WorkflowB_AuthV080OpenID4VPRFC9421AndFIDO2Attestation",
+    "Elapsed": 1.82
+  },
+  {
+    "Time": "2026-11-16T21:20:20.602436-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement7WorkflowC_LedgerV060MultilateralNettingCSAMarginAndColr",
+    "Elapsed": 1.57
+  },
+  {
+    "Time": "2026-11-16T21:20:22.395418-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement7WorkflowD_UnifiedV080HitlessSCMRightsAndDeployV040RollingCanary",
+    "Elapsed": 1.79
+  },
+  {
+    "Time": "2026-11-16T21:20:26.214394-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement8WorkflowA_SQLiteChangesetEncryptionAndUpdateFrom",
+    "Elapsed": 3.79
+  },
+  {
+    "Time": "2026-11-16T21:20:29.237179-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement8WorkflowB_MDOCStatusListAndStepUpBrowserInterop",
+    "Elapsed": 3.05
+  },
+  {
+    "Time": "2026-11-16T21:20:31.140672-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement8WorkflowC_UMRSIMMAndCamt056Recall",
+    "Elapsed": 1.9
+  },
+  {
+    "Time": "2026-11-16T21:20:33.032646-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement8WorkflowD_DrainBackpressureAndQuorumRollout",
+    "Elapsed": 1.9
+  },
+  {
+    "Time": "2026-11-16T21:20:35.701538-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement9WorkflowA_SQLiteV0110WALStreamRTreeKNNAndGroupingSetsMVC",
+    "Elapsed": 2.67
+  },
+  {
+    "Time": "2026-11-16T21:20:39.997661-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement9WorkflowB_OpenID4VCITokenExchangeAndCAEPBrowserLiveNodeESM",
+    "Elapsed": 4.3
+  },
+  {
+    "Time": "2026-11-16T21:20:41.546042-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement9WorkflowC_SACCRBACVAAndCamt052IntradaySweepMVC",
+    "Elapsed": 1.55
+  },
+  {
+    "Time": "2026-11-16T21:20:43.285378-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement9WorkflowD_TenantFairQueueDeadlineBudgetAndRegionFencingRolloutMVC",
+    "Elapsed": 1.74
+  },
+  {
+    "Time": "2026-11-16T21:20:44.482872-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCInfoGeoAmariVASSKarpMillerReedSolomonForneyAndOrderBookAlmgrenChrissEndToEnd",
+    "Elapsed": 1.2
+  },
+  {
+    "Time": "2026-11-16T21:20:46.063822-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCIsomorphicFrontendUniversalViewAndEditorStudio",
+    "Elapsed": 1.58
+  },
+  {
+    "Time": "2026-11-16T21:20:47.561723-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCUniversalEventFabricAndUnifiedSQLNoSQLIsomorphicData",
+    "Elapsed": 1.49
+  },
+  {
+    "Time": "2026-11-16T21:20:49.301658-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCIsomorphicLiveControlPlaneWSClientPwaPushHighlighterAndSdspa",
+    "Elapsed": 1.75
+  },
+  {
+    "Time": "2026-11-16T21:20:52.216756-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCIsomorphicViewCanonicalRootArtifactAndNodeBrowserParity",
+    "Elapsed": 2.91
+  },
+  {
+    "Time": "2026-11-16T21:20:53.298727-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCJohnsonAPSPArnoldiGMRESArithCodeAndGearBDFEndToEnd",
+    "Elapsed": 1.08
+  },
+  {
+    "Time": "2026-11-16T21:20:54.890472-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCJSIntegration",
+    "Elapsed": 1.59
+  },
+  {
+    "Time": "2026-11-16T21:20:55.963355-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCKargerSteinMinCutRPCAPCPGlushkovNFAMilestone220AndRK45DOPRI5EndToEnd",
+    "Elapsed": 1.07
+  },
+  {
+    "Time": "2026-11-16T21:20:57.065699-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCLatticeLLLProvenanceSemiringQueueingMVAAndDelaunayVoronoiEndToEnd",
+    "Elapsed": 1.1
+  },
+  {
+    "Time": "2026-11-16T21:20:58.667828-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCLBMTutteParticleFilterAndAhoCorasickEndToEnd",
+    "Elapsed": 1.6
+  },
+  {
+    "Time": "2026-11-16T21:21:02.999521-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCLiveSkylineV3ClusterFailoverTimeTravelChunkedUploadAndTokenStreaming",
+    "Elapsed": 4.33
+  },
+  {
+    "Time": "2026-11-16T21:21:05.804467-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCLiveUnifiedWebSocketWorkflowCacheEventsAndRevocation",
+    "Elapsed": 2.79
+  },
+  {
+    "Time": "2026-11-16T21:21:09.662603-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCLivePostCommitPreAckDropReconnectAndAppRestartPersistence",
+    "Elapsed": 3.88
+  },
+  {
+    "Time": "2026-11-16T21:21:14.520856-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCLSMStorageStreamBrokerPolicyEngineAndNoiseMeshTunnelEndToEnd",
+    "Elapsed": 4.86
+  },
+  {
+    "Time": "2026-11-16T21:21:15.423997-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMIMEMVC_CompositionParityAndOperations",
+    "Elapsed": 0.9
+  },
+  {
+    "Time": "2026-11-16T21:21:16.294926-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCBeaverMPCHilbertRTreeErlangCSimAndFMIndexMyersEndToEnd",
+    "Elapsed": 0.87
+  },
+  {
+    "Time": "2026-11-16T21:21:17.323299-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCNetworkSimplexTrustRegionLyndonAndIMEXARKEndToEnd",
+    "Elapsed": 1.03
+  },
+  {
+    "Time": "2026-11-16T21:21:18.389531-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCOLAPPlannerServiceMeshSidecarEventSourcingTimeTravelAndConstraintSolverEndToEnd",
+    "Elapsed": 1.07
+  },
+  {
+    "Time": "2026-11-16T21:21:19.475187-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCRequestLifetimeSeparationAndMultiTenantAuthorization",
+    "Elapsed": 1.08
+  },
+  {
+    "Time": "2026-11-16T21:21:20.537251-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSupervisedSubprocessExecutionAndMidFlightCancellation",
+    "Elapsed": 1.06
+  },
+  {
+    "Time": "2026-11-16T21:21:21.702611-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCHTTPEndpointsAndReconnectableSSEStream",
+    "Elapsed": 1.17
+  },
+  {
+    "Time": "2026-11-16T21:21:22.995596-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSupervisedSubprocessBoundedOutputGrandchildPipeAndSIGKILLEscalation",
+    "Elapsed": 1.29
+  },
+  {
+    "Time": "2026-11-16T21:21:23.70817-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSSEStreamGapDetectionAndTerminalStateFallback",
+    "Elapsed": 0.71
+  },
+  {
+    "Time": "2026-11-16T21:21:24.611933-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCNonForgeDataImportAndReportWorkflow",
+    "Elapsed": 0.9
+  },
+  {
+    "Time": "2026-11-16T21:21:25.505504-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCOTSinkhornFountainLubyEGraphSaturationAndFeldmanDKGEndToEnd",
+    "Elapsed": 0.89
+  },
+  {
+    "Time": "2026-11-16T21:21:26.453301-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCParquetColumnarArchiveSTMConcurrencyZKPCircuitAndShardingRouterEndToEnd",
+    "Elapsed": 0.95
+  },
+  {
+    "Time": "2026-11-16T21:21:27.321885-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCPDFIntegration",
+    "Elapsed": 0.87
+  },
+  {
+    "Time": "2026-11-16T21:21:28.143153-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCPGMBayesianHMMOptHungarianWaveletPHashAndPathORAMPIREndToEnd",
+    "Elapsed": 0.82
+  },
+  {
+    "Time": "2026-11-16T21:21:28.992329-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCPlanarityLRSDPMaxCutFSTTransducerAndNodalDGEndToEnd",
+    "Elapsed": 0.85
+  },
+  {
+    "Time": "2026-11-16T21:21:29.78691-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCPostQuantumLatticeCryptoProbabilisticSketchesTwoPhaseCommitAndZeroCopyWireEndToEnd",
+    "Elapsed": 0.8
+  },
+  {
+    "Time": "2026-11-16T21:21:30.564753-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCProcessMineAlphaSDEMilsteinGameTheoryNashAndCSAKasaiLCPEndToEnd",
+    "Elapsed": 0.78
+  },
+  {
+    "Time": "2026-11-16T21:21:31.331721-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestProxyMVCIntegrationAndDiscoveryBridge",
+    "Elapsed": 0.77
+  },
+  {
+    "Time": "2026-11-16T21:21:32.102118-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestPushMVCIntegrationAndOperations",
+    "Elapsed": 0.77
+  },
+  {
+    "Time": "2026-11-16T21:21:32.942956-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCPushRelabelMaxFlowICAFastICAEarleyCFGAndFVMShockCapturingEndToEnd",
+    "Elapsed": 0.84
+  },
+  {
+    "Time": "2026-11-16T21:21:33.796941-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCPWAIntegrationEndToEnd",
+    "Elapsed": 0.85
+  },
+  {
+    "Time": "2026-11-16T21:21:36.478038-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCRaftConsensusHybridBM25HNSWRAGAndOTLPProfilerRootCauseEndToEnd",
+    "Elapsed": 2.68
+  },
+  {
+    "Time": "2026-11-16T21:21:37.215633-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCReconcileIntegrationLifecycleOperationsAndHTTP",
+    "Elapsed": 0.74
+  },
+  {
+    "Time": "2026-11-16T21:21:40.541188-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCDistributedSagaCompensatingTransactionsPivotSemanticsIdempotentKeysAndMultiprotocolReplay",
+    "Elapsed": 3.32
+  },
+  {
+    "Time": "2026-11-16T21:21:41.335711-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCResilienceIntegrationLifecycleOperationsAndHTTP",
+    "Elapsed": 0.79
+  },
+  {
+    "Time": "2026-11-16T21:21:43.079805-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCDeclarativeCDCOutboxWebhookFanOutCircuitBreakerAndDLQReplay",
+    "Elapsed": 1.74
+  },
+  {
+    "Time": "2026-11-16T21:21:44.565625-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCRoaringBitmapsQUICTransportDifferentialPrivacyAndReactiveFormulaDAGEndToEnd",
+    "Elapsed": 1.49
+  },
+  {
+    "Time": "2026-11-16T21:21:45.370384-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCRPCIntegration",
+    "Elapsed": 0.8
+  },
+  {
+    "Time": "2026-11-16T21:21:46.850622-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestSQLiteManagerV0140DPccpBloomAndAsofJoin",
+    "Elapsed": 1.48
+  },
+  {
+    "Time": "2026-11-16T21:21:46.975793-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestExternalStagingSuite_OfflineSelfTest",
+    "Elapsed": 0.13
+  },
+  {
+    "Time": "2026-11-16T21:21:46.975906-07:00",
+    "Action": "skip",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestExternalStagingSuite_LiveNetwork",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:21:47.787049-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCStoerWagnerGlobalCutNMFLeeSeungLR1ParserAndEikonalFMMEndToEnd",
+    "Elapsed": 0.81
+  },
+  {
+    "Time": "2026-11-16T21:21:48.626352-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSuurballeProtectionBiCGSTABMyersDiffAndRadauIIAEndToEnd",
+    "Elapsed": 0.84
+  },
+  {
+    "Time": "2026-11-16T21:21:49.454057-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCTarjanSCCLBFGSWolfeLZ77OptimalAndChebyshevSpectralEndToEnd",
+    "Elapsed": 0.83
+  },
+  {
+    "Time": "2026-11-16T21:21:50.198561-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCTDAPersistentHomologyVCGMechanismRANSEntropyAndNSGA2ParetoEndToEnd",
+    "Elapsed": 0.74
+  },
+  {
+    "Time": "2026-11-16T21:21:51.025029-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCTensorAutogradWebRTCSignalingMerkleLedgerAndASTTaintAnalyzerEndToEnd",
+    "Elapsed": 0.83
+  },
+  {
+    "Time": "2026-11-16T21:21:52.035494-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestTercentennial300PrimitivesAndCompanionsMVCIntegration",
+    "Elapsed": 1.01
+  },
+  {
+    "Time": "2026-11-16T21:21:53.022959-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd",
+    "Elapsed": 0.99
+  },
+  {
+    "Time": "2026-11-16T21:21:53.948007-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCTier2DisruptorOrderBookLedgerSettlementSchemaRegCDCStreamAndGeoDBSovereignRouterEndToEnd",
+    "Elapsed": 0.92
+  },
+  {
+    "Time": "2026-11-16T21:21:54.80667-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCTSDBGorillaPromQLActorSupervisionMeshGitVCSAndShamirKMSVaultEndToEnd",
+    "Elapsed": 0.86
+  },
+  {
+    "Time": "2026-11-16T21:21:55.628559-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCVectorAndHybridRAGIntegration",
+    "Elapsed": 0.82
+  },
+  {
+    "Time": "2026-11-16T21:21:56.414951-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCVF2IsomorphismPadeExpmIC3PDRAndPolarCASCLDecoderEndToEnd",
+    "Elapsed": 0.79
+  },
+  {
+    "Time": "2026-11-16T21:21:57.199751-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCVoronoiCVTRiccatiLQRChowLiuTreeAndMCTSUCTEndToEnd",
+    "Elapsed": 0.79
+  },
+  {
+    "Time": "2026-11-16T21:21:57.956466-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCYenKShortestCMAESManacherEertreeAndDIRKSDIRKEndToEnd",
+    "Elapsed": 0.76
+  },
+  {
+    "Time": "2026-11-16T21:21:58.848939-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCAccessIntegrationWithAuthSessionsScopedAPIKeysAndOperations",
+    "Elapsed": 0.89
+  },
+  {
+    "Time": "2026-11-16T21:22:01.295919-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCZanzibarReBACTupleGraphComputedPermissionsMultiTenantRLSAndEloquentGraphQLWhereAuthorized",
+    "Elapsed": 2.45
+  },
+  {
+    "Time": "2026-11-16T21:22:02.132599-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCACMEAutoTLSFastCGIRelayAndHitlessExport",
+    "Elapsed": 0.84
+  },
+  {
+    "Time": "2026-11-16T21:22:04.451572-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCAdminPanelUnifiedBackOfficeAndCMSStudioEndToEnd",
+    "Elapsed": 2.32
+  },
+  {
+    "Time": "2026-11-16T21:22:05.281768-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCAIIntegration_GeminiWire_SSEStream_Operations_AndRedaction",
+    "Elapsed": 0.83
+  },
+  {
+    "Time": "2026-11-16T21:22:07.413316-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCAutonomousAIAgentWorkflowsCheckpointedMemoryEloquentRAGGraphQLToolsApprovalGatesAndWSLiveStreaming",
+    "Elapsed": 2.13
+  },
+  {
+    "Time": "2026-11-16T21:22:07.937757-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/anonymous",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:22:07.938214-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/admin-cannot-switch-with-header",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:22:07.938581-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/default-is-a-tenant",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:22:07.938957-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/matching",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:22:07.939356-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/derived",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:22:07.939728-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/Authorization",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:22:07.940052-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/X-Requested-With",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:22:07.94032-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/X-RawGo-RPC-Version",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:22:07.940765-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/X-SD-JWT-Presentation",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:22:08.116838-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries",
+    "Elapsed": 0.7
+  },
+  {
+    "Time": "2026-11-16T21:22:09.034605-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCComposesStandaloneBSONPrimitive",
+    "Elapsed": 0.92
+  },
+  {
+    "Time": "2026-11-16T21:22:11.463705-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCCEPWindowedPipelinesWatermarksLateRefinementsTemporalPatternsStreamJoinsAndAnalyticsOutboxWSLiveMaterialization",
+    "Elapsed": 2.43
+  },
+  {
+    "Time": "2026-11-16T21:22:12.244619-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCCICDIntegrationPipelineDeploymentsAndDashboard",
+    "Elapsed": 0.78
+  },
+  {
+    "Time": "2026-11-16T21:22:13.067602-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCColorsCompositionWithConsoleLoggerAndHighlighter",
+    "Elapsed": 0.82
+  },
+  {
+    "Time": "2026-11-16T21:22:13.067709-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestContainerLifetimesValidationAndCycleDiagnostics",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:22:13.829304-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestModulesSelectiveLifecyclePartialStartupUnwindAndResourceOwnership",
+    "Elapsed": 0.76
+  },
+  {
+    "Time": "2026-11-16T21:22:15.347827-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestTrustBoundariesBackgroundContextValidationAndProductionErrors",
+    "Elapsed": 1.52
+  },
+  {
+    "Time": "2026-11-16T21:22:16.84072-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCFrameworkConfigEnvironmentsSubsystemsAndReload",
+    "Elapsed": 1.49
+  },
+  {
+    "Time": "2026-11-16T21:22:18.343121-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCConsoleIntegrationAndLazyKernel",
+    "Elapsed": 1.5
+  },
+  {
+    "Time": "2026-11-16T21:22:18.949882-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCCSSIntegrationAndOperations",
+    "Elapsed": 0.61
+  },
+  {
+    "Time": "2026-11-16T21:22:20.34686-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestEloquentMVCCompositionObserversEventBusEncryptionAndRelations",
+    "Elapsed": 1.4
+  },
+  {
+    "Time": "2026-11-16T21:22:21.485983-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestEloquentMultiprotocolRealtimeModelObserverHubWS_TCP_UDP",
+    "Elapsed": 1.14
+  },
+  {
+    "Time": "2026-11-16T21:22:22.633792-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestEloquentMultiprotocolLiveQuerySubscriptionsWS_TCP_UDP",
+    "Elapsed": 1.15
+  },
+  {
+    "Time": "2026-11-16T21:23:17.809651-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestEloquentReactiveBladeComponentsOverLiveWSAndMultiprotocolUnifiedPort",
+    "Elapsed": 55.17
+  },
+  {
+    "Time": "2026-11-16T21:23:18.946903-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestEloquentMultiprotocolCursorPaginationChunkStreamUpsertAndPluck",
+    "Elapsed": 1.14
+  },
+  {
+    "Time": "2026-11-16T21:23:20.792996-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestEloquentMorphToManyAndAutomaticSearchVectorRAGSync",
+    "Elapsed": 1.85
+  },
+  {
+    "Time": "2026-11-16T21:23:22.401782-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCEloquentTimeTravelDiffInspectionAuditReplayAndPointInTimeRecovery",
+    "Elapsed": 1.61
+  },
+  {
+    "Time": "2026-11-16T21:23:23.391899-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCEloquentEncryptedColumnsBlindIndexAndKeyRotation",
+    "Elapsed": 0.99
+  },
+  {
+    "Time": "2026-11-16T21:23:24.464381-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCMultiTenantRLSCryptographicIsolationLiveQueryGraphQLAndRAG",
+    "Elapsed": 1.07
+  },
+  {
+    "Time": "2026-11-16T21:23:26.65587-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCColumnarAnalyticsCDCMaterializationWindowFunctionsAndClusterRollups",
+    "Elapsed": 2.19
+  },
+  {
+    "Time": "2026-11-16T21:23:27.373283-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCEventsIntegrationReusableHandlersAndRedaction",
+    "Elapsed": 0.72
+  },
+  {
+    "Time": "2026-11-16T21:23:28.5545-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCFakerIntegrationSeedingAndProductionGuard",
+    "Elapsed": 1.18
+  },
+  {
+    "Time": "2026-11-16T21:23:29.830035-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGeospatialRTreeEloquentGeoQueriesAndLiveGeofenceTransitionsAcrossHTTP_WS_TCP_UDP",
+    "Elapsed": 1.28
+  },
+  {
+    "Time": "2026-11-16T21:23:32.747216-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGoStrengthsWave3AndSQLiteV040EndToEnd",
+    "Elapsed": 2.92
+  },
+  {
+    "Time": "2026-11-16T21:23:32.747416-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGraphQLEngineDataLoaderEloquentAndMultiprotocolWS_TCP_UDP",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:23:33.469759-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCHelpersIntegrationOperationsTemplatesAndSafePaths",
+    "Elapsed": 0.72
+  },
+  {
+    "Time": "2026-11-16T21:23:34.173967-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCHighlightIntegration",
+    "Elapsed": 0.7
+  },
+  {
+    "Time": "2026-11-16T21:23:34.707588-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestHTMLMVCIntegration",
+    "Elapsed": 0.53
+  },
+  {
+    "Time": "2026-11-16T21:23:35.41662-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCHTTPIntegration",
+    "Elapsed": 0.71
+  },
+  {
+    "Time": "2026-11-16T21:23:36.115612-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement14WorkflowA_SQLPGOutputAndCausalReplicaRouterMVC",
+    "Elapsed": 0.7
+  },
+  {
+    "Time": "2026-11-16T21:23:36.825276-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement14WorkflowB_OpenIDFederationAttestationAndCaveatedLeopardMVC",
+    "Elapsed": 0.71
+  },
+  {
+    "Time": "2026-11-16T21:23:37.53657-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement14WorkflowC_BurnRateCanaryCoDelLifoAndCostAdmissionMVC",
+    "Elapsed": 0.71
+  },
+  {
+    "Time": "2026-11-16T21:23:38.615271-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement14WorkflowD_DurableQueueDiamondDAGAndRatePacingMVC",
+    "Elapsed": 1.08
+  },
+  {
+    "Time": "2026-11-16T21:23:40.682268-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCLiveHotReloadDevOverlayInteractiveQueryOutboxAgentInspectorAndTimeTravelDebugger",
+    "Elapsed": 2.07
+  },
+  {
+    "Time": "2026-11-16T21:23:44.842095-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIsomorphicLiveServerBrowserConformance",
+    "Elapsed": 4.16
+  },
+  {
+    "Time": "2026-11-16T21:23:47.119682-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCJournalIntegrationOperationsOutboxAndEndpoints",
+    "Elapsed": 2.28
+  },
+  {
+    "Time": "2026-11-16T21:23:47.85043-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCJWTIntegration_IssueVerifyRotateRevokeAndMiddleware",
+    "Elapsed": 0.73
+  },
+  {
+    "Time": "2026-11-16T21:23:48.70222-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCLoggerIntegration_PublicAPIRedactionRotationAndOperations",
+    "Elapsed": 0.85
+  },
+  {
+    "Time": "2026-11-16T21:23:49.612219-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCMailTemplatesQueueTransactionalAndInboundBounce",
+    "Elapsed": 0.91
+  },
+  {
+    "Time": "2026-11-16T21:23:50.358458-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCMicroserviceHybridLocalNetworkAndSagaIntegration",
+    "Elapsed": 0.75
+  },
+  {
+    "Time": "2026-11-16T21:23:51.151812-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCMonitorIntegrationEndToEnd",
+    "Elapsed": 0.79
+  },
+  {
+    "Time": "2026-11-16T21:23:52.522625-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGorillaTimeSeriesAnomalyDetectionDeclarativeSLOBurnRateAlertsAndAutoRoutingToNotifierAndOutbox",
+    "Elapsed": 1.37
+  },
+  {
+    "Time": "2026-11-16T21:23:54.484957-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCCompositionReusableOperationsAndInstanceIsolation",
+    "Elapsed": 1.96
+  },
+  {
+    "Time": "2026-11-16T21:23:55.404218-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestFullSystemEventDrivenObservabilityOutboxAndRealTimeBroadcast",
+    "Elapsed": 0.92
+  },
+  {
+    "Time": "2026-11-16T21:23:56.287281-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCLiveEngineIntegration",
+    "Elapsed": 0.88
+  },
+  {
+    "Time": "2026-11-16T21:23:57.063468-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSDSPAIntegration",
+    "Elapsed": 0.78
+  },
+  {
+    "Time": "2026-11-16T21:23:57.816417-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCPolymorphicRouterAndResourceIntegration",
+    "Elapsed": 0.75
+  },
+  {
+    "Time": "2026-11-16T21:23:59.265755-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCRedisPrimitiveCompositionCacheCoherenceAndSessionStore",
+    "Elapsed": 1.45
+  },
+  {
+    "Time": "2026-11-16T21:24:00.562588-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCCacheCompositionEncryptedFileL2AndHTTPMiddleware",
+    "Elapsed": 1.3
+  },
+  {
+    "Time": "2026-11-16T21:24:01.281064-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCDotEnvLayeredCompositionExampleValidationAndIsolation",
+    "Elapsed": 0.72
+  },
+  {
+    "Time": "2026-11-16T21:24:02.792743-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCHTTPInteroperabilityDefaultOverrideCancellationAndCleanup",
+    "Elapsed": 1.51
+  },
+  {
+    "Time": "2026-11-16T21:24:03.499827-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCNexosJSIntegration",
+    "Elapsed": 0.71
+  },
+  {
+    "Time": "2026-11-16T21:24:04.540129-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestNextLevelThreeTracksEndToEndMVCIntegration",
+    "Elapsed": 1.04
+  },
+  {
+    "Time": "2026-11-16T21:24:05.294732-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCNotificationIntegrationPreferencesFallbackAndOutbox",
+    "Elapsed": 0.75
+  },
+  {
+    "Time": "2026-11-16T21:24:07.351908-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestPart6FrontierMVCEndToEnd",
+    "Elapsed": 2.06
+  },
+  {
+    "Time": "2026-11-16T21:24:11.321395-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestPart6FrontierV100MVCEndToEnd",
+    "Elapsed": 3.97
+  },
+  {
+    "Time": "2026-11-16T21:24:12.369131-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestPart6FrontierV110MVCEndToEnd",
+    "Elapsed": 1.05
+  },
+  {
+    "Time": "2026-11-16T21:24:13.502026-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestPart6FrontierV130MVCEndToEnd",
+    "Elapsed": 1.13
+  },
+  {
+    "Time": "2026-11-16T21:24:14.552314-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestPart6FrontierV140MVCEndToEnd",
+    "Elapsed": 1.05
+  },
+  {
+    "Time": "2026-11-16T21:24:15.621518-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCPaymentIntegrationLifecycleWebhooksAndReconcile",
+    "Elapsed": 1.07
+  },
+  {
+    "Time": "2026-11-16T21:24:16.364403-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCPhoneIntegrationOperationsNotificationsAndVerification",
+    "Elapsed": 0.74
+  },
+  {
+    "Time": "2026-11-16T21:24:16.364879-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestPMChildHelper",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:24:17.491927-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCProcessManagerIntegration",
+    "Elapsed": 1.13
+  },
+  {
+    "Time": "2026-11-16T21:24:18.356984-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCRawMongoCompositionReusableOperationsTransactionsAndTelemetry",
+    "Elapsed": 0.87
+  },
+  {
+    "Time": "2026-11-16T21:24:19.973711-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestGate1_RawXMVCComposesSameStandaloneInfrastructurePrimitives",
+    "Elapsed": 1.62
+  },
+  {
+    "Time": "2026-11-16T21:24:20.680656-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCRoutesV2CrossTransportComposition",
+    "Elapsed": 0.71
+  },
+  {
+    "Time": "2026-11-16T21:24:21.780846-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSchedulerIntegrationOperationReuseAndQueueDispatch",
+    "Elapsed": 1.1
+  },
+  {
+    "Time": "2026-11-16T21:24:23.039611-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSearchIntegration_DurableRestart_Operations_AndHTTPRoutes",
+    "Elapsed": 1.26
+  },
+  {
+    "Time": "2026-11-16T21:24:23.578744-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSecuritySubsystemIntegration",
+    "Elapsed": 0.54
+  },
+  {
+    "Time": "2026-11-16T21:24:24.303181-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSessionCompositionLoginMultiDeviceStepUpAndTelemetry",
+    "Elapsed": 0.72
+  },
+  {
+    "Time": "2026-11-16T21:24:25.009747-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestSQLMVCIntegratedManifestAndUnconfiguredSafety",
+    "Elapsed": 0.71
+  },
+  {
+    "Time": "2026-11-16T21:24:32.397874-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestSQLMVCFullCompositionAcrossHTTPCLIAndQueue",
+    "Elapsed": 7.39
+  },
+  {
+    "Time": "2026-11-16T21:24:39.94973-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSQL_OrderManagementDomainShowcase",
+    "Elapsed": 7.55
+  },
+  {
+    "Time": "2026-11-16T21:24:40.954163-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestSQLiteV020MVCIntegration_WALCTEsAlterAndForeignKeys",
+    "Elapsed": 1
+  },
+  {
+    "Time": "2026-11-16T21:24:43.783338-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestPostgresV3GraduatedMVCIntegration_LiveSCRAMPlusBinaryListenNotifyAndCopy",
+    "Elapsed": 2.83
+  },
+  {
+    "Time": "2026-11-16T21:24:45.01009-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestSQLiteV030MVCIntegration_TriggersViewsFTS5AndAttachDatabase",
+    "Elapsed": 1.23
+  },
+  {
+    "Time": "2026-11-16T21:24:45.722263-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCSupportIntegrationOperationsTemplatesPaginationAndPipeline",
+    "Elapsed": 0.71
+  },
+  {
+    "Time": "2026-11-16T21:24:46.435973-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCTCPIntegration",
+    "Elapsed": 0.71
+  },
+  {
+    "Time": "2026-11-16T21:24:47.140136-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCTestPrimitiveIntegrationAndBackwardCompat",
+    "Elapsed": 0.7
+  },
+  {
+    "Time": "2026-11-16T21:24:48.202192-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCUDPIntegration",
+    "Elapsed": 1.06
+  },
+  {
+    "Time": "2026-11-16T21:24:49.749997-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCUnifiedAllFourProtocolsAndAdapter",
+    "Elapsed": 1.55
+  },
+  {
+    "Time": "2026-11-16T21:24:52.545561-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestUpgradeProgramWorkflowA_AuthenticatedIsomorphicLiveSDSPAOAuthAdmin",
+    "Elapsed": 2.8
+  },
+  {
+    "Time": "2026-11-16T21:24:54.590393-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestUpgradeProgramWorkflowB_HybridSQLiteRawMongoTransactionalOutboxAndReconcile",
+    "Elapsed": 2.04
+  },
+  {
+    "Time": "2026-11-16T21:24:57.645062-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestUpgradeProgramWorkflowC_FinancialLoansAndUnifiedCPUBudgetFairness",
+    "Elapsed": 3.05
+  },
+  {
+    "Time": "2026-11-16T21:24:59.220958-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestUpgradeProgramWorkflowD_StandaloneVsMVCPublicAPIParity",
+    "Elapsed": 1.58
+  },
+  {
+    "Time": "2026-11-16T21:25:01.336093-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCValidatorIntegrationAndStoreUniqueness",
+    "Elapsed": 2.11
+  },
+  {
+    "Time": "2026-11-16T21:25:02.811781-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCWebSocketIntegrationEndToEnd",
+    "Elapsed": 1.48
+  },
+  {
+    "Time": "2026-11-16T21:25:03.143326-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Elapsed": 563.531
+  }
+]

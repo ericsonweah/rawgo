@@ -1,0 +1,11 @@
+# Prove backups, customer portability, and a clean detach
+
+Use the existing operational model and eligible persistence backends. Work against disposable hosts with known fixture data. The customer should have a practical way to keep operating their application and retrieve their data.
+
+- Identify exactly what each restore procedure covers. Account for management-plane state and workload data separately, along with configured secrets, persistent files, external service references, and release artifacts. Link each resource to the system that actually backs it up.
+- Exercise a backup through the real supported path. Verify scope and integrity, then restore on a clean isolated target. Compare representative records and functionality. Report observed recovery time and the age or coverage of restored data. Exercise compatible release update and rollback with real persistent-state expectations where applicable.
+- Prepare the actual portable handoff. Include source and artifact identity, environment and routing metadata, profile and runtime requirements, process and service instructions, and the applicable data snapshot. Specify how the authorized customer supplies fresh secrets or external service access. Confirm the export can be inspected or started on an independent compatible target with the required customer-provided inputs.
+- Test stopping the management plane while an established workload serves. Verify the host’s active release and route through the actual supported traffic path. Verify observed state on reconnect.
+- Exercise a preview and the supported detach or offboarding path. Record which Forge-owned identities and resources are revoked or removed, which customer resources are retained under the chosen policy, and how the customer continues. Ensure repeated or interrupted detach remains consistent. Check the supported steady-state release and removal of management access through the intended boundaries.
+
+Preserve application data and serving state according to the tested policy. Use fixtures for lifecycle and deletion checks. Deliver exact backup, restore, export, and handoff commands, the resulting evidence, and any prerequisite or capability gap for the intended pilot.

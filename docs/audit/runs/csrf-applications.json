@@ -1,0 +1,364 @@
+{
+  "Started": "2026-11-17T04:51:43.624207Z",
+  "Revision": "c3fe183bea547964ebd4d21bc641623156a21799",
+  "WorkingTree": "M README.md\n M docs/ARCHITECTURE.md\n M docs/VERIFICATION.md\n M examples/csa-showcase/go.mod\n M examples/enterprise-credit-desk/main_test.go\n M examples/epistemic-quant-lab/main_test.go\n M examples/fst-showcase/go.mod\n M examples/fvm-showcase/go.mod\n M examples/isomorphic-studio/main.go\n M examples/isomorphic-studio/main_test.go\n M examples/knuthbendix-showcase/go.mod\n M examples/mcp-showcase/main.go\n M examples/mcp-showcase/main_test.go\n M examples/opsboard/opsboard.go\n M examples/opsboard/opsboard_test.go\n M examples/processmine-showcase/go.mod\n M examples/provenance-showcase/go.mod\n M examples/rawdesk/app.go\n M examples/sais-showcase/go.mod\n M examples/sdp-showcase/go.mod\n M examples/sovereign-aerospace/main.go\n M examples/sovereign-lyapunov-flight/main.go\n M examples/sovereign-lyapunov-flight/main_test.go\n M examples/sovereign-planarity-kuratowski/main.go\n M examples/spatial-showcase/main.go\n M examples/sqlite-showcase/main_test.go\n M examples/tutte-showcase/main.go\n M examples/waf-showcase/go.mod\n M frontend/tools/test-live-server-conformance.mjs\n M mvc/README.md\n M mvc/cluster_mvc_test.go\n M mvc/cmd/rawgo/main.go\n M mvc/cmd/rawgo/verify_and_inspect.go\n M mvc/concurrency_mvc_test.go\n M mvc/core/core.go\n M mvc/discovery_mvc_test.go\n M mvc/editor_mvc_test.go\n M mvc/eloquent_mvc_test.go\n M mvc/graphql_mvc_test.go\n M mvc/increment14_systems_e2e_test.go\n M mvc/increment15_systems_e2e_test.go\n M mvc/increment3_capabilities_e2e_test.go\n M mvc/increment4_capabilities_e2e_test.go\n M mvc/increment5_capabilities_e2e_test.go\n M mvc/increment6_capabilities_e2e_test.go\n M mvc/increment7_capabilities_e2e_test.go\n M mvc/increment9_capabilities_e2e_test.go\n M mvc/isomorphic_live_conformance_test.go\n M mvc/isomorphic_mvc_test.go\n M mvc/live_skyline_v3_mvc_test.go\n M mvc/mvc.go\n M mvc/operations_lifecycle_test.go\n M mvc/packs/ai/ai_test.go\n M mvc/packs/ai/ai_wave10_bridge_test.go\n M mvc/packs/ai/ai_wave6_bridge_test.go\n M mvc/packs/ai/ai_wave7_bridge_test.go\n M mvc/packs/ai/ai_wave8_bridge_test.go\n M mvc/packs/ai/ai_wave9_bridge_test.go\n M mvc/packs/commerce/commerce_wave10_bridge_test.go\n M mvc/packs/commerce/commerce_wave6_bridge_test.go\n M mvc/packs/commerce/commerce_wave7_bridge_test.go\n M mvc/packs/commerce/commerce_wave8_bridge_test.go\n M mvc/packs/commerce/commerce_wave9_bridge_test.go\n M mvc/packs/data/data_wave10_bridge_test.go\n M mvc/packs/data/data_wave6_bridge_test.go\n M mvc/packs/data/data_wave7_bridge_test.go\n M mvc/packs/data/data_wave8_bridge_test.go\n M mvc/packs/data/data_wave9_bridge_test.go\n M mvc/packs/ops/all_packs_test.go\n M mvc/packs/ops/ops_wave10_bridge_test.go\n M mvc/packs/ops/ops_wave7_bridge_test.go\n M mvc/packs/ops/ops_wave8_bridge_test.go\n M mvc/packs/ops/ops_wave9_bridge_test.go\n M mvc/packs/protocol/protocol_wave10_bridge_test.go\n M mvc/packs/protocol/protocol_wave8_bridge_test.go\n M mvc/packs/protocol/protocol_wave9_bridge_test.go\n M mvc/packs/scicomp/scicomp_test.go\n M mvc/packs/scicomp/scicomp_wave10_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave6_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave7_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave8_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave9_bridge_test.go\n M mvc/pwa_mvc_test.go\n M mvc/reconcile_mvc_test.go\n M mvc/routes_mvc_test.go\n M mvc/rpc_mvc_test.go\n M mvc/sql_mvc_test.go\n M mvc/sqlite_pg_v2_mvc_test.go\n M mvc/testkit/testkit.go\n M mvc/upgrade_program_e2e_test.go\n M primitives/http/README.md\n M primitives/http/files_uploads_streaming.go\n M primitives/realtime/README.md\n M primitives/unified/PROVENANCE.md\n M primitives/unified/uhttp/files_uploads_streaming.go\n?? docs/AUDIT.md\n?? mvc/audit_security_test.go\n?? mvc/cmd/rawgo/audit_integrity_test.go\n?? mvc/core/audit_regression_test.go\n?? mvc/internal/\n?? primitives/http/upload_security_test.go\n?? primitives/realtime/example_test.go\n?? primitives/unified/uhttp/upload_security_test.go\n?? scripts/audit/",
+  "Toolchain": "go version go1.27.3 darwin/amd64",
+  "Platform": "darwin/amd64",
+  "Mode": "test",
+  "Results": [
+    {
+      "Module": "examples/enterprise-credit-desk",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 49545499873,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_enterprise-credit-desk.log"
+    },
+    {
+      "Module": "examples/epistemic-quant-lab",
+      "Status": "fail",
+      "Error": "exit status 1",
+      "Duration": 165015912720,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_epistemic-quant-lab.log"
+    },
+    {
+      "Module": "examples/isomorphic-studio",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 87028184458,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_isomorphic-studio.log"
+    },
+    {
+      "Module": "examples/opsboard",
+      "Status": "fail",
+      "Error": "exit status 1",
+      "Duration": 139867350901,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_opsboard.log"
+    }
+  ],
+  "EvidenceNote": "Terminal Go test events retained below; raw diagnostic output remains in the original local directory. Dirty source may differ between attempts. Module passes can include skips and optional branches that log and return.",
+  "TestEvidence": [
+    {
+      "Module": "examples/enterprise-credit-desk",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T21:52:17.319087-07:00",
+          "Action": "skip",
+          "Package": "github.com/ericsonweah/rawgo/examples/enterprise-credit-desk/standalone",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:52:20.114695-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/enterprise-credit-desk",
+          "Test": "TestStandaloneZeroMVCImportAndSinglePortFairness",
+          "Elapsed": 0.54
+        },
+        {
+          "Time": "2026-11-16T21:52:29.034411-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/enterprise-credit-desk",
+          "Test": "TestStandaloneVsMVCBitExactFinancialAndBladeParity",
+          "Elapsed": 8.92
+        },
+        {
+          "Time": "2026-11-16T21:52:32.051888-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/enterprise-credit-desk",
+          "Test": "TestCreditDeskCLIDemoMode",
+          "Elapsed": 3.02
+        },
+        {
+          "Time": "2026-11-16T21:52:32.414416-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/enterprise-credit-desk",
+          "Test": "TestCreditDeskExportOpsBundleAndVerify",
+          "Elapsed": 0.36
+        },
+        {
+          "Time": "2026-11-16T21:52:32.427632-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/enterprise-credit-desk",
+          "Elapsed": 15.109
+        }
+      ]
+    },
+    {
+      "Module": "examples/epistemic-quant-lab",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T21:53:31.13741-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab",
+          "Test": "TestStandaloneZeroMVCImportsAST",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:53:50.665374-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Test": "TestRunFrontierV1120EvaluationBitExactDeterminismAndObservatory10Panels",
+          "Elapsed": 21.91
+        },
+        {
+          "Time": "2026-11-16T21:54:07.245749-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Test": "TestRunFrontierV1150EvaluationBitExactDeterminismAndObservatory11Panels",
+          "Elapsed": 16.58
+        },
+        {
+          "Time": "2026-11-16T21:54:24.478823-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Test": "TestExecuteFrontierV160SuiteBitExactDeterminismAndObservatory7Panels",
+          "Elapsed": 17.23
+        },
+        {
+          "Time": "2026-11-16T21:54:48.978825-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab",
+          "Test": "TestStandaloneAndMVCFullParityOverUnifiedPort",
+          "Elapsed": 77.84
+        },
+        {
+          "Time": "2026-11-16T21:54:49.043885-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Test": "TestExecuteFrontierV170SuiteBitExactDeterminismAndObservatory8Panels",
+          "Elapsed": 24.56
+        },
+        {
+          "Time": "2026-11-16T21:54:49.888379-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab",
+          "Test": "TestModularCorePlusPartVIPacksComposition",
+          "Elapsed": 0.91
+        },
+        {
+          "Time": "2026-11-16T21:54:49.910997-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab",
+          "Elapsed": 82.281
+        },
+        {
+          "Time": "2026-11-16T21:55:17.747297-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Test": "TestRunFrontierV180EvaluationBitExactDeterminismAndObservatory9Panels",
+          "Elapsed": 28.7
+        },
+        {
+          "Time": "2026-11-16T21:55:17.759297-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Elapsed": 110.128
+        }
+      ]
+    },
+    {
+      "Module": "examples/isomorphic-studio",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T21:56:02.603935-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/isomorphic-studio",
+          "Test": "TestIsomorphicStudioHTTPAndMultiBackendParity",
+          "Elapsed": 4.7
+        },
+        {
+          "Time": "2026-11-16T21:56:29.411994-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/isomorphic-studio",
+          "Test": "TestIsomorphicStudioHeadlessChromeWithAndWithoutJS",
+          "Elapsed": 26.81
+        },
+        {
+          "Time": "2026-11-16T21:56:32.580855-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/isomorphic-studio",
+          "Test": "TestIsomorphicStudioLiveSkylineAndZenithWorkflow",
+          "Elapsed": 3.17
+        },
+        {
+          "Time": "2026-11-16T21:56:37.283489-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/isomorphic-studio",
+          "Test": "TestIsomorphicStudioUpgradeWorkflow1_BladeSDSPALiveAuthOAuthAdminAndNotify",
+          "Elapsed": 4.7
+        },
+        {
+          "Time": "2026-11-16T21:56:41.14839-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/isomorphic-studio",
+          "Test": "TestIsomorphicStudioUpgradeWorkflow2_HybridSQLiteRawMongoChangesetPlanReconcileAndQueue",
+          "Elapsed": 3.87
+        },
+        {
+          "Time": "2026-11-16T21:56:44.874643-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/isomorphic-studio",
+          "Test": "TestIsomorphicStudioExportOpsBundleAndHotBackupPrune",
+          "Elapsed": 3.73
+        },
+        {
+          "Time": "2026-11-16T21:56:44.885923-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/isomorphic-studio",
+          "Elapsed": 49.275
+        }
+      ]
+    },
+    {
+      "Module": "examples/opsboard",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T21:58:07.683071-07:00",
+          "Action": "skip",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard/cmd/opsboard",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:58:14.351468-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Test": "TestFullStackEndToEndAndNegativePathMatrix",
+          "Elapsed": 5.2
+        },
+        {
+          "Time": "2026-11-16T21:58:29.828437-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Test": "TestBrowserDOMRenderingWithAndWithoutJS",
+          "Elapsed": 15.48
+        },
+        {
+          "Time": "2026-11-16T21:58:37.978246-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Test": "TestOpsBoardFullIsomorphicStackAndHeadlessChrome",
+          "Elapsed": 8.15
+        },
+        {
+          "Time": "2026-11-16T21:58:52.907386-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Test": "TestAuthenticatedEditWorkflowEndToEndCLIAndBrowserParity",
+          "Elapsed": 14.93
+        },
+        {
+          "Time": "2026-11-16T21:59:04.497456-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Test": "TestOpsBoardSingleSourceCanonicalViewEditAndBrowserHydrationLifecycle",
+          "Elapsed": 11.59
+        },
+        {
+          "Time": "2026-11-16T21:59:04.51083-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Elapsed": 57.876
+        }
+      ]
+    }
+  ]
+}

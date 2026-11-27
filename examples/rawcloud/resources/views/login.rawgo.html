@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script src="/static/theme-init.js"></script>
+  <title>Sign In — {{ .Title }}</title>
+  <link rel="stylesheet" href="/static/rawcloud.css">
+  <script type="module" src="/static/rawcloud.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <section class="auth-card" aria-labelledby="login-heading">
+      <div class="brand-group" style="margin-block-end: 1.25rem;">
+        <span class="brand-badge" aria-hidden="true">RC</span>
+        <div>
+          <h1 id="login-heading" class="brand-title">{{ .Title }}</h1>
+          <p class="brand-sub">41-Primitive Sovereign Control Plane · Vault KMS · SQLite v0.3.0 · HTTP/3</p>
+        </div>
+      </div>
+
+      {{ if .ErrorBanner }}
+      <div class="banner banner-error" role="alert">{{ .ErrorBanner }}</div>
+      {{ end }}
+
+      <form method="post" action="{{ route "auth.login.submit" }}">
+        {{ csrfField .CSRFToken }}
+
+        <div class="field">
+          <label for="login-email">Operator Email</label>
+          <span id="login-email-hint" class="hint">Format: operator&#64;rawcloud.local</span>
+          <input
+            type="email"
+            id="login-email"
+            name="email"
+            value="{{ .EmailPrefill }}"
+            required
+            autocomplete="username"
+            aria-describedby="login-email-hint"
+            data-error="login-email-error"
+          >
+          <div id="login-email-error" class="error-msg">
+            <span role="img" aria-label="Error">!</span> Enter a sovereign operator email such as sre&#64;rawcloud.local.
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="login-password">Passphrase</label>
+          <span id="login-password-hint" class="hint">Minimum 8 characters</span>
+          <input
+            type="password"
+            id="login-password"
+            name="password"
+            required
+            minlength="8"
+            autocomplete="current-password"
+            aria-describedby="login-password-hint"
+            data-error="login-password-error"
+          >
+          <div id="login-password-error" class="error-msg">
+            <span role="img" aria-label="Error">!</span> Enter your passphrase (at least 8 characters).
+          </div>
+        </div>
+
+        <button type="submit" class="btn btn-primary" style="inline-size: 100%;">Authenticate to Control Plane</button>
+      </form>
+
+      <div class="demo-accounts">
+        <strong>Seeded Zero-Trust Accounts</strong>
+        <div class="demo-row">
+          <span><strong>SRE Admin:</strong> {{ .DemoSREEmail }}</span>
+          <button
+            type="button"
+            class="btn btn-sm"
+            data-fill-email="{{ .DemoSREEmail }}"
+            data-fill-pass="{{ .DemoSREPass }}"
+          >Fill SRE Admin</button>
+        </div>
+        <div class="demo-row">
+          <span><strong>SOC2 Auditor (Read-Only):</strong> {{ .DemoAuditorEmail }}</span>
+          <button
+            type="button"
+            class="btn btn-sm"
+            data-fill-email="{{ .DemoAuditorEmail }}"
+            data-fill-pass="{{ .DemoAuditorPass }}"
+          >Fill Auditor</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="form-error-announcer" class="visually-hidden" aria-live="polite"></div>
+  </main>
+</body>
+</html>

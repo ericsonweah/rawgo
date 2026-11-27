@@ -1,0 +1,111 @@
+{
+  "deployments": {
+    "rec_109234358c0dcfedf50e1b74": {
+      "_created_at": "2026-11-17T01:49:29Z",
+      "_tenant_id": "tenant_studio",
+      "_updated_at": "2026-11-17T01:49:29Z",
+      "_version": 1,
+      "id": "rec_109234358c0dcfedf50e1b74",
+      "region": "ap-northeast-1",
+      "service": "search-indexer",
+      "service_id": "rec_59aeb8a2bc3272bd0bf17729",
+      "state": "queued",
+      "version": "v2.5.0-rc1"
+    },
+    "rec_5db295f3865064182adc090e": {
+      "_created_at": "2026-11-17T01:49:28Z",
+      "_tenant_id": "tenant_studio",
+      "_updated_at": "2026-11-17T01:49:28Z",
+      "_version": 1,
+      "id": "rec_5db295f3865064182adc090e",
+      "region": "us-east-1",
+      "service": "edge-gateway",
+      "service_id": "rec_9e40af4bb31bdc09726b9fcf",
+      "state": "canary",
+      "version": "v2.4.0"
+    },
+    "rec_ac765f8d8d518774941800c8": {
+      "_created_at": "2026-11-17T01:49:28Z",
+      "_tenant_id": "tenant_studio",
+      "_updated_at": "2026-11-17T01:49:28Z",
+      "_version": 1,
+      "id": "rec_ac765f8d8d518774941800c8",
+      "region": "eu-central-1",
+      "service": "billing-ledger",
+      "service_id": "rec_e6feac5fb269211cb3635e3b",
+      "state": "promoted",
+      "version": "v1.18.2"
+    }
+  },
+  "services": {
+    "rec_59aeb8a2bc3272bd0bf17729": {
+      "_created_at": "2026-11-17T01:49:28Z",
+      "_tenant_id": "tenant_studio",
+      "_updated_at": "2026-11-17T01:49:28Z",
+      "_version": 1,
+      "id": "rec_59aeb8a2bc3272bd0bf17729",
+      "name": "Search Indexer",
+      "owner_team": "Discovery"
+    },
+    "rec_9e40af4bb31bdc09726b9fcf": {
+      "_created_at": "2026-11-17T01:49:28Z",
+      "_tenant_id": "tenant_studio",
+      "_updated_at": "2026-11-17T01:49:28Z",
+      "_version": 1,
+      "id": "rec_9e40af4bb31bdc09726b9fcf",
+      "name": "Edge Gateway",
+      "owner_team": "Platform Networking"
+    },
+    "rec_e6feac5fb269211cb3635e3b": {
+      "_created_at": "2026-11-17T01:49:28Z",
+      "_tenant_id": "tenant_studio",
+      "_updated_at": "2026-11-17T01:49:28Z",
+      "_version": 1,
+      "id": "rec_e6feac5fb269211cb3635e3b",
+      "name": "Billing Ledger",
+      "owner_team": "Financial Core"
+    }
+  },
+  "subscribers": {
+    "rec_27a5644890881731695268a8": {
+      "_created_at": "2026-11-17T01:49:28Z",
+      "_tenant_id": "tenant_studio",
+      "_updated_at": "2026-11-17T01:49:28Z",
+      "_version": 1,
+      "email": "cto@acme.example",
+      "id": "rec_27a5644890881731695268a8",
+      "plan": "enterprise",
+      "verified": true
+    },
+    "rec_2d097986c1a01736a7146baa": {
+      "_created_at": "2026-11-17T01:49:28Z",
+      "_tenant_id": "tenant_studio",
+      "_updated_at": "2026-11-17T01:49:28Z",
+      "_version": 1,
+      "email": "lead@globex.example",
+      "id": "rec_2d097986c1a01736a7146baa",
+      "plan": "pro",
+      "verified": true
+    },
+    "rec_b80afd703c94caa01f53b2cb": {
+      "_created_at": "2026-11-17T01:53:54Z",
+      "_tenant_id": "tenant_studio",
+      "_updated_at": "2026-11-17T01:53:54Z",
+      "_version": 1,
+      "email": "afrosintech@gmail.com",
+      "id": "rec_b80afd703c94caa01f53b2cb",
+      "plan": "pro",
+      "verified": true
+    },
+    "rec_f17b4ab0664075fbcc796866": {
+      "_created_at": "2026-11-17T01:49:28Z",
+      "_tenant_id": "tenant_studio",
+      "_updated_at": "2026-11-17T01:49:28Z",
+      "_version": 1,
+      "email": "reader@indie.example",
+      "id": "rec_f17b4ab0664075fbcc796866",
+      "plan": "free",
+      "verified": false
+    }
+  }
+}

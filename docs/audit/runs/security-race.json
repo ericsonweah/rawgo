@@ -1,0 +1,2229 @@
+{
+  "Started": "2026-11-17T03:57:50.036679Z",
+  "Revision": "c3fe183bea547964ebd4d21bc641623156a21799",
+  "WorkingTree": "M README.md\n M docs/ARCHITECTURE.md\n M docs/VERIFICATION.md\n M examples/csa-showcase/go.mod\n M examples/fst-showcase/go.mod\n M examples/fvm-showcase/go.mod\n M examples/knuthbendix-showcase/go.mod\n M examples/mcp-showcase/main.go\n M examples/mcp-showcase/main_test.go\n M examples/processmine-showcase/go.mod\n M examples/provenance-showcase/go.mod\n M examples/rawdesk/app.go\n M examples/sais-showcase/go.mod\n M examples/sdp-showcase/go.mod\n M examples/sovereign-aerospace/main.go\n M examples/sovereign-lyapunov-flight/main.go\n M examples/sovereign-planarity-kuratowski/main.go\n M examples/spatial-showcase/main.go\n M examples/sqlite-showcase/main_test.go\n M examples/tutte-showcase/main.go\n M examples/waf-showcase/go.mod\n M mvc/README.md\n M mvc/cmd/rawgo/main.go\n M mvc/cmd/rawgo/verify_and_inspect.go\n M mvc/core/core.go\n M mvc/packs/ai/ai_test.go\n M mvc/packs/ai/ai_wave10_bridge_test.go\n M mvc/packs/ai/ai_wave6_bridge_test.go\n M mvc/packs/ai/ai_wave7_bridge_test.go\n M mvc/packs/ai/ai_wave8_bridge_test.go\n M mvc/packs/ai/ai_wave9_bridge_test.go\n M mvc/packs/commerce/commerce_wave10_bridge_test.go\n M mvc/packs/commerce/commerce_wave6_bridge_test.go\n M mvc/packs/commerce/commerce_wave7_bridge_test.go\n M mvc/packs/commerce/commerce_wave8_bridge_test.go\n M mvc/packs/commerce/commerce_wave9_bridge_test.go\n M mvc/packs/data/data_wave10_bridge_test.go\n M mvc/packs/data/data_wave6_bridge_test.go\n M mvc/packs/data/data_wave7_bridge_test.go\n M mvc/packs/data/data_wave8_bridge_test.go\n M mvc/packs/data/data_wave9_bridge_test.go\n M mvc/packs/ops/all_packs_test.go\n M mvc/packs/ops/ops_wave10_bridge_test.go\n M mvc/packs/ops/ops_wave7_bridge_test.go\n M mvc/packs/ops/ops_wave8_bridge_test.go\n M mvc/packs/ops/ops_wave9_bridge_test.go\n M mvc/packs/protocol/protocol_wave10_bridge_test.go\n M mvc/packs/protocol/protocol_wave8_bridge_test.go\n M mvc/packs/protocol/protocol_wave9_bridge_test.go\n M mvc/packs/scicomp/scicomp_test.go\n M mvc/packs/scicomp/scicomp_wave10_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave6_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave7_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave8_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave9_bridge_test.go\n M primitives/http/README.md\n M primitives/http/files_uploads_streaming.go\n M primitives/realtime/README.md\n M primitives/unified/PROVENANCE.md\n M primitives/unified/uhttp/files_uploads_streaming.go\n?? docs/AUDIT.md\n?? mvc/cmd/rawgo/audit_integrity_test.go\n?? mvc/core/audit_regression_test.go\n?? mvc/internal/\n?? primitives/http/upload_security_test.go\n?? primitives/realtime/example_test.go\n?? primitives/unified/uhttp/upload_security_test.go\n?? scripts/audit/",
+  "Toolchain": "go version go1.27.3 darwin/amd64",
+  "Platform": "darwin/amd64",
+  "Mode": "isolation",
+  "Results": [
+    {
+      "Module": "primitives/editor",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 40526318516,
+      "Commands": [
+        [
+          "go",
+          "mod",
+          "edit",
+          "-json"
+        ],
+        [
+          "go",
+          "list",
+          "-deps",
+          "-test",
+          "-json",
+          "./..."
+        ],
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "-race",
+          "./..."
+        ]
+      ],
+      "Log": "primitives_editor.log"
+    },
+    {
+      "Module": "primitives/http",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 19778012775,
+      "Commands": [
+        [
+          "go",
+          "mod",
+          "edit",
+          "-json"
+        ],
+        [
+          "go",
+          "list",
+          "-deps",
+          "-test",
+          "-json",
+          "./..."
+        ],
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "-race",
+          "./..."
+        ]
+      ],
+      "Log": "primitives_http.log"
+    },
+    {
+      "Module": "primitives/realtime",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 16429803425,
+      "Commands": [
+        [
+          "go",
+          "mod",
+          "edit",
+          "-json"
+        ],
+        [
+          "go",
+          "list",
+          "-deps",
+          "-test",
+          "-json",
+          "./..."
+        ],
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "-race",
+          "./..."
+        ]
+      ],
+      "Log": "primitives_realtime.log"
+    },
+    {
+      "Module": "primitives/unified",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 44832945971,
+      "Commands": [
+        [
+          "go",
+          "mod",
+          "edit",
+          "-json"
+        ],
+        [
+          "go",
+          "list",
+          "-deps",
+          "-test",
+          "-json",
+          "./..."
+        ],
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=5m0s",
+          "-json",
+          "-race",
+          "./..."
+        ]
+      ],
+      "Log": "primitives_unified.log"
+    }
+  ],
+  "EvidenceNote": "Terminal Go test events retained below; raw diagnostic output remains in the original local directory. Dirty source may differ between attempts. Module passes can include skips and optional branches that log and return.",
+  "TestEvidence": [
+    {
+      "Module": "primitives/editor",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:58:29.465541-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "TestBrowserHeadlessEndToEndSuite",
+          "Elapsed": 13.71
+        },
+        {
+          "Time": "2026-11-16T20:58:29.4661-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "TestTextBufferEditingSelectionAndUnicode",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.467133-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "TestHighlightAndDiagnosticsAcrossLanguages",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.467695-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "TestMarkdownRenderingAndXSSResistance",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.471217-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "TestRichTextSchemaSanitizationAndRoundTrip",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.497587-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "TestStoreServerConcurrencyConflictsAndSecurity",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:58:29.52028-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "TestStudioDefinitionsAndBlockOperations",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:58:29.521058-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzMarkdownAndSanitize/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.521366-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzMarkdownAndSanitize/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.521721-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzMarkdownAndSanitize/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.522104-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzMarkdownAndSanitize/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.522479-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzMarkdownAndSanitize/seed#4",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.522721-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzMarkdownAndSanitize/seed#5",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.522807-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzMarkdownAndSanitize",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.523945-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzRichDocumentRoundTrip/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.524567-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzRichDocumentRoundTrip/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.525014-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzRichDocumentRoundTrip/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.525542-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzRichDocumentRoundTrip/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.525697-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzRichDocumentRoundTrip",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.526096-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzTextBufferOperations/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:29.526175-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Test": "FuzzTextBufferOperations",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:30.536279-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/editor",
+          "Elapsed": 16.105
+        }
+      ]
+    },
+    {
+      "Module": "primitives/http",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:58:47.224175-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestServerConfigValidationAndProtocols",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:47.290603-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestServerLifecycleGracefulDrainAndTimeout",
+          "Elapsed": 0.07
+        },
+        {
+          "Time": "2026-11-16T20:58:47.435754-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestTLSAndDynamicCertReloaderAndHTTP2",
+          "Elapsed": 0.14
+        },
+        {
+          "Time": "2026-11-16T20:58:47.437759-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestRoutingPrecedenceBacktrackingHostAndURLGeneration",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:47.444024-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestRequestDecodingPrecedenceAndDecompression",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:58:47.445348-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestResponseCommitmentPreBufferTemplatesAndSafeRedirect",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:47.447107-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestMiddlewareRecoveryTrustedProxyRateLimitAndCSRF",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:47.448367-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestCORSPolicyComplete",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:47.719551-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestStaticFilesSymlinkBoundaryRangesAndMultipartUploads",
+          "Elapsed": 0.27
+        },
+        {
+          "Time": "2026-11-16T20:58:47.748663-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestSSEShutdownCompressionUpgradesProxyAndObservability",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:58:47.749413-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestUploadMIMECannotBeAuthorizedByClientHeader",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:47.881024-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestUploadSaveDoesNotFollowExistingLinks/symlink",
+          "Elapsed": 0.13
+        },
+        {
+          "Time": "2026-11-16T20:58:48.038564-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestUploadSaveDoesNotFollowExistingLinks/hardlink",
+          "Elapsed": 0.16
+        },
+        {
+          "Time": "2026-11-16T20:58:48.038701-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestUploadSaveDoesNotFollowExistingLinks",
+          "Elapsed": 0.29
+        },
+        {
+          "Time": "2026-11-16T20:58:48.101914-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "TestUploadShortReadPreservesDestination",
+          "Elapsed": 0.06
+        },
+        {
+          "Time": "2026-11-16T20:58:48.102758-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzRouterDispatch/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.103003-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzRouterDispatch/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.103378-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzRouterDispatch/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.103622-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzRouterDispatch/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.103841-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzRouterDispatch/seed#4",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.103928-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzRouterDispatch",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.104454-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzDecodeJSON/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.104786-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzDecodeJSON/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.105193-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzDecodeJSON/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.105578-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzDecodeJSON/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.105816-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzDecodeJSON/seed#4",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.106023-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzDecodeJSON",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.106549-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzSanitizeFilenameAndRedirect/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.106853-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzSanitizeFilenameAndRedirect/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.107113-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzSanitizeFilenameAndRedirect/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:48.107171-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Test": "FuzzSanitizeFilenameAndRedirect",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:49.117761-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/http",
+          "Elapsed": 3.274
+        }
+      ]
+    },
+    {
+      "Module": "primitives/realtime",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:59:06.275372-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/realtime",
+          "Test": "TestWebRTCSignalingHub",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:06.280202-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/realtime",
+          "Test": "TestSSEAuthorizationReplayDisconnectAndSlowClientBounds",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:06.293866-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/realtime",
+          "Test": "TestRFC6455WebSocketAndRawGoLiveProtocolV2",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:06.310144-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/realtime",
+          "Test": "TestDeclarativeAndCustomLiveQueryReactiveComponents",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:59:06.318779-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/realtime",
+          "Test": "TestPresenceHubTypingCursorAndCRDTConvergence",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:06.361355-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/realtime",
+          "Test": "TestLiveHubDeclarativePresenceAndCRDTComponentsOverWS",
+          "Elapsed": 0.04
+        },
+        {
+          "Time": "2026-11-16T20:59:06.365798-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/realtime",
+          "Test": "TestRealtimeLiveAgentTraceStreamingAndDeclarativeComponent",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:06.366203-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/realtime",
+          "Test": "ExampleBroker",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:07.376456-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/realtime",
+          "Elapsed": 2.767
+        }
+      ]
+    },
+    {
+      "Module": "primitives/unified",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:59:34.809332-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestAdaptiveConcurrencyZeroGoroutinesAndIdempotentRelease",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:34.813643-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestAdaptiveConcurrencyVegasGrowthContractionAndRecovery",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:34.81422-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestAdaptiveConcurrencyVegasMinRTTRecalibration",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:34.8157-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestAdaptiveConcurrencyGradient2BaselineDriftAndSpikeShedding",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:34.844514-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestAdaptiveConcurrencyBoundedWaitQueueAndConcurrencyRace",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:59:34.865822-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestAdaptiveConcurrencyWrapHTTPOverloadAnd4xxFastRejectImmunity",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:59:34.968427-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessCgroupV2SyntheticHierarchyLifecycle",
+          "Elapsed": 0.1
+        },
+        {
+          "Time": "2026-11-16T20:59:34.970495-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessCgroupV2StrictEnforceUnavailable",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:35.061732-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessCgroupV2GracefulDegradationWithPortableIsolation",
+          "Elapsed": 0.09
+        },
+        {
+          "Time": "2026-11-16T20:59:35.231516-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessCgroupV2EventsThrottleProbeAndCgroupKill",
+          "Elapsed": 0.17
+        },
+        {
+          "Time": "2026-11-16T20:59:35.232539-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestCoDelLifoNormalFIFOVsCongestedLIFOAndInverseSqrtShedding",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:35.236127-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestCoDelLifoHTTPMiddleware503RetryAfterAndCancellationSafety",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:35.238972-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestCostWeightedTokenLimiterIsolationAndHTTPMiddleware",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:35.269132-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestDrainControllerBoundedDrainLoadSheddingAndWaitZero",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:59:35.309579-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestDrainControllerZeroMaxInFlightShedsAllNewRequestsAndTimeout",
+          "Elapsed": 0.04
+        },
+        {
+          "Time": "2026-11-16T20:59:35.348617-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestHitlessHandoffWithDrainBackpressureKeepAliveCycling",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:59:35.373311-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestTenantFairQueueNoisyNeighborVsQuietTenantIsolation",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:59:35.378673-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestTenantFairQueueWeightedVirtualFinishTimeRatio",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:35.395291-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestTenantFairQueueMaxInFlightPerTenantAndIdleEviction",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:59:35.425161-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestTenantFairQueueWrapHTTPRejectionReasonsAndServerWiring",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:59:35.42598-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestDeadlineBudgetInboundParsingClampingAndPreExecutionGuard",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:35.426211-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestDeadlineBudgetOutboundAndEnvelopePropagation",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:35.433114-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestTenantFairQueueDefaultHeaderCanonicalization",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:35.474081-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestCPUExecutionBudgetOverloadAndCancellation",
+          "Elapsed": 0.04
+        },
+        {
+          "Time": "2026-11-16T20:59:36.105184-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestServerConfigValidationAndProtocols",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.170591-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestServerLifecycleGracefulDrainAndTimeout",
+          "Elapsed": 0.07
+        },
+        {
+          "Time": "2026-11-16T20:59:36.195703-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestTLSAndDynamicCertReloaderAndHTTP2",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:59:36.197484-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestRoutingPrecedenceBacktrackingHostAndURLGeneration",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.203168-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestRequestDecodingPrecedenceAndDecompression",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:36.20432-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestResponseCommitmentPreBufferTemplatesAndSafeRedirect",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.205712-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestMiddlewareRecoveryTrustedProxyRateLimitAndCSRF",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.206901-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestCORSPolicyComplete",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.266527-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestStaticFilesSymlinkBoundaryRangesAndMultipartUploads",
+          "Elapsed": 0.06
+        },
+        {
+          "Time": "2026-11-16T20:59:36.305788-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestSSEShutdownCompressionUpgradesProxyAndObservability",
+          "Elapsed": 0.04
+        },
+        {
+          "Time": "2026-11-16T20:59:36.306523-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestUploadMIMECannotBeAuthorizedByClientHeader",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.332049-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestUploadSaveDoesNotFollowExistingLinks/symlink",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:59:36.357411-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestUploadSaveDoesNotFollowExistingLinks/hardlink",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:59:36.35748-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestUploadSaveDoesNotFollowExistingLinks",
+          "Elapsed": 0.05
+        },
+        {
+          "Time": "2026-11-16T20:59:36.359653-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "TestUploadShortReadPreservesDestination",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.36039-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzRouterDispatch/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.36042-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzRouterDispatch/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.360511-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzRouterDispatch/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.360623-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzRouterDispatch/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.360905-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzRouterDispatch/seed#4",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.360985-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzRouterDispatch",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.361487-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzDecodeJSON/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.361848-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzDecodeJSON/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.362174-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzDecodeJSON/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.362486-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzDecodeJSON/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.362687-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzDecodeJSON/seed#4",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.362769-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzDecodeJSON",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.363091-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzSanitizeFilenameAndRedirect/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.363299-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzSanitizeFilenameAndRedirect/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.363499-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzSanitizeFilenameAndRedirect/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:36.363555-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Test": "FuzzSanitizeFilenameAndRedirect",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:37.144933-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestUnifiedMixedProtocolFairnessUnderHeavyCPUAndHijackSlots",
+          "Elapsed": 1.67
+        },
+        {
+          "Time": "2026-11-16T20:59:37.162493-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestZeroIdleGoroutinesOnConstruction",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:37.364458-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestHedgedRoundTripperTailWinLoserCancelBodyCleanupAndIdempotency",
+          "Elapsed": 0.2
+        },
+        {
+          "Time": "2026-11-16T20:59:37.373563-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uhttp",
+          "Elapsed": 4.076
+        },
+        {
+          "Time": "2026-11-16T20:59:38.46532-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestHedgeBudgetBucketPreventsBrownoutRetryStorm",
+          "Elapsed": 1.1
+        },
+        {
+          "Time": "2026-11-16T20:59:38.465451-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestRollingP95DynamicHedgeDelay",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:38.465878-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestAdaptiveCircuitBreakerStateMachineAndSingleFlightHalfOpen",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:38.533992-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestComposedHedgedCircuitBreakerAndDeadlineBudgetController",
+          "Elapsed": 0.07
+        },
+        {
+          "Time": "2026-11-16T20:59:38.563954-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestHedgedRoundTripperLargeStreamingBodyNoPrematureCancel",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:59:38.571491-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestHitlessHandoffAuthRejectionAndSocketSecurity",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:38.594539-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestHitlessHandoffFailedCanaryAbortZeroDowntime",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:59:38.655391-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestFramersFragmentedCoalescedAndTruncated/LengthPrefixedFramer_FragmentedAndCoalesced",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:38.655742-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestFramersFragmentedCoalescedAndTruncated/LengthPrefixedFramer_TruncatedAndOversized",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:38.656009-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestFramersFragmentedCoalescedAndTruncated/LineFramer_DelimiterTruncationAndInjectionProtection",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:38.660296-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestFramersFragmentedCoalescedAndTruncated/EnvelopeProtocol_ValidationCompressionAndShortWrite",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:38.6604-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestFramersFragmentedCoalescedAndTruncated",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:38.660949-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestRouterPrecedenceConflictDetectionAndMiddlewareOrder",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:38.671969-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestHitlessHandoffLiveUpgradeZeroDroppedHTTPAndTCP",
+          "Elapsed": 0.08
+        },
+        {
+          "Time": "2026-11-16T20:59:38.672146-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessWorkerHelper",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:38.673148-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestRawStreamServerAndExclusiveClientPool",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:38.761302-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessZeroProcessesBeforeStartAndMinimalEnv",
+          "Elapsed": 0.09
+        },
+        {
+          "Time": "2026-11-16T20:59:38.830117-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestMultiplexedConcurrencyIsolatedCancellationAndPush",
+          "Elapsed": 0.16
+        },
+        {
+          "Time": "2026-11-16T20:59:38.839595-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestReconnectionVsOperationReplayAndIdempotency",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:38.949742-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessWarmWorkerReuseAndDeterministicRecycling",
+          "Elapsed": 0.19
+        },
+        {
+          "Time": "2026-11-16T20:59:39.093556-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestMutualTLSAuthzCertRotationAndSlowPeerProtection",
+          "Elapsed": 0.25
+        },
+        {
+          "Time": "2026-11-16T20:59:39.175597-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestGracefulShutdownDrainsInFlightWork",
+          "Elapsed": 0.08
+        },
+        {
+          "Time": "2026-11-16T20:59:39.176911-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestIPv6AdmissionLimitsClassifiersAndRedaction/OpcodeAndJSONFieldClassifiers",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.184317-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestIPv6AdmissionLimitsClassifiersAndRedaction/MaxConnsAndRepeatedShutdownChurn",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:39.185193-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestIPv6AdmissionLimitsClassifiersAndRedaction",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:39.187201-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestRemoteMsgCancelCooperativeServerHandlerCancellation",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.328576-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessNonCooperativeInfiniteLoopPreemptionAndServerFairness",
+          "Elapsed": 0.38
+        },
+        {
+          "Time": "2026-11-16T20:59:39.389489-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestProtocolAckStageRemoteAcknowledgedAndSendWithAck",
+          "Elapsed": 0.2
+        },
+        {
+          "Time": "2026-11-16T20:59:39.389792-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestFixedLengthFramer1ByteLengthPrefixAndStreamAssembler/FixedLengthFramer_And_1ByteLengthPrefixedFramer",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.396178-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestFixedLengthFramer1ByteLengthPrefixAndStreamAssembler/StreamAssembler_And_BidirectionalServerSendStream",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:39.396242-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestFixedLengthFramer1ByteLengthPrefixAndStreamAssembler",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:39.443486-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "TestClientPoolHealthCheckAndCleanupIdleConnections",
+          "Elapsed": 0.05
+        },
+        {
+          "Time": "2026-11-16T20:59:39.443986-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzDecodeEnvelope/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.44413-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzDecodeEnvelope/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.444295-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzDecodeEnvelope/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.444373-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzDecodeEnvelope",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.444678-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzLengthPrefixedFramer/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.444862-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzLengthPrefixedFramer/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.445018-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzLengthPrefixedFramer/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.445089-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzLengthPrefixedFramer",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.445372-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzLineFramer/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.445509-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzLineFramer/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.445706-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzLineFramer/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.44574-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzLineFramer",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.446048-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzFixedLengthFramer/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.446228-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzFixedLengthFramer/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.446356-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzFixedLengthFramer/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.446424-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzFixedLengthFramer",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.44682-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzRouterMatch/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.446954-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzRouterMatch/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.44711-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzRouterMatch/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.447284-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzRouterMatch/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.447339-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Test": "FuzzRouterMatch",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:39.468609-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessCrashRecoveryAndBoundedStderrRingBuffer",
+          "Elapsed": 0.14
+        },
+        {
+          "Time": "2026-11-16T20:59:39.810812-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessHTTPMiddlewareOverload429AndOversized413",
+          "Elapsed": 0.34
+        },
+        {
+          "Time": "2026-11-16T20:59:39.942018-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessCleanShutdownZeroLeakedProcessesOrGoroutines",
+          "Elapsed": 0.13
+        },
+        {
+          "Time": "2026-11-16T20:59:40.144647-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessWireProtocolAndCancellationEdgeCases",
+          "Elapsed": 0.2
+        },
+        {
+          "Time": "2026-11-16T20:59:40.144927-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessIsolatedGrandchildHelper",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:40.145145-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessIsolatedWorkerHelper",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:40.147555-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessResourceProfileValidationAndVersion",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:40.455883-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/utcp",
+          "Elapsed": 3.078
+        },
+        {
+          "Time": "2026-11-16T20:59:40.658627-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessGrandchildProcessGroupPreemption",
+          "Elapsed": 0.51
+        },
+        {
+          "Time": "2026-11-16T20:59:41.041207-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessConfinedPerWorkerTempDirIsolationAndCleanup",
+          "Elapsed": 0.38
+        },
+        {
+          "Time": "2026-11-16T20:59:41.205071-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessCleanEnvLeastPrivilegeSanitization",
+          "Elapsed": 0.16
+        },
+        {
+          "Time": "2026-11-16T20:59:41.301749-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessChildOSRLimitEnforcement",
+          "Elapsed": 0.1
+        },
+        {
+          "Time": "2026-11-16T20:59:41.499957-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSubprocessOSRusageTelemetryAccumulation",
+          "Elapsed": 0.2
+        },
+        {
+          "Time": "2026-11-16T20:59:41.565463-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestUnifiedSinglePortAllFourProtocolsConcurrent",
+          "Elapsed": 0.07
+        },
+        {
+          "Time": "2026-11-16T20:59:41.74279-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestUnifiedTLSAndALPNCoexistenceAndSecurityPolicy/TLSModeRequired_H2_HTTPS_WSS_ALPNServerFirstTCP_And_AESGCM_UDP",
+          "Elapsed": 0.17
+        },
+        {
+          "Time": "2026-11-16T20:59:41.751775-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestUnifiedTLSAndALPNCoexistenceAndSecurityPolicy/TLSModeDisabled_RejectsUnexpectedTLSClientHello",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:41.770475-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestUnifiedTLSAndALPNCoexistenceAndSecurityPolicy/TLSModeMixedOptional_EnforcesRequireTLSPerServiceAndNeverDowngradesFailedTLS",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:59:41.770497-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestUnifiedTLSAndALPNCoexistenceAndSecurityPolicy",
+          "Elapsed": 0.2
+        },
+        {
+          "Time": "2026-11-16T20:59:42.141822-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestFragmentedClassificationInitialBytePreservationAndUpgradeBufferHandoff",
+          "Elapsed": 0.38
+        },
+        {
+          "Time": "2026-11-16T20:59:42.142431-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestRegistrationConflictDetection",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:42.165775-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestStartupRollbackOccupiedPortsAndIPv4IPv6Bindings",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:42.189137-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestShutdownUnderMixedTrafficActiveWebSocketsAndPortReuse",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:59:42.383602-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestSecurityAbuseResistanceAndProtocolIsolation",
+          "Elapsed": 0.2
+        },
+        {
+          "Time": "2026-11-16T20:59:42.457182-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestMixedTrafficAntiStarvationAndShutdownTimeout",
+          "Elapsed": 0.07
+        },
+        {
+          "Time": "2026-11-16T20:59:42.461882-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestV02_LiveDynamicServiceRegistrationConflictGuardAndWithdrawal",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:42.47697-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestV02_CallerOwnedListenersPreservedAndReusedAcrossRestarts",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:42.546465-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestV02_MTLSClientIdentityAllowlistAndNonDowngrade",
+          "Elapsed": 0.07
+        },
+        {
+          "Time": "2026-11-16T20:59:42.781842-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestV02_CustomTCPHalfCloseOverloadIdleTimeoutAndGracefulDrain",
+          "Elapsed": 0.24
+        },
+        {
+          "Time": "2026-11-16T20:59:42.835666-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestV02_CustomUDPBoundariesTruncationAmplificationOverloadAndPanicRecovery",
+          "Elapsed": 0.04
+        },
+        {
+          "Time": "2026-11-16T20:59:42.932544-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestV02_OptInAuthorizedDiagnosticsAndSupportMatrices",
+          "Elapsed": 0.1
+        },
+        {
+          "Time": "2026-11-16T20:59:43.051832-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestHitlessSCMRightsListenerHandoffZeroDrops",
+          "Elapsed": 0.12
+        },
+        {
+          "Time": "2026-11-16T20:59:43.058268-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestProxyProtocolV1V2AndUntrustedSpoofRejection",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:43.08565-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestDynamicGetCertificateACMETALPNAndSharedPortQUIC",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:59:43.117014-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestHTTP2TLSActiveConnAccountingAndPerIPLimit",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:59:43.119803-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "TestProxyProtocolPerIPConnectionLimitUsesUnwrappedClientIP",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.120372-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzClassifyTCPStreamAndBytePreservation/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.120574-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzClassifyTCPStreamAndBytePreservation/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.120771-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzClassifyTCPStreamAndBytePreservation/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.120955-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzClassifyTCPStreamAndBytePreservation/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.121142-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzClassifyTCPStreamAndBytePreservation/seed#4",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.121324-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzClassifyTCPStreamAndBytePreservation/seed#5",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.121489-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzClassifyTCPStreamAndBytePreservation/seed#6",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.121636-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzClassifyTCPStreamAndBytePreservation/seed#7",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.121703-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzClassifyTCPStreamAndBytePreservation",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.122017-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzTLSClientHelloInspector/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.122149-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzTLSClientHelloInspector/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.122308-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzTLSClientHelloInspector/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.122368-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzTLSClientHelloInspector",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.122669-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzProxyProtocolParsers/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.122842-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzProxyProtocolParsers/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.122983-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzProxyProtocolParsers/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.123111-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzProxyProtocolParsers/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:43.123181-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Test": "FuzzProxyProtocolParsers",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.131293-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "TestRawDatagramTransportTruncationAndCallerPacketConnOwnership/RawEcho_EmptyDrop_OversizedTruncationDrop_And_BorrowedPacketConn",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.134677-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "TestRawDatagramTransportTruncationAndCallerPacketConnOwnership/IPv6Loopback_ListenAndServe",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.134728-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "TestRawDatagramTransportTruncationAndCallerPacketConnOwnership",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.134777-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "TestRouterPrecedenceConflictDetectionClassifiersAndMiddlewareOrder",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.138053-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified",
+          "Elapsed": 10.945
+        },
+        {
+          "Time": "2026-11-16T20:59:44.198981-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "TestCorrelatedRequestResponseSpoofedPeerRejectionAndIsolatedCancellation",
+          "Elapsed": 0.06
+        },
+        {
+          "Time": "2026-11-16T20:59:44.312743-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "TestRetriesUncertainOutcomeIdempotencyAndAcknowledgements",
+          "Elapsed": 0.11
+        },
+        {
+          "Time": "2026-11-16T20:59:44.394645-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "TestCookieChallengeAntiAmplificationAndAEADPacketProtector",
+          "Elapsed": 0.08
+        },
+        {
+          "Time": "2026-11-16T20:59:44.396907-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "TestFragmentEnvelopeReassemblyOverlapAndLimits",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.398152-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "TestOverloadPoliciesCallMultiPingAndGracefulShutdown",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.402002-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "FuzzDecodeEnvelope/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.402461-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "FuzzDecodeEnvelope/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.402689-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "FuzzDecodeEnvelope/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.402755-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "FuzzDecodeEnvelope",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.40335-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "FuzzFragmentAssembler/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.403541-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "FuzzFragmentAssembler/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.403641-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "FuzzFragmentAssembler",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.403971-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "FuzzRouterMatch/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.404173-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "FuzzRouterMatch/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.404342-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "FuzzRouterMatch/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:44.404403-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Test": "FuzzRouterMatch",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:45.410811-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uudp",
+          "Elapsed": 2.136
+        },
+        {
+          "Time": "2026-11-16T20:59:48.202634-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestRFC6455AcceptKeyAndWireCloseCodes",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:50.21826-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestHandshakeRejectionsAndSubprotocolNegotiation",
+          "Elapsed": 2.01
+        },
+        {
+          "Time": "2026-11-16T20:59:50.224296-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestOriginPolicyValidationAndCSWSHDefense",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:50.228097-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestBufferedPostUpgradeBytesPreserved",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:50.284347-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestFramingLengthsFragmentationInterleavedPingAndUTF8",
+          "Elapsed": 0.06
+        },
+        {
+          "Time": "2026-11-16T20:59:50.290102-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestProtocolViolationsCloseCodesAndInvalidUTF8",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:50.307095-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestPermessageDeflateAndZipBombDefense",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:59:50.312682-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestRouterPrecedenceConflictsMiddlewareAndBinaryOpcodes",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T20:59:50.37685-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestBidirectionalRPCAndRemoteCancellation",
+          "Elapsed": 0.06
+        },
+        {
+          "Time": "2026-11-16T20:59:50.487037-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestMultiTenantRoomsPresenceAuthzAndSlowConsumerPolicies",
+          "Elapsed": 0.11
+        },
+        {
+          "Time": "2026-11-16T20:59:50.487064-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestSlowConsumerQueuePolicies",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:50.616099-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestTLSWSSClientSSRFProtectionAndAutoReconnect",
+          "Elapsed": 0.13
+        },
+        {
+          "Time": "2026-11-16T20:59:50.780666-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestCredentialExpirationAndRateLimiting",
+          "Elapsed": 0.16
+        },
+        {
+          "Time": "2026-11-16T20:59:50.781274-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestBrowserClientHandlerAsset",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:50.841463-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestConcurrentSessionsAndRaceSafety",
+          "Elapsed": 0.06
+        },
+        {
+          "Time": "2026-11-16T20:59:51.158667-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "TestBrowserClientJSRealWebSocketInterop",
+          "Elapsed": 0.32
+        },
+        {
+          "Time": "2026-11-16T20:59:51.159438-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzReadFrame/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.159658-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzReadFrame/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.159986-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzReadFrame/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.160231-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzReadFrame/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.160418-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzReadFrame/seed#4",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.160503-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzReadFrame",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.160867-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzDecodeEnvelope/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.161097-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzDecodeEnvelope/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.161361-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzDecodeEnvelope/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.161431-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzDecodeEnvelope",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.161687-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzOriginPolicy/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.16182-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzOriginPolicy/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.162062-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzOriginPolicy/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.162197-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzOriginPolicy",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.162616-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzRouterMatch/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.162853-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzRouterMatch/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.163021-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzRouterMatch/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.163096-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzRouterMatch",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.166258-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzPermessageDeflate/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.166523-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzPermessageDeflate/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:51.166661-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Test": "FuzzPermessageDeflate",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:59:52.178666-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/unified/uws",
+          "Elapsed": 4.924
+        }
+      ]
+    }
+  ]
+}

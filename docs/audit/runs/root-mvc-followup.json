@@ -1,0 +1,190 @@
+[
+  {
+    "Time": "2026-11-16T21:53:19.373885-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCDiscoveryIntegrationAndBridge",
+    "Elapsed": 5.05
+  },
+  {
+    "Time": "2026-11-16T21:53:24.057849-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement4WorkflowA_MTLSAndOpenIDCIBA",
+    "Elapsed": 4.7
+  },
+  {
+    "Time": "2026-11-16T21:53:26.723253-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement5WorkflowA_JARAndRARWithDPoPAndFrontendESM",
+    "Elapsed": 2.66
+  },
+  {
+    "Time": "2026-11-16T21:53:29.422989-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement6WorkflowB_AuthV070EncryptedJARSdJwtOpenID4VCIAndPasskeyPRF",
+    "Elapsed": 2.7
+  },
+  {
+    "Time": "2026-11-16T21:53:34.869587-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement7WorkflowA_SQLiteV090MergeBloomJSONBAndIncrementalVacuum",
+    "Elapsed": 5.41
+  },
+  {
+    "Time": "2026-11-16T21:53:37.917338-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement7WorkflowB_AuthV080OpenID4VPRFC9421AndFIDO2Attestation",
+    "Elapsed": 3.08
+  },
+  {
+    "Time": "2026-11-16T21:53:43.91902-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement9WorkflowB_OpenID4VCITokenExchangeAndCAEPBrowserLiveNodeESM",
+    "Elapsed": 5.96
+  },
+  {
+    "Time": "2026-11-16T21:53:49.191444-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCUniversalEventFabricAndUnifiedSQLNoSQLIsomorphicData",
+    "Elapsed": 5.29
+  },
+  {
+    "Time": "2026-11-16T21:53:52.429499-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCIsomorphicLiveControlPlaneWSClientPwaPushHighlighterAndSdspa",
+    "Elapsed": 3.23
+  },
+  {
+    "Time": "2026-11-16T21:54:01.966542-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCLiveSkylineV3ClusterFailoverTimeTravelChunkedUploadAndTokenStreaming",
+    "Elapsed": 9.56
+  },
+  {
+    "Time": "2026-11-16T21:54:04.163216-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCReconcileIntegrationLifecycleOperationsAndHTTP",
+    "Elapsed": 2.18
+  },
+  {
+    "Time": "2026-11-16T21:54:07.429753-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCRPCIntegration",
+    "Elapsed": 3.29
+  },
+  {
+    "Time": "2026-11-16T21:54:09.463272-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/anonymous",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:54:09.463336-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/admin-cannot-switch-with-header",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:54:09.463388-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/default-is-a-tenant",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:54:09.463442-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/matching",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:54:09.483663-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/derived",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:54:09.578149-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/Authorization",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:54:09.578439-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/X-Requested-With",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:54:09.597454-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/X-RawGo-RPC-Version",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:54:09.597699-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries/X-SD-JWT-Presentation",
+    "Elapsed": 0
+  },
+  {
+    "Time": "2026-11-16T21:54:10.789808-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestAuditMVCTenantAndCSRFTrustBoundaries",
+    "Elapsed": 3.34
+  },
+  {
+    "Time": "2026-11-16T21:54:16.70632-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestEloquentReactiveBladeComponentsOverLiveWSAndMultiprotocolUnifiedPort",
+    "Elapsed": 5.93
+  },
+  {
+    "Time": "2026-11-16T21:54:27.721994-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCColumnarAnalyticsCDCMaterializationWindowFunctionsAndClusterRollups",
+    "Elapsed": 11.02
+  },
+  {
+    "Time": "2026-11-16T21:54:37.475071-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestMVCGraphQLEngineDataLoaderEloquentAndMultiprotocolWS_TCP_UDP",
+    "Elapsed": 9.73
+  },
+  {
+    "Time": "2026-11-16T21:54:41.616527-07:00",
+    "Action": "pass",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Test": "TestIncrement14WorkflowB_OpenIDFederationAttestationAndCaveatedLeopardMVC",
+    "Elapsed": 4.14
+  },
+  {
+    "Time": "2026-11-16T21:54:41.636616-07:00",
+    "Action": "fail",
+    "Package": "github.com/ericsonweah/rawgo/mvc",
+    "Elapsed": 92.602
+  }
+]

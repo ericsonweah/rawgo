@@ -1,0 +1,7 @@
+module github.com/ericsonweah/rawgo/examples/aho-showcase
+
+go 1.25.0
+
+require github.com/ericsonweah/rawgo/primitives/aho v0.2.0
+
+replace github.com/ericsonweah/rawgo/primitives/aho => ../../primitives/aho

@@ -1,0 +1,2 @@
+anonymous GET /_rawgo/inspector: HTTP 200, 21995 response bytes
+anonymous GET /api/inspector/snapshot: HTTP 200, 2541 response bytes

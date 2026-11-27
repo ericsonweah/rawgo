@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RawNode Reactive primitive example</title>
+<body><main><h1>Reactive counter</h1><button id="increment">Increment</button><output id="value" aria-live="polite"></output></main>
+<script type="module">
+import {signal,effect,effectScope} from '../libs/reactivity.js';
+const count=signal(0),scope=effectScope();
+scope.run(()=>effect(()=>document.querySelector('#value').textContent=` Count: ${count()}`));
+const increment=()=>count.set(n=>n+1);document.querySelector('#increment').addEventListener('click',increment);
+window.addEventListener('pagehide',()=>{scope.stop();document.querySelector('#increment').removeEventListener('click',increment);},{once:true});
+</script></body></html>

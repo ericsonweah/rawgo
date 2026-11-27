@@ -1,0 +1,10 @@
+# `primitives/erasure` — Zero-Dependency Cauchy Reed–Solomon, Azure Local Reconstruction Codes (`LRC`), BCH, Polar & Silent-Corruption Scrubbing (`v0.2.0`)
+
+`primitives/erasure` (`v0.2.0`) provides a 100% pure-Go, zero-dependency erasure and channel coding suite over Galois Fields $\text{GF}(2^8)$ and $\text{GF}(2^m)$ featuring `0 allocs/op` table-driven systematic Cauchy Reed–Solomon `(k, m)` codecs, Azure-style Local Reconstruction Codes (`LRCCodec(k, l, g)`), Castagnoli CRC32C / SHA-256 integrity seals with algebraic syndrome bit-rot localization, primitive binary BCH cyclic codes, and Arikan Polar CA-SCL decoding.
+
+## Highlights
+
+- **Zero-Alloc Systematic Cauchy Reed–Solomon (`CauchyRSCodec`, `v0.2.0`)**: Constructs MDS systematic `[I_k | C_{m×k}]` Cauchy generator matrices (`C[i,j] = 1 / (x_i xor y_j)` in $\text{GF}(2^8)$, every square submatrix invertible) with precomputed 256-byte multiplication tables and `0 allocs/op` slice-level `EncodeShards`, `ReconstructMissingShards`, and `ReconstructDataOnly` (skipping parity regeneration when only data shards are needed).
+- **Azure-Style Local Reconstruction Codes (`LRCCodec(k, l, g)`, `v0.2.0`)**: Partitions `k` data shards into `l` local XOR parity groups (`O(k/l)` single-failure read amplification via `RepairSingleShardLocal`) plus `g` global Cauchy parity shards surviving any `g + 1` arbitrary shard failures (`ReconstructShards`).
+- **Silent-Corruption Scrubbing & Syndrome Localization (`ScrubAndLocateCorruptedShard`, `ShardIntegritySeal`, `v0.2.0`)**: Combines hardware-accelerated Castagnoli CRC32C + SHA-256 seals with algebraic $\text{GF}(2^8)$ Cauchy parity syndrome auditing to pinpoint and repair unannounced silent bit-rot in-place even when external checksums are absent.
+- **Stripe Self-Healing, BCH Cyclic & Arikan Polar Codes (`Codec`, `EncodeDecodeBCHCyclic`, `DecodePolarSuccessiveCancellationList`)**: Full backward compatibility with `v0.1.0` stripe scrubbing, Berlekamp–Massey/Chien BCH decoding, and Tal–Vardy CRC-aided Polar list decoding.

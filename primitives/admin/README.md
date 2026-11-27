@@ -1,0 +1,31 @@
+# `primitives/admin` (`github.com/ericsonweah/rawgo/primitives/admin`)
+
+Zero-third-party-dependency **WordPress-Familiar Administration Shell, Application Back-Office, Relational Admin, Form Builder, Multilingual Headless/Static CMS, Privacy Analytics & Collaborative Publishing Studio** primitive for Go (`v0.5.0`).
+
+## Capabilities
+
+1. **WordPress-Familiar Admin Shell & Dashboard (`v0.5.0`)**:
+   - Familiar sidebar navigation (`Dashboard`, `Posts`, `Media`, `Pages`, `Comments`, `Appearance -> Menus/Themes`, `Users` + `Profile` + `Roles`, `Tools -> Import/Export/Site Health`, `Settings` tabs, and Back-Office Resources) with contextual submenus, collapsible sidebar, and a responsive `<dialog closedby="any">` mobile drawer on narrow viewports.
+   - Top admin toolbar (`Visit Site`, `+ New` quick creation menu, pending comments badge, search, `Cmd/Ctrl+K` Command Palette, live connection badge, and user profile link), breadcrumbs, undoable notices, Contextual Help drawers, and server-persisted per-user **Screen Options** (`per_page`, visible columns, visible dashboard widgets, list density, folded sidebar).
+   - Real-data Dashboard overview widgets (`At a Glance`, `Quick Draft` + `Your Recent Drafts`, `Activity` with scheduled/recent posts & inline comment moderation, `Site Health Status`, KPI/sparkline cards, and Recent Audited Activity).
+2. **Layer 1 — Universal Application Back-Office**:
+   - Typed `ResourceSpec` & `FieldSpec` registry (`text`, `textarea`, `number`, `boolean`, `select`, `email`, `url`, `slug`, `date`, `datetime`, `badge`, `json`, `media`) with server-side validation and accessible WCAG 2.2 AA `aria-invalid` / `aria-describedby` error bags.
+   - 1-click `SavedViewSpec` preset filter/sort tabs and typed `ResourceWorkflowSpec` state machines (`TransitionRecordWorkflow` + `/transition` endpoints) on any Back-Office resource.
+   - `DataStore` abstraction with built-in `MemoryDataStore`, atomic `FileDataStore`, and parameterized `SQLDataStore` (`*sql.DB` with strict SQL identifier allowlisting).
+   - Search, discrete filters, sortable columns (`aria-sort`), pagination, row & bulk `ActionSpec`s with destructive confirmation, Light/Dark/Warm workspace theme switcher, and OWASP formula-safe CSV + JSON exports.
+3. **Layer 2 — Editorial CMS, Media, Users, Comments, Tools & Distributed Persistence**:
+   - Structured `ContentTypeSpec` (`post`, `page`, and custom typed schemas) with Visibility (`public`, `private`, `password`), Sticky posts, Comment status (`open`/`closed`), Menu Order, Authorship reassignment, Featured Images, Categories & Tags (with term editing, counts, and bulk delete), Trash / Restore / Empty Trash, Inline **Quick Edit**, and **Bulk Edit**.
+   - Two-column Block Studio (`paragraph`, `heading`, `quote`, `code`, `list`, `callout`, `image`, `divider`, `table`, `button`, `columns`, `markdown`, plus extensible `CustomBlockSpec` renderers guarded by `SanitizeCustomBlockHTML`), `/` slash inserter, Media Library picker modal, per-user **Autosave & Recovery**, and optimistic concurrency (`base_revision` -> HTTP `409 EditConflictError` preserving edits in autosave without silent data loss).
+   - Grid & List **Media Library** with attachment details (`Title`, `AltText`, `Caption`, `Description`, SHA-256, dimensions, copyable URL, **Used In** content references), safe deletion reference guards (`SafeDeleteMedia`), and bounded resumable chunked uploads (`InitMediaUploadSession`, `AppendMediaUploadChunk`, `CompleteMediaUploadSession`, `AbortMediaUploadSession`).
+   - **Users, Profiles & Roles** (`Administrator`, `Editor`, `Author`, `Contributor`, `Subscriber`, plus custom `RoleSpec`s), PBKDF2-HMAC-SHA256 password hashing, session revocation epochs, content reassignment on deletion, and strict server-side capability + ownership enforcement across HTML and JSON routes.
+   - **Comments & Moderation** (`/admin/comments`, `PublicCommentHandler`, threaded replies, bulk moderation, honeypot trap, rate limiting, `comment_max_links`, moderation keywords, and disallowed spam keywords).
+   - **Settings & Tools**: Tabbed Settings (`General`, `Writing`, `Reading`, `Discussion`, `Media`, `Permalinks`), Portable JSON + **WordPress WXR 1.2 XML Import/Export** (with dry-run validation), `.tar.gz` static site exporter, and actionable **Site Health** diagnostics (`/admin/tools/site-health`).
+   - Explicit `StartScheduler(ctx, interval)` lifecycle helper with immediate startup catch-up recovery for overdue scheduled publications after restarts.
+4. **Structured Editing vs. WordPress Gutenberg Tradeoffs**:
+   - WordPress Gutenberg serializes blocks inside raw HTML comment delimiters (`<!-- wp:paragraph -->`) coupled to a large React/Webpack runtime, enabling pixel-freeform nested layout editing at the cost of fragile HTML parsing and heavy client bundles.
+   - RawGo Block Studio stores strongly typed JSON `ContentBlock` arrays rendered deterministically on the server with progressive vanilla ESM enhancement (`admin.js` & `@rawgo/frontend/admin`). This guarantees strict CSP (`script-src 'self'; style-src 'self'`), clean revision diffs, lossless headless JSON delivery, multilingual block translation, and zero build/runtime dependencies, while intentionally trading off freeform WYSIWYG drag-resize canvas chrome.
+5. **Compatibility & Storage Migration (`v0.4.0` -> `v0.5.0`)**:
+   - Existing `v0.1.0`–`v0.4.0` `cms_state.json` files and `SQLCMSBackend` tables load seamlessly without manual schema DDL changes: new `v0.5.0` buckets (`autosaves`, `comments`, `users`, `roles`, `user_prefs`) automatically initialize empty when absent and persist into `admin_cms_kv` on write. Legacy permission-only `Principal` values remain backward-compatible while role-bearing principals (`Roles` or managed `UserAccount`s) enforce full WordPress capability & ownership rules.
+6. **Explicit Lifecycle & Security Defaults**:
+   - Importing `primitives/admin` starts zero goroutines, opens zero network sockets, and mutates zero global state.
+   - Enforces authentication by default (`AllowUnauthenticated: false`), stateless principal-bound HMAC-SHA256 CSRF tokens, strict CSP (`script-src 'self'; style-src 'self'`), request size caps, and bounded concurrency admission (`429 Too Many Requests`).

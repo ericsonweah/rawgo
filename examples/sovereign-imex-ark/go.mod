@@ -1,0 +1,23 @@
+module github.com/ericsonweah/rawgo/examples/sovereign-imex-ark
+
+go 1.27.3
+
+require (
+	github.com/ericsonweah/rawgo/primitives/dirk v0.1.0
+	github.com/ericsonweah/rawgo/primitives/imex v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.0
+	github.com/ericsonweah/rawgo/primitives/ode v0.1.0
+	github.com/ericsonweah/rawgo/primitives/rosenbrock v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
+)
+
+replace (
+	github.com/ericsonweah/rawgo/primitives/dirk => ../../primitives/dirk
+	github.com/ericsonweah/rawgo/primitives/imex => ../../primitives/imex
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/ode => ../../primitives/ode
+	github.com/ericsonweah/rawgo/primitives/rosenbrock => ../../primitives/rosenbrock
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+)

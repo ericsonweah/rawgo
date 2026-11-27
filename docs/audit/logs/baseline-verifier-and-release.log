@@ -1,0 +1,33 @@
+=== RawGo Full Ecosystem Verification ===
+Go Toolchain:      go version go1.27.3 darwin/amd64
+Parallel Workers:  4
+Execution Mode:    Canonical Pure-Go (CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local)
+--> Running rawgo verify-deps, audit, and release-prepare self-test
+verify-deps PASSED (160903ms, workers=4): 301 standalone primitives verified with 0 external/sibling dependencies; MVC and 473 example modules verified with 0 third-party dependencies (4001 .go files AST-audited across all build tags, 655 .js/.mjs files audited).
+audit PASSED: verify-deps PASSED (143869ms, workers=4): 301 standalone primitives verified with 0 external/sibling dependencies; MVC and 473 example modules verified with 0 third-party dependencies (4003 .go files AST-audited across all build tags, 655 .js/.mjs files audited).
+audit PASSED: secret redaction verified, 5 HTTP security header defaults verified, 16 handoff files verified unmodified, frontend=@rawgo/frontend@1.15.0 (0 npm deps), @rawgo/reactive@2.2.0 (0 npm deps).
+{
+  "frontend_packages": [
+    "@rawgo/frontend@1.15.0",
+    "@rawgo/reactive@2.2.0"
+  ],
+  "local_replaces_stripped": true,
+  "mvc_included": true,
+  "mvc_version": "v1.16.0",
+  "primitive_count": 301,
+  "rehearsed_namespace": "example.org/rawgo-rehearsal",
+  "resolved_public_fields": 5,
+  "self_test": "PASS",
+  "spdx_license": "MIT",
+  "starter_templates": [
+    "templates/core",
+    "templates/mvc"
+  ],
+  "tag_phases": 2,
+  "total_tags": 302,
+  "unresolved_public_fields": 2,
+  "verified_isolated_builds": true,
+  "verified_post_tag_proxy": true
+}
+--> Verifying 775 Go modules (go vet + go test)
+Subsequent network fixtures failed loopback permission in the sandbox. See AUDIT.md.

@@ -1,0 +1,135 @@
+{
+  "archiveBytes": 4399417,
+  "archiveSha256": "cbccc304cc43735c92e6ef5342424ef1e325de8cec534edc1ceb55912f5abcc9",
+  "entries": 3243,
+  "origin": "Exact owner archive from frozen R1.49 offline product delivery",
+  "packages": [
+    {
+      "directory": "owners/canonical-access",
+      "name": "@rawnode/access",
+      "regularFiles": 74,
+      "version": "1.0.0-rc.1"
+    },
+    {
+      "directory": "owners/canonical-auth",
+      "name": "@rawnode/auth",
+      "regularFiles": 152,
+      "version": "2.0.0-identity.0"
+    },
+    {
+      "directory": "owners/canonical-bson",
+      "name": "@rawnode/bson",
+      "regularFiles": 221,
+      "version": "2.0.0"
+    },
+    {
+      "directory": "owners/canonical-cache",
+      "name": "@rawnode/cache",
+      "regularFiles": 57,
+      "version": "1.0.0-rc.1"
+    },
+    {
+      "directory": "owners/canonical-foundation",
+      "name": "rawnode-foundation",
+      "regularFiles": 129,
+      "version": "2.0.0-enterprise.1"
+    },
+    {
+      "directory": "owners/canonical-http",
+      "name": "@rawnode/http",
+      "regularFiles": 410,
+      "version": "2.0.0-enterprise.3"
+    },
+    {
+      "directory": "owners/canonical-rawmongo",
+      "name": "@rawnode/rawmongo",
+      "regularFiles": 289,
+      "version": "1.1.0"
+    },
+    {
+      "directory": "owners/canonical-redis",
+      "name": "@rawnode/redis",
+      "regularFiles": 96,
+      "version": "1.0.0-rc.1"
+    },
+    {
+      "directory": "owners/canonical-security",
+      "name": "@rawnode/security",
+      "regularFiles": 167,
+      "version": "1.0.0-rc.1"
+    },
+    {
+      "directory": "owners/canonical-session",
+      "name": "@rawnode/session",
+      "regularFiles": 126,
+      "version": "3.1.0"
+    },
+    {
+      "directory": "owners/canonical-tcp-studio",
+      "name": "@rawnode/tcp-studio",
+      "regularFiles": 93,
+      "version": "1.0.0"
+    },
+    {
+      "directory": "owners/canonical-udp-runtime",
+      "name": "@rawnode/udp",
+      "regularFiles": 50,
+      "version": "1.0.0-rc.1"
+    },
+    {
+      "directory": "owners/canonical-validator",
+      "name": "@rawnode/validator",
+      "regularFiles": 243,
+      "version": "3.0.0"
+    },
+    {
+      "directory": "owners/canonical-ws-studio",
+      "name": "@rawnode/ws-studio",
+      "regularFiles": 71,
+      "version": "1.0.0"
+    },
+    {
+      "directory": "owners/rawnode-console",
+      "name": "rawnode-console",
+      "regularFiles": 240,
+      "version": "2.0.0-enterprise.0"
+    },
+    {
+      "directory": "owners/rawnode-http",
+      "name": "rawnode-http-server",
+      "regularFiles": 110,
+      "version": "2.0.0-enterprise.0"
+    },
+    {
+      "directory": "owners/rawnode-reactive",
+      "name": "rawnode-reactive",
+      "regularFiles": 300,
+      "version": "2.1.0-enterprise.1"
+    },
+    {
+      "directory": "owners/rawnode-tcp",
+      "name": "rawnode-tcp",
+      "regularFiles": 167,
+      "version": "2.0.0-enterprise.0"
+    },
+    {
+      "directory": "owners/rawnode-udp",
+      "name": "rawnode-udp",
+      "regularFiles": 137,
+      "version": "2.0.0-enterprise.2-lazy.0"
+    },
+    {
+      "directory": "owners/rawnode-unified",
+      "name": "rawnode-unified",
+      "regularFiles": 36,
+      "version": "2.0.0-enterprise.0"
+    },
+    {
+      "directory": "owners/rawnode-ws",
+      "name": "rawnode-ws",
+      "regularFiles": 53,
+      "version": "2.0.0-enterprise.0"
+    }
+  ],
+  "scope": "First-party incorporated/pinned owner source snapshots, retained unchanged; not npm downloads or third-party packages."
+}

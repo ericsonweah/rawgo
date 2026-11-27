@@ -1,0 +1,5 @@
+--- FAIL: TestAuditCoreFailedAttachIsTerminalAndCleansPartialExtension (0.34s)
+    audit_regression_test.go:227: lost attach failure or cleanup: err=core: attach extension "audit": attach failed cleanup calls=0
+FAIL
+FAIL	github.com/ericsonweah/rawgo/mvc/core	1.640s
+FAIL

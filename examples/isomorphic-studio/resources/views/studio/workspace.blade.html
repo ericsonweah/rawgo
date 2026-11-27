@@ -1,0 +1,54 @@
+@extends('layouts.studio')
+
+@section('kicker', 'Unified Blade + SDSPA Workspace')
+@section('heading')
+Workspace for {{ $user->name }}
+@endsection
+
+@section('content')
+<section class="studio-profile-card" data-testid="studio-profile-card">
+  <div class="studio-profile-meta">
+    <strong class="studio-user-name">{{ $user->name }}</strong>
+    <x-badge tone="success">{{ $workspaceTier }}</x-badge>
+  </div>
+  <p class="studio-user-bio" data-testid="studio-user-bio">{{ $user?->profile?->bio ?? 'No bio' }}</p>
+  <dl class="studio-portable-metrics">
+    <div>
+      <dt>Workspace Budget</dt>
+      <dd data-testid="studio-portable-money">{{ $budget }}</dd>
+    </div>
+    <div>
+      <dt>Authoritative Sequence</dt>
+      <dd data-testid="studio-portable-int64">{{ $ledgerSequence }}</dd>
+    </div>
+  </dl>
+</section>
+
+<section class="studio-charter" data-testid="studio-charter">
+@markdown
+## Sovereign Studio Charter
+
+Every proposal committed in **Isomorphic Studio** is validated once, written atomically to SQLite with an `_rawgo_hybrid_outbox` envelope, and projected idempotently into `rawmongo`.
+@endmarkdown
+  <div class="studio-operator-notes" data-testid="studio-operator-notes">@markdown($operatorNotes)</div>
+</section>
+
+<section class="studio-proposals-list" data-testid="studio-proposals-list">
+  <h2>Active Proposals</h2>
+  @if(count($proposals) > 0)
+    <ul>
+      @foreach($proposals as $prop)
+        <li data-proposal-slug="{{ $prop->slug }}">
+          <span class="proposal-title">{{ $prop->title }}</span>
+          <x-badge tone="info">{{ $prop->category }}</x-badge>
+          <span class="proposal-status">{{ $prop->status }}</span>
+        </li>
+      @endforeach
+    </ul>
+  @else
+    <p class="studio-empty">No proposals committed yet.</p>
+  @endif
+</section>
+
+<script id="studio-portable-state" type="application/json">{!! $portableStateJSON !!}</script>
+@endsection

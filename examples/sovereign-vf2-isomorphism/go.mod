@@ -1,0 +1,23 @@
+module github.com/ericsonweah/rawgo/examples/sovereign-vf2-isomorphism
+
+go 1.27.3
+
+require (
+	github.com/ericsonweah/rawgo/primitives/graph v0.1.0
+	github.com/ericsonweah/rawgo/primitives/johnson v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
+	github.com/ericsonweah/rawgo/primitives/tarjan v0.1.0
+	github.com/ericsonweah/rawgo/primitives/vf2 v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
+)
+
+replace (
+	github.com/ericsonweah/rawgo/primitives/graph => ../../primitives/graph
+	github.com/ericsonweah/rawgo/primitives/johnson => ../../primitives/johnson
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/tarjan => ../../primitives/tarjan
+	github.com/ericsonweah/rawgo/primitives/vf2 => ../../primitives/vf2
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+)

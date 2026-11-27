@@ -1,0 +1,11 @@
+# github.com/ericsonweah/rawgo/primitives/knuthbendix
+
+Zero-third-party-dependency standalone **Donald Knuth & Peter Bendix (1970) Equational Term-Rewriting Completion**, **Bachmair–Dershowitz–Plaisted (1989) Unfailing (Ordered) Completion**, **Peterson–Stickel AC-Extended Reduction**, **Lexicographic Path Ordering (`LPO`)**, **Knuth–Bendix Ordering (`KBO`)**, **Robinson Unification Critical-Pair Deduction**, **Huet Interreduction**, and **Newman's Lemma Confluence & Word-Problem Verifier** primitive (`v0.2.0`).
+
+## Highlights
+
+- **Reduction Orderings (`CompareLPO`, `CompareKBO`, `VerifyReductionOrderingLaws`)**: First-class recursive Lexicographic Path Ordering (`"lpo"`) and Knuth–Bendix weight-plus-precedence Ordering (`"kbo"`, enforcing $w_0 > 0$, constant weights $w(c) \ge w_0$, and Knuth & Bendix's unary weight-0 maximum-precedence operator clause for algebraic involutions/inverses) with machine-checked irreflexivity, asymmetry, transitivity, subterm dominance, context monotonicity, substitution invariance, and ground totality.
+- **Interreduced Knuth–Bendix & Bachmair–Dershowitz–Plaisted Unfailing (Ordered) Completion (`CompleteEquationalTheory`, `DecideWordProblem`, `Complete`, `RewriteToNormalForm`)**:
+  - Automatically synthesizes canonical convergent rewrite systems from minimal axioms — e.g. completing the 3 classical group axioms ($e \cdot x = x$, $i(x) \cdot x = e$, $(x \cdot y) \cdot z = x \cdot (y \cdot z)$) into the 10-rule canonical group TRS deriving $x \cdot e = x$, $x \cdot i(x) = e$, $i(i(x)) = x$, and $i(x \cdot y) = i(y) \cdot i(x)$ under both `LPO` and `KBO`.
+  - Handles unorientable identities such as commutativity ($x + y = y + x$) via **Ordered Rewriting / Unfailing Completion** (with automatic Associative-Commutative certification and Peterson–Stickel AC sub-multiset reduction), converging finitely on commutative monoids and full Abelian groups and deciding open/ground word problems via Skolemized canonical normal forms.
+- **Machine-Checked Confluence Certificates**: Independently verifies strict rule orientation, input-axiom joinability, exhaustive critical-pair joinability (`Newman's Lemma` and ground-ordered joinability), and Huet interreduction minimality.

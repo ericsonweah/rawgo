@@ -1,0 +1,24 @@
+--- FAIL: TestAuditCoreTenantHeaderMustMatchTrustedIdentity (0.29s)
+    --- FAIL: TestAuditCoreTenantHeaderMustMatchTrustedIdentity/spoof (0.00s)
+        audit_regression_test.go:61: status=200 body="beta"; want 403 ""
+    --- FAIL: TestAuditCoreTenantHeaderMustMatchTrustedIdentity/anonymous (0.00s)
+        audit_regression_test.go:61: status=200 body="beta"; want 403 ""
+    --- FAIL: TestAuditCoreTenantHeaderMustMatchTrustedIdentity/default-is-a-tenant (0.00s)
+        audit_regression_test.go:61: status=200 body="beta"; want 403 ""
+    --- FAIL: TestAuditCoreTenantHeaderMustMatchTrustedIdentity/principal-default (0.00s)
+        audit_regression_test.go:61: status=200 body=""; want 200 "alpha"
+--- FAIL: TestAuditCoreUnverifiedHeadersDoNotBypassCSRF (0.27s)
+    --- FAIL: TestAuditCoreUnverifiedHeadersDoNotBypassCSRF/Authorization (0.00s)
+        audit_regression_test.go:77: unverified Authorization bypassed CSRF: 204
+    --- FAIL: TestAuditCoreUnverifiedHeadersDoNotBypassCSRF/X-Requested-With (0.00s)
+        audit_regression_test.go:77: unverified X-Requested-With bypassed CSRF: 204
+--- FAIL: TestAuditCoreFailedStartReleasesResources (0.15s)
+    audit_regression_test.go:122: failed extension cleanup calls=0
+    audit_regression_test.go:125: lost rollback error: core: start extension "audit": extension failed after partial initialization
+    audit_regression_test.go:128: store remains open after failed startup
+--- FAIL: TestAuditCoreSerializesStartup (0.17s)
+    audit_regression_test.go:152: concurrent Start entered extension twice
+    audit_regression_test.go:167: startup calls=2
+FAIL
+FAIL	github.com/ericsonweah/rawgo/mvc/core	7.901s
+FAIL

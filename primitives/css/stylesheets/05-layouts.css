@@ -1,0 +1,146 @@
+/* ==========================================================================
+   Layer: layouts
+   Responsive Containers, CSS Grid, Flexbox, Stacks, Clusters & Logical Helpers
+   ========================================================================== */
+@layer layouts {
+  /* Responsive Fluid Containers */
+  .raw-container {
+    inline-size: min(100% - 2 * var(--raw-space-4), var(--raw-container-xl));
+    margin-inline: auto;
+    padding-block: var(--raw-space-6);
+  }
+
+  .raw-container-sm {
+    inline-size: min(100% - 2 * var(--raw-space-4), var(--raw-container-sm));
+    margin-inline: auto;
+  }
+
+  .raw-container-md {
+    inline-size: min(100% - 2 * var(--raw-space-4), var(--raw-container-md));
+    margin-inline: auto;
+  }
+
+  .raw-container-lg {
+    inline-size: min(100% - 2 * var(--raw-space-4), var(--raw-container-lg));
+    margin-inline: auto;
+  }
+
+  /* Responsive Auto-Fit Grid & Explicit Column Grids */
+  .raw-grid {
+    --raw-grid-min: 16rem;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--raw-grid-min)), 1fr));
+    gap: var(--raw-space-4);
+  }
+
+  .raw-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--raw-space-4);
+  }
+
+  .raw-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--raw-space-4);
+  }
+
+  .raw-grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--raw-space-4);
+  }
+
+  @media (width < 48rem) {
+    .raw-grid-2,
+    .raw-grid-3,
+    .raw-grid-4 {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* Responsive Sidebar + Main Content Layout */
+  .raw-sidebar-layout {
+    display: grid;
+    grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
+    gap: var(--raw-space-6);
+    align-items: start;
+  }
+
+  @media (width < 52rem) {
+    .raw-sidebar-layout {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* Flexbox, Stack, Cluster & Split Primitives */
+  .raw-flex {
+    display: flex;
+    gap: var(--raw-space-3);
+  }
+
+  .raw-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--raw-stack-gap, var(--raw-space-4));
+  }
+
+  .raw-cluster {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--raw-cluster-gap, var(--raw-space-3));
+  }
+
+  .raw-split {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--raw-space-4);
+  }
+
+  /* Alignment & Spacing Helpers (Logical Properties) */
+  .raw-items-start { align-items: flex-start; }
+  .raw-items-center { align-items: center; }
+  .raw-items-end { align-items: flex-end; }
+  .raw-items-stretch { align-items: stretch; }
+
+  .raw-justify-start { justify-content: flex-start; }
+  .raw-justify-center { justify-content: center; }
+  .raw-justify-end { justify-content: flex-end; }
+  .raw-justify-between { justify-content: space-between; }
+
+  .raw-gap-1 { gap: var(--raw-space-1); }
+  .raw-gap-2 { gap: var(--raw-space-2); }
+  .raw-gap-3 { gap: var(--raw-space-3); }
+  .raw-gap-4 { gap: var(--raw-space-4); }
+  .raw-gap-6 { gap: var(--raw-space-6); }
+  .raw-gap-8 { gap: var(--raw-space-8); }
+
+  .raw-p-0 { padding: var(--raw-space-0); }
+  .raw-p-2 { padding: var(--raw-space-2); }
+  .raw-p-4 { padding: var(--raw-space-4); }
+  .raw-p-6 { padding: var(--raw-space-6); }
+
+  .raw-px-4 { padding-inline: var(--raw-space-4); }
+  .raw-py-4 { padding-block: var(--raw-space-4); }
+
+  .raw-m-0 { margin: var(--raw-space-0); }
+  .raw-mt-4 { margin-block-start: var(--raw-space-4); }
+  .raw-mb-4 { margin-block-end: var(--raw-space-4); }
+  .raw-mx-auto { margin-inline: auto; }
+
+  /* Responsive Visibility Helpers */
+  @media (width < 48rem) {
+    .raw-hide-mobile {
+      display: none !important;
+    }
+  }
+
+  @media (width >= 48rem) {
+    .raw-hide-desktop {
+      display: none !important;
+    }
+  }
+}

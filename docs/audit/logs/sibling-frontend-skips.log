@@ -1,0 +1,9 @@
+auth:     oauth2_fapi2_dpop_device_test.go:992: skipping interop test; script not found at ../../frontend/tools/test-dpop-webcrypto.mjs
+event:     universal_envelope_test.go:103: sibling ../../frontend not present in standalone isolated checkout; pure-Go envelope round-trip verified
+highlight:     isomorphic_highlighter_bridge_test.go:46: sibling ../../frontend not present in standalone isolated checkout; pure-Go token export verified
+live:     isomorphic_control_plane_test.go:108: sibling ../../frontend not present in standalone isolated checkout; pure-Go control-plane envelope verified
+push:     isomorphic_push_payload_test.go:51: sibling ../../frontend not present in standalone isolated checkout; pure-Go payload & VAPID key verified
+pwa:     isomorphic_pwa_client_test.go:44: sibling ../../frontend not present in standalone isolated checkout; pure-Go PWA client config verified
+sdspa:     isomorphic_sdspa_bridge_test.go:46: sibling ../../frontend not present in standalone isolated checkout; pure-Go SDSPA config & script verified
+validation:     validation_test.go:544: sibling ../../frontend not present in standalone isolated checkout; pure-Go schema export verified
+ws:     isomorphic_client_bridge_test.go:55: sibling ../../frontend not present in standalone isolated checkout; pure-Go WS manifest & tuple verified

@@ -1,0 +1,474 @@
+{
+  "content": {
+    "cnt_06707fd959d1146330b0aec8": {
+      "id": "cnt_06707fd959d1146330b0aec8",
+      "type": "changelog",
+      "tenant_id": "tenant_studio",
+      "title": "primitives/admin v0.5.0 Released",
+      "slug": "primitives-admin-v0-5-0-released",
+      "excerpt": "V5 WordPress-Familiar Administration Experience: Screen Options, Quick/Bulk Edit, Autosave \u0026 Conflict Guard, Resumable Media, Users/Roles, Comments Moderation, and WXR 1.2 Import/Export.",
+      "status": "draft",
+      "visibility": "public",
+      "comment_status": "open",
+      "author_id": "usr_admin",
+      "author_name": "Alex Rivera (Administrator)",
+      "blocks": [
+        {
+          "id": "blk_1_7b0ef51c63",
+          "type": "paragraph",
+          "text": "Delivered WordPress-level administrative workflows, per-user Screen Options, autosave \u0026 stale-update conflict recovery, resumable chunked uploads, PBKDF2 user/role management, threaded comment moderation, WXR 1.2 XML import/export, and Site Health."
+        }
+      ],
+      "rendered_html": "\u003cp\u003eDelivered WordPress-level administrative workflows, per-user Screen Options, autosave \u0026amp; stale-update conflict recovery, resumable chunked uploads, PBKDF2 user/role management, threaded comment moderation, WXR 1.2 XML import/export, and Site Health.\u003c/p\u003e\n",
+      "fields": {
+        "semver": "v0.5.0"
+      },
+      "current_revision": 1,
+      "created_at": "2026-11-17T01:49:27.967357Z",
+      "updated_at": "2026-11-17T01:49:27.967357Z"
+    },
+    "cnt_43c665abdd93eb5919ff194d": {
+      "id": "cnt_43c665abdd93eb5919ff194d",
+      "type": "post",
+      "tenant_id": "tenant_studio",
+      "title": "Welcome to RawGo Admin V2",
+      "slug": "welcome-to-rawgo-admin-v2",
+      "excerpt": "Unified Application Back-Office, Resource Workflows, Saved Views, Theme Switcher, and Collaborative Block Studio.",
+      "status": "published",
+      "visibility": "public",
+      "comment_status": "open",
+      "author_id": "usr_admin",
+      "author_name": "Alex Rivera (Administrator)",
+      "blocks": [
+        {
+          "id": "blk_1_b0e139491e",
+          "type": "heading",
+          "level": 2,
+          "text": "Back-Office + Publishing in One Binary"
+        },
+        {
+          "id": "blk_2_be728d1371",
+          "type": "paragraph",
+          "text": "Manage typed database resources with Saved View tabs and state-machine Workflows, compose structured blocks with live outline \u0026 CRDT collaboration, preview across themes with signed tokens, and audit every mutation with zero node_modules."
+        },
+        {
+          "id": "blk_3_96855aea09",
+          "type": "callout",
+          "text": "Press Cmd+K (or Ctrl+K) anywhere in /admin to launch the global Command Palette, or toggle Light / Dark / Warm workspace themes in the top header.",
+          "tone": "info"
+        },
+        {
+          "id": "blk_4_0d09432afe",
+          "type": "pricing_card",
+          "text": "Enterprise Cluster Edition — SQLite/SQL + Linearizable Raft Replication + WASI Custom Blocks included."
+        },
+        {
+          "id": "blk_5_edc353b939",
+          "type": "code",
+          "text": "panel, _ := admin.New(admin.Config{BrandTitle: \"RawGo Studio\"})\nmux.Handle(\"/admin/\", panel)",
+          "language": "go"
+        }
+      ],
+      "rendered_html": "\u003ch2 id=\"back-office-publishing-in-one-binary\"\u003eBack-Office + Publishing in One Binary\u003c/h2\u003e\n\u003cp\u003eManage typed database resources with Saved View tabs and state-machine Workflows, compose structured blocks with live outline \u0026amp; CRDT collaboration, preview across themes with signed tokens, and audit every mutation with zero node_modules.\u003c/p\u003e\n\u003caside class=\"rg-callout rg-callout-info\" role=\"note\"\u003e\u003cp\u003ePress Cmd+K (or Ctrl+K) anywhere in /admin to launch the global Command Palette, or toggle Light / Dark / Warm workspace themes in the top header.\u003c/p\u003e\u003c/aside\u003e\n\u003csection class=\"rg-callout\" role=\"region\" aria-label=\"Pricing Tier\"\u003e\u003cstrong\u003ePricing \u0026amp;amp; SLA Card\u003c/strong\u003e\u003cp\u003eEnterprise Cluster Edition — SQLite/SQL + Linearizable Raft Replication + WASI Custom Blocks included.\u003c/p\u003e\u003c/section\u003e\n\u003cpre\u003e\u003ccode class=\"language-go\"\u003epanel, _ := admin.New(admin.Config{BrandTitle: \u0026#34;RawGo Studio\u0026#34;})\nmux.Handle(\u0026#34;/admin/\u0026#34;, panel)\u003c/code\u003e\u003c/pre\u003e\n",
+      "fields": {
+        "featured": true,
+        "seo_title": "Welcome to RawGo Admin V2"
+      },
+      "term_ids": [
+        "trm_9bb734eb21f681fe2d0a50a3",
+        "trm_c12197eaa83548dfd11fe498"
+      ],
+      "translations": {
+        "es": {
+          "locale": "es",
+          "title": "Bienvenido a RawGo Admin V4",
+          "slug": "bienvenido-a-rawgo-admin-v4",
+          "excerpt": "Back-Office unificado, publicación multilingüe, analítica privada sin cookies y copiloto editorial.",
+          "blocks": [
+            {
+              "id": "blk_1_13ba788e31",
+              "type": "heading",
+              "level": 2,
+              "text": "Back-Office + Publicación Multilingüe en un Solo Binario"
+            },
+            {
+              "id": "blk_2_c90e29b2a0",
+              "type": "paragraph",
+              "text": "Administra recursos tipados, traduce bloques estructurados sin dependencias externas y mide lecturas sin cookies."
+            }
+          ],
+          "rendered_html": "\u003ch2 id=\"back-office-publicaci-n-multiling-e-en-un-solo-binario\"\u003eBack-Office + Publicación Multilingüe en un Solo Binario\u003c/h2\u003e\n\u003cp\u003eAdministra recursos tipados, traduce bloques estructurados sin dependencias externas y mide lecturas sin cookies.\u003c/p\u003e\n",
+          "author_id": "usr_admin",
+          "updated_at": "2026-11-17T01:49:27.647348Z"
+        }
+      },
+      "published_at": "2026-11-17T01:49:27.605319Z",
+      "current_revision": 2,
+      "created_at": "2026-11-17T01:49:27.560965Z",
+      "updated_at": "2026-11-17T01:49:27.647348Z"
+    },
+    "cnt_ce10f0da08de0fd6c21a3607": {
+      "id": "cnt_ce10f0da08de0fd6c21a3607",
+      "type": "post",
+      "tenant_id": "tenant_studio",
+      "title": "Draft: Multi-Region SQLite \u0026 Raft Playbook",
+      "slug": "draft-multi-region-sqlite-raft-playbook",
+      "excerpt": "Deep dive into SQLCMSBackend, Raft ReadIndex consensus, and Peritext/MoveTree CRDT convergence.",
+      "status": "draft",
+      "visibility": "public",
+      "comment_status": "open",
+      "author_id": "usr_admin",
+      "author_name": "Alex Rivera (Administrator)",
+      "blocks": [
+        {
+          "id": "blk_1_e29fa3eb75",
+          "type": "heading",
+          "level": 2,
+          "text": "Linearizable Publishing \u0026 Signed Previews"
+        },
+        {
+          "id": "blk_2_a22d2844cf",
+          "type": "paragraph",
+          "text": "Open this draft in Block Studio and click 'Preview in Theme' to mint a stateless HMAC-SHA256 preview link across Editorial, Midnight Ops, or Warm Paper themes."
+        }
+      ],
+      "rendered_html": "\u003ch2 id=\"linearizable-publishing-signed-previews\"\u003eLinearizable Publishing \u0026amp; Signed Previews\u003c/h2\u003e\n\u003cp\u003eOpen this draft in Block Studio and click \u0026#39;Preview in Theme\u0026#39; to mint a stateless HMAC-SHA256 preview link across Editorial, Midnight Ops, or Warm Paper themes.\u003c/p\u003e\n",
+      "fields": {
+        "featured": false
+      },
+      "term_ids": [
+        "trm_9bb734eb21f681fe2d0a50a3"
+      ],
+      "current_revision": 1,
+      "created_at": "2026-11-17T01:49:27.886273Z",
+      "updated_at": "2026-11-17T01:49:27.886273Z"
+    }
+  },
+  "revisions": {
+    "cnt_06707fd959d1146330b0aec8": [
+      {
+        "revision": 1,
+        "content_id": "cnt_06707fd959d1146330b0aec8",
+        "title": "primitives/admin v0.5.0 Released",
+        "slug": "primitives-admin-v0-5-0-released",
+        "excerpt": "V5 WordPress-Familiar Administration Experience: Screen Options, Quick/Bulk Edit, Autosave \u0026 Conflict Guard, Resumable Media, Users/Roles, Comments Moderation, and WXR 1.2 Import/Export.",
+        "status": "draft",
+        "visibility": "public",
+        "comment_status": "open",
+        "blocks": [
+          {
+            "id": "blk_1_7b0ef51c63",
+            "type": "paragraph",
+            "text": "Delivered WordPress-level administrative workflows, per-user Screen Options, autosave \u0026 stale-update conflict recovery, resumable chunked uploads, PBKDF2 user/role management, threaded comment moderation, WXR 1.2 XML import/export, and Site Health."
+          }
+        ],
+        "fields": {
+          "semver": "v0.5.0"
+        },
+        "author_id": "usr_admin",
+        "created_at": "2026-11-17T01:49:27.967357Z"
+      }
+    ],
+    "cnt_43c665abdd93eb5919ff194d": [
+      {
+        "revision": 1,
+        "content_id": "cnt_43c665abdd93eb5919ff194d",
+        "title": "Welcome to RawGo Admin V2",
+        "slug": "welcome-to-rawgo-admin-v2",
+        "excerpt": "Unified Application Back-Office, Resource Workflows, Saved Views, Theme Switcher, and Collaborative Block Studio.",
+        "status": "draft",
+        "visibility": "public",
+        "comment_status": "open",
+        "blocks": [
+          {
+            "id": "blk_1_b0e139491e",
+            "type": "heading",
+            "level": 2,
+            "text": "Back-Office + Publishing in One Binary"
+          },
+          {
+            "id": "blk_2_be728d1371",
+            "type": "paragraph",
+            "text": "Manage typed database resources with Saved View tabs and state-machine Workflows, compose structured blocks with live outline \u0026 CRDT collaboration, preview across themes with signed tokens, and audit every mutation with zero node_modules."
+          },
+          {
+            "id": "blk_3_96855aea09",
+            "type": "callout",
+            "text": "Press Cmd+K (or Ctrl+K) anywhere in /admin to launch the global Command Palette, or toggle Light / Dark / Warm workspace themes in the top header.",
+            "tone": "info"
+          },
+          {
+            "id": "blk_4_0d09432afe",
+            "type": "pricing_card",
+            "text": "Enterprise Cluster Edition — SQLite/SQL + Linearizable Raft Replication + WASI Custom Blocks included."
+          },
+          {
+            "id": "blk_5_edc353b939",
+            "type": "code",
+            "text": "panel, _ := admin.New(admin.Config{BrandTitle: \"RawGo Studio\"})\nmux.Handle(\"/admin/\", panel)",
+            "language": "go"
+          }
+        ],
+        "fields": {
+          "featured": true,
+          "seo_title": "Welcome to RawGo Admin V2"
+        },
+        "term_ids": [
+          "trm_9bb734eb21f681fe2d0a50a3",
+          "trm_c12197eaa83548dfd11fe498"
+        ],
+        "author_id": "usr_admin",
+        "change_note": "Seeded V2 launch post",
+        "created_at": "2026-11-17T01:49:27.560965Z"
+      },
+      {
+        "revision": 2,
+        "content_id": "cnt_43c665abdd93eb5919ff194d",
+        "title": "Welcome to RawGo Admin V2",
+        "slug": "welcome-to-rawgo-admin-v2",
+        "excerpt": "Unified Application Back-Office, Resource Workflows, Saved Views, Theme Switcher, and Collaborative Block Studio.",
+        "status": "published",
+        "blocks": [
+          {
+            "id": "blk_1_b0e139491e",
+            "type": "heading",
+            "level": 2,
+            "text": "Back-Office + Publishing in One Binary"
+          },
+          {
+            "id": "blk_2_be728d1371",
+            "type": "paragraph",
+            "text": "Manage typed database resources with Saved View tabs and state-machine Workflows, compose structured blocks with live outline \u0026 CRDT collaboration, preview across themes with signed tokens, and audit every mutation with zero node_modules."
+          },
+          {
+            "id": "blk_3_96855aea09",
+            "type": "callout",
+            "text": "Press Cmd+K (or Ctrl+K) anywhere in /admin to launch the global Command Palette, or toggle Light / Dark / Warm workspace themes in the top header.",
+            "tone": "info"
+          },
+          {
+            "id": "blk_4_0d09432afe",
+            "type": "pricing_card",
+            "text": "Enterprise Cluster Edition — SQLite/SQL + Linearizable Raft Replication + WASI Custom Blocks included."
+          },
+          {
+            "id": "blk_5_edc353b939",
+            "type": "code",
+            "text": "panel, _ := admin.New(admin.Config{BrandTitle: \"RawGo Studio\"})\nmux.Handle(\"/admin/\", panel)",
+            "language": "go"
+          }
+        ],
+        "fields": {
+          "featured": true,
+          "seo_title": "Welcome to RawGo Admin V2"
+        },
+        "author_id": "usr_admin",
+        "change_note": "Workflow transition draft -\u003e published",
+        "created_at": "2026-11-17T01:49:27.605319Z"
+      }
+    ],
+    "cnt_ce10f0da08de0fd6c21a3607": [
+      {
+        "revision": 1,
+        "content_id": "cnt_ce10f0da08de0fd6c21a3607",
+        "title": "Draft: Multi-Region SQLite \u0026 Raft Playbook",
+        "slug": "draft-multi-region-sqlite-raft-playbook",
+        "excerpt": "Deep dive into SQLCMSBackend, Raft ReadIndex consensus, and Peritext/MoveTree CRDT convergence.",
+        "status": "draft",
+        "visibility": "public",
+        "comment_status": "open",
+        "blocks": [
+          {
+            "id": "blk_1_e29fa3eb75",
+            "type": "heading",
+            "level": 2,
+            "text": "Linearizable Publishing \u0026 Signed Previews"
+          },
+          {
+            "id": "blk_2_a22d2844cf",
+            "type": "paragraph",
+            "text": "Open this draft in Block Studio and click 'Preview in Theme' to mint a stateless HMAC-SHA256 preview link across Editorial, Midnight Ops, or Warm Paper themes."
+          }
+        ],
+        "fields": {
+          "featured": false
+        },
+        "term_ids": [
+          "trm_9bb734eb21f681fe2d0a50a3"
+        ],
+        "author_id": "usr_admin",
+        "change_note": "Initial V2 draft",
+        "created_at": "2026-11-17T01:49:27.886273Z"
+      }
+    ]
+  },
+  "autosaves": {
+    "tenant_studio|new:page|usr_admin": {
+      "id": "asv_38d999dbefe1e4c0397cf605",
+      "content_id": "",
+      "content_type": "page",
+      "tenant_id": "tenant_studio",
+      "author_id": "usr_admin",
+      "base_revision": 0,
+      "title": "",
+      "visibility": "public",
+      "comment_status": "open",
+      "blocks": [
+        {
+          "id": "blk_1",
+          "type": "paragraph"
+        },
+        {
+          "id": "blk_1794880674739_2",
+          "type": "heading",
+          "level": 2
+        },
+        {
+          "id": "blk_1794880678084_3",
+          "type": "paragraph"
+        }
+      ],
+      "created_at": "2026-11-17T01:58:01.589577Z",
+      "updated_at": "2026-11-17T01:58:01.589577Z"
+    }
+  },
+  "terms": {
+    "trm_9bb734eb21f681fe2d0a50a3": {
+      "id": "trm_9bb734eb21f681fe2d0a50a3",
+      "taxonomy": "category",
+      "tenant_id": "tenant_studio",
+      "name": "Systems Engineering",
+      "slug": "systems",
+      "description": "Distributed \u0026 compiled Go",
+      "created_at": "2026-11-17T01:49:27.400085Z"
+    },
+    "trm_c12197eaa83548dfd11fe498": {
+      "id": "trm_c12197eaa83548dfd11fe498",
+      "taxonomy": "tag",
+      "tenant_id": "tenant_studio",
+      "name": "Zero Dependencies",
+      "slug": "zero-deps",
+      "created_at": "2026-11-17T01:49:27.480245Z"
+    }
+  },
+  "menus": {
+    "tenant_studio:primary": {
+      "location": "primary",
+      "tenant_id": "tenant_studio",
+      "title": "Primary Header Navigation",
+      "items": [
+        {
+          "id": "mitem_cbe781a33dfb566c5aa72d72",
+          "label": "Home (EN)",
+          "url": "/"
+        },
+        {
+          "id": "mitem_3bb8c071f300033cee9b452f",
+          "label": "Español",
+          "url": "/?lang=es"
+        },
+        {
+          "id": "mitem_f005dc0915d07891d1ccdff8",
+          "label": "Contact Form",
+          "url": "/forms/contact"
+        },
+        {
+          "id": "mitem_daaa603d0ef045255e8bd6c8",
+          "label": "RSS Feed",
+          "url": "/feed.xml"
+        },
+        {
+          "id": "mitem_808a4efc8afe538fba85b170",
+          "label": "JSON Feed",
+          "url": "/feed.json"
+        },
+        {
+          "id": "mitem_c4c565da38d6a6e2f10ec91c",
+          "label": "Admin Dashboard",
+          "url": "/admin"
+        }
+      ],
+      "updated_at": "2026-11-17T01:49:28.26032Z"
+    }
+  },
+  "settings": {},
+  "comments": {
+    "cmt_4a60ac2d3c3fdda755cfb075": {
+      "id": "cmt_4a60ac2d3c3fdda755cfb075",
+      "content_id": "cnt_43c665abdd93eb5919ff194d",
+      "content_type": "post",
+      "content_title": "Welcome to RawGo Admin V2",
+      "content_slug": "welcome-to-rawgo-admin-v2",
+      "tenant_id": "tenant_studio",
+      "author_name": "Grace Hopper",
+      "author_email": "grace@example.org",
+      "author_ip": "127.0.0.1",
+      "body": "Refreshing to see a zero-dependency Go admin with familiar editorial ergonomics!",
+      "rendered_html": "\u003cp\u003eRefreshing to see a zero-dependency Go admin with familiar editorial ergonomics!\u003c/p\u003e\n",
+      "status": "pending",
+      "created_at": "2026-11-17T01:49:28.050127Z",
+      "updated_at": "2026-11-17T02:00:28.107653Z"
+    }
+  },
+  "forms": {
+    "tenant_studio:contact": {
+      "slug": "contact",
+      "tenant_id": "tenant_studio",
+      "title": "Contact Studio \u0026 Partnerships",
+      "description": "Send an inquiry to the engineering team (guarded by honeypot \u0026 rate limiter).",
+      "fields": [
+        {
+          "name": "name",
+          "label": "Full Name",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "email",
+          "label": "Work Email",
+          "type": "email",
+          "required": true
+        },
+        {
+          "name": "message",
+          "label": "Project Details",
+          "type": "textarea",
+          "required": true
+        }
+      ],
+      "submit_label": "Send Inquiry",
+      "success_message": "Thank you — your message is now in the /admin/forms/contact inbox.",
+      "honeypot_field": "_hp_website",
+      "max_submissions_per_minute": 30,
+      "updated_at": "2026-11-17T01:49:28.198691Z"
+    }
+  },
+  "analytics": {
+    "tenant_studio:/": {
+      "key": "tenant_studio:/",
+      "tenant_id": "tenant_studio",
+      "path": "/",
+      "title": "RawGo Studio \u0026 Ops",
+      "views": 1,
+      "unique_visitors": 1,
+      "read_completions": 0,
+      "total_read_seconds": 0,
+      "daily_views": {
+        "2026-11-17": 1
+      },
+      "updated_at": "2026-11-17T01:50:09.672612Z"
+    },
+    "tenant_studio:/posts/welcome-to-rawgo-admin-v2": {
+      "key": "tenant_studio:/posts/welcome-to-rawgo-admin-v2",
+      "tenant_id": "tenant_studio",
+      "content_id": "cnt_43c665abdd93eb5919ff194d",
+      "path": "/posts/welcome-to-rawgo-admin-v2",
+      "title": "Welcome to RawGo Admin V2",
+      "views": 0,
+      "unique_visitors": 0,
+      "read_completions": 3,
+      "total_read_seconds": 225,
+      "updated_at": "2026-11-17T01:49:27.844581Z"
+    }
+  }
+}

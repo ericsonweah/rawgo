@@ -1,0 +1,5 @@
+Source: /tmp/rawgo-audit-applications/examples_rawgo-runtime.log
+    real_frameworks_test.go:412: register rawpy-mvc: context deadline exceeded
+--- FAIL: TestRealCheckedOutFrameworksAndNonWebWorkloadsSimultaneousUnifiedPort (14.95s)
+{"Action": "fail", "Package": "github.com/ericsonweah/rawgo/examples/rawgo-runtime", "Test": "TestRealCheckedOutFrameworksAndNonWebWorkloadsSimultaneousUnifiedPort", "Elapsed": 14.95}
+{"Action": "fail", "Package": "github.com/ericsonweah/rawgo/examples/rawgo-runtime", "Elapsed": 73.781}

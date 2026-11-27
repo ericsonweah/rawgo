@@ -1,0 +1,7 @@
+module github.com/ericsonweah/rawgo/examples/polar-showcase
+
+go 1.26.1
+
+require github.com/ericsonweah/rawgo/primitives/polar v0.2.0
+
+replace github.com/ericsonweah/rawgo/primitives/polar => ../../primitives/polar

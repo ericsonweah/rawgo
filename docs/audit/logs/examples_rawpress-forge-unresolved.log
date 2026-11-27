@@ -1,0 +1,7 @@
+Source: /tmp/rawgo-audit-applications/examples_rawpress-forge.log
+    main_test.go:616: timed out waiting for FORGE_READY_FOR_SIGKILL_AFTER_SYMLINK; stderr=
+--- FAIL: TestForgeRealSubprocessSIGKILLAfterSymlinkReconcilesAndRunsReloadRuntime (5.50s)
+{"Action": "fail", "Package": "github.com/ericsonweah/rawgo/examples/rawpress-forge", "Test": "TestForgeRealSubprocessSIGKILLAfterSymlinkReconcilesAndRunsReloadRuntime", "Elapsed": 5.5}
+    rawpress_runtime_test.go:97: Deployed real RawPress release rel-001 in 2m0.126s (status=pending lastErr="cp -R /Users/ericsonweah/Sites/projects/javascript/node/wordpress/www.rawpress.org/wp-content/plugins/rawpress/src/nexosjs -> /var/folders/40/vbyqdlc14vv7612wv0pr64t00000gn/T/TestRealRawPressReleaseWorkflowCutoverRollbackAndFaults3188689491/001/sites/org-acme/site-rawpress-prod/releases/rel-001/wp-content/plugins/rawpress/src/nexosjs: context deadline exceeded ()" steps=0)
+--- FAIL: TestRealRawPressReleaseWorkflowCutoverRollbackAndFaults (130.08s)
+{"Action": "fail", "Package": "github.com/ericsonweah/rawgo/examples/rawpress-forge", "Test": "TestRealRawPressReleaseWorkflowCutoverRollbackAndFaults", "Elapsed": 130.08}

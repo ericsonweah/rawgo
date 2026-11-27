@@ -1,0 +1,7 @@
+# `github.com/ericsonweah/rawgo/primitives/fountain` (`v0.2.0`)
+
+Zero-dependency Algebraic Coding, Systematic Pre-Coded $\text{GF}(256)$ Inactivation Fountain Codes, LDPC Belief Propagation, and Rateless Fountain Codec engine:
+- **Systematic Pre-Coded Inactivation Fountain Codec over $\text{GF}(256)$ (`systematic_raptor_gf256.go`)**: RaptorQ-style systematic source symbols ($0 \dots K-1$) combined with deterministic LDPC + Vandermonde/Cauchy HDPC pre-code parity rows over $\text{GF}(256) = \text{GF}(2)[x]/(x^8 + x^4 + x^3 + x + 1)$ (`A * C = [0; D]`), unlimited rateless repair symbol generation (`EncodeSymbol`, `EncodeSourceAndRepair`), and peeling + permanent-inactivation $\text{GF}(256)$ Gaussian elimination (`DecodeFromPackets`) achieving 100% deterministic recovery from any $K + 2$ packet subset across 50%+ burst/random packet loss.
+- **Gallager LDPC Soft-Decision Sum-Product Tanner-Graph Decoder (`ldpc_gallager.go`)**: Systematic $\text{GF}(2)$ generator synthesis ($\mathbf{G} \cdot \mathbf{H}^T = \mathbf{0}$) and LLR belief propagation.
+- **Robust Soliton Distribution & Luby Transform (`LT`) Fountain Codec (`fountain.go`)**: Unlimited droplet generation (`LTEncoder`) and hybrid Iterative Peeling + $\text{GF}(2)$ Gaussian Elimination (`LTDecoder`).
+- **Algebraic Syndrome & $\text{GF}(2)[x]$ Polynomial Engine (`fountain.go`)**: Systematic Hamming(7,4) single-bit error correction and $\text{GF}(2)[x]$ polynomial division.

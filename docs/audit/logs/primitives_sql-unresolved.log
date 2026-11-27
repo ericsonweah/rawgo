@@ -1,0 +1,6 @@
+Source: /tmp/rawgo-audit-sql-followup-final/primitives_sql.log
+    postgres_test.go:391: initdb failed: signal: killed
+        performing post-bootstrap initialization ... 
+--- FAIL: TestLivePostgresIntegration (32.11s)
+{"Action": "fail", "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres", "Test": "TestLivePostgresIntegration", "Elapsed": 32.11}
+{"Action": "fail", "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres", "Elapsed": 59.049}

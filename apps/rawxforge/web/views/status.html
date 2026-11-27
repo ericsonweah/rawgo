@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="text-scale" content="scale" />
+  <title>{{.Title}} — Live Service Status</title>
+  <link rel="icon" type="image/x-icon" href="/vendor/vuexy/assets/img/favicon/favicon.ico" />
+  <link rel="stylesheet" href="/vendor/vuexy/assets/vendor/css/core.css" />
+  <link rel="stylesheet" href="/forge/forge.css?v=20261119r5" />
+</head>
+<body class="rf-status-page-body">
+  <a href="#status-main" class="skip-link visually-hidden">Skip to live system status</a>
+
+  <header class="rf-status-page-header border-bottom">
+    <div class="rf-status-page-shell d-flex flex-wrap align-items-center justify-content-between gap-3 py-3">
+      <div>
+        <div class="d-flex align-items-center gap-2">
+          <span class="rf-brand-mark" aria-hidden="true">RX</span>
+          <h1 class="h4 mb-0">{{.Title}}</h1>
+        </div>
+        {{if .Subtitle}}
+        <p class="text-body-secondary small mb-0 mt-1">{{.Subtitle}}</p>
+        {{end}}
+      </div>
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <a href="/status/{{.OrgSlug}}/summary.json" class="btn btn-sm btn-outline-secondary rf-ext-arrow">JSON Feed</a>
+        {{if .SupportURL}}
+        <a href="{{.SupportURL}}" class="btn btn-sm btn-outline-primary rf-ext-arrow">Support</a>
+        {{end}}
+      </div>
+    </div>
+  </header>
+
+  <main id="status-main" class="rf-status-page-shell py-4">
+    <section class="rf-status-banner rf-status-banner-{{.OverallState}} mb-4" aria-labelledby="overall-status-heading">
+      <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <div class="d-flex align-items-center gap-2">
+          {{if eq .OverallState "operational"}}
+          <span class="rf-status-glyph" aria-hidden="true">&#10003;</span>
+          {{else if eq .OverallState "maintenance"}}
+          <span class="rf-status-glyph" aria-hidden="true">&#9888;</span>
+          {{else}}
+          <span class="rf-status-glyph" aria-hidden="true">&#10005;</span>
+          {{end}}
+          <h2 id="overall-status-heading" class="h5 mb-0">{{.OverallLabel}}</h2>
+        </div>
+        <span class="small text-body-secondary">Updated <code>{{.GeneratedAt.Format "2006-01-02 15:04:05 UTC"}}</code></span>
+      </div>
+      {{if .CustomAnnouncement}}
+      <p class="mb-0 mt-2 small">{{.CustomAnnouncement}}</p>
+      {{end}}
+    </section>
+
+    <div class="row g-4">
+      <div class="col-12 col-lg-6">
+        <section class="card rf-surface-card h-100" aria-labelledby="status-envs-heading">
+          <div class="card-header">
+            <h2 id="status-envs-heading" class="h6 mb-0">Managed Environments</h2>
+          </div>
+          <div class="card-body">
+            {{if .Environments}}
+            <ul class="list-unstyled mb-0 d-grid gap-2">
+              {{range .Environments}}
+              <li class="rf-status-row">
+                <div>
+                  <strong>{{.Name}}</strong>
+                  <span class="text-body-secondary small ms-1">({{.Kind}})</span>
+                  {{if and .MaintenanceMode .MaintenanceMessage}}
+                  <div class="small text-body-secondary mt-1">{{.MaintenanceMessage}}</div>
+                  {{end}}
+                </div>
+                {{if eq .State "operational"}}
+                <span class="rf-badge rf-badge-success"><span aria-hidden="true">&#10003;</span> Operational</span>
+                {{else if eq .State "maintenance"}}
+                <span class="rf-badge rf-badge-warning"><span aria-hidden="true">&#9888;</span> Maintenance</span>
+                {{else}}
+                <span class="rf-badge rf-badge-danger"><span aria-hidden="true">&#10005;</span> Degraded</span>
+                {{end}}
+              </li>
+              {{end}}
+            </ul>
+            {{else}}
+            <p class="text-body-secondary small mb-0">No public environments published yet.</p>
+            {{end}}
+          </div>
+        </section>
+      </div>
+
+      <div class="col-12 col-lg-6">
+        <section class="card rf-surface-card h-100" aria-labelledby="status-probes-heading">
+          <div class="card-header">
+            <h2 id="status-probes-heading" class="h6 mb-0">Synthetic Uptime Monitors</h2>
+          </div>
+          <div class="card-body">
+            {{if .Probes}}
+            <ul class="list-unstyled mb-0 d-grid gap-2">
+              {{range .Probes}}
+              <li class="rf-status-row">
+                <div>
+                  <strong>{{.Name}}</strong>
+                  <span class="rf-badge rf-badge-neutral ms-1">{{.Kind}}</span>
+                  {{if and $.ShowProbeLatency (gt .LatencyMS 0.0)}}
+                  <span class="small text-body-secondary d-block">Latency: <code>{{fmtFloat1 .LatencyMS}} ms</code></span>
+                  {{end}}
+                </div>
+                {{if .Healthy}}
+                <span class="rf-badge rf-badge-success"><span aria-hidden="true">&#10003;</span> Healthy</span>
+                {{else}}
+                <span class="rf-badge rf-badge-danger"><span aria-hidden="true">&#10005;</span> Unhealthy</span>
+                {{end}}
+              </li>
+              {{end}}
+            </ul>
+            {{else}}
+            <p class="text-body-secondary small mb-0">No external synthetic monitors published yet.</p>
+            {{end}}
+          </div>
+        </section>
+      </div>
+
+      <div class="col-12">
+        <section class="card rf-surface-card" aria-labelledby="status-timeline-heading">
+          <div class="card-header">
+            <h2 id="status-timeline-heading" class="h6 mb-0">Recent Release &amp; Maintenance Timeline</h2>
+          </div>
+          <div class="card-body">
+            {{if .Timeline}}
+            <ul class="list-unstyled mb-0 d-grid gap-2">
+              {{range .Timeline}}
+              <li class="rf-status-row">
+                <div>
+                  <span class="rf-badge {{if eq .Category "maintenance"}}rf-badge-warning{{else}}rf-badge-info{{end}} me-2">{{.Category}}</span>
+                  <span>{{.Summary}}</span>
+                </div>
+                <span class="small text-body-secondary"><code>{{.Timestamp.Format "2006-01-02 15:04 UTC"}}</code></span>
+              </li>
+              {{end}}
+            </ul>
+            {{else}}
+            <p class="text-body-secondary small mb-0">No recent incidents or maintenance windows recorded.</p>
+            {{end}}
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="rf-status-page-shell py-4 text-center text-body-secondary small border-top mt-4">
+    Powered by RawXForge Zero-Dependency Telemetry — FIRST PRINCIPLE LAB, LLC.
+  </footer>
+</body>
+</html>

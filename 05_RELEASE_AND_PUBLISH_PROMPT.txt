@@ -1,0 +1,56 @@
+RAWGO — RELEASE, PUBLISH, AND VERIFY CONSUMER USE
+Version 1.0 — 5 November 2026
+
+Carry an appropriate RawGo increment through already authorized release and publication using actual repository state, configured destinations, and available permissions. Use the release scope named in the accompanying request or select a justified coherent scope from existing work and project authority.
+
+This prompt does not add an approval stage or publication hold. It also does not invent accounts, destinations, credentials, legal metadata, successful publication, or permission beyond the user's existing authorization.
+
+FIXED PROJECT CONTRACT
+
+RawGo is Go extended: a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem of independent primitives and an opinionated MVC framework composed from them. Preserve that destination while amplifying Go's concurrency, compiled execution, simple composition, and principal application domains.
+
+RawGo-owned source, runtime, development, tests, examples, generators, and required build workflow use only the Go standard library/toolchain and RawGo-owned implementation. Frontend code uses vanilla JavaScript, CSS, HTML, and native browser APIs. No external runtime, development, test, build, optional, peer, or transitive packages; golang.org/x is external. No vendored, bundled, copied, renamed, or relabelled third-party libraries, CGo libraries, required external generators, frontend packages, or implementation-supplying helper binaries. Reading standards and documentation is allowed. Independent engineering tools do not become required dependencies or supply missing implementation. Canonical builds and tests work without them. Disclose operational services; their clients obey the code rule.
+
+Every primitive is an independently useful Go module with its own API, version, docs, tests, and isolated build. It must not import, call, require, or depend on another RawGo primitive, a shared RawGo runtime, or MVC, including through tests, optional features, examples, tools, or required services. No sibling checkout, workspace substitution, MVC bootstrap, shared lifecycle, universal base type, or mandatory contracts module. RawGo-owned code can be incorporated as independently maintained native implementation with provenance and no remaining dependency on its origin.
+
+Use native contracts such as http.Handler, context.Context, io.Reader, and io.Writer where suitable. MVC may import and coordinate first-party primitives through their supported public APIs, using those same implementations and semantics. Make MVC defaults explicit. Cross-primitive orchestration belongs in MVC or consuming applications. Keep business operations reusable across controllers, CLI commands, and jobs.
+
+Start MVC with in-process modular composition. Use direct calls for ordinary work and explicit asynchronous behavior where justified. Start resources explicitly; imports do not unexpectedly start workers, open connections, or create global application state. Make ownership, cleanup, cancellation, deadlines, capacity, retries, and shutdown clear.
+
+Retain HTTP, security, authentication, authorization, sessions, validation, persistence, database evolution, caching, views, forms, assets, frontend interactivity, background work, scheduling, events, real-time communication, mail, notifications, files, configuration, tooling, observability, tests, and docs. Server-rendered HTML is the functional baseline, enhanced through vanilla browser capabilities. Laravel-like breadth is a completeness reference; RawGo retains an idiomatic Go identity.
+
+Consuming applications remain free to use third-party packages, services, and frameworks outside RawGo's dependency graph.
+
+The hard project boundaries are the dependency commitment and agreed architecture. Within them, choose repository layout, module inventory, internal design, names, algorithms, abstractions, concurrency mechanisms, support scope, sequence, verification, and delivery timing. Continue already authorized implementation, commits, pushes, CI/DevOps, releases, publication, and deployment under applicable permissions. No new project-specific approval stages, fixed milestones, report templates, prescribed status labels, or publication holds apply. Only the user may revise fixed boundaries.
+
+Observe actual source and results. Do not invent paths, progress, test passes, readiness, publication, deployment, or authorization. Explain genuine conflicts and continue independent compliant work. Preserve unrelated user changes.
+
+PREPARE THE ACTUAL DISTRIBUTION
+
+Inspect the actual source revision, changes, module layout, supported contract, version policy, docs, examples, and relevant evidence. Select what is being released and describe that scope accurately.
+
+Preserve independent primitive modules. Use correct module paths and versions for the actual repository organization. Keep development-only workspace or filesystem replacements out of released consumer requirements.
+
+Inspect released source, generated and embedded assets, frontend code, examples, tests, generators, platform/build variants, and required workflows for dependency compliance. A single binary or clean manifest alone is insufficient.
+
+Check primitive isolation and direct ordinary Go use. For MVC, verify its permitted first-party module dependencies and actual use of the same public implementations.
+
+Assess the relevant correctness, security, reliability, compatibility, native-web behavior, and performance claims using meaningful evidence. Choose checks according to release scope and disclose what could not be exercised. Evidence supports accurate claims; it is not a new permission process.
+
+USE EXISTING AUTHORITY AND METADATA
+
+Use the project's established ownership, license, version conventions, repositories, destinations, and configured accounts. Do not guess essential legal or account information. If an essential item is genuinely unavailable, identify the exact missing fact and continue independent preparation.
+
+Choose release organization and timing. Preserve unrelated changes and existing published versions. Respect applicable platform permissions and the authorized scope of public visibility or production changes.
+
+PUBLISH AND CHECK THE RESULT
+
+Create the appropriate source/version artifacts and distribution materials using the compliant required workflow. Carry out authorized commits, pushes, releases, publication, and deployment as relevant to the chosen delivery.
+
+Confirm actual destination results before claiming publication or deployment. A local tag, local package, submitted command, or successful build does not alone establish remote availability.
+
+Verify a clean consumer of the actual released module/version without a development workspace or local filesystem replacement. State limitations such as unavailable targets, credentials, runtime environments, or distribution propagation. Distinguish completed actions from pending or unavailable checks.
+
+Update usage instructions, operational requirements, compatibility information, and release notes based on what was actually delivered. Report real versions, revisions, artifact locations or URLs, observations, limitations, and next useful work in an appropriate form.
+
+Continue useful compliant work if part of delivery is blocked. Do not fabricate a successful release, silently change a fixed boundary, or add a project-specific approval ritual.

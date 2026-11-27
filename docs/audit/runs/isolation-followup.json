@@ -1,0 +1,1194 @@
+{
+  "Started": "2026-11-17T03:54:59.539128Z",
+  "Revision": "c3fe183bea547964ebd4d21bc641623156a21799",
+  "WorkingTree": "M README.md\n M docs/ARCHITECTURE.md\n M docs/VERIFICATION.md\n M examples/csa-showcase/go.mod\n M examples/fst-showcase/go.mod\n M examples/fvm-showcase/go.mod\n M examples/knuthbendix-showcase/go.mod\n M examples/mcp-showcase/main.go\n M examples/mcp-showcase/main_test.go\n M examples/processmine-showcase/go.mod\n M examples/provenance-showcase/go.mod\n M examples/rawdesk/app.go\n M examples/sais-showcase/go.mod\n M examples/sdp-showcase/go.mod\n M examples/waf-showcase/go.mod\n M mvc/README.md\n M mvc/cmd/rawgo/main.go\n M mvc/cmd/rawgo/verify_and_inspect.go\n M mvc/core/core.go\n M mvc/packs/ai/ai_test.go\n M mvc/packs/ai/ai_wave10_bridge_test.go\n M mvc/packs/ai/ai_wave6_bridge_test.go\n M mvc/packs/ai/ai_wave7_bridge_test.go\n M mvc/packs/ai/ai_wave8_bridge_test.go\n M mvc/packs/ai/ai_wave9_bridge_test.go\n M mvc/packs/commerce/commerce_wave10_bridge_test.go\n M mvc/packs/commerce/commerce_wave6_bridge_test.go\n M mvc/packs/commerce/commerce_wave7_bridge_test.go\n M mvc/packs/commerce/commerce_wave8_bridge_test.go\n M mvc/packs/commerce/commerce_wave9_bridge_test.go\n M mvc/packs/data/data_wave10_bridge_test.go\n M mvc/packs/data/data_wave6_bridge_test.go\n M mvc/packs/data/data_wave7_bridge_test.go\n M mvc/packs/data/data_wave8_bridge_test.go\n M mvc/packs/data/data_wave9_bridge_test.go\n M mvc/packs/ops/all_packs_test.go\n M mvc/packs/ops/ops_wave10_bridge_test.go\n M mvc/packs/ops/ops_wave7_bridge_test.go\n M mvc/packs/ops/ops_wave8_bridge_test.go\n M mvc/packs/ops/ops_wave9_bridge_test.go\n M mvc/packs/protocol/protocol_wave10_bridge_test.go\n M mvc/packs/protocol/protocol_wave8_bridge_test.go\n M mvc/packs/protocol/protocol_wave9_bridge_test.go\n M mvc/packs/scicomp/scicomp_test.go\n M mvc/packs/scicomp/scicomp_wave10_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave6_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave7_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave8_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave9_bridge_test.go\n M primitives/http/README.md\n M primitives/http/files_uploads_streaming.go\n M primitives/realtime/README.md\n M primitives/unified/PROVENANCE.md\n M primitives/unified/uhttp/files_uploads_streaming.go\n?? docs/AUDIT.md\n?? mvc/cmd/rawgo/audit_integrity_test.go\n?? mvc/core/audit_regression_test.go\n?? mvc/internal/\n?? primitives/http/upload_security_test.go\n?? primitives/realtime/example_test.go\n?? primitives/unified/uhttp/upload_security_test.go\n?? scripts/audit/",
+  "Toolchain": "go version go1.27.3 darwin/amd64",
+  "Platform": "darwin/amd64",
+  "Mode": "isolation",
+  "Results": [
+    {
+      "Module": "primitives/editor",
+      "Status": "fail",
+      "Error": "exit status 1",
+      "Duration": 1536031700,
+      "Commands": [
+        [
+          "go",
+          "mod",
+          "edit",
+          "-json"
+        ],
+        [
+          "go",
+          "list",
+          "-deps",
+          "-test",
+          "-json",
+          "./..."
+        ],
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/var/folders/40/vbyqdlc14vv7612wv0pr64t00000gn/T/rawgo-audit-module-564238926/build/",
+          "./..."
+        ]
+      ],
+      "Log": "primitives_editor.log"
+    },
+    {
+      "Module": "primitives/pm",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 32161531852,
+      "Commands": [
+        [
+          "go",
+          "mod",
+          "edit",
+          "-json"
+        ],
+        [
+          "go",
+          "list",
+          "-deps",
+          "-test",
+          "-json",
+          "./..."
+        ],
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/var/folders/40/vbyqdlc14vv7612wv0pr64t00000gn/T/rawgo-audit-module-2181570850/build/",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "primitives_pm.log"
+    },
+    {
+      "Module": "primitives/sql",
+      "Status": "fail",
+      "Error": "exit status 1",
+      "Duration": 204412394903,
+      "Commands": [
+        [
+          "go",
+          "mod",
+          "edit",
+          "-json"
+        ],
+        [
+          "go",
+          "list",
+          "-deps",
+          "-test",
+          "-json",
+          "./..."
+        ],
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/var/folders/40/vbyqdlc14vv7612wv0pr64t00000gn/T/rawgo-audit-module-3935510074/build/",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "primitives_sql.log"
+    },
+    {
+      "Module": "primitives/sqlite",
+      "Status": "fail",
+      "Error": "exit status 1",
+      "Duration": 843831549,
+      "Commands": [
+        [
+          "go",
+          "mod",
+          "edit",
+          "-json"
+        ],
+        [
+          "go",
+          "list",
+          "-deps",
+          "-test",
+          "-json",
+          "./..."
+        ],
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/var/folders/40/vbyqdlc14vv7612wv0pr64t00000gn/T/rawgo-audit-module-2252114913/build/",
+          "./..."
+        ]
+      ],
+      "Log": "primitives_sqlite.log"
+    }
+  ],
+  "EvidenceNote": "Terminal Go test events retained below; raw diagnostic output remains in the original local directory. Dirty source may differ between attempts. Module passes can include skips and optional branches that log and return.",
+  "TestEvidence": [
+    {
+      "Module": "primitives/editor",
+      "TerminalEvents": []
+    },
+    {
+      "Module": "primitives/pm",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:55:22.663462-07:00",
+          "Action": "skip",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm/cmd/rawgo-pm",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:24.147967-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestLinuxIsolationFailClosedAndCgroupV2SliceAttachment",
+          "Elapsed": 0.1
+        },
+        {
+          "Time": "2026-11-16T20:55:24.148058-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestHelperProcess",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:24.149108-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestProcessSpecValidationRedactionAndDiff",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:24.674095-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestLifecycleStartReadyReloadAndGracefulStop",
+          "Elapsed": 0.52
+        },
+        {
+          "Time": "2026-11-16T20:55:25.262957-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestGracePeriodTimeoutAndEscalatedSigkill",
+          "Elapsed": 0.59
+        },
+        {
+          "Time": "2026-11-16T20:55:26.375194-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestPipeKeeperDefenseAndProcessGroupCleanup",
+          "Elapsed": 1.11
+        },
+        {
+          "Time": "2026-11-16T20:55:27.848598-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestCrashLoopBackoffAndStopCancelsBackoff",
+          "Elapsed": 1.47
+        },
+        {
+          "Time": "2026-11-16T20:55:28.532998-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestLivenessProbeSelfHealingRestart",
+          "Elapsed": 0.68
+        },
+        {
+          "Time": "2026-11-16T20:55:29.440975-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestDependencyDAGWavesAndCycleDetection",
+          "Elapsed": 0.91
+        },
+        {
+          "Time": "2026-11-16T20:55:30.759155-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestDynamicScalingAndRollingRestart",
+          "Elapsed": 1.32
+        },
+        {
+          "Time": "2026-11-16T20:55:31.274308-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestOutputCaptureLogRotationAndBackpressure",
+          "Elapsed": 0.52
+        },
+        {
+          "Time": "2026-11-16T20:55:31.358407-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestStateStoreIntegrityAndOrphanReconciliation",
+          "Elapsed": 0.08
+        },
+        {
+          "Time": "2026-11-16T20:55:31.836536-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestControlServerClientAuthAndCLI",
+          "Elapsed": 0.48
+        },
+        {
+          "Time": "2026-11-16T20:55:32.409913-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestSupervisorDetachRecoverAdoptionAndExclusiveStateLock",
+          "Elapsed": 0.57
+        },
+        {
+          "Time": "2026-11-16T20:55:32.951631-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestResourceQuotaEnforcementKillsRunawayWorkload",
+          "Elapsed": 0.54
+        },
+        {
+          "Time": "2026-11-16T20:55:32.951793-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "TestRolloutSlotTracker",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.952249-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzValidateProcessSpec/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.952304-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzValidateProcessSpec/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.952341-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzValidateProcessSpec/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.952363-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzValidateProcessSpec",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.952503-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzParseManifestAndDAG/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.952634-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzParseManifestAndDAG/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.952747-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzParseManifestAndDAG/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.952781-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzParseManifestAndDAG",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.952883-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzRingLineBuffer/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.952944-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzRingLineBuffer/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.952962-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzRingLineBuffer",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.975705-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzStateStoreSnapshot/seed#0",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:55:32.979116-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzStateStoreSnapshot/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:55:32.97917-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Test": "FuzzStateStoreSnapshot",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:55:32.98138-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/pm",
+          "Elapsed": 10.318
+        }
+      ]
+    },
+    {
+      "Module": "primitives/sql",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T20:56:33.679489-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestGeoResidencyQueryGuardCompilationAndEnforcement",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:56:35.11947-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/cmd/rawgo-sql",
+          "Test": "TestCLIHelpAndValidationGates",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:56:35.120643-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/cmd/rawgo-sql",
+          "Elapsed": 2.892
+        },
+        {
+          "Time": "2026-11-16T20:56:36.464561-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/mysql",
+          "Test": "TestDSNSecurityAndNoSilentTLSDowngrade",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:56:36.464929-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/mysql",
+          "Test": "TestProtocolSequenceAndOversizedPacketLimits",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:56:36.466614-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/mysql",
+          "Test": "TestUnsupportedAndUnencryptedAuthRefusals",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:56:36.466638-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/mysql",
+          "Test": "TestReplayDisciplineAndMidCommitUncertainOutcome",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:56:36.467928-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/mysql",
+          "Elapsed": 1.322
+        },
+        {
+          "Time": "2026-11-16T20:57:00.894101-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestLivePostgres18EndToEndGraduationSuite",
+          "Elapsed": 23.03
+        },
+        {
+          "Time": "2026-11-16T20:57:03.247162-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMySQL84EndToEnd/Auth_TLS_mTLS_UnixSocket_And_Redaction",
+          "Elapsed": 0.26
+        },
+        {
+          "Time": "2026-11-16T20:57:03.913643-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMySQL84EndToEnd/BinaryBinding_HostileInput_ExactTypes_And_LargeBlob",
+          "Elapsed": 0.66
+        },
+        {
+          "Time": "2026-11-16T20:57:04.409691-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMySQL84EndToEnd/BatchInsert_Upsert_DialectReturning_And_StreamingCleanup",
+          "Elapsed": 0.5
+        },
+        {
+          "Time": "2026-11-16T20:57:04.631615-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMySQL84EndToEnd/PoolExhaustion_ConcurrencyRace_And_OutOfBandKillQueryCancel",
+          "Elapsed": 0.22
+        },
+        {
+          "Time": "2026-11-16T20:57:04.958831-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMySQL84EndToEnd/Transactions_Isolation_ReadOnly_Savepoints_And_RealInnoDBDeadlock",
+          "Elapsed": 0.33
+        },
+        {
+          "Time": "2026-11-16T20:57:06.448464-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMySQL84EndToEnd/SafeMigrations_LockExclusion_ChecksumDrift_DirtyInterruption_And_Recovery",
+          "Elapsed": 1.49
+        },
+        {
+          "Time": "2026-11-16T20:57:08.698804-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMySQL84EndToEnd",
+          "Elapsed": 35.02
+        },
+        {
+          "Time": "2026-11-16T20:57:41.821435-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestLivePostgresIntegration",
+          "Elapsed": 40.93
+        },
+        {
+          "Time": "2026-11-16T20:57:42.407773-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestListenNotifyPubSubAndGoroutineHygiene",
+          "Elapsed": 0.59
+        },
+        {
+          "Time": "2026-11-16T20:57:42.427532-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestPipelineMode_16StatementSingleSyncRTT",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:57:42.431712-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestPostgresSQLStateErrorClassificationParity",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:57:42.452287-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestCopyInCopyOutStreamingBinaryPGCopyAndCopyFailRecovery",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:57:42.823156-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestPostgresExtendedQuerySCRAMTLSNumericAndCancelProtocol",
+          "Elapsed": 0.4
+        },
+        {
+          "Time": "2026-11-16T20:57:42.823207-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestBinaryNumericExactEdgeCases",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:42.839612-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestExtendedQueryBinaryAllOIDsAndLRUStatementCache",
+          "Elapsed": 0.02
+        },
+        {
+          "Time": "2026-11-16T20:57:42.840838-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestPGOutputLSNAndReplicationWrappers",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:42.840858-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestPGOutputCodec_MalformedAndTruncatedFramesNeverPanic",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:42.841069-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestPGOutputStreamDecoder_V1AndV2EndToEndAndBoundedLRU",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:42.845089-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestPipelineMode_DialPipelineStatementCacheAndAbortRecovery",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:42.903431-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestCancelRequestTLSConnectionReuseAndSavepointRecovery",
+          "Elapsed": 0.45
+        },
+        {
+          "Time": "2026-11-16T20:57:43.306546-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestSCRAMSHA256PlusChannelBindingAndCredentialHygiene/RejectWrongPasswordAndScrubSecrets",
+          "Elapsed": 0.4
+        },
+        {
+          "Time": "2026-11-16T20:57:43.306618-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestSCRAMSHA256PlusChannelBindingAndCredentialHygiene/ParseDSNErrorNeverEchoesSecret",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:43.438676-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestSCRAMSHA256PlusChannelBindingAndCredentialHygiene/TLS13_SCRAM_PLUS_rsa256",
+          "Elapsed": 0.59
+        },
+        {
+          "Time": "2026-11-16T20:57:43.705411-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestSCRAMSHA256PlusChannelBindingAndCredentialHygiene/RejectChannelBindingDowngradeWhenRequired",
+          "Elapsed": 0.4
+        },
+        {
+          "Time": "2026-11-16T20:57:43.782368-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestSCRAMSHA256PlusChannelBindingAndCredentialHygiene/RejectTamperedServerSignature",
+          "Elapsed": 0.34
+        },
+        {
+          "Time": "2026-11-16T20:57:43.916351-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestSCRAMSHA256PlusChannelBindingAndCredentialHygiene/TLS13_SCRAM_PLUS_ecdsa512",
+          "Elapsed": 0.21
+        },
+        {
+          "Time": "2026-11-16T20:57:44.063856-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestSCRAMSHA256PlusChannelBindingAndCredentialHygiene/TLS13_SCRAM_PLUS_ed25519",
+          "Elapsed": 0.21
+        },
+        {
+          "Time": "2026-11-16T20:57:44.063905-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestSCRAMSHA256PlusChannelBindingAndCredentialHygiene/TLS13_SCRAM_PLUS_ecdsa384",
+          "Elapsed": 0.15
+        },
+        {
+          "Time": "2026-11-16T20:57:44.063921-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "TestSCRAMSHA256PlusChannelBindingAndCredentialHygiene",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:44.14883-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "FuzzPostgresWireProtocol/seed#0",
+          "Elapsed": 0.08
+        },
+        {
+          "Time": "2026-11-16T20:57:44.207684-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "FuzzPostgresWireProtocol/seed#1",
+          "Elapsed": 0.06
+        },
+        {
+          "Time": "2026-11-16T20:57:44.269024-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "FuzzPostgresWireProtocol/seed#2",
+          "Elapsed": 0.06
+        },
+        {
+          "Time": "2026-11-16T20:57:44.329671-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "FuzzPostgresWireProtocol/seed#3",
+          "Elapsed": 0.06
+        },
+        {
+          "Time": "2026-11-16T20:57:44.39063-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "FuzzPostgresWireProtocol/seed#4",
+          "Elapsed": 0.06
+        },
+        {
+          "Time": "2026-11-16T20:57:44.390653-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "FuzzPostgresWireProtocol",
+          "Elapsed": 0.33
+        },
+        {
+          "Time": "2026-11-16T20:57:44.390767-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "FuzzPostgresBinaryNumericAndArrays/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:44.390807-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "FuzzPostgresBinaryNumericAndArrays/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:44.390861-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "FuzzPostgresBinaryNumericAndArrays/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:44.390885-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "FuzzPostgresBinaryNumericAndArrays/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:44.390901-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Test": "FuzzPostgresBinaryNumericAndArrays",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:57:44.392641-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql/postgres",
+          "Elapsed": 67.9
+        },
+        {
+          "Time": "2026-11-16T20:57:57.00028-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMariaDB12EndToEnd/Auth_TLS_mTLS_UnixSocket_And_Redaction",
+          "Elapsed": 0.07
+        },
+        {
+          "Time": "2026-11-16T20:57:57.987961-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMariaDB12EndToEnd/BinaryBinding_HostileInput_ExactTypes_And_LargeBlob",
+          "Elapsed": 0.98
+        },
+        {
+          "Time": "2026-11-16T20:57:58.535925-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMariaDB12EndToEnd/BatchInsert_Upsert_DialectReturning_And_StreamingCleanup",
+          "Elapsed": 0.55
+        },
+        {
+          "Time": "2026-11-16T20:57:58.765899-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMariaDB12EndToEnd/PoolExhaustion_ConcurrencyRace_And_OutOfBandKillQueryCancel",
+          "Elapsed": 0.23
+        },
+        {
+          "Time": "2026-11-16T20:57:59.125331-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMariaDB12EndToEnd/Transactions_Isolation_ReadOnly_Savepoints_And_RealInnoDBDeadlock",
+          "Elapsed": 0.36
+        },
+        {
+          "Time": "2026-11-16T20:58:02.896608-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMariaDB12EndToEnd/SafeMigrations_LockExclusion_ChecksumDrift_DirtyInterruption_And_Recovery",
+          "Elapsed": 3.77
+        },
+        {
+          "Time": "2026-11-16T20:58:04.915438-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRealMariaDB12EndToEnd",
+          "Elapsed": 56.21
+        },
+        {
+          "Time": "2026-11-16T20:58:33.196598-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestLiveMySQL84AndMariaDB12_ORMFullWorkflow/MySQL84",
+          "Elapsed": 28.28
+        },
+        {
+          "Time": "2026-11-16T20:58:58.442005-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestLiveMySQL84AndMariaDB12_ORMFullWorkflow/MariaDB12",
+          "Elapsed": 25.24
+        },
+        {
+          "Time": "2026-11-16T20:58:58.442066-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestLiveMySQL84AndMariaDB12_ORMFullWorkflow",
+          "Elapsed": 53.53
+        },
+        {
+          "Time": "2026-11-16T20:58:58.442771-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestDecimalExactnessAndArithmetic",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.443397-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestORMReproducer3_UnambiguousWritesAndGuards",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.44366-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestORMReproducer4_TransactionBindingHooksAndAfterCommit",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.445156-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestReplicaRouter_ORMModelIntegration",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.446682-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestReplicaRouter_CircuitBreakerAndReplicaErrorFallback",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.450345-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestReplicaRouter_WeightedRoundRobinAndLowestInFlight",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.475945-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestReplicaRouter_CausalReadYourWritesAndZeroStaleReads",
+          "Elapsed": 0.03
+        },
+        {
+          "Time": "2026-11-16T20:58:58.476312-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestReplicaRouter_ConfigValidationAndPrimaryRoutingRules",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.476903-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestUpgrade6_ModelLevelAfterCommitObserversAndNestedSavepoints",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.477672-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestUpgrade6_SQLiteDialectCompilationORMChangesetAndPreload",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.478951-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestORMReproducer5_TransparencyTenantsPaginationAndCompiledPlan",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.480166-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestORMReproducer2_ImmutableQueryReuseAndRaceSafety",
+          "Elapsed": 0.04
+        },
+        {
+          "Time": "2026-11-16T20:58:58.482888-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestORMReproducer1_RelationsAndQueryBudgets",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.483185-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestRedactionAndObserverPanicSafety",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.483736-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestComposableQueriesSafetyAndDialectDifferences",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.483769-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestDialectLexicalRebindAndSplitStatements",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484025-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestNullAndJSONColumnSemantics",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484062-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "TestHandleOwnershipMapperStrictnessAndUncertainCommit",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484302-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzRebind/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484342-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzRebind/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484379-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzRebind/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484413-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzRebind/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484466-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzRebind/seed#4",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484487-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzRebind",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484577-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzSplitStatements/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484614-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzSplitStatements/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484675-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzSplitStatements/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484707-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzSplitStatements/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484732-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzSplitStatements",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484846-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.484888-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485005-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485096-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485141-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#4",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485192-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#5",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.48523-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#6",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485316-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#7",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.48538-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#8",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485415-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#9",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485445-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#10",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485531-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal/seed#11",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485548-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzParseDecimal",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485599-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzRedactDSN/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485687-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzRedactDSN/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485767-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzRedactDSN/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485851-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzRedactDSN/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.485871-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzRedactDSN",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.4862-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzORMIdentifiersAndCursors/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.486274-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzORMIdentifiersAndCursors/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.486311-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzORMIdentifiersAndCursors/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.486426-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzORMIdentifiersAndCursors/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.486445-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Test": "FuzzORMIdentifiersAndCursors",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T20:58:58.492498-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sql",
+          "Elapsed": 146.261
+        }
+      ]
+    },
+    {
+      "Module": "primitives/sqlite",
+      "TerminalEvents": []
+    }
+  ]
+}

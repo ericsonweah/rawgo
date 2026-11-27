@@ -1,0 +1,607 @@
+{
+  "Started": "2026-11-17T04:05:02.314652Z",
+  "Revision": "c3fe183bea547964ebd4d21bc641623156a21799",
+  "WorkingTree": "M README.md\n M docs/ARCHITECTURE.md\n M docs/VERIFICATION.md\n M examples/csa-showcase/go.mod\n M examples/fst-showcase/go.mod\n M examples/fvm-showcase/go.mod\n M examples/knuthbendix-showcase/go.mod\n M examples/mcp-showcase/main.go\n M examples/mcp-showcase/main_test.go\n M examples/processmine-showcase/go.mod\n M examples/provenance-showcase/go.mod\n M examples/rawdesk/app.go\n M examples/sais-showcase/go.mod\n M examples/sdp-showcase/go.mod\n M examples/sovereign-aerospace/main.go\n M examples/sovereign-lyapunov-flight/main.go\n M examples/sovereign-lyapunov-flight/main_test.go\n M examples/sovereign-planarity-kuratowski/main.go\n M examples/spatial-showcase/main.go\n M examples/sqlite-showcase/main_test.go\n M examples/tutte-showcase/main.go\n M examples/waf-showcase/go.mod\n M mvc/README.md\n M mvc/cmd/rawgo/main.go\n M mvc/cmd/rawgo/verify_and_inspect.go\n M mvc/core/core.go\n M mvc/mvc.go\n M mvc/packs/ai/ai_test.go\n M mvc/packs/ai/ai_wave10_bridge_test.go\n M mvc/packs/ai/ai_wave6_bridge_test.go\n M mvc/packs/ai/ai_wave7_bridge_test.go\n M mvc/packs/ai/ai_wave8_bridge_test.go\n M mvc/packs/ai/ai_wave9_bridge_test.go\n M mvc/packs/commerce/commerce_wave10_bridge_test.go\n M mvc/packs/commerce/commerce_wave6_bridge_test.go\n M mvc/packs/commerce/commerce_wave7_bridge_test.go\n M mvc/packs/commerce/commerce_wave8_bridge_test.go\n M mvc/packs/commerce/commerce_wave9_bridge_test.go\n M mvc/packs/data/data_wave10_bridge_test.go\n M mvc/packs/data/data_wave6_bridge_test.go\n M mvc/packs/data/data_wave7_bridge_test.go\n M mvc/packs/data/data_wave8_bridge_test.go\n M mvc/packs/data/data_wave9_bridge_test.go\n M mvc/packs/ops/all_packs_test.go\n M mvc/packs/ops/ops_wave10_bridge_test.go\n M mvc/packs/ops/ops_wave7_bridge_test.go\n M mvc/packs/ops/ops_wave8_bridge_test.go\n M mvc/packs/ops/ops_wave9_bridge_test.go\n M mvc/packs/protocol/protocol_wave10_bridge_test.go\n M mvc/packs/protocol/protocol_wave8_bridge_test.go\n M mvc/packs/protocol/protocol_wave9_bridge_test.go\n M mvc/packs/scicomp/scicomp_test.go\n M mvc/packs/scicomp/scicomp_wave10_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave6_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave7_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave8_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave9_bridge_test.go\n M primitives/http/README.md\n M primitives/http/files_uploads_streaming.go\n M primitives/realtime/README.md\n M primitives/unified/PROVENANCE.md\n M primitives/unified/uhttp/files_uploads_streaming.go\n?? docs/AUDIT.md\n?? mvc/audit_security_test.go\n?? mvc/cmd/rawgo/audit_integrity_test.go\n?? mvc/core/audit_regression_test.go\n?? mvc/internal/\n?? primitives/http/upload_security_test.go\n?? primitives/realtime/example_test.go\n?? primitives/unified/uhttp/upload_security_test.go\n?? scripts/audit/",
+  "Toolchain": "go version go1.27.3 darwin/amd64",
+  "Platform": "darwin/amd64",
+  "Mode": "test",
+  "Results": [
+    {
+      "Module": "examples/epistemic-quant-lab",
+      "Status": "fail",
+      "Error": "exit status 1",
+      "Duration": 188165345111,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_epistemic-quant-lab.log"
+    },
+    {
+      "Module": "examples/global-fx-treasury",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 441076109873,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_global-fx-treasury.log"
+    },
+    {
+      "Module": "examples/js-showcase",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 19514362697,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_js-showcase.log"
+    },
+    {
+      "Module": "examples/opsboard",
+      "Status": "fail",
+      "Error": "exit status 1",
+      "Duration": 220319897894,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_opsboard.log"
+    },
+    {
+      "Module": "examples/rawx-cloud",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 100860755282,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_rawx-cloud.log"
+    },
+    {
+      "Module": "examples/sovereign-lyapunov-flight",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 9061850776,
+      "Commands": [
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "examples_sovereign-lyapunov-flight.log"
+    }
+  ],
+  "EvidenceNote": "Terminal Go test events retained below; raw diagnostic output remains in the original local directory. Dirty source may differ between attempts. Module passes can include skips and optional branches that log and return.",
+  "TestEvidence": [
+    {
+      "Module": "examples/epistemic-quant-lab",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T21:05:58.348254-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab",
+          "Test": "TestStandaloneZeroMVCImportsAST",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:06:03.452467-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab",
+          "Test": "TestStandaloneAndMVCFullParityOverUnifiedPort",
+          "Elapsed": 5.1
+        },
+        {
+          "Time": "2026-11-16T21:06:03.84344-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab",
+          "Test": "TestModularCorePlusPartVIPacksComposition",
+          "Elapsed": 0.39
+        },
+        {
+          "Time": "2026-11-16T21:06:03.849314-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab",
+          "Elapsed": 9.91
+        },
+        {
+          "Time": "2026-11-16T21:06:22.077904-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Test": "TestRunFrontierV1120EvaluationBitExactDeterminismAndObservatory10Panels",
+          "Elapsed": 26.67
+        },
+        {
+          "Time": "2026-11-16T21:06:44.459909-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Test": "TestRunFrontierV1150EvaluationBitExactDeterminismAndObservatory11Panels",
+          "Elapsed": 22.38
+        },
+        {
+          "Time": "2026-11-16T21:07:07.982536-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Test": "TestExecuteFrontierV160SuiteBitExactDeterminismAndObservatory7Panels",
+          "Elapsed": 23.52
+        },
+        {
+          "Time": "2026-11-16T21:07:39.719891-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Test": "TestExecuteFrontierV170SuiteBitExactDeterminismAndObservatory8Panels",
+          "Elapsed": 31.74
+        },
+        {
+          "Time": "2026-11-16T21:08:10.401542-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Test": "TestRunFrontierV180EvaluationBitExactDeterminismAndObservatory9Panels",
+          "Elapsed": 30.68
+        },
+        {
+          "Time": "2026-11-16T21:08:10.419711-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone",
+          "Elapsed": 136.474
+        }
+      ]
+    },
+    {
+      "Module": "examples/global-fx-treasury",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T21:09:04.147635-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Test": "TestStandaloneZeroMVCImportsAST",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:09:52.427199-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Test": "TestStandaloneTreasuryV150IsolationFRTBPacs004SQLiteStrictAndZKPSolvency",
+          "Elapsed": 48.28
+        },
+        {
+          "Time": "2026-11-16T21:10:00.590036-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Test": "TestGlobalFXTreasuryDemoStandaloneMVCParityAndMultiprotocol",
+          "Elapsed": 54.08
+        },
+        {
+          "Time": "2026-11-16T21:10:28.302085-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Test": "TestGlobalFXTreasuryFAPI2JARPARRARDPoPTradeExecutionAndIsomorphicBlade",
+          "Elapsed": 27.71
+        },
+        {
+          "Time": "2026-11-16T21:10:39.801614-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Test": "TestStandaloneTreasuryV160Pillar1IntradaySQLiteVecFROSTAndMPC",
+          "Elapsed": 47.37
+        },
+        {
+          "Time": "2026-11-16T21:10:45.347009-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Test": "TestStandaloneTreasuryV1120UnificationAllPillarsAndDeterminism",
+          "Elapsed": 5.54
+        },
+        {
+          "Time": "2026-11-16T21:10:54.726741-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Test": "TestGlobalFXTreasuryEncryptedJARAndOpenID4VCISDJWTStanding",
+          "Elapsed": 26.42
+        },
+        {
+          "Time": "2026-11-16T21:10:55.277764-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Test": "TestGlobalFXTreasuryExportOpsBundleAndVerify",
+          "Elapsed": 0.55
+        },
+        {
+          "Time": "2026-11-16T21:11:08.576813-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Test": "TestStandaloneTreasuryServerV1120HTTPWSTCP",
+          "Elapsed": 23.23
+        },
+        {
+          "Time": "2026-11-16T21:11:11.073953-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Test": "TestStandaloneTreasuryV170UnificationAllPillarsAndDeterminism",
+          "Elapsed": 2.5
+        },
+        {
+          "Time": "2026-11-16T21:11:22.860636-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Test": "TestGlobalFXTreasuryV090NettingCSAMarginOpenID4VPAndRFC9421",
+          "Elapsed": 27.58
+        },
+        {
+          "Time": "2026-11-16T21:11:38.672162-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Test": "TestStandaloneTreasuryServerV170HTTPWSTCP",
+          "Elapsed": 27.6
+        },
+        {
+          "Time": "2026-11-16T21:11:54.743518-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Test": "TestStandaloneTreasuryV180UnificationAllPillarsAndDeterminism",
+          "Elapsed": 16.07
+        },
+        {
+          "Time": "2026-11-16T21:12:15.483169-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Test": "TestGlobalFXTreasuryV150FRTBPacs004SQLiteStrictZKPSolvencyGNAPAndHedging",
+          "Elapsed": 52.62
+        },
+        {
+          "Time": "2026-11-16T21:12:23.197145-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Test": "TestStandaloneTreasuryServerV180HTTPWSTCP",
+          "Elapsed": 28.45
+        },
+        {
+          "Time": "2026-11-16T21:12:26.971082-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Test": "TestStandaloneTreasuryWave10SecuritizationFloorCWTMLSAllPillarsAndDeterminism",
+          "Elapsed": 3.77
+        },
+        {
+          "Time": "2026-11-16T21:12:50.420069-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Test": "TestStandaloneTreasuryServerWave10MultiprotocolEndpoints",
+          "Elapsed": 23.45
+        },
+        {
+          "Time": "2026-11-16T21:12:50.426833-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone",
+          "Elapsed": 227.204
+        },
+        {
+          "Time": "2026-11-16T21:13:00.126455-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Test": "TestGlobalFXTreasuryV160Pillar1IntradaySQLiteVecFROSTMPCAndSCIMSSFRevocation",
+          "Elapsed": 44.64
+        },
+        {
+          "Time": "2026-11-16T21:13:34.090801-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Test": "TestGlobalFXTreasuryV170UnificationStandaloneMVCParity",
+          "Elapsed": 33.96
+        },
+        {
+          "Time": "2026-11-16T21:14:16.896649-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Test": "TestGlobalFXTreasuryV180UnificationStandaloneMVCParity",
+          "Elapsed": 42.8
+        },
+        {
+          "Time": "2026-11-16T21:14:54.555756-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Test": "TestGlobalFXTreasuryV1120UnificationStandaloneMVCParity",
+          "Elapsed": 37.66
+        },
+        {
+          "Time": "2026-11-16T21:15:31.363967-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Test": "TestGlobalFXTreasuryV1150SecuritizationFloorCWTMLSStandaloneMVCParity",
+          "Elapsed": 36.81
+        },
+        {
+          "Time": "2026-11-16T21:15:31.388046-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/global-fx-treasury",
+          "Elapsed": 388.161
+        }
+      ]
+    },
+    {
+      "Module": "examples/js-showcase",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T21:15:39.720706-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/js-showcase",
+          "Test": "TestShowcaseEndToEndHTTP",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T21:15:49.789942-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/js-showcase",
+          "Test": "TestShowcaseInHeadlessBrowser",
+          "Elapsed": 10.07
+        },
+        {
+          "Time": "2026-11-16T21:15:49.791155-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/js-showcase",
+          "Elapsed": 11.05
+        }
+      ]
+    },
+    {
+      "Module": "examples/opsboard",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T21:17:29.562189-07:00",
+          "Action": "skip",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard/cmd/opsboard",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:17:35.204119-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Test": "TestFullStackEndToEndAndNegativePathMatrix",
+          "Elapsed": 11.24
+        },
+        {
+          "Time": "2026-11-16T21:18:14.758192-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Test": "TestBrowserDOMRenderingWithAndWithoutJS",
+          "Elapsed": 39.55
+        },
+        {
+          "Time": "2026-11-16T21:18:36.622367-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Test": "TestOpsBoardFullIsomorphicStackAndHeadlessChrome",
+          "Elapsed": 21.86
+        },
+        {
+          "Time": "2026-11-16T21:19:03.545582-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Test": "TestAuthenticatedEditWorkflowEndToEndCLIAndBrowserParity",
+          "Elapsed": 26.92
+        },
+        {
+          "Time": "2026-11-16T21:19:27.889291-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Test": "TestOpsBoardSingleSourceCanonicalViewEditAndBrowserHydrationLifecycle",
+          "Elapsed": 24.34
+        },
+        {
+          "Time": "2026-11-16T21:19:27.906855-07:00",
+          "Action": "fail",
+          "Package": "github.com/ericsonweah/rawgo/examples/opsboard",
+          "Elapsed": 126.239
+        }
+      ]
+    },
+    {
+      "Module": "examples/rawx-cloud",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T21:20:21.328184-07:00",
+          "Action": "skip",
+          "Package": "github.com/ericsonweah/rawgo/examples/rawx-cloud/cmd/cloud-workload",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:20:21.328246-07:00",
+          "Action": "skip",
+          "Package": "github.com/ericsonweah/rawgo/examples/rawx-cloud/cmd/rawx-cloud",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:20:21.32827-07:00",
+          "Action": "skip",
+          "Package": "github.com/ericsonweah/rawgo/examples/rawx-cloud/metering",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:20:21.328302-07:00",
+          "Action": "skip",
+          "Package": "github.com/ericsonweah/rawgo/examples/rawx-cloud/platform",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:20:46.350917-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/rawx-cloud",
+          "Test": "TestBenchmark_RepresentativeConcurrency_Saturation_RolloutRecovery_AndLeakAudit",
+          "Elapsed": 21.97
+        },
+        {
+          "Time": "2026-11-16T21:21:04.665024-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/rawx-cloud",
+          "Test": "TestGate3_RawXCloud_TwoTenantIsolation_Quotas_MeteringReconciliation_BackupRestore_AndTeardown",
+          "Elapsed": 18.31
+        },
+        {
+          "Time": "2026-11-16T21:21:10.35952-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/rawx-cloud",
+          "Test": "TestMultiEcosystemAndUntrustedIsolation",
+          "Elapsed": 5.69
+        },
+        {
+          "Time": "2026-11-16T21:21:10.379766-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/rawx-cloud",
+          "Elapsed": 49.053
+        }
+      ]
+    },
+    {
+      "Module": "examples/sovereign-lyapunov-flight",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T21:21:21.39044-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sovereign-lyapunov-flight",
+          "Test": "TestBuildLyapunovFlightReport",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:21:21.393423-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sovereign-lyapunov-flight",
+          "Test": "TestLyapunovFlightHTTPServer",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:21:21.394933-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/examples/sovereign-lyapunov-flight",
+          "Elapsed": 0.808
+        }
+      ]
+    }
+  ]
+}

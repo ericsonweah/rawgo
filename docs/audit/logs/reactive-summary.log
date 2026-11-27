@@ -1,0 +1,50 @@
+✔ SSR request cleanup failure still closes its owned runtime and remaining resources (174.709792ms)
+✔ SSR shutdown retains both request and owned runtime cleanup failures (1.758134ms)
+✔ SSR concurrent close callers share the full owned runtime cleanup outcome (1.457366ms)
+✔ SSR close cancels its scope immediately and coalesces reentrant abort listeners (1.458376ms)
+✔ SSR cleanup failure leaves an injected runtime owned by its caller (2.776741ms)
+✔ SSR string render and cleanup failures both remain observable (2.266365ms)
+✔ SSR stream render and cleanup failures both remain observable (1.089656ms)
+✔ early SSR stream termination closes its request scope and owned runtime once (2.453391ms)
+✔ IndexedDB driver close releases its channel without opening an unused database and permits explicit reopen (60.355331ms)
+✔ IndexedDB driver close waits for an existing open and new operations reopen after that close (3.882739ms)
+✔ IndexedDB broadcast subscription filters native MessageEvent payloads and detaches on unsubscribe (191.008165ms)
+✔ custom-element connection retains the own reactive accessor and property writes update component props (168.233276ms)
+✔ custom-element constructor upgrades a preexisting own data property ahead of initial attributes (5.531731ms)
+✔ an explicit property write before connection supersedes the pre-upgrade property value (1.895574ms)
+⚡ VanillaBlade Engine v3 (Isomorphic) Initialized
+⚡ VanillaBlade Engine v3 (Isomorphic) Initialized
+✔ safe expression interpreter evaluates fluent expressions without eval (23.446744ms)
+✔ SSR state serialization rejects dangerous keys and escapes script-breaking text (2.045648ms)
+✔ security policy rejects dangerous URLs and supports explicit trusted values (1.47625ms)
+✔ Blade compatibility remains raw while strict profile escapes interpolation (66.642274ms)
+ℹ tests 259
+ℹ suites 0
+ℹ pass 259
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 14646.384701
+⚡ VanillaBlade Engine v3 (Isomorphic) Initialized
+
+[34m[1m🧪 Suite: Core Compilation & Regex Parsing[0m
+
+[34m[1m🧪 Suite: Control Structures Edge Cases[0m
+
+[34m[1m🧪 Suite: Advanced Features & Helpers[0m
+  [32m✔ Compiles basic interpolation[0m
+  [32m✔ Handles strings with quotes inside interpolation[0m
+  [32m✔ Handles objects with braces inside interpolation[0m
+  [32m✔ Escapes HTML by default[0m
+  [32m✔ Compiles @if with complex logic[0m
+  [32m✔ Compiles @if with strings containing parentheses[0m
+  [32m✔ Compiles @foreach with complex whitespace[0m
+  [32m✔ Compiles nested directives[0m
+  [32m✔ Handles @error directive (mocked)[0m
+  [32m✔ Handles Custom Directives[0m
+  [32m✔ Handles Custom Directive with arguments containing commas[0m
+
+[1m--- Summary ---[0m
+[32mPassed: 11[0m
+[34mAll tests passed! 🚀[0m

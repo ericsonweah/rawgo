@@ -1,0 +1,64 @@
+@extends('layouts.app')
+@section('content')
+<section class="raw-card" style="max-inline-size: 460px; margin-inline: auto;">
+  <h1>Sign In to OpsBoard</h1>
+  <form method="POST" action="/login">
+    @csrf
+    <div class="field">
+      <label for="email">Work Email Address</label>
+      <span id="email-hint" class="hint">Format: alice@ops.rawgo.local</span>
+      <input
+        type="email"
+        id="email"
+        name="email"
+        value="{{ old('email', '') }}"
+        autocomplete="username webauthn"
+        spellcheck="false"
+        enterkeyhint="next"
+        required
+        aria-describedby="email-hint"
+        {{ ariaInvalid('email') }}
+      >
+      <div id="email-error" @class(['error-msg', 'server-error' => hasError('email')])>
+        <span aria-hidden="true">❌</span>
+        @error('email')
+          {{ $message }}
+        @else
+          Please enter a valid email address.
+        @enderror
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="password">Password</label>
+      <div style="display:flex; gap:0.5rem; align-items:center;">
+        <input
+          type="password"
+          id="password"
+          name="password"
+          autocomplete="current-password"
+          enterkeyhint="done"
+          required
+          {{ ariaInvalid('password') }}
+        >
+        <button type="button" class="secondary" data-raw-toggle-password="#password" aria-pressed="false">Show password</button>
+      </div>
+      <div id="password-error" @class(['error-msg', 'server-error' => hasError('password')])>
+        <span aria-hidden="true">❌</span>
+        @error('password')
+          {{ $message }}
+        @else
+          Password is required.
+        @enderror
+      </div>
+    </div>
+
+    <button type="submit">Sign In</button>
+  </form>
+  <div id="opsboard-passkey-sso-actions" style="margin-block-start:1rem; padding-block-start:0.75rem; border-block-start:1px solid var(--raw-border, #cbd5e1); display:flex; flex-wrap:wrap; gap:0.5rem;">
+    <button type="button" id="btn-passkey-login" class="secondary" hidden>Sign in with a passkey</button>
+    <a href="/api/auth/oauth/github/start?return_to=/dashboard" class="raw-btn secondary" data-raw-navigate="false">Continue with GitHub</a>
+    <a href="/api/auth/oauth/google/start?return_to=/dashboard" class="raw-btn secondary" data-raw-navigate="false">Continue with Google</a>
+  </div>
+</section>
+@endsection

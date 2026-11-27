@@ -1,0 +1,61 @@
+/* ==========================================================================
+   Layer: reset & base (Scoped Coexistence Mode)
+   Applies box-sizing and baseline typography ONLY inside .raw-scope or
+   [data-raw-scope] containers so unrelated host-page styles remain untouched.
+   ========================================================================== */
+@layer reset {
+  :where(.raw-scope, [data-raw-scope]),
+  :where(.raw-scope, [data-raw-scope]) :where(*, *::before, *::after) {
+    box-sizing: border-box;
+  }
+
+  :where(.raw-scope, [data-raw-scope]) :where(img, picture, video, canvas, svg) {
+    display: block;
+    max-inline-size: 100%;
+    block-size: auto;
+  }
+
+  :where(.raw-scope, [data-raw-scope]) :where(button, input, optgroup, select, textarea) {
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+  }
+
+  :where(.raw-scope, [data-raw-scope]) :where(p, h1, h2, h3, h4, h5, h6) {
+    overflow-wrap: break-word;
+    margin-block-start: 0;
+  }
+}
+
+@layer base {
+  :where(.raw-scope, [data-raw-scope]) {
+    font-family: var(--raw-font-sans);
+    font-size: var(--raw-text-base);
+    line-height: var(--raw-leading-normal);
+    background-color: var(--raw-bg);
+    color: var(--raw-text);
+    accent-color: var(--raw-primary);
+    caret-color: var(--raw-primary);
+  }
+
+  :where(.raw-scope, [data-raw-scope]) :where(h1, h2, h3, h4, h5, h6) {
+    line-height: var(--raw-leading-tight);
+    font-weight: var(--raw-weight-bold);
+    margin-block-end: var(--raw-space-3);
+  }
+
+  :where(.raw-scope, [data-raw-scope]) :where(h1) { font-size: var(--raw-text-3xl); }
+  :where(.raw-scope, [data-raw-scope]) :where(h2) { font-size: var(--raw-text-2xl); }
+  :where(.raw-scope, [data-raw-scope]) :where(h3) { font-size: var(--raw-text-xl); }
+  :where(.raw-scope, [data-raw-scope]) :where(h4) { font-size: var(--raw-text-lg); }
+
+  :where(.raw-scope, [data-raw-scope]) :where(p) {
+    max-inline-size: var(--raw-measure-prose);
+    margin-block-end: var(--raw-space-4);
+  }
+
+  :where(.raw-scope, [data-raw-scope]) :where(code, kbd, samp, pre) {
+    font-family: var(--raw-font-mono);
+    font-size: 0.925em;
+  }
+}

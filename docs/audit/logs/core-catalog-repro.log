@@ -1,0 +1,7 @@
+--- FAIL: TestAuditCoreCatalogMatchesModuleRequirements (0.00s)
+    audit_regression_test.go:38: router catalog version v0.2.0 differs from required version v0.3.0
+    audit_regression_test.go:38: view catalog version v0.1.0 differs from required version v0.2.0
+    audit_regression_test.go:38: event catalog version v0.1.0 differs from required version v0.2.0
+FAIL
+FAIL	github.com/ericsonweah/rawgo/mvc/core	0.917s
+FAIL

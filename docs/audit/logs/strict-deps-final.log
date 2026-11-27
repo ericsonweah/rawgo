@@ -1,0 +1,1 @@
+verify-deps PASSED (242847ms, workers=2): 301 standalone primitives verified with 0 external/sibling dependencies; MVC and 473 example modules verified with 0 third-party dependencies (4009 .go files AST-audited across all build tags, 655 .js/.mjs files audited).

@@ -1,0 +1,142 @@
+/* ==========================================================================
+   Layer: themes
+   Light/Dark Local Theme Scopes, @scope Isolation, High-Contrast & Forced-Colors
+   ========================================================================== */
+@layer themes {
+  /* Explicit Light Theme Scope */
+  .raw-theme-light,
+  [data-raw-theme="light"],
+  [data-theme="light"] {
+    color-scheme: light;
+    --raw-bg: var(--raw-bg-light);
+    --raw-surface: var(--raw-surface-light);
+    --raw-surface-raised: var(--raw-surface-raised-light);
+    --raw-text: var(--raw-text-light);
+    --raw-muted: var(--raw-muted-light);
+    --raw-border: var(--raw-border-light);
+    --raw-primary: var(--raw-primary-light);
+    --raw-primary-hover: var(--raw-primary-hover-light);
+    --raw-primary-contrast: var(--raw-primary-contrast-light);
+    --raw-danger: var(--raw-danger-light);
+    --raw-danger-bg: var(--raw-danger-bg-light);
+    --raw-success: var(--raw-success-light);
+    --raw-success-bg: var(--raw-success-bg-light);
+    --raw-warning: var(--raw-warning-light);
+    --raw-warning-bg: var(--raw-warning-bg-light);
+    --raw-info: var(--raw-info-light);
+    --raw-info-bg: var(--raw-info-bg-light);
+
+    /* Re-specify inherited <color> properties so light-dark() recomputes in this subtree */
+    color: var(--raw-text);
+    background-color: var(--raw-bg);
+    border-color: var(--raw-border);
+    accent-color: var(--raw-primary);
+    caret-color: var(--raw-primary);
+  }
+
+  /* Explicit Dark Theme Scope */
+  .raw-theme-dark,
+  [data-raw-theme="dark"],
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --raw-bg: var(--raw-bg-dark);
+    --raw-surface: var(--raw-surface-dark);
+    --raw-surface-raised: var(--raw-surface-raised-dark);
+    --raw-text: var(--raw-text-dark);
+    --raw-muted: var(--raw-muted-dark);
+    --raw-border: var(--raw-border-dark);
+    --raw-primary: var(--raw-primary-dark);
+    --raw-primary-hover: var(--raw-primary-hover-dark);
+    --raw-primary-contrast: var(--raw-primary-contrast-dark);
+    --raw-danger: var(--raw-danger-dark);
+    --raw-danger-bg: var(--raw-danger-bg-dark);
+    --raw-success: var(--raw-success-dark);
+    --raw-success-bg: var(--raw-success-bg-dark);
+    --raw-warning: var(--raw-warning-dark);
+    --raw-warning-bg: var(--raw-warning-bg-dark);
+    --raw-info: var(--raw-info-dark);
+    --raw-info-bg: var(--raw-info-bg-dark);
+
+    /* Re-specify inherited <color> properties so light-dark() recomputes in this subtree */
+    color: var(--raw-text);
+    background-color: var(--raw-bg);
+    border-color: var(--raw-border);
+    accent-color: var(--raw-primary);
+    caret-color: var(--raw-primary);
+  }
+
+  /* @scope donut boundaries for nested light/dark component islands */
+  @supports selector(:scope) {
+    @scope (.raw-theme-dark, [data-raw-theme="dark"]) to (.raw-theme-light, [data-raw-theme="light"]) {
+      :scope {
+        color-scheme: dark;
+        color: var(--raw-text);
+        background-color: var(--raw-bg);
+      }
+    }
+    @scope (.raw-theme-light, [data-raw-theme="light"]) to (.raw-theme-dark, [data-raw-theme="dark"]) {
+      :scope {
+        color-scheme: light;
+        color: var(--raw-text);
+        background-color: var(--raw-bg);
+      }
+    }
+  }
+
+  /* Increased contrast preference */
+  @media (prefers-contrast: more) {
+    :root,
+    :host,
+    .raw-theme-light,
+    [data-raw-theme="light"] {
+      --raw-border-light: #1e293b;
+      --raw-muted-light: #1e293b;
+      --raw-border-width: 2px;
+    }
+
+    .raw-theme-dark,
+    [data-raw-theme="dark"] {
+      --raw-border-dark: #e2e8f0;
+      --raw-muted-dark: #f1f5f9;
+      --raw-border-width: 2px;
+    }
+  }
+
+  /* Forced-colors (Windows High Contrast) mode adaptations */
+  @media (forced-colors: active) {
+    :root,
+    :host {
+      --raw-bg: Canvas;
+      --raw-surface: Canvas;
+      --raw-surface-raised: Canvas;
+      --raw-text: CanvasText;
+      --raw-muted: CanvasText;
+      --raw-border: CanvasText;
+      --raw-primary: Highlight;
+      --raw-primary-contrast: HighlightText;
+    }
+
+    .raw-btn,
+    .raw-card,
+    .raw-alert,
+    .flash-banner,
+    .raw-badge,
+    input,
+    select,
+    textarea {
+      forced-color-adjust: none;
+      border: 1px solid ButtonText;
+      background-color: Canvas;
+      color: CanvasText;
+    }
+
+    .raw-btn:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+      outline: 3px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
+}

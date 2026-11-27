@@ -1,0 +1,10 @@
+# Changelog — `rawgo-payment` (`github.com/ericsonweah/rawgo/primitives/payment`)
+
+## `v0.1.0` (2026-11-04)
+
+### Added
+- **Exact Monetary Domain**: [`Money`](money_and_currency.go), [`Currency`](money_and_currency.go) (28 ISO 4217 currencies across 0, 2, and 3 decimal minor units), `ParseDecimalMoney`, `FormatDecimal`, overflow-checked `Add`, `Sub`, `MultiplyInt`, `MultiplyBasisPoints` (`RoundHalfEven`, `RoundHalfUp`, `RoundDown`, `RoundUp`), Foemmel's penny-exact `Allocate`, `ConvertMoney` (`ExchangeRate` & `ConversionTrace`), and server-side `CalculateOrderTotal`.
+- **Payment State Machine, Idempotency & Persistence**: 13-state payment lifecycle (`StatusCreated` through `StatusUncertain`), SHA-256 request-fingerprinted idempotency engine (`IdemInProgress`, `IdemCompleted`, `IdemUncertain`), `ValidateNoRawCardData` (Luhn PAN & PCI key blocker), `MemoryStore`, and crash-recovering `FileJournalStore`.
+- **Extensible Provider Architecture**: `Provider` interface, `ProviderCapabilities`, `MerchantAccount` (sandbox vs live credential separation & secret redaction), direct official `StripeProvider` (`/v1/payment_intents`, `/v1/refunds`), direct official `PayPalProvider` (Orders v2 & Captures REST API), and fault-injecting `DeterministicProvider`.
+- **End-to-End Workflows**: `CreateCustomer`, `AttachPaymentMethod`, `CreatePayment`, `ConfirmPayment`, full & partial `CapturePayment`, `CancelPayment`, `ExpirePayment`, full & partial `RefundPayment`, `GetPayment`, `SearchPayments`, `CreatePlan`, `CreateSubscription`, mid-cycle prorated `ChangeSubscriptionPlan`, `ProcessBillingCycle`, dunning recovery `RetryInvoicePayment`, `OpenDispute`, `ResolveDispute`, `ReconcilePayment`, and `ReconcileUncertainPayments`.
+- **Webhooks & Checkout Security**: Constant-time HMAC-SHA256 `VerifyHMACWebhookHeader` with multi-secret rotation, `ProcessWebhook` with replay deduplication and `StatusProgressionRank` out-of-order protection, `ReplayFailedWebhooks`, `WebhookHandler`, `ValidateCheckoutReturnURL`, `IsReadyForFulfillment`, `VerifyReturnAndCheckFulfillment`, and accessible vanilla HTML/CSS/JS `RenderCheckoutHTML`.

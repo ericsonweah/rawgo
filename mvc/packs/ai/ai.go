@@ -1,0 +1,307 @@
+// Package ai provides an opt-in AI, Model Context Protocol (MCP), and Vector RAG
+// domain composition pack for RawGo's lean Core MVC Kernel (github.com/ericsonweah/rawgo/mvc/core).
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+
+	"github.com/ericsonweah/rawgo/mvc/core"
+	rawai "github.com/ericsonweah/rawgo/primitives/ai"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/vector"
+)
+
+// Options configures the AI & MCP Extension pack.
+type Options struct {
+	AIConfig      *rawai.ClientConfig
+	MCPHTTPConfig mcp.HTTPConfig
+	VectorOptions *vector.Options
+}
+
+// Pack attaches rawgo-ai, rawgo-mcp, and rawgo-vector onto a core.App instance.
+type Pack struct {
+	opts       Options
+	Client     *rawai.Client
+	MCPServer  *mcp.Server
+	MCPHandler *mcp.HTTPHandler
+	Vectors    *vector.Index
+}
+
+// New creates an opt-in AI + MCP + Vector Extension pack for core.App.
+func New(opts ...Options) *Pack {
+	var cfg Options
+	if len(opts) > 0 {
+		cfg = opts[0]
+	}
+	return &Pack{opts: cfg}
+}
+
+func (p *Pack) Name() string { return "ai" }
+
+func (p *Pack) Primitives() []core.PrimitiveRef {
+	return []core.PrimitiveRef{
+		{Name: "ai", ModulePath: "github.com/ericsonweah/rawgo/primitives/ai", Version: "v0.1.0"},
+		{Name: "mcp", ModulePath: "github.com/ericsonweah/rawgo/primitives/mcp", Version: "v0.2.0"},
+		{Name: "vector", ModulePath: "github.com/ericsonweah/rawgo/primitives/vector", Version: "v0.2.0"},
+		{Name: "smt", ModulePath: "github.com/ericsonweah/rawgo/primitives/smt", Version: "v0.3.0"},
+		{Name: "kripke", ModulePath: "github.com/ericsonweah/rawgo/primitives/kripke", Version: "v0.5.0"},
+		{Name: "belief", ModulePath: "github.com/ericsonweah/rawgo/primitives/belief", Version: "v0.2.0"},
+		{Name: "causal", ModulePath: "github.com/ericsonweah/rawgo/primitives/causal", Version: "v0.2.0"},
+		{Name: "gentzen", ModulePath: "github.com/ericsonweah/rawgo/primitives/gentzen", Version: "v0.11.0"},
+		{Name: "lattice", ModulePath: "github.com/ericsonweah/rawgo/primitives/lattice", Version: "v0.2.0"},
+		{Name: "egraph", ModulePath: "github.com/ericsonweah/rawgo/primitives/egraph", Version: "v0.3.0"},
+		{Name: "absinterp", ModulePath: "github.com/ericsonweah/rawgo/primitives/absinterp", Version: "v0.2.0"},
+		{Name: "buchi", ModulePath: "github.com/ericsonweah/rawgo/primitives/buchi", Version: "v0.2.0"},
+		{Name: "datalog", ModulePath: "github.com/ericsonweah/rawgo/primitives/datalog", Version: "v0.2.0"},
+		{Name: "cdcl", ModulePath: "github.com/ericsonweah/rawgo/primitives/cdcl", Version: "v0.2.0"},
+		{Name: "grobner", ModulePath: "github.com/ericsonweah/rawgo/primitives/grobner", Version: "v0.2.0"},
+		{Name: "lsp", ModulePath: "github.com/ericsonweah/rawgo/primitives/lsp", Version: "v0.2.0"},
+		{Name: "knuthbendix", ModulePath: "github.com/ericsonweah/rawgo/primitives/knuthbendix", Version: "v0.2.0"},
+		{Name: "lr1", ModulePath: "github.com/ericsonweah/rawgo/primitives/lr1", Version: "v0.2.0"},
+		{Name: "angluin", ModulePath: "github.com/ericsonweah/rawgo/primitives/angluin", Version: "v0.2.0"},
+	}
+}
+
+func (p *Pack) Attach(app *core.App) error {
+	var aiCfg rawai.ClientConfig
+	if p.opts.AIConfig != nil {
+		aiCfg = *p.opts.AIConfig
+	}
+	if len(aiCfg.Providers) == 0 {
+		aiCfg.Providers = []rawai.Provider{rawai.NewDeterministicProvider("mock")}
+	}
+	if aiCfg.DefaultProvider == "" {
+		aiCfg.DefaultProvider = aiCfg.Providers[0].Name()
+	}
+	cli, err := rawai.NewClient(aiCfg)
+	if err != nil {
+		return err
+	}
+	p.Client = cli
+
+	vOpts := vector.Options{
+		Metric:         vector.MetricCosine,
+		M:              16,
+		EfConstruction: 64,
+		EfSearch:       32,
+	}
+	if p.opts.VectorOptions != nil {
+		vOpts = *p.opts.VectorOptions
+	}
+	p.Vectors = vector.NewMemory(vOpts)
+
+	mcpSrv := mcp.NewServer(mcp.ServerConfig{
+		Name:    app.Config.String("APP_NAME", "rawgo-core") + "-mcp",
+		Version: "0.1.0",
+	})
+	_ = mcpSrv.RegisterTool(mcp.Tool{
+		Name:        "core.execute_operation",
+		Description: "Executes a registered core.App business operation by name",
+		InputSchema: &mcp.Schema{
+			Type: "object",
+			Properties: map[string]*mcp.Schema{
+				"operation": {Type: "string", Description: "Registered operation name"},
+				"input":     {Type: "object", Description: "Operation input map"},
+			},
+			Required: []string{"operation"},
+		},
+	}, func(ctx context.Context, _ *mcp.CallContext, args map[string]any) (*mcp.CallToolResult, error) {
+		op, _ := args["operation"].(string)
+		in, _ := args["input"].(map[string]any)
+		if in == nil {
+			in = map[string]any{}
+		}
+		res, opErr := app.ExecuteOperation(ctx, op, in)
+		if opErr != nil {
+			return &mcp.CallToolResult{
+				IsError: true,
+				Content: []mcp.Content{mcp.TextContent{Text: opErr.Error()}},
+			}, nil
+		}
+		raw, _ := json.Marshal(res)
+		return mcp.NewTextResult(string(raw)), nil
+	})
+	p.MCPServer = mcpSrv
+	p.MCPHandler = mcp.NewHTTPHandler(mcpSrv, p.opts.MCPHTTPConfig)
+
+	app.Router.Mount("/_mcp", p.MCPHandler)
+	app.Router.Handle(http.MethodPost, "/_packs/ai/constructive-witness", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req ConstructivePolicyWitnessRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rep, wErr := VerifyConstructivePolicyWitness(req.BudgetCap, req.ProposedSpend)
+		if wErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": wErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	}))
+	app.Router.Handle(http.MethodPost, "/_packs/ai/cubical-categorical", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req CubicalCategoricalRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		rep, cErr := VerifyCubicalAndCategoricalPipeline(req)
+		if cErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": cErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	}))
+	app.Router.Handle(http.MethodPost, "/_packs/ai/univalence-justification", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req UnivalenceJustificationRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		rep, uErr := VerifyUnivalenceAndJustificationPipeline(req)
+		if uErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": uErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	}))
+	app.Router.Handle(http.MethodPost, "/_packs/ai/cohesive-del", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req CohesiveDELRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		rep, dErr := VerifyCohesiveModalAndDELPipeline(req)
+		if dErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": dErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	}))
+	app.RegisterOperation("ai.real_cohesive_pdel", func(_ context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req RealCohesivePDELUFLRARequest
+		if len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+		}
+		return VerifyRealCohesivePDELAndUFLRAGuard(req)
+	})
+	realCohesiveHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req RealCohesivePDELUFLRARequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		rep, rcErr := VerifyRealCohesivePDELAndUFLRAGuard(req)
+		if rcErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": rcErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ai/real-cohesive-pdel", realCohesiveHandler)
+	app.Router.Handle(http.MethodPost, "/api/ai/real-cohesive-pdel", realCohesiveHandler)
+
+	app.RegisterOperation("ai.directed_octagon_buchi", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return VerifyDirectedHoTTOctagonBuchiAndRAG(opCtx)
+	})
+	directedOctagonHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w6Err := VerifyDirectedHoTTOctagonBuchiAndRAG(r.Context())
+		if w6Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w6Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ai/directed-octagon-buchi", directedOctagonHandler)
+	app.Router.Handle(http.MethodPost, "/api/ai/directed-octagon-buchi", directedOctagonHandler)
+
+	app.RegisterOperation("ai.wave7.egraph_datalog_pushout", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return VerifyEGraphDatalogAndHomotopyPushout(opCtx)
+	})
+	wave7PushoutHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w7Err := VerifyEGraphDatalogAndHomotopyPushout(r.Context())
+		if w7Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w7Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ai/egraph-datalog-pushout", wave7PushoutHandler)
+	app.Router.Handle(http.MethodPost, "/api/ai/egraph-datalog-pushout", wave7PushoutHandler)
+
+	app.RegisterOperation("ai.wave8.hopf_spectral_cdcl_grobner", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return VerifyHopfSpectralCDCLGrobnerAndLSP(opCtx)
+	})
+	wave8HopfHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w8Err := VerifyHopfSpectralCDCLGrobnerAndLSP(r.Context())
+		if w8Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w8Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ai/hopf-spectral-cdcl-grobner", wave8HopfHandler)
+	app.Router.Handle(http.MethodPost, "/api/ai/hopf-spectral-cdcl-grobner", wave8HopfHandler)
+
+	app.RegisterOperation("ai.wave9.freudenthal_knuthbendix_lr1", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return VerifyFreudenthalCupRingKnuthBendixAndLR1(opCtx)
+	})
+	wave9FreudHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w9Err := VerifyFreudenthalCupRingKnuthBendixAndLR1(r.Context())
+		if w9Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w9Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ai/freudenthal-knuthbendix-lr1", wave9FreudHandler)
+	app.Router.Handle(http.MethodPost, "/api/ai/freudenthal-knuthbendix-lr1", wave9FreudHandler)
+
+	app.RegisterOperation("ai.wave10.poincare_postnikov_angluin", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return VerifyPoincareDualityPostnikovWhiteheadAndAngluin(opCtx)
+	})
+	wave10PoincareHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w10Err := VerifyPoincareDualityPostnikovWhiteheadAndAngluin(r.Context())
+		if w10Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w10Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ai/poincare-postnikov-angluin", wave10PoincareHandler)
+	app.Router.Handle(http.MethodPost, "/api/ai/poincare-postnikov-angluin", wave10PoincareHandler)
+
+	app.Router.Handle(http.MethodGet, "/_packs/ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"pack":         "ai",
+			"mcp_endpoint": "/_mcp",
+			"operations":   app.OperationNames(),
+		})
+	}))
+	return nil
+}
+
+func (p *Pack) Start(_ context.Context) error { return nil }
+
+func (p *Pack) Shutdown(_ context.Context) error {
+	if p.MCPHandler != nil {
+		return p.MCPHandler.Close()
+	}
+	return nil
+}

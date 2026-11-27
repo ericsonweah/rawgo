@@ -1,0 +1,73 @@
+ok  	github.com/ericsonweah/rawgo/mvc/core	18.141s
+ok  	github.com/ericsonweah/rawgo/mvc/packs/admin	25.493s
+ok  	github.com/ericsonweah/rawgo/mvc/packs/ai	106.871s
+ok  	github.com/ericsonweah/rawgo/mvc/packs/commerce	29.678s
+ok  	github.com/ericsonweah/rawgo/mvc/packs/data	13.595s
+ok  	github.com/ericsonweah/rawgo/mvc/packs/observability	5.382s
+--- FAIL: TestCoreKernelWithAllSixDomainPacksEndToEnd (3.53s)
+    all_packs_test.go:304: app.Use(admin): core: extensions must be attached before startup
+panic: test timed out after 3m0s
+	running tests:
+		TestVerifyDistributedConsensusInvariantsPDRAndHotStuffBFT (2m55s)
+
+goroutine 97 [running]:
+testing.(*M).startAlarm.func1()
+	/usr/local/Cellar/go/1.27.3/libexec/src/testing/testing.go:2961 +0x605
+created by time.goFunc
+	/usr/local/Cellar/go/1.27.3/libexec/src/time/sleep.go:182 +0x45
+
+goroutine 1 [chan receive, 2 minutes]:
+testing.(*T).Run(0xc000228b48, {0xe833aa0, 0x39}, 0xffe5ff0)
+	/usr/local/Cellar/go/1.27.3/libexec/src/testing/testing.go:2268 +0xb3e
+testing.runTests.func1(0xc000228b48)
+	/usr/local/Cellar/go/1.27.3/libexec/src/testing/testing.go:2744 +0x85
+testing.tRunner(0xc000228b48, 0xc00032da40)
+	/usr/local/Cellar/go/1.27.3/libexec/src/testing/testing.go:2195 +0x21d
+testing.runTests({0xe7ef823, 0x20}, {0xe80cd05, 0x2a}, 0xc00020e180, {0x1005f480, 0x9, 0x9}, {0xc2b7108e277e5618, 0x29ea24dad5, ...})
+	/usr/local/Cellar/go/1.27.3/libexec/src/testing/testing.go:2742 +0x9ea
+testing.(*M).Run(0xc000362a00)
+	/usr/local/Cellar/go/1.27.3/libexec/src/testing/testing.go:2602 +0xf45
+main.main()
+	_testmain.go:64 +0x165
+
+goroutine 60 [runnable]:
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0005f7200, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:540 +0xef
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0005f5800, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:643 +0x6ec
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0005f5500, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:636 +0x614
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0005ecf00, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:643 +0x6ec
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0005ecc00, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:636 +0x614
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0005ec900, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:636 +0x614
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0005ec600, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:636 +0x614
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0002eb800, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:643 +0x6ec
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0002eb500, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:636 +0x614
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0002eb200, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:636 +0x614
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0001be600, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:643 +0x6ec
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF.func1({0xc0001be300, 0x2ed, 0x2ed})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:636 +0x614
+github.com/ericsonweah/rawgo/primitives/pdr.solveCNF(0x2ec, {0xc0002c8000, 0x75e, 0x955}, {0x0, 0x0, 0x4?})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/pdr.go:648 +0x337
+github.com/ericsonweah/rawgo/primitives/pdr.ProveKInduction({{0xe7de1c0, 0x19}, {0xc0002105a0, 0xa, 0xa}, {0xc000ba6540, 0x4, 0x4}, {0xe853149, 0x5b}, ...}, ...)
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/primitives/pdr/protocol_kinduction.go:429 +0x2ad5
+github.com/ericsonweah/rawgo/mvc/packs/ops.VerifyDistributedConsensusInvariants({_, _, _, _})
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/mvc/packs/ops/consensus_invariants.go:73 +0x85d
+github.com/ericsonweah/rawgo/mvc/packs/ops_test.TestVerifyDistributedConsensusInvariantsPDRAndHotStuffBFT(0xc0009b8d88)
+	/Users/ericsonweah/Sites/projects/GoLang/rawgo/mvc/packs/ops/ops_test.go:122 +0x2e6
+testing.tRunner(0xc0009b8d88, 0xffe5ff0)
+	/usr/local/Cellar/go/1.27.3/libexec/src/testing/testing.go:2195 +0x21d
+created by testing.(*T).Run in goroutine 1
+	/usr/local/Cellar/go/1.27.3/libexec/src/testing/testing.go:2260 +0xb13
+FAIL	github.com/ericsonweah/rawgo/mvc/packs/ops	197.372s
+ok  	github.com/ericsonweah/rawgo/mvc/packs/protocol	13.976s
+ok  	github.com/ericsonweah/rawgo/mvc/packs/scicomp	46.472s
+FAIL

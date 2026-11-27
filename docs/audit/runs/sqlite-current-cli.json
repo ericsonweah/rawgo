@@ -1,0 +1,693 @@
+{
+  "Started": "2026-11-17T04:16:03.82146Z",
+  "Revision": "c3fe183bea547964ebd4d21bc641623156a21799",
+  "WorkingTree": "M README.md\n M docs/ARCHITECTURE.md\n M docs/VERIFICATION.md\n M examples/csa-showcase/go.mod\n M examples/enterprise-credit-desk/main_test.go\n M examples/epistemic-quant-lab/main_test.go\n M examples/fst-showcase/go.mod\n M examples/fvm-showcase/go.mod\n M examples/isomorphic-studio/main.go\n M examples/isomorphic-studio/main_test.go\n M examples/knuthbendix-showcase/go.mod\n M examples/mcp-showcase/main.go\n M examples/mcp-showcase/main_test.go\n M examples/opsboard/opsboard.go\n M examples/opsboard/opsboard_test.go\n M examples/processmine-showcase/go.mod\n M examples/provenance-showcase/go.mod\n M examples/rawdesk/app.go\n M examples/sais-showcase/go.mod\n M examples/sdp-showcase/go.mod\n M examples/sovereign-aerospace/main.go\n M examples/sovereign-lyapunov-flight/main.go\n M examples/sovereign-lyapunov-flight/main_test.go\n M examples/sovereign-planarity-kuratowski/main.go\n M examples/spatial-showcase/main.go\n M examples/sqlite-showcase/main_test.go\n M examples/tutte-showcase/main.go\n M examples/waf-showcase/go.mod\n M frontend/tools/test-live-server-conformance.mjs\n M mvc/README.md\n M mvc/cluster_mvc_test.go\n M mvc/cmd/rawgo/main.go\n M mvc/cmd/rawgo/verify_and_inspect.go\n M mvc/concurrency_mvc_test.go\n M mvc/core/core.go\n M mvc/editor_mvc_test.go\n M mvc/eloquent_mvc_test.go\n M mvc/increment14_systems_e2e_test.go\n M mvc/increment15_systems_e2e_test.go\n M mvc/increment3_capabilities_e2e_test.go\n M mvc/increment4_capabilities_e2e_test.go\n M mvc/increment6_capabilities_e2e_test.go\n M mvc/isomorphic_live_conformance_test.go\n M mvc/isomorphic_mvc_test.go\n M mvc/mvc.go\n M mvc/operations_lifecycle_test.go\n M mvc/packs/ai/ai_test.go\n M mvc/packs/ai/ai_wave10_bridge_test.go\n M mvc/packs/ai/ai_wave6_bridge_test.go\n M mvc/packs/ai/ai_wave7_bridge_test.go\n M mvc/packs/ai/ai_wave8_bridge_test.go\n M mvc/packs/ai/ai_wave9_bridge_test.go\n M mvc/packs/commerce/commerce_wave10_bridge_test.go\n M mvc/packs/commerce/commerce_wave6_bridge_test.go\n M mvc/packs/commerce/commerce_wave7_bridge_test.go\n M mvc/packs/commerce/commerce_wave8_bridge_test.go\n M mvc/packs/commerce/commerce_wave9_bridge_test.go\n M mvc/packs/data/data_wave10_bridge_test.go\n M mvc/packs/data/data_wave6_bridge_test.go\n M mvc/packs/data/data_wave7_bridge_test.go\n M mvc/packs/data/data_wave8_bridge_test.go\n M mvc/packs/data/data_wave9_bridge_test.go\n M mvc/packs/ops/all_packs_test.go\n M mvc/packs/ops/ops_wave10_bridge_test.go\n M mvc/packs/ops/ops_wave7_bridge_test.go\n M mvc/packs/ops/ops_wave8_bridge_test.go\n M mvc/packs/ops/ops_wave9_bridge_test.go\n M mvc/packs/protocol/protocol_wave10_bridge_test.go\n M mvc/packs/protocol/protocol_wave8_bridge_test.go\n M mvc/packs/protocol/protocol_wave9_bridge_test.go\n M mvc/packs/scicomp/scicomp_test.go\n M mvc/packs/scicomp/scicomp_wave10_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave6_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave7_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave8_bridge_test.go\n M mvc/packs/scicomp/scicomp_wave9_bridge_test.go\n M mvc/pwa_mvc_test.go\n M mvc/reconcile_mvc_test.go\n M mvc/routes_mvc_test.go\n M mvc/sql_mvc_test.go\n M mvc/sqlite_pg_v2_mvc_test.go\n M mvc/testkit/testkit.go\n M mvc/upgrade_program_e2e_test.go\n M primitives/http/README.md\n M primitives/http/files_uploads_streaming.go\n M primitives/realtime/README.md\n M primitives/unified/PROVENANCE.md\n M primitives/unified/uhttp/files_uploads_streaming.go\n?? docs/AUDIT.md\n?? mvc/audit_security_test.go\n?? mvc/cmd/rawgo/audit_integrity_test.go\n?? mvc/core/audit_regression_test.go\n?? mvc/internal/\n?? primitives/http/upload_security_test.go\n?? primitives/realtime/example_test.go\n?? primitives/unified/uhttp/upload_security_test.go\n?? scripts/audit/",
+  "Toolchain": "go version go1.27.3 darwin/amd64",
+  "Platform": "darwin/amd64",
+  "Mode": "isolation",
+  "Results": [
+    {
+      "Module": "primitives/sqlite",
+      "Status": "pass",
+      "Error": "",
+      "Duration": 222318743772,
+      "Commands": [
+        [
+          "go",
+          "mod",
+          "edit",
+          "-json"
+        ],
+        [
+          "go",
+          "list",
+          "-deps",
+          "-test",
+          "-json",
+          "./..."
+        ],
+        [
+          "go",
+          "build",
+          "-p=2",
+          "-o",
+          "/dev/null",
+          "./..."
+        ],
+        [
+          "go",
+          "vet",
+          "-p=2",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-p=2",
+          "-count=1",
+          "-timeout=10m0s",
+          "-json",
+          "./..."
+        ]
+      ],
+      "Log": "primitives_sqlite.log"
+    }
+  ],
+  "EvidenceNote": "Terminal Go test events retained below; raw diagnostic output remains in the original local directory. Dirty source may differ between attempts. Module passes can include skips and optional branches that log and return.",
+  "TestEvidence": [
+    {
+      "Module": "primitives/sqlite",
+      "TerminalEvents": [
+        {
+          "Time": "2026-11-16T21:16:59.389848-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestExplainAndExplainQueryPlan_RowID_WithoutRowID_FTS5_RTree",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T21:16:59.390589-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestExplain_ComplexPlans_ReadOnlySafety_And_Errors",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:16:59.643977-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestHeaderExactBinaryLayout",
+          "Elapsed": 0.25
+        },
+        {
+          "Time": "2026-11-16T21:16:59.644155-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestVarintBoundaries",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:16:59.644205-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestSerialRecordAllTypes",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:17:02.149292-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestMultiPageBTreeSplitOverflowAndFreelist",
+          "Elapsed": 2.5
+        },
+        {
+          "Time": "2026-11-16T21:17:02.630387-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestCrashSafeRollbackJournalRecovery",
+          "Elapsed": 0.48
+        },
+        {
+          "Time": "2026-11-16T21:17:02.632312-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestSQLQueriesUpsertsJoinsAggregatesSavepointsAndPragmas",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:17:13.95875-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestConcurrencyAndContextCancellation",
+          "Elapsed": 11.32
+        },
+        {
+          "Time": "2026-11-16T21:17:16.171578-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestLiveSystemSQLite3BidirectionalInterop",
+          "Elapsed": 2.21
+        },
+        {
+          "Time": "2026-11-16T21:17:16.757182-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestWALBinaryFormatChecksumsAndJournalModeTransitions",
+          "Elapsed": 0.59
+        },
+        {
+          "Time": "2026-11-16T21:17:18.189539-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestWALCrashRecoveryAndSystemSQLite3Interop",
+          "Elapsed": 1.43
+        },
+        {
+          "Time": "2026-11-16T21:17:22.925049-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestWALConcurrentSnapshotReadersDuringMultiPageWrites",
+          "Elapsed": 4.73
+        },
+        {
+          "Time": "2026-11-16T21:17:22.97361-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestCTEsRecursiveAndWindowFunctions",
+          "Elapsed": 0.05
+        },
+        {
+          "Time": "2026-11-16T21:17:24.036853-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestAlterTableOperationsAndSystemSQLite3Integrity",
+          "Elapsed": 1.06
+        },
+        {
+          "Time": "2026-11-16T21:17:24.040251-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestEnforcedForeignKeysAndForeignKeyCheck",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:17:28.003761-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0100SessionChangesetAndPatchset_RoundtripCompactnessAndPKLayouts",
+          "Elapsed": 3.96
+        },
+        {
+          "Time": "2026-11-16T21:17:28.007154-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0100SessionInvertConcatAndSavepointRollbackExactness",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:17:28.010287-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0100SessionApplyChangeset_ConflictOmitReplaceAbortAndForeignKeys",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:17:33.591776-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0100AtRestEncryption_AES256GCM_PersistenceWALCleartextScanAndTamperSwapDefense",
+          "Elapsed": 5.58
+        },
+        {
+          "Time": "2026-11-16T21:17:35.932009-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0100AtRestEncryption_PragmaHexkeyRekeyRotationAndSQLite3Integrity",
+          "Elapsed": 2.34
+        },
+        {
+          "Time": "2026-11-16T21:17:37.597808-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0100UpdateFrom_SingleMultiJoinLeftJoinAliasesReturningSavepointAndSessionCapture",
+          "Elapsed": 1.67
+        },
+        {
+          "Time": "2026-11-16T21:17:37.598003-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0110WALStreamWireCodec_RoundtripAndTamperDetection",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:17:39.685727-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0110WALStreamReplication_PlaintextBootstrapMultiCommitVacuumAndSQLite3Integrity",
+          "Elapsed": 2.09
+        },
+        {
+          "Time": "2026-11-16T21:17:40.334493-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0110WALStreamReplication_IdempotencySequenceGapsAndEviction",
+          "Elapsed": 0.65
+        },
+        {
+          "Time": "2026-11-16T21:17:41.3403-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0110WALStreamReplication_EncryptedAES256GCMPrimaryToReplica",
+          "Elapsed": 1
+        },
+        {
+          "Time": "2026-11-16T21:17:42.625411-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0110RTreeAuxColumns_ZeroJoinCRUDTypesAndPersistence",
+          "Elapsed": 1.29
+        },
+        {
+          "Time": "2026-11-16T21:17:44.366344-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0110RTreeRStarSplitAndKNN_2000PointsPruningAndTVF",
+          "Elapsed": 1.74
+        },
+        {
+          "Time": "2026-11-16T21:17:44.575089-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0110RTreeGeometryRegions_CirclePolygonAndCustomCallbackPruning",
+          "Elapsed": 0.21
+        },
+        {
+          "Time": "2026-11-16T21:17:44.576461-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0110GroupingSetsRollupCube_AnalyticsNullDisambiguationAndEQP",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:17:46.61835-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0120ExpressionIndexes_DMLUniqueOptimizerPushdownCoveringAndSQLite3Interop",
+          "Elapsed": 2.03
+        },
+        {
+          "Time": "2026-11-16T21:17:47.581188-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0120StrictTables_DDLRuntimeCoercionsWithoutRowIDAlterAndSQLite3Interop",
+          "Elapsed": 0.96
+        },
+        {
+          "Time": "2026-11-16T21:17:47.582868-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0120OrderedSetAndQuantileAggregates_ContDiscMedianModeFilterAndGroupingSets",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:17:47.583954-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0130VectorizedBatchAPI_GroupByHashJoinAndZeroBoxing",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:17:53.989436-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0130VectorizedPlannerAcceleration_10000RowsEquivalenceAndFallback",
+          "Elapsed": 6.41
+        },
+        {
+          "Time": "2026-11-16T21:17:54.303532-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0130WindowFrameExcludeClauses_SQL2011AndSQLite3Interop",
+          "Elapsed": 0.31
+        },
+        {
+          "Time": "2026-11-16T21:18:02.38655-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0130RowValueComparisons_CompositeBTreeKeysetPaginationAndSQLite3Interop",
+          "Elapsed": 8.08
+        },
+        {
+          "Time": "2026-11-16T21:18:06.405788-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0140DPccpMultiJoinOptimizer_APIAndSQLReorderingUpTo10Tables",
+          "Elapsed": 4.02
+        },
+        {
+          "Time": "2026-11-16T21:18:07.665541-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0140RuntimeBloomFilterAndVectorizedBloomHashJoin",
+          "Elapsed": 1.26
+        },
+        {
+          "Time": "2026-11-16T21:18:08.185975-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0140AsofJoin_SQLAllOperatorsLeftAsofExplainAndVectorizedAPI",
+          "Elapsed": 0.52
+        },
+        {
+          "Time": "2026-11-16T21:18:10.49092-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0150MergeInto_SQL2016UpsertDeleteSubqueryCTEWithoutRowIDAndSQLite3Integrity",
+          "Elapsed": 2.3
+        },
+        {
+          "Time": "2026-11-16T21:18:15.380893-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0150MorselParallelScanAgg_WorkStealingExactTypesNullsCancellationAndParity",
+          "Elapsed": 4.89
+        },
+        {
+          "Time": "2026-11-16T21:18:15.382873-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0150GraphPathMatch_BoundedHopsSimplePathsBottleneckAndMinFeeSettlement",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:18:17.888164-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0160AdaptiveQueryExecutionBroadcastAndSkewSplit",
+          "Elapsed": 2.51
+        },
+        {
+          "Time": "2026-11-16T21:18:19.503052-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0160IncrementalMaterializedViewsZBagJoinGroupExtremumAndSQLite3Integrity",
+          "Elapsed": 1.61
+        },
+        {
+          "Time": "2026-11-16T21:18:19.702179-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0160SQLPivotAndUnpivotViaEngineAndDatabaseSQL",
+          "Elapsed": 0.2
+        },
+        {
+          "Time": "2026-11-16T21:18:19.704918-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0170QualifyPostWindowFiltering",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:18:19.706327-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0170LateralCorrelatedJoins",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:18:21.206466-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV0170ZoneMapColumnarBlockPruningAndShadowPersistence",
+          "Elapsed": 1.5
+        },
+        {
+          "Time": "2026-11-16T21:18:25.087426-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV030TriggersViewsAndRaiseSemantics",
+          "Elapsed": 3.88
+        },
+        {
+          "Time": "2026-11-16T21:18:26.383534-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV030FTS5TokenizersBooleanPhrasesBM25AndTriggerSync",
+          "Elapsed": 1.29
+        },
+        {
+          "Time": "2026-11-16T21:18:28.419376-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV030SQLite3BinaryInteropWithWALTriggersViewsAndFTS5",
+          "Elapsed": 2.05
+        },
+        {
+          "Time": "2026-11-16T21:18:29.518439-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV030AttachDetachCrossDatabaseSQLAndMultiDBTransactions",
+          "Elapsed": 1.1
+        },
+        {
+          "Time": "2026-11-16T21:18:32.389347-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV040WithoutRowIDClusteredTablesAndSQLite3Interop",
+          "Elapsed": 2.87
+        },
+        {
+          "Time": "2026-11-16T21:18:32.392382-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV040JSONFunctionsOperatorsAndTableValuedFunctions",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:18:34.802397-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV040RTreeSpatialIndexGuttmanSplitsAndPersistence",
+          "Elapsed": 2.41
+        },
+        {
+          "Time": "2026-11-16T21:18:37.958335-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV050AnalyzeCostBasedIndexSelectionAndPersistence",
+          "Elapsed": 3.15
+        },
+        {
+          "Time": "2026-11-16T21:18:39.700798-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV050GeneratedColumnsStoredVirtualIndexesAndSQLite3Parity",
+          "Elapsed": 1.74
+        },
+        {
+          "Time": "2026-11-16T21:18:41.661855-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV050OnlineHotSnapshotBackupToAndVacuumInto",
+          "Elapsed": 1.96
+        },
+        {
+          "Time": "2026-11-16T21:18:43.377145-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV060PartialIndexes_UniqueDMLImplicationAndSQLite3Parity",
+          "Elapsed": 1.71
+        },
+        {
+          "Time": "2026-11-16T21:18:44.301489-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV060ExpressionIndexes_ValidationAlterAndSQLite3Parity",
+          "Elapsed": 0.92
+        },
+        {
+          "Time": "2026-11-16T21:18:44.641355-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV060CoveringIndexOnlyScans_ZeroTableLookupsProof",
+          "Elapsed": 0.34
+        },
+        {
+          "Time": "2026-11-16T21:18:44.925174-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV060WindowPercentRankCumeDistExcludeAndNamedWindowChainingParity",
+          "Elapsed": 0.28
+        },
+        {
+          "Time": "2026-11-16T21:18:49.792279-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV070CostBasedJoinReordering_DPGreedyCrossLeftAndHeuristics",
+          "Elapsed": 4.87
+        },
+        {
+          "Time": "2026-11-16T21:18:51.714996-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV070IndexHints_SelectJoinUpdateDeleteAndFailClosedErrors",
+          "Elapsed": 1.92
+        },
+        {
+          "Time": "2026-11-16T21:18:52.997897-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV070GroupsWindowFrames_ExcludeChainingAndSQLite3Parity",
+          "Elapsed": 1.28
+        },
+        {
+          "Time": "2026-11-16T21:19:23.264376-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV080Stat4SkewSelectivity_RangeInterpolationPersistenceDDLAndSQLite3Integrity",
+          "Elapsed": 30.27
+        },
+        {
+          "Time": "2026-11-16T21:19:24.107834-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV080AutomaticCoveringIndex_InnerCommaLeftNotIndexedAndSQLite3Parity",
+          "Elapsed": 0.84
+        },
+        {
+          "Time": "2026-11-16T21:19:25.600941-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV080FTS5Advanced_UnindexedNearCaretAndControlCommands",
+          "Elapsed": 1.49
+        },
+        {
+          "Time": "2026-11-16T21:19:26.655383-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV080WALSavepointDurability_Stat4AnalyzeDDLAndFTS5",
+          "Elapsed": 1.06
+        },
+        {
+          "Time": "2026-11-16T21:19:28.553251-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV090SortMergeJoin_PeerRunsNullKeysCoveringWithoutRowIDAndCostSelection",
+          "Elapsed": 1.9
+        },
+        {
+          "Time": "2026-11-16T21:19:29.93309-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV090BloomHashSemiAndNullAwareAntiJoin_ThreeValuedLogicAndDecorrelation",
+          "Elapsed": 1.38
+        },
+        {
+          "Time": "2026-11-16T21:19:34.113739-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV090IncrementalAutoVacuum_DbPageChecksumsAndSQLite3Integrity",
+          "Elapsed": 4.18
+        },
+        {
+          "Time": "2026-11-16T21:19:34.80874-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV090JSONBBinaryFormat_BidirectionalSQLite3InteropAndFunctions",
+          "Elapsed": 0.69
+        },
+        {
+          "Time": "2026-11-16T21:19:45.196839-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "TestV090DatabaseSQLDriverAndConvertAutoVacuumOnPopulatedDB",
+          "Elapsed": 10.39
+        },
+        {
+          "Time": "2026-11-16T21:19:45.197528-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzSQLite/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.197892-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzSQLite/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.198076-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzSQLite/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.198456-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzSQLite/seed#3",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.199063-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzSQLite/seed#4",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.200886-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzSQLite/seed#5",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.202207-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzSQLite/seed#6",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.202239-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzSQLite/seed#7",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.202532-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzSQLite/seed#8",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.202541-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzSQLite",
+          "Elapsed": 0.01
+        },
+        {
+          "Time": "2026-11-16T21:19:45.202631-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzWALFrameDecoder/seed#0",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.202657-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzWALFrameDecoder/seed#1",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.20268-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzWALFrameDecoder/seed#2",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.202701-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Test": "FuzzWALFrameDecoder",
+          "Elapsed": 0
+        },
+        {
+          "Time": "2026-11-16T21:19:45.21064-07:00",
+          "Action": "pass",
+          "Package": "github.com/ericsonweah/rawgo/primitives/sqlite",
+          "Elapsed": 166.57
+        }
+      ]
+    }
+  ]
+}
