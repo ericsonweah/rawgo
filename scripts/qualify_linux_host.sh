@@ -294,12 +294,17 @@ if [ "$CGROUP_V2" = "true" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 
   echo ""
   echo "--> [5/5] Qualifying live Linux cgroup v2 StrictEnforce SubprocessPool delegation"
   CG_SLICE="/sys/fs/cgroup/rawgo-qual-$$.slice"
-  sudo mkdir -p "$CG_SLICE"
-  sudo chown -R "$(id -u):$(id -g)" "$CG_SLICE"
+  sudo mkdir -p "$CG_SLICE/supervisor" "$CG_SLICE/rawgo-pool"
   echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null || true
   echo "+memory +cpu +pids" | sudo tee "$CG_SLICE/cgroup.subtree_control" >/dev/null || true
-  (cd "$WORK_ROOT/primitives/unified" && RAWGO_CGROUPV2_LIVE_ROOT="$CG_SLICE" CGO_ENABLED=0 go test -v -count=1 -run TestLinuxLiveKernelCgroupV2StrictEnforceLifecycle .)
-  sudo rmdir "$CG_SLICE/rawgo-live-qual" 2>/dev/null || true
+  echo "+memory +cpu +pids" | sudo tee "$CG_SLICE/rawgo-pool/cgroup.subtree_control" >/dev/null || true
+  sudo chown -R "$(id -u):$(id -g)" "$CG_SLICE"
+  (
+    echo "$BASHPID" | sudo tee "$CG_SLICE/supervisor/cgroup.procs" >/dev/null
+    cd "$WORK_ROOT/primitives/unified" && RAWGO_CGROUPV2_LIVE_ROOT="$CG_SLICE/rawgo-pool" CGO_ENABLED=0 go test -v -count=1 -run TestLinuxLiveKernelCgroupV2StrictEnforceLifecycle .
+  )
+  sudo rmdir "$CG_SLICE/rawgo-pool/rawgo-live-qual" 2>/dev/null || true
+  sudo rmdir "$CG_SLICE/rawgo-pool" "$CG_SLICE/supervisor" 2>/dev/null || true
   sudo rmdir "$CG_SLICE" 2>/dev/null || true
   CGROUPV2_LIVE_STATUS="passed"
 fi

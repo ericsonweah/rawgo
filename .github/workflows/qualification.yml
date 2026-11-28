@@ -43,12 +43,17 @@ jobs:
       - name: Live Linux cgroup v2 StrictEnforce SubprocessPool Qualification (Delegated Slice)
         run: |
           if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
-            sudo mkdir -p /sys/fs/cgroup/rawgo-ci-delegated.slice
-            sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/rawgo-ci-delegated.slice
+            sudo mkdir -p /sys/fs/cgroup/rawgo-ci-delegated.slice/supervisor /sys/fs/cgroup/rawgo-ci-delegated.slice/rawgo-pool
             echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null || true
             echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/rawgo-ci-delegated.slice/cgroup.subtree_control >/dev/null || true
-            (cd primitives/unified && RAWGO_CGROUPV2_LIVE_ROOT=/sys/fs/cgroup/rawgo-ci-delegated.slice CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v -count=1 -run TestLinuxLiveKernelCgroupV2StrictEnforceLifecycle .)
-            sudo rmdir /sys/fs/cgroup/rawgo-ci-delegated.slice/rawgo-live-qual 2>/dev/null || true
+            echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/rawgo-ci-delegated.slice/rawgo-pool/cgroup.subtree_control >/dev/null || true
+            sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/rawgo-ci-delegated.slice
+            (
+              echo "$BASHPID" | sudo tee /sys/fs/cgroup/rawgo-ci-delegated.slice/supervisor/cgroup.procs >/dev/null
+              cd primitives/unified && RAWGO_CGROUPV2_LIVE_ROOT=/sys/fs/cgroup/rawgo-ci-delegated.slice/rawgo-pool CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v -count=1 -run TestLinuxLiveKernelCgroupV2StrictEnforceLifecycle .
+            )
+            sudo rmdir /sys/fs/cgroup/rawgo-ci-delegated.slice/rawgo-pool/rawgo-live-qual 2>/dev/null || true
+            sudo rmdir /sys/fs/cgroup/rawgo-ci-delegated.slice/rawgo-pool /sys/fs/cgroup/rawgo-ci-delegated.slice/supervisor 2>/dev/null || true
             sudo rmdir /sys/fs/cgroup/rawgo-ci-delegated.slice 2>/dev/null || true
           fi
       - name: Execute Live Linux Kernel, OCI runc & systemd Qualification

@@ -55,7 +55,11 @@ and drain in-flight datagram worker goroutines (`connWG.Wait()` / `s.wg.Wait()`)
 before closing owned `net.PacketConn` descriptors, preventing dropped replies during
 live `SCM_RIGHTS` rolling upgrades. `uudp/udp_test.go` and `primitives/udp/udp_test.go`
 were also synchronized to poll pending request registration and `SpoofedResponsesRejected`
-metrics deterministically under `-race`.
+metrics deterministically under `-race`. Furthermore, `uudp/{server.go,client.go}` and
+`primitives/udp/{server.go,client.go}` were synchronized to pool 64 KiB socket read
+buffers on Windows and classify Winsock2 `WSAEMSGSIZE` (`10040`) and `WSAECONNRESET`
+(`10054`) as non-fatal datagram truncation / peer-reset events rather than terminating
+the UDP server or client read loops.
 
 Whenever a bug fix, security patch, or protocol enhancement is made to `primitives/http`, `primitives/tcp`, `primitives/ws`, `primitives/udp`, or `primitives/unified/{uhttp,utcp,uws,uudp}`:
 

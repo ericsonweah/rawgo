@@ -17,6 +17,8 @@ $Primitives = @(
     "acme", "auth", "jwt", "ai", "mail", "payment", "ws", "validation"
 )
 
+$Failures = @()
+
 # Phase 1: Canonical zero-CGo (CGO_ENABLED=0) pure-Go Windows verification
 $env:CGO_ENABLED = "0"
 Write-Host ""
@@ -27,7 +29,7 @@ foreach ($p in $Primitives) {
     Push-Location (Join-Path $RepoRoot "primitives/$p")
     try {
         go test -count=1 ./...
-        if ($LASTEXITCODE -ne 0) { throw "CGO_ENABLED=0 go test failed in primitives/$p" }
+        if ($LASTEXITCODE -ne 0) { $Failures += "CGO_ENABLED=0 primitives/$p" }
     } finally {
         Pop-Location
     }
@@ -37,9 +39,9 @@ Write-Host "--> [Windows CGO_ENABLED=0] mvc/core & mvc/packs/..."
 Push-Location (Join-Path $RepoRoot "mvc")
 try {
     go test -count=1 ./core ./packs/...
-    if ($LASTEXITCODE -ne 0) { throw "CGO_ENABLED=0 go test failed in mvc/core or mvc/packs" }
+    if ($LASTEXITCODE -ne 0) { $Failures += "CGO_ENABLED=0 mvc/core+packs" }
     go test -count=1 -run "^(TestMVCUnifiedAllFourProtocolsAndAdapter|TestAudit|TestSustainedMultiProtocolLoadAndMemorySoak)" .
-    if ($LASTEXITCODE -ne 0) { throw "CGO_ENABLED=0 go test failed in mvc root suites" }
+    if ($LASTEXITCODE -ne 0) { $Failures += "CGO_ENABLED=0 mvc root" }
 } finally {
     Pop-Location
 }
@@ -49,7 +51,7 @@ foreach ($mod in @("examples/rawx-ops", "examples/rawcommerce", "examples/rawclo
     Push-Location (Join-Path $RepoRoot $mod)
     try {
         go test -count=1 ./...
-        if ($LASTEXITCODE -ne 0) { throw "CGO_ENABLED=0 go test failed in $mod" }
+        if ($LASTEXITCODE -ne 0) { $Failures += "CGO_ENABLED=0 $mod" }
     } finally {
         Pop-Location
     }
@@ -73,7 +75,7 @@ if (Get-Command gcc -ErrorAction SilentlyContinue) {
         Push-Location (Join-Path $RepoRoot "primitives/$rp")
         try {
             go test -race -timeout=15m -count=1 ./...
-            if ($LASTEXITCODE -ne 0) { throw "go test -race failed in primitives/$rp" }
+            if ($LASTEXITCODE -ne 0) { $Failures += "-race primitives/$rp" }
         } finally {
             Pop-Location
         }
@@ -83,9 +85,9 @@ if (Get-Command gcc -ErrorAction SilentlyContinue) {
     Push-Location (Join-Path $RepoRoot "mvc")
     try {
         go test -race -count=1 ./core ./packs/runtime ./packs/security
-        if ($LASTEXITCODE -ne 0) { throw "go test -race failed in mvc/core or mvc/packs" }
+        if ($LASTEXITCODE -ne 0) { $Failures += "-race mvc/core+packs" }
         go test -race -count=1 -run "^(TestMVCUnifiedAllFourProtocolsAndAdapter|TestSustainedMultiProtocolLoadAndMemorySoak)$" .
-        if ($LASTEXITCODE -ne 0) { throw "go test -race failed in mvc unified/soak" }
+        if ($LASTEXITCODE -ne 0) { $Failures += "-race mvc unified/soak" }
     } finally {
         Pop-Location
     }
@@ -94,4 +96,7 @@ if (Get-Command gcc -ErrorAction SilentlyContinue) {
 }
 
 $env:CGO_ENABLED = "0"
+if ($Failures.Count -gt 0) {
+    throw "Windows qualification failed in $($Failures.Count) target(s): $($Failures -join ', ')"
+}
 Write-Host "SUCCESS: Native Windows runtime qualification passed (CGO_ENABLED=0 + -race)."

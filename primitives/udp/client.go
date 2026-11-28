@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -337,13 +338,24 @@ func (c *Client) nextRequestID() uint64 {
 
 func (c *Client) readLoop() {
 	defer c.wg.Done()
-	buf := make([]byte, min(c.cfg.MaxPacketBytes+1, 65536))
+	readLoopCap := c.cfg.MaxPacketBytes + 1
+	if runtime.GOOS == "windows" && readLoopCap < 65536 {
+		readLoopCap = 65536
+	}
+	buf := make([]byte, min(readLoopCap, 65536))
 
 	for {
 		n, addr, err := c.pc.ReadFrom(buf)
 		if err != nil {
 			if c.closed.Load() || errors.Is(err, net.ErrClosed) {
 				return
+			}
+			if truncErr, resetErr := classifyWindowsUDPRecvError(err); truncErr || resetErr {
+				if truncErr {
+					c.metrics.PacketsReceived.Add(1)
+					c.metrics.OversizedDropped.Add(1)
+				}
+				continue
 			}
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
@@ -522,9 +534,21 @@ func (c *Client) CallRaw(ctx context.Context, payload []byte) ([]byte, error) {
 	c.metrics.PacketsSent.Add(1)
 	c.metrics.BytesSent.Add(uint64(n))
 
-	buf := make([]byte, c.cfg.MaxPacketBytes+1)
+	rawBufCap := c.cfg.MaxPacketBytes + 1
+	if runtime.GOOS == "windows" && rawBufCap < 65536 {
+		rawBufCap = 65536
+	}
+	if rawBufCap > 65536 {
+		rawBufCap = 65536
+	}
+	buf := make([]byte, rawBufCap)
 	rn, _, flags, _, err := conn.ReadMsgUDP(buf, nil)
 	if err != nil {
+		if truncErr, _ := classifyWindowsUDPRecvError(err); truncErr {
+			c.metrics.PacketsReceived.Add(1)
+			c.metrics.TruncatedDropped.Add(1)
+			return nil, ErrPacketTruncated
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

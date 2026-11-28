@@ -7,12 +7,30 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"runtime"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
 const socketMsgTrunc = 0x10 | 0x20
+
+func classifyWindowsUDPRecvError(err error) (truncated, transientReset bool) {
+	if runtime.GOOS != "windows" || err == nil {
+		return false, false
+	}
+	var se syscall.Errno
+	if errors.As(err, &se) {
+		switch uintptr(se) {
+		case 10040: // WSAEMSGSIZE
+			return true, false
+		case 10054: // WSAECONNRESET (ICMP Port Unreachable on UDP socket)
+			return false, true
+		}
+	}
+	return false, false
+}
 
 // OverloadPolicy specifies how the UDP Server behaves when MaxInFlight worker slots are full.
 type OverloadPolicy uint8
@@ -162,7 +180,12 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 
 	// Allocate +1 sentinel byte so ReadFrom/ReadMsgUDP can detect datagrams exceeding MaxPacketBytes.
+	// On Windows Winsock2, WSARecvMsg/WSARecvFrom fails with WSAEMSGSIZE (discarding n and peer addr)
+	// whenever the socket buffer is smaller than the incoming datagram, so pool 64 KiB buffers on Windows.
 	readBufCap := cfg.MaxPacketBytes + 1
+	if runtime.GOOS == "windows" && readBufCap < 65536 {
+		readBufCap = 65536
+	}
 	if readBufCap > 65536 {
 		readBufCap = 65536
 	}
@@ -345,6 +368,18 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 			s.bufPool.Put(bufPtr)
 			if s.shuttingDown.Load() || ctx.Err() != nil || errors.Is(readErr, net.ErrClosed) {
 				return nil
+			}
+			if truncErr, resetErr := classifyWindowsUDPRecvError(readErr); truncErr || resetErr {
+				if truncErr {
+					s.metrics.PacketsReceived.Add(1)
+					s.metrics.TruncatedDropped.Add(1)
+					s.emitEvent(Event{
+						Type:       EventPacketTruncated,
+						RemoteAddr: addrString(addr),
+						Error:      ErrPacketTruncated,
+					})
+				}
+				continue
 			}
 			var ne net.Error
 			if errors.As(readErr, &ne) && ne.Timeout() {
