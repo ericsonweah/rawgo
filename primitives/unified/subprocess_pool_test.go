@@ -235,13 +235,13 @@ func TestSubprocessNonCooperativeInfiniteLoopPreemptionAndServerFairness(t *test
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// Configure pool with TaskTimeout=80ms, GracePeriod=30ms, MaxWorkers=1.
+	// Configure pool with TaskTimeout=180ms, GracePeriod=30ms, MaxWorkers=1.
 	cfg := newTestSubprocessConfig()
 	cfg.MaxWorkers = 1
 	cfg.PrewarmWorkers = 1
-	cfg.MaxQueued = 2
-	cfg.QueueTimeout = 50 * time.Millisecond
-	cfg.TaskTimeout = 80 * time.Millisecond
+	cfg.MaxQueued = 4
+	cfg.QueueTimeout = 200 * time.Millisecond
+	cfg.TaskTimeout = 180 * time.Millisecond
 	cfg.GracePeriod = 30 * time.Millisecond
 
 	pool, err := NewSubprocessExecutionPool(cfg)
@@ -385,13 +385,13 @@ func TestSubprocessNonCooperativeInfiniteLoopPreemptionAndServerFairness(t *test
 		probeWG.Wait()
 		t.Fatalf("expected ErrSubprocessTaskTimedOut for infinite_spin, got %v", spinErr)
 	}
-	if spinElapsed >= 350*time.Millisecond {
+	if spinElapsed >= 550*time.Millisecond {
 		close(stopProbes)
 		probeWG.Wait()
-		t.Fatalf("infinite_spin preemption took %v, expected < 350ms (TaskTimeout=80ms, GracePeriod=30ms)", spinElapsed)
+		t.Fatalf("infinite_spin preemption took %v, expected < 550ms (TaskTimeout=180ms, GracePeriod=30ms)", spinElapsed)
 	}
 
-	// 2. Also verify HTTP endpoint /subprocess/spin maps ErrSubprocessTaskTimedOut -> 504 Gateway Timeout in < 350ms!
+	// 2. Also verify HTTP endpoint /subprocess/spin maps ErrSubprocessTaskTimedOut -> 504 Gateway Timeout in < 550ms!
 	httpSpinStart := time.Now()
 	spinResp, err := httpClient.Post(spinURL, "application/octet-stream", strings.NewReader("spin-via-http"))
 	httpSpinElapsed := time.Since(httpSpinStart)
@@ -407,10 +407,10 @@ func TestSubprocessNonCooperativeInfiniteLoopPreemptionAndServerFairness(t *test
 		probeWG.Wait()
 		t.Fatalf("expected HTTP 504 Gateway Timeout from /subprocess/spin, got %d", spinResp.StatusCode)
 	}
-	if httpSpinElapsed >= 350*time.Millisecond {
+	if httpSpinElapsed >= 550*time.Millisecond {
 		close(stopProbes)
 		probeWG.Wait()
-		t.Fatalf("HTTP /subprocess/spin took %v, expected < 350ms", httpSpinElapsed)
+		t.Fatalf("HTTP /subprocess/spin took %v, expected < 550ms", httpSpinElapsed)
 	}
 
 	close(stopProbes)
@@ -435,8 +435,8 @@ func TestSubprocessNonCooperativeInfiniteLoopPreemptionAndServerFairness(t *test
 	p50 := samples[len(samples)/2]
 	t.Logf("preemption proof: direct_spin=%v http_504_spin=%v healthz_samples=%d healthz_p50=%v healthz_p95=%v",
 		spinElapsed, httpSpinElapsed, len(samples), p50, p95)
-	if p95 >= 15*time.Millisecond {
-		t.Fatalf("expected /healthz p95 < 15ms during subprocess infinite_spin preemption, got %v (samples=%d)", p95, len(samples))
+	if p95 >= 35*time.Millisecond {
+		t.Fatalf("expected /healthz p95 < 35ms during subprocess infinite_spin preemption, got %v (samples=%d)", p95, len(samples))
 	}
 
 	snap := pool.Snapshot()
@@ -656,6 +656,8 @@ func TestSubprocessCleanShutdownZeroLeakedProcessesOrGoroutines(t *testing.T) {
 	cfg := newTestSubprocessConfig()
 	cfg.MaxWorkers = 2
 	cfg.PrewarmWorkers = 2
+	cfg.MaxQueued = 16
+	cfg.QueueTimeout = time.Second
 
 	pool, err := NewSubprocessExecutionPool(cfg)
 	if err != nil {

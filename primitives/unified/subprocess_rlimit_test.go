@@ -542,7 +542,7 @@ func TestSubprocessChildOSRLimitEnforcement(t *testing.T) {
 		MaxCPUTimeSeconds:   30,
 		MaxFileSizeBytes:    4096,
 		MaxOpenFiles:        128,
-		MaxDataSegBytes:     128 << 20, // Gracefully skipped on XNU/Darwin if kernel returns EINVAL
+		MaxDataSegBytes:     4 << 30, // 4 GiB accommodates Linux ThreadSanitizer (-race) internal mmap arenas while exercising setrlimit(RLIMIT_DATA)
 	})
 	cfg.MaxWorkers = 1
 	cfg.PrewarmWorkers = 1

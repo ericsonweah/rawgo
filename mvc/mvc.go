@@ -3285,6 +3285,10 @@ func isStandardsNonSessionProtocolPath(r *http.Request) bool {
 	if r.Method == http.MethodConnect && r.ProtoMajor == 3 {
 		return true
 	}
+	// RFC 9421 HTTP Message Signatures on non-session machine-to-machine requests
+	if strings.TrimSpace(r.Header.Get("Signature")) != "" && strings.TrimSpace(r.Header.Get("Signature-Input")) != "" {
+		return true
+	}
 	p := r.URL.Path
 	switch p {
 	case "/_mcp", "/scim/v2", "/ssf",

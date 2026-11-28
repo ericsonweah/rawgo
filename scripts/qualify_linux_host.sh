@@ -96,9 +96,9 @@ if command -v gcc >/dev/null 2>&1; then
 fi
 for prim in pm deploy unified sqlite ledger acme auth; do
   echo "    [go test] primitives/$prim"
-  (cd "$WORK_ROOT/primitives/$prim" && CGO_ENABLED=0 go test -count=1 ./...)
+  (cd "$WORK_ROOT/primitives/$prim" && CGO_ENABLED=0 go test -timeout=15m -count=1 ./...)
   if [ -n "$RACE_FLAG" ]; then
-    (cd "$WORK_ROOT/primitives/$prim" && CGO_ENABLED=1 go test -race -count=1 ./...)
+    (cd "$WORK_ROOT/primitives/$prim" && CGO_ENABLED=1 go test -race -timeout=15m -count=1 ./...)
   fi
 done
 

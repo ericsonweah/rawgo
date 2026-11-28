@@ -24,7 +24,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -1146,17 +1145,17 @@ func TestIncrement4WorkflowD_UnifiedSubprocessResourceIsolation(t *testing.T) {
 		t.Fatalf("invalid grandchild pid %q", string(pidBytes))
 	}
 
-	// Verify grandchild PID is dead (ESRCH on signal 0)!
+	// Verify grandchild PID is dead!
 	dead := false
 	for i := 0; i < 40; i++ {
-		if sigErr := syscall.Kill(gcPID, 0); sigErr != nil {
+		if !testIsProcessAlive(gcPID) {
 			dead = true
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	if !dead {
-		_ = syscall.Kill(gcPID, syscall.SIGKILL)
+		testForceKillProcess(gcPID)
 		t.Fatalf("expected IsolateProcessGroup (-pgid) kill to terminate grandchild PID %d", gcPID)
 	}
 

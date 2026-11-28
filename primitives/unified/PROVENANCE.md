@@ -53,7 +53,9 @@ In addition, `uudp/server.go` and `primitives/udp/server.go` were synchronized s
 `ServePacketConn` and `Shutdown` wake active socket read loops via `SetReadDeadline`
 and drain in-flight datagram worker goroutines (`connWG.Wait()` / `s.wg.Wait()`)
 before closing owned `net.PacketConn` descriptors, preventing dropped replies during
-live `SCM_RIGHTS` rolling upgrades.
+live `SCM_RIGHTS` rolling upgrades. `uudp/udp_test.go` and `primitives/udp/udp_test.go`
+were also synchronized to poll pending request registration and `SpoofedResponsesRejected`
+metrics deterministically under `-race`.
 
 Whenever a bug fix, security patch, or protocol enhancement is made to `primitives/http`, `primitives/tcp`, `primitives/ws`, `primitives/udp`, or `primitives/unified/{uhttp,utcp,uws,uudp}`:
 

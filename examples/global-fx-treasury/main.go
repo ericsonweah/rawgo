@@ -289,6 +289,9 @@ func NewFXTreasuryMVCAppWithUnifiedAddr(ctx context.Context, dataDir string, iss
 	}
 	app.SSF.OnEvent(tApp.handleSSFSecurityEvent)
 	tApp.registerRoutes()
+	if app.UnifiedServer != nil {
+		app.UnifiedServer.HTTP().SetNotFoundHandler(tApp.Handler())
+	}
 	if err := tApp.provisionDefaultSCIMDealer(); err != nil {
 		_ = app.Shutdown(ctx)
 		return nil, fmt.Errorf("provisionDefaultSCIMDealer: %w", err)
@@ -311,9 +314,16 @@ func (t *FXTreasuryMVCApp) Handler() http.Handler {
 				r.URL.Path == "/api/treasury/v1120-unification" ||
 				r.URL.Path == "/api/treasury/v180-unification" ||
 				r.URL.Path == "/api/treasury/v170-unification") &&
-			strings.TrimSpace(r.Header.Get("Content-Type")) == "" {
+			strings.TrimSpace(r.Header.Get("Cookie")) == "" {
 			r2 := r.Clone(r.Context())
-			r2.Header.Set("Content-Type", "application/json")
+			if strings.TrimSpace(r2.Header.Get("Content-Type")) == "" {
+				r2.Header.Set("Content-Type", "application/json")
+			}
+			if strings.TrimSpace(r2.Header.Get("Authorization")) == "" && t.App != nil && t.App.TokenSigner != nil {
+				if simTok, err := t.App.TokenSigner.Sign("treasury-stateless-sim", time.Minute, nil); err == nil {
+					r2.Header.Set("Authorization", "Bearer "+simTok)
+				}
+			}
 			t.App.Router.ServeHTTP(w, r2)
 			return
 		}

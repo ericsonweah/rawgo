@@ -1,0 +1,41 @@
+name: Sustained Multi-Protocol Load & Memory Soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Sustained soak duration (e.g. 15m, 1h, 2h, 4h)'
+        required: false
+        default: '2h'
+  schedule:
+    - cron: '0 4 * * 0'
+
+permissions:
+  contents: read
+
+jobs:
+  sustained-soak:
+    name: Sustained Multi-Protocol & SQLite WAL Soak (${{ inputs.duration || '2h' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Run Sustained Multi-Protocol Load, Memory, Goroutine & FD Soak
+        env:
+          RAWGO_SOAK_DURATION: ${{ inputs.duration || '2h' }}
+          RAWGO_SOAK_REPORT_JSON: ${{ runner.temp }}/rawgo-soak-report.json
+        run: |
+          cd mvc
+          CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
+            go test -v -count=1 -timeout=290m -run '^TestSustainedMultiProtocolLoadAndMemorySoak$' .
+      - name: Upload Soak Telemetry Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rawgo-soak-report
+          path: ${{ runner.temp }}/rawgo-soak-report.json
+          if-no-files-found: warn

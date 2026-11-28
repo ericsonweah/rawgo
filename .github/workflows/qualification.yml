@@ -1,4 +1,4 @@
-name: Multi-OS Kernel & Runtime Qualification
+name: Multi-OS Kernel, Toolchain & Browser Qualification
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   linux-kernel-qualification:
-    name: Linux (Go 1.27, CGO_ENABLED=0 Canonical + Supplemental Node/runc/KVM)
+    name: Linux (Go 1.27, CGO_ENABLED=0 + -race + Node/runc/systemd)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -19,14 +19,20 @@ jobs:
         with:
           go-version: '1.27.x'
           cache: false
-      - name: Canonical Pure-Go Isolation & Zero-Dependency Audit (CGO_ENABLED=0, No External Runtimes)
+      - name: Canonical Pure-Go Isolation & Zero-Dependency Verification (CGO_ENABLED=0)
         run: |
-          sh scripts/verify_isolation.sh observe raft stream sqlite ledger acme auth ai deploy pm unified
-          cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo audit --root ..
-      - name: Supplemental Node.js Runtime & Linux Kernel Qualification
+          sh scripts/verify_isolation.sh observe raft stream sqlite ledger acme auth ai deploy pm unified event highlight live push pwa sdspa validation ws sql
+          cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo verify-deps --root ..
+      - name: Supplemental Node.js Runtime for Isomorphic Parity Suite
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Run MVC Isomorphic JS/Go Parity & -race Concurrency Suites
+        run: |
+          cd mvc
+          CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v -count=1 -run '^TestFrontendIsomorphicParitySuite$' .
+          CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race -count=1 ./core ./packs/...
+          CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race -count=1 -run '^(TestMVCUnifiedAllFourProtocolsAndAdapter|TestAudit|TestSustainedMultiProtocolLoadAndMemorySoak)' .
       - name: Install runc and enable /dev/kvm permissions if available
         run: |
           sudo apt-get update
@@ -50,8 +56,48 @@ jobs:
           RAWGO_QUAL_INPLACE: "1"
         run: bash scripts/qualify_linux_host.sh
 
+  go-toolchain-matrix:
+    name: Go Toolchain Compatibility (${{ matrix.go-minor }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        go-minor: ['1.24', '1.25', '1.26', '1.27']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '${{ matrix.go-minor }}.x'
+          cache: false
+      - name: Verify Standalone Isolation & -race Across Declared Go <= ${{ matrix.go-minor }} Primitives
+        run: |
+          go version
+          TARGETS="$(python3 -c '
+          import glob, re, sys
+          target = tuple(int(x) for x in sys.argv[1].split("."))
+          by_minor = {}
+          for p in sorted(glob.glob("primitives/*/go.mod")):
+              name = p.split("/")[1]
+              m = re.search(r"^go\s+([0-9]+\.[0-9]+)", open(p).read(), re.M)
+              if not m:
+                  continue
+              ver = tuple(int(x) for x in m.group(1).split("."))
+              if ver <= target:
+                  by_minor.setdefault(m.group(1), []).append(name)
+          picked = []
+          for k in sorted(by_minor):
+              picked.extend(by_minor[k][:6])
+          print(" ".join(picked))
+          ' "${{ matrix.go-minor }}")"
+          echo "Testing primitives declared <= Go ${{ matrix.go-minor }}: $TARGETS"
+          sh scripts/verify_isolation.sh $TARGETS
+          for prim in $TARGETS; do
+            echo "--> [Go ${{ matrix.go-minor }} -race] primitives/$prim"
+            (cd "primitives/$prim" && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race -count=1 ./...)
+          done
+
   windows-runtime-qualification:
-    name: Windows Server (Go 1.27 Native CGO_ENABLED=0 Runtime & Process Lifecycle)
+    name: Windows Server (Go 1.27 Native CGO_ENABLED=0 & -race Runtime)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -59,12 +105,12 @@ jobs:
         with:
           go-version: '1.27.x'
           cache: false
-      - name: Execute Native Windows Qualification
+      - name: Execute Native Windows Qualification (CGO_ENABLED=0 + -race)
         shell: pwsh
         run: ./scripts/qualify_windows.ps1
 
   macos-isolation-and-release-rehearsal:
-    name: macOS (Go 1.27 Standalone Isolation & Two-Phase Release Rehearsal)
+    name: macOS (Go 1.27 Isolation, -race & Two-Phase Release Rehearsal)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -72,7 +118,54 @@ jobs:
         with:
           go-version: '1.27.x'
           cache: false
-      - name: Run Canonical Isolation Proof & Two-Phase Release Rehearsal
+      - name: Run Canonical Isolation Proof, -race & Two-Phase Release Rehearsal
         run: |
-          sh scripts/verify_isolation.sh
-          cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --self-test --root ..
+          sh scripts/verify_isolation.sh observe raft stream sqlite ledger acme auth ai deploy pm unified event highlight live push pwa sdspa validation ws sql
+          cd mvc
+          CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race -count=1 ./core ./packs/...
+          CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --self-test --root ..
+
+  multibrowser-conformance-matrix:
+    name: Multi-Browser Matrix (Blink/Chromium + Gecko/Firefox + WebKit/Safari Engine)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Install W3C WebDriver Browsers (Chromium, Firefox, WebKitGTK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl xz-utils xvfb xauth dbus-x11 \
+            webkit2gtk-driver libwebkit2gtk-4.1-0 libwebkit2gtk-4.1-dev || \
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl xz-utils xvfb xauth dbus-x11 \
+            webkit2gtk-driver libwebkit2gtk-4.1-0
+          # Install standalone Chromium + ChromeDriver via Playwright/CfT or apt/snap-free Debian/Ubuntu packages
+          if ! command -v chromedriver >/dev/null 2>&1 || snap list chromium >/dev/null 2>&1; then
+            CFT_JSON="$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json)"
+            CHROME_URL="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())["channels"]["Stable"]["downloads"]; print([x["url"] for x in d["chrome"] if x["platform"]=="linux64"][0])' <<< "$CFT_JSON")"
+            DRIVER_URL="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())["channels"]["Stable"]["downloads"]; print([x["url"] for x in d["chromedriver"] if x["platform"]=="linux64"][0])' <<< "$CFT_JSON")"
+            sudo apt-get install -y --no-install-recommends unzip libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 || true
+            curl -fsSL "$CHROME_URL" -o /tmp/chrome.zip && sudo unzip -q /tmp/chrome.zip -d /opt && sudo ln -sf /opt/chrome-linux64/chrome /usr/local/bin/google-chrome && sudo ln -sf /opt/chrome-linux64/chrome /usr/local/bin/chromium
+            curl -fsSL "$DRIVER_URL" -o /tmp/chromedriver.zip && sudo unzip -q /tmp/chromedriver.zip -d /opt && sudo ln -sf /opt/chromedriver-linux64/chromedriver /usr/local/bin/chromedriver
+          fi
+          # Install non-snap Mozilla Firefox + geckodriver so headless Xvfb works cleanly on Ubuntu 24.04
+          curl -fsSL "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US" -o /tmp/firefox.tar.xz || \
+            curl -fsSL "https://download.mozilla.org/?product=firefox-esr-latest-ssl&os=linux64&lang=en-US" -o /tmp/firefox.tar.xz
+          sudo tar -xJf /tmp/firefox.tar.xz -C /opt || sudo tar -xjf /tmp/firefox.tar.xz -C /opt
+          sudo ln -sf /opt/firefox/firefox /usr/local/bin/firefox
+          curl -fsSL "https://github.com/mozilla/geckodriver/releases/download/v0.35.0/geckodriver-v0.35.0-linux64.tar.gz" | sudo tar -xz -C /usr/local/bin
+          sudo chmod +x /usr/local/bin/geckodriver
+          # Ensure MiniBrowser is discoverable for WebKitWebDriver
+          MB_PATH="$(find /usr/lib /usr/libexec -name MiniBrowser -type f 2>/dev/null | head -n 1 || true)"
+          if [ -n "$MB_PATH" ]; then
+            sudo ln -sf "$MB_PATH" /usr/local/bin/MiniBrowser
+          fi
+          chromedriver --version
+          geckodriver --version | head -n 1
+          WebKitWebDriver --version || true
+      - name: Execute 3-Engine Browser Conformance Suite
+        run: bash scripts/run_multibrowser_matrix.sh

@@ -325,13 +325,15 @@ func TestCorrelatedRequestResponseSpoofedPeerRejectionAndIsolatedCancellation(t 
 	doneSpoof := make(chan struct{})
 	go func() {
 		defer close(doneSpoof)
-		time.Sleep(15 * time.Millisecond)
-		cli.mu.Lock()
 		var activeIDs []uint64
-		for id := range cli.pending {
-			activeIDs = append(activeIDs, id)
+		for attempt := 0; attempt < 40 && len(activeIDs) == 0; attempt++ {
+			time.Sleep(2 * time.Millisecond)
+			cli.mu.Lock()
+			for id := range cli.pending {
+				activeIDs = append(activeIDs, id)
+			}
+			cli.mu.Unlock()
 		}
-		cli.mu.Unlock()
 		for _, id := range activeIDs {
 			forged, _ := EncodeEnvelope(&Envelope{
 				Version:    EnvelopeVersion1,
@@ -356,6 +358,9 @@ func TestCorrelatedRequestResponseSpoofedPeerRejectionAndIsolatedCancellation(t 
 	}
 	if string(res.Payload) != "genuine-server-reply" {
 		t.Fatalf("got payload %q, want genuine-server-reply", string(res.Payload))
+	}
+	for wait := 0; wait < 25 && cli.Metrics().Snapshot().SpoofedResponsesRejected == 0; wait++ {
+		time.Sleep(2 * time.Millisecond)
 	}
 	if cli.Metrics().Snapshot().SpoofedResponsesRejected == 0 {
 		t.Fatalf("expected SpoofedResponsesRejected > 0, got %+v", cli.Metrics().Snapshot())

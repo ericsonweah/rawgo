@@ -865,6 +865,12 @@ func (r *wtSessionRouter) register(sess *WebTransportSession) {
 	r.mu.Unlock()
 }
 
+func (r *wtSessionRouter) unregister(sessID uint64) {
+	r.mu.Lock()
+	delete(r.sessions, sessID)
+	r.mu.Unlock()
+}
+
 func (r *wtSessionRouter) deliverBidi(sessID uint64, st *Stream) {
 	r.mu.Lock()
 	sess := r.sessions[sessID]
@@ -1000,11 +1006,22 @@ func DialWebTransportOnConn(ctx context.Context, conn *Conn, urlStr string) (*We
 	}
 	router := conn.ensureWTClientRouter()
 
-	// Open Session CONNECT bidirectional stream
+	// Open Session CONNECT bidirectional stream and pre-register the session before sending
+	// CONNECT headers so immediate server-pushed streams/datagrams cannot race ahead of registration.
 	connectSt, err := conn.OpenStream()
 	if err != nil {
 		return nil, err
 	}
+	sess := &WebTransportSession{
+		SessionID:     connectSt.StreamID(),
+		conn:          conn,
+		connectStream: connectSt,
+		bidiCh:        make(chan *Stream, 64),
+		dgramCh:       make(chan []byte, 128),
+		closedCh:      make(chan struct{}),
+	}
+	router.register(sess)
+
 	pathVal := u.RequestURI()
 	if pathVal == "" {
 		pathVal = "/"
@@ -1017,17 +1034,20 @@ func DialWebTransportOnConn(ctx context.Context, conn *Conn, urlStr string) (*We
 		{Name: ":path", Value: pathVal},
 	}
 	if err := writeH3Frame(connectSt, h3FrameHeaders, EncodeQPACKFieldSection(fields)); err != nil {
+		router.unregister(sess.SessionID)
 		_ = connectSt.Close()
 		return nil, err
 	}
 
 	ft, payload, err := readH3Frame(connectSt)
 	if err != nil || ft != h3FrameHeaders {
+		router.unregister(sess.SessionID)
 		_ = connectSt.Close()
 		return nil, fmt.Errorf("quic/webtransport: CONNECT handshake failed: %w", err)
 	}
 	respFields, err := DecodeQPACKFieldSection(payload)
 	if err != nil {
+		router.unregister(sess.SessionID)
 		_ = connectSt.Close()
 		return nil, err
 	}
@@ -1038,19 +1058,10 @@ func DialWebTransportOnConn(ctx context.Context, conn *Conn, urlStr string) (*We
 		}
 	}
 	if status != http.StatusOK {
+		router.unregister(sess.SessionID)
 		_ = connectSt.Close()
 		return nil, fmt.Errorf("quic/webtransport: server rejected WebTransport with status %d", status)
 	}
-
-	sess := &WebTransportSession{
-		SessionID:     connectSt.StreamID(),
-		conn:          conn,
-		connectStream: connectSt,
-		bidiCh:        make(chan *Stream, 64),
-		dgramCh:       make(chan []byte, 128),
-		closedCh:      make(chan struct{}),
-	}
-	router.register(sess)
 	return sess, nil
 }
 

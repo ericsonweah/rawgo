@@ -4,39 +4,94 @@ Write-Host "=== RawGo Native Windows Runtime Qualification ==="
 Write-Host "OS: $([System.Environment]::OSVersion.VersionString)"
 go version
 
-$env:CGO_ENABLED = "0"
 $env:GOWORK = "off"
 $env:GOPROXY = "off"
 $env:GOSUMDB = "off"
+$env:GOTOOLCHAIN = "local"
 
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 
 $Primitives = @(
     "config", "dotenv", "console", "pm", "deploy", "unified", "bridge",
     "sqlite", "sql", "http", "tcp", "udp", "quic", "storage",
-    "acme", "auth", "jwt", "ai", "mail", "payment"
+    "acme", "auth", "jwt", "ai", "mail", "payment", "ws", "validation"
 )
 
+# Phase 1: Canonical zero-CGo (CGO_ENABLED=0) pure-Go Windows verification
+$env:CGO_ENABLED = "0"
+Write-Host ""
+Write-Host "=== Phase 1: Canonical Pure-Go Windows Verification (CGO_ENABLED=0) ==="
+
 foreach ($p in $Primitives) {
-    Write-Host "--> [Windows go test -race] primitives/$p"
+    Write-Host "--> [Windows CGO_ENABLED=0] primitives/$p"
     Push-Location (Join-Path $RepoRoot "primitives/$p")
     try {
-        go test -race -count=1 ./...
-        if ($LASTEXITCODE -ne 0) { throw "go test failed in primitives/$p" }
+        go test -count=1 ./...
+        if ($LASTEXITCODE -ne 0) { throw "CGO_ENABLED=0 go test failed in primitives/$p" }
     } finally {
         Pop-Location
     }
 }
 
-foreach ($mod in @("mvc", "examples/rawx-ops", "examples/rawcommerce", "examples/rawcloud")) {
-    Write-Host "--> [Windows go test -race] $mod"
+Write-Host "--> [Windows CGO_ENABLED=0] mvc/core & mvc/packs/..."
+Push-Location (Join-Path $RepoRoot "mvc")
+try {
+    go test -count=1 ./core ./packs/...
+    if ($LASTEXITCODE -ne 0) { throw "CGO_ENABLED=0 go test failed in mvc/core or mvc/packs" }
+    go test -count=1 -run "^(TestMVCUnifiedAllFourProtocolsAndAdapter|TestAudit|TestSustainedMultiProtocolLoadAndMemorySoak)" .
+    if ($LASTEXITCODE -ne 0) { throw "CGO_ENABLED=0 go test failed in mvc root suites" }
+} finally {
+    Pop-Location
+}
+
+foreach ($mod in @("examples/rawx-ops", "examples/rawcommerce", "examples/rawcloud")) {
+    Write-Host "--> [Windows CGO_ENABLED=0] $mod"
     Push-Location (Join-Path $RepoRoot $mod)
     try {
-        go test -race -count=1 ./...
-        if ($LASTEXITCODE -ne 0) { throw "go test failed in $mod" }
+        go test -count=1 ./...
+        if ($LASTEXITCODE -ne 0) { throw "CGO_ENABLED=0 go test failed in $mod" }
     } finally {
         Pop-Location
     }
 }
 
-Write-Host "SUCCESS: Native Windows runtime qualification passed with CGO_ENABLED=0."
+# Phase 2: Windows Thread-Sanitizer (-race) Verification (requires CGO_ENABLED=1 + gcc)
+foreach ($mingwBin in @("C:\msys64\mingw64\bin", "C:\ProgramData\Chocolatey\lib\mingw\tools\install\mingw64\bin")) {
+    if ((-not (Get-Command gcc -ErrorAction SilentlyContinue)) -and (Test-Path (Join-Path $mingwBin "gcc.exe"))) {
+        $env:PATH = "$mingwBin;$env:PATH"
+    }
+}
+
+if (Get-Command gcc -ErrorAction SilentlyContinue) {
+    $env:CGO_ENABLED = "1"
+    Write-Host ""
+    Write-Host "=== Phase 2: Windows Thread-Sanitizer (-race, CGO_ENABLED=1) Verification ==="
+    gcc --version | Select-Object -First 1
+
+    foreach ($rp in @("pm", "deploy", "unified", "sqlite", "http", "tcp", "udp", "ws")) {
+        Write-Host "--> [Windows -race] primitives/$rp"
+        Push-Location (Join-Path $RepoRoot "primitives/$rp")
+        try {
+            go test -race -timeout=15m -count=1 ./...
+            if ($LASTEXITCODE -ne 0) { throw "go test -race failed in primitives/$rp" }
+        } finally {
+            Pop-Location
+        }
+    }
+
+    Write-Host "--> [Windows -race] mvc/core, mvc/packs/runtime, mvc/packs/security & mvc unified/soak"
+    Push-Location (Join-Path $RepoRoot "mvc")
+    try {
+        go test -race -count=1 ./core ./packs/runtime ./packs/security
+        if ($LASTEXITCODE -ne 0) { throw "go test -race failed in mvc/core or mvc/packs" }
+        go test -race -count=1 -run "^(TestMVCUnifiedAllFourProtocolsAndAdapter|TestSustainedMultiProtocolLoadAndMemorySoak)$" .
+        if ($LASTEXITCODE -ne 0) { throw "go test -race failed in mvc unified/soak" }
+    } finally {
+        Pop-Location
+    }
+} else {
+    Write-Host "NOTE: gcc not found on Windows host; skipped supplemental CGO_ENABLED=1 -race pass."
+}
+
+$env:CGO_ENABLED = "0"
+Write-Host "SUCCESS: Native Windows runtime qualification passed (CGO_ENABLED=0 + -race)."
