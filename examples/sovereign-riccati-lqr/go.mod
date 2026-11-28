@@ -3,9 +3,9 @@ module github.com/ericsonweah/rawgo/examples/sovereign-riccati-lqr
 go 1.27.3
 
 require (
-	github.com/ericsonweah/rawgo/primitives/control v0.3.0
+	github.com/ericsonweah/rawgo/primitives/control v0.3.1
 	github.com/ericsonweah/rawgo/primitives/kalmansmooth v0.1.0
-	github.com/ericsonweah/rawgo/primitives/live v0.2.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.1
 	github.com/ericsonweah/rawgo/primitives/riccati v0.1.0
 	github.com/ericsonweah/rawgo/primitives/rk45 v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0

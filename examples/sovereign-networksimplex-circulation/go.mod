@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/ericsonweah/rawgo/primitives/dinic v0.1.0
-	github.com/ericsonweah/rawgo/primitives/live v0.2.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.1
 	github.com/ericsonweah/rawgo/primitives/mincostflow v0.2.0
 	github.com/ericsonweah/rawgo/primitives/networksimplex v0.2.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0

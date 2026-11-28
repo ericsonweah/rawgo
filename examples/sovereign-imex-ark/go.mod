@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/ericsonweah/rawgo/primitives/dirk v0.1.0
 	github.com/ericsonweah/rawgo/primitives/imex v0.1.0
-	github.com/ericsonweah/rawgo/primitives/live v0.2.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.1
 	github.com/ericsonweah/rawgo/primitives/ode v0.1.0
 	github.com/ericsonweah/rawgo/primitives/rosenbrock v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0

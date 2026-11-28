@@ -3,7 +3,7 @@ module github.com/ericsonweah/rawgo/examples/sovereign-robotics-control
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/control v0.3.0
+	github.com/ericsonweah/rawgo/primitives/control v0.3.1
 	github.com/ericsonweah/rawgo/primitives/csa v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ipa v0.2.0
 	github.com/ericsonweah/rawgo/primitives/mtl v0.2.0

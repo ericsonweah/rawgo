@@ -3,12 +3,12 @@ module github.com/ericsonweah/rawgo/examples/sovereign-aerospace
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/bft v0.2.0
+	github.com/ericsonweah/rawgo/primitives/bft v0.2.1
 	github.com/ericsonweah/rawgo/primitives/dsp v0.1.0
-	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
-	github.com/ericsonweah/rawgo/primitives/petri v0.2.0
-	github.com/ericsonweah/rawgo/primitives/pqc v0.2.0
-	github.com/ericsonweah/rawgo/primitives/quic v0.3.0
+	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.1
+	github.com/ericsonweah/rawgo/primitives/petri v0.2.1
+	github.com/ericsonweah/rawgo/primitives/pqc v0.2.1
+	github.com/ericsonweah/rawgo/primitives/quic v0.3.1
 	github.com/ericsonweah/rawgo/primitives/solver v0.1.0
 	github.com/ericsonweah/rawgo/primitives/spatial v0.1.0
 )

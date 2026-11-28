@@ -3,13 +3,13 @@ module github.com/ericsonweah/rawgo/examples/sovereign-logistics-twin
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/causal v0.2.0
+	github.com/ericsonweah/rawgo/primitives/causal v0.2.1
 	github.com/ericsonweah/rawgo/primitives/mechanism v0.1.0
 	github.com/ericsonweah/rawgo/primitives/opt v0.1.0
 	github.com/ericsonweah/rawgo/primitives/pareto v0.1.0
 	github.com/ericsonweah/rawgo/primitives/pgm v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/sim v0.3.0
+	github.com/ericsonweah/rawgo/primitives/sim v0.3.1
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 

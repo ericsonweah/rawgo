@@ -6,9 +6,9 @@ require (
 	github.com/ericsonweah/rawgo/primitives/cache v0.3.0
 	github.com/ericsonweah/rawgo/primitives/config v0.2.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/security v0.2.0
+	github.com/ericsonweah/rawgo/primitives/security v0.2.1
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0
-	github.com/ericsonweah/rawgo/primitives/validation v0.2.0
+	github.com/ericsonweah/rawgo/primitives/validation v0.2.1
 )
 
 replace (

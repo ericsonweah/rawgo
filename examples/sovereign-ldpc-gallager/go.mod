@@ -6,7 +6,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/arithcode v0.2.0
 	github.com/ericsonweah/rawgo/primitives/fountain v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ldpc v0.2.0
-	github.com/ericsonweah/rawgo/primitives/live v0.2.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.1
 	github.com/ericsonweah/rawgo/primitives/lz77 v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0

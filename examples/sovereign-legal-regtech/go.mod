@@ -3,15 +3,15 @@ module github.com/ericsonweah/rawgo/examples/sovereign-legal-regtech
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/fhe v0.2.0
-	github.com/ericsonweah/rawgo/primitives/journal v0.2.0
+	github.com/ericsonweah/rawgo/primitives/fhe v0.2.1
+	github.com/ericsonweah/rawgo/primitives/journal v0.2.1
 	github.com/ericsonweah/rawgo/primitives/pdf v0.1.0
-	github.com/ericsonweah/rawgo/primitives/policy v0.2.0
-	github.com/ericsonweah/rawgo/primitives/privacy v0.2.0
+	github.com/ericsonweah/rawgo/primitives/policy v0.2.1
+	github.com/ericsonweah/rawgo/primitives/privacy v0.2.1
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/vault v0.2.0
+	github.com/ericsonweah/rawgo/primitives/vault v0.2.1
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
-	github.com/ericsonweah/rawgo/primitives/zkp v0.2.0
+	github.com/ericsonweah/rawgo/primitives/zkp v0.2.1
 )
 
 replace (

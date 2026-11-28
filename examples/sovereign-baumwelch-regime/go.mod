@@ -6,9 +6,9 @@ require (
 	github.com/ericsonweah/rawgo/primitives/baumwelch v0.1.0
 	github.com/ericsonweah/rawgo/primitives/belief v0.2.0
 	github.com/ericsonweah/rawgo/primitives/changepoint v0.1.0
-	github.com/ericsonweah/rawgo/primitives/live v0.2.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.1
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/telemetry v0.2.0
+	github.com/ericsonweah/rawgo/primitives/telemetry v0.2.1
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 

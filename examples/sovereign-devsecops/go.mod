@@ -5,9 +5,9 @@ go 1.27
 require (
 	github.com/ericsonweah/rawgo/primitives/analyzer v0.1.0
 	github.com/ericsonweah/rawgo/primitives/bdd v0.2.0
-	github.com/ericsonweah/rawgo/primitives/cdc v0.2.0
-	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
-	github.com/ericsonweah/rawgo/primitives/sbom v0.2.0
+	github.com/ericsonweah/rawgo/primitives/cdc v0.2.1
+	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.1
+	github.com/ericsonweah/rawgo/primitives/sbom v0.2.1
 	github.com/ericsonweah/rawgo/primitives/vcs v0.1.0
 	github.com/ericsonweah/rawgo/primitives/wasi v0.2.0
 )

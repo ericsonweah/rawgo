@@ -7,7 +7,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/automata v0.1.0
 	github.com/ericsonweah/rawgo/primitives/hopcroft v0.1.0
 	github.com/ericsonweah/rawgo/primitives/kripke v0.5.0
-	github.com/ericsonweah/rawgo/primitives/live v0.2.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.1
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )

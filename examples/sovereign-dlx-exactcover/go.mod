@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/ericsonweah/rawgo/primitives/dlx v0.1.0
 	github.com/ericsonweah/rawgo/primitives/hopcroftkarp v0.1.0
-	github.com/ericsonweah/rawgo/primitives/live v0.2.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.1
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/solver v0.1.0
 	github.com/ericsonweah/rawgo/primitives/vf2 v0.1.0

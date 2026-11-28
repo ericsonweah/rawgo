@@ -3,11 +3,11 @@ module github.com/ericsonweah/rawgo/examples/sovereign-cbdc-treasury
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/bft v0.2.0
+	github.com/ericsonweah/rawgo/primitives/bft v0.2.1
 	github.com/ericsonweah/rawgo/primitives/ipa v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ledger v0.14.0
 	github.com/ericsonweah/rawgo/primitives/orderbook v0.2.0
-	github.com/ericsonweah/rawgo/primitives/payment v0.1.0
+	github.com/ericsonweah/rawgo/primitives/payment v0.1.1
 	github.com/ericsonweah/rawgo/primitives/reedsolomon v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0

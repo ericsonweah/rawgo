@@ -5,10 +5,10 @@ go 1.27
 require (
 	github.com/ericsonweah/rawgo/primitives/bdd v0.2.0
 	github.com/ericsonweah/rawgo/primitives/cdcl v0.2.0
-	github.com/ericsonweah/rawgo/primitives/live v0.2.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.1
 	github.com/ericsonweah/rawgo/primitives/pdr v0.2.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/smt v0.3.0
+	github.com/ericsonweah/rawgo/primitives/smt v0.3.1
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
