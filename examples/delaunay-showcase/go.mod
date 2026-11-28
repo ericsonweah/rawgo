@@ -2,6 +2,6 @@ module github.com/ericsonweah/rawgo/examples/delaunay-showcase
 
 go 1.25.8
 
-require github.com/ericsonweah/rawgo/primitives/delaunay v0.1.0
+require github.com/ericsonweah/rawgo/primitives/delaunay v0.1.1
 
 replace github.com/ericsonweah/rawgo/primitives/delaunay => ../../primitives/delaunay

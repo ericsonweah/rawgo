@@ -70,7 +70,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "hott", ModulePath: "github.com/ericsonweah/rawgo/primitives/hott", Version: "v0.1.0"},
 		{Name: "isotonicreg", ModulePath: "github.com/ericsonweah/rawgo/primitives/isotonicreg", Version: "v0.1.0"},
 		{Name: "kalmanukf", ModulePath: "github.com/ericsonweah/rawgo/primitives/kalmanukf", Version: "v0.1.0"},
-		{Name: "meanpayoff", ModulePath: "github.com/ericsonweah/rawgo/primitives/meanpayoff", Version: "v0.1.0"},
+		{Name: "meanpayoff", ModulePath: "github.com/ericsonweah/rawgo/primitives/meanpayoff", Version: "v0.1.1"},
 		{Name: "paritygame", ModulePath: "github.com/ericsonweah/rawgo/primitives/paritygame", Version: "v0.1.0"},
 		{Name: "pomdp", ModulePath: "github.com/ericsonweah/rawgo/primitives/pomdp", Version: "v0.1.0"},
 		{Name: "prismmdp", ModulePath: "github.com/ericsonweah/rawgo/primitives/prismmdp", Version: "v0.1.0"},

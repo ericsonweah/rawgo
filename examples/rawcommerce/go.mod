@@ -11,7 +11,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/lsp v0.2.1
 	github.com/ericsonweah/rawgo/primitives/mcp v0.2.0
 	github.com/ericsonweah/rawgo/primitives/payment v0.1.1
-	github.com/ericsonweah/rawgo/primitives/pdf v0.1.0
+	github.com/ericsonweah/rawgo/primitives/pdf v0.1.1
 	github.com/ericsonweah/rawgo/primitives/security v0.2.1
 	github.com/ericsonweah/rawgo/primitives/session v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sql v0.4.1
@@ -32,7 +32,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/belief v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/benders v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/bitap v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/bplustree v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bplustree v0.1.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/buchi v0.2.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/cache v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/causal v0.2.1 // indirect

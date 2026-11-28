@@ -3,7 +3,7 @@ module github.com/ericsonweah/rawgo/examples/sovereign-quantum-lab
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/cas v0.1.0
+	github.com/ericsonweah/rawgo/primitives/cas v0.1.1
 	github.com/ericsonweah/rawgo/primitives/egraph v0.3.1
 	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.1
 	github.com/ericsonweah/rawgo/primitives/ode v0.1.0

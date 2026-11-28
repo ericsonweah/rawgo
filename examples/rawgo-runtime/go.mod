@@ -11,7 +11,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/pm v0.1.1
 	github.com/ericsonweah/rawgo/primitives/queue v0.3.0
 	github.com/ericsonweah/rawgo/primitives/quic v0.3.1
-	github.com/ericsonweah/rawgo/primitives/reconcile v0.3.1
+	github.com/ericsonweah/rawgo/primitives/reconcile v0.3.2
 	github.com/ericsonweah/rawgo/primitives/resilience v0.2.1
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0
 	github.com/ericsonweah/rawgo/primitives/telemetry v0.2.1

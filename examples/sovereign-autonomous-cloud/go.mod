@@ -6,7 +6,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/deploy v0.7.1
 	github.com/ericsonweah/rawgo/primitives/discovery v0.2.1
 	github.com/ericsonweah/rawgo/primitives/raft v0.3.1
-	github.com/ericsonweah/rawgo/primitives/reconcile v0.3.1
+	github.com/ericsonweah/rawgo/primitives/reconcile v0.3.2
 	github.com/ericsonweah/rawgo/primitives/resilience v0.2.1
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/telemetry v0.2.1

@@ -62,8 +62,8 @@ func TestIncrement16ManifestAndCoreVersions(t *testing.T) {
 			t.Fatalf("IntegratedPrimitives()[%q] = %q, want %q", name, got[name], want)
 		}
 	}
-	if pastV010 != 184 {
-		t.Fatalf("pastV010 = %d, want 184", pastV010)
+	if pastV010 != 214 {
+		t.Fatalf("pastV010 = %d, want 214", pastV010)
 	}
 
 	corePrims := core.CorePrimitives()

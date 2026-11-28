@@ -6,7 +6,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/crdt v0.3.1
 	github.com/ericsonweah/rawgo/primitives/formula v0.2.0
 	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.1
-	github.com/ericsonweah/rawgo/primitives/pdf v0.1.0
+	github.com/ericsonweah/rawgo/primitives/pdf v0.1.1
 	github.com/ericsonweah/rawgo/primitives/search v0.2.0
 	github.com/ericsonweah/rawgo/primitives/vector v0.2.0
 	github.com/ericsonweah/rawgo/primitives/webrtc v0.2.0

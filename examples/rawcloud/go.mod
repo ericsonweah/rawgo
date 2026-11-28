@@ -13,7 +13,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/lsp v0.2.1
 	github.com/ericsonweah/rawgo/primitives/mcp v0.2.0
 	github.com/ericsonweah/rawgo/primitives/payment v0.1.1
-	github.com/ericsonweah/rawgo/primitives/pdf v0.1.0
+	github.com/ericsonweah/rawgo/primitives/pdf v0.1.1
 	github.com/ericsonweah/rawgo/primitives/quic v0.3.1
 	github.com/ericsonweah/rawgo/primitives/rpc v0.1.1
 	github.com/ericsonweah/rawgo/primitives/search v0.2.0
@@ -40,7 +40,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/benders v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/bft v0.2.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/bitap v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/bplustree v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bplustree v0.1.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/buchi v0.2.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/cache v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/causal v0.2.1 // indirect
@@ -111,7 +111,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/provenance v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/queue v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/raft v0.3.1 // indirect
-	github.com/ericsonweah/rawgo/primitives/reconcile v0.3.1 // indirect
+	github.com/ericsonweah/rawgo/primitives/reconcile v0.3.2 // indirect
 	github.com/ericsonweah/rawgo/primitives/repair v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/roaring v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0 // indirect

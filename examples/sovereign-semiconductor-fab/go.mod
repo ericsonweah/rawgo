@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/ericsonweah/rawgo/primitives/control v0.3.1
-	github.com/ericsonweah/rawgo/primitives/delaunay v0.1.0
+	github.com/ericsonweah/rawgo/primitives/delaunay v0.1.1
 	github.com/ericsonweah/rawgo/primitives/provenance v0.2.0
 	github.com/ericsonweah/rawgo/primitives/queueing v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0

@@ -42,7 +42,7 @@ func TestIncrement16AndWave10MVCEndToEnd(t *testing.T) {
 		"polar":          "v0.2.0",
 		"graphql":        "v0.3.0",
 		"cache":          "v0.3.0",
-		"reconcile":      "v0.3.1",
+		"reconcile":      "v0.3.2",
 		"gentzen":        "v0.11.0",
 		"angluin":        "v0.2.0",
 		"vass":           "v0.2.0",
@@ -67,8 +67,8 @@ func TestIncrement16AndWave10MVCEndToEnd(t *testing.T) {
 			t.Fatalf("IntegratedPrimitives()[%q] = %q, want %q", name, got, want)
 		}
 	}
-	if pastV010 != 184 {
-		t.Fatalf("expected 184 primitives past v0.1.0 in IntegratedPrimitives(), got %d", pastV010)
+	if pastV010 != 214 {
+		t.Fatalf("expected 214 primitives past v0.1.0 in IntegratedPrimitives(), got %d", pastV010)
 	}
 
 	// 2. Warm cached sync.OnceValues dev keys and prove configureIncrement16AndWave10Integration
