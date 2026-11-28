@@ -22,6 +22,7 @@ func TestSupervisorDetachRecoverAdoptionAndExclusiveStateLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSupervisor sup1: %v", err)
 	}
+	defer func() { _ = sup1.Shutdown(context.Background()) }()
 
 	// Verify a concurrent supervisor with ExclusiveStateLock fails fast with ErrStateDirLocked
 	if _, err := NewSupervisor(SupervisorConfig{

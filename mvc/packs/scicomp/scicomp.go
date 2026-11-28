@@ -635,7 +635,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/nuts", nutsHandler)
 	app.Router.Post("/api/scicomp/nuts", nutsHandler)
@@ -651,7 +653,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/adjoint", adjointHandler)
 	app.Router.Post("/api/scicomp/adjoint", adjointHandler)
@@ -667,7 +671,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/lyapunov", lyapHandler)
 	app.Router.Post("/api/scicomp/lyapunov", lyapHandler)
@@ -683,7 +689,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/gp-grad", gpHandler)
 	app.Router.Post("/api/scicomp/gp-grad", gpHandler)
@@ -713,7 +721,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/infogeo", infoGeoHandler)
 	app.Router.Post("/api/scicomp/infogeo", infoGeoHandler)
@@ -743,7 +753,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/hjb-isaacs", hjbHandler)
 	app.Router.Post("/api/scicomp/hjb-isaacs", hjbHandler)
@@ -773,7 +785,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/dec-hodge-mfg", decMFGHandler)
 	app.Router.Post("/api/scicomp/dec-hodge-mfg", decMFGHandler)
@@ -803,7 +817,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/sheaf-jko-koopman", sheafJKOKoopmanHandler)
 	app.Router.Post("/api/scicomp/sheaf-jko-koopman", sheafJKOKoopmanHandler)
@@ -835,7 +851,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/dec3d-rde", dec3DRDEHandler)
 	app.Router.Post("/api/scicomp/dec3d-rde", dec3DRDEHandler)
@@ -850,7 +868,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/nodal-dg-mgrit", nodalDGMGRITHandler)
 	app.Router.Post("/api/scicomp/nodal-dg-mgrit", nodalDGMGRITHandler)
@@ -864,7 +884,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/fmm3d-etdrk4-tt-als", wave7Handler)
 	app.Router.Post("/api/scicomp/fmm3d-etdrk4-tt-als", wave7Handler)
@@ -878,7 +900,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/amg-fmg-wenoz-euler", wave8Handler)
 	app.Router.Post("/api/scicomp/amg-fmg-wenoz-euler", wave8Handler)
@@ -892,7 +916,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/sdp-pdhg-fvm2d", wave9Handler)
 	app.Router.Post("/api/scicomp/sdp-pdhg-fvm2d", wave9Handler)
@@ -906,7 +932,9 @@ func (p *Pack) Attach(app *core.App) error {
 			writePackCPUError(w, err)
 			return
 		}
-		_ = rawhttp.JSON(w, http.StatusOK, res)
+		if err := rawhttp.JSON(w, http.StatusOK, res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 	app.Router.Post("/_packs/scicomp/admm-sqp-lbm", wave10Handler)
 	app.Router.Post("/api/scicomp/admm-sqp-lbm", wave10Handler)

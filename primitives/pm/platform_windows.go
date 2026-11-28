@@ -10,6 +10,18 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
+)
+
+var (
+	modkernel32      = syscall.NewLazyDLL("kernel32.dll")
+	procLockFileEx   = modkernel32.NewProc("LockFileEx")
+	procUnlockFileEx = modkernel32.NewProc("UnlockFileEx")
+)
+
+const (
+	lockfileFailImmediately = 0x00000001
+	lockfileExclusiveLock   = 0x00000002
 )
 
 // PlatformCapabilities describes the process-supervision features supported on the current OS.
@@ -98,8 +110,34 @@ func verifyPlatformProcessIdentity(id ProcessIdentity) bool {
 	return id.PID > 0
 }
 
-func tryPlatformFlockExclusive(_ *os.File) error {
+func tryPlatformFlockExclusive(f *os.File) error {
+	if f == nil {
+		return nil
+	}
+	var ol syscall.Overlapped
+	r1, _, callErr := procLockFileEx.Call(
+		f.Fd(),
+		uintptr(lockfileExclusiveLock|lockfileFailImmediately),
+		0,
+		1,
+		0,
+		uintptr(unsafe.Pointer(&ol)),
+	)
+	if r1 == 0 {
+		return fmt.Errorf("%w: %v", ErrStateDirLocked, callErr)
+	}
 	return nil
 }
 
-func releasePlatformFlock(_ *os.File) {}
+func releasePlatformFlock(f *os.File) {
+	if f != nil {
+		var ol syscall.Overlapped
+		_, _, _ = procUnlockFileEx.Call(
+			f.Fd(),
+			0,
+			1,
+			0,
+			uintptr(unsafe.Pointer(&ol)),
+		)
+	}
+}

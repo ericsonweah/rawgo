@@ -1013,7 +1013,8 @@ func volterraRLAutoCov(u, v, hurst float64) float64 {
 			tau2 := tau * tau
 			tau4 := tau2 * tau2
 			tau10 := tau4 * tau4 * tau2
-			val := math.Pow(tau, expTau) * math.Pow(oneMinusG+gamma*tau10, expKer)
+			baseKer := math.Max(1e-300, oneMinusG+gamma*tau10)
+			val := math.Pow(tau, expTau) * math.Pow(baseKer, expKer)
 			integral += half * gl16Weights[q] * val
 		}
 	}
@@ -1112,9 +1113,12 @@ func PriceRoughBergomiCall(p RoughBergomiParams, steps, numPairs int, seed uint6
 		times[k] = tk
 		varDrift[k] = 0.5 * p.Eta * p.Eta * math.Pow(tk, 2.0*p.Hurst)
 		for i := 0; i < k; i++ {
-			ti := float64(i) * dt
-			ti1 := float64(i+1) * dt
-			projA[(k-1)*steps+i] = pref * (math.Pow(tk-ti, expCross) - math.Pow(tk-ti1, expCross))
+			rem := math.Max(0, float64(k-i)*dt)
+			var nextTerm float64
+			if i+1 < k {
+				nextTerm = math.Pow(math.Max(0, float64(k-i-1)*dt), expCross)
+			}
+			projA[(k-1)*steps+i] = pref * (math.Pow(rem, expCross) - nextTerm)
 		}
 	}
 

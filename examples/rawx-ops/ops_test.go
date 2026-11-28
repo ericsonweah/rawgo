@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,11 +19,51 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
+func TestOpsHelperProcess(t *testing.T) {
+	var args []string
+	for i, a := range os.Args {
+		if a == "--" && i+1 < len(os.Args) {
+			args = os.Args[i+1:]
+			break
+		}
+	}
+	if len(args) == 0 {
+		return
+	}
+	switch args[0] {
+	case "unauthorized":
+		fmt.Println("unauthorized")
+	case "echo-secret":
+		fmt.Printf("host_ready token=%s\n", os.Getenv("DEPLOY_TOKEN"))
+	case "touch-and-sleep":
+		if len(args) >= 2 {
+			_ = os.WriteFile(args[1], []byte("started\n"), 0o600)
+		}
+		time.Sleep(30 * time.Second)
+	case "count-and-commit":
+		if len(args) >= 3 {
+			f, err := os.OpenFile(args[1], os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+			if err == nil {
+				_, _ = f.WriteString("run\n")
+				_ = f.Close()
+			}
+			_ = os.WriteFile(args[2], []byte("committed-v1\n"), 0o600)
+		}
+	case "sleep-short":
+		time.Sleep(50 * time.Millisecond)
+		fmt.Println("ok")
+	case "overflow":
+		fmt.Println("overflow")
+	}
+	os.Exit(0)
+}
+
 func TestGate1_StandaloneCLIEndToEnd_SecretScrubbing_Backup_AndActionableErrors(t *testing.T) {
 	ctx := context.Background()
 	stateDir := filepath.Join(t.TempDir(), "ops-state")
 	artifactFile := filepath.Join(t.TempDir(), "host-probe-output.txt")
 	backupFile := filepath.Join(t.TempDir(), "ops-store.bak.json")
+	selfExe := os.Args[0]
 
 	// 1. CLI init with sensitive runtime secret
 	var outBuf, errBuf bytes.Buffer
@@ -46,9 +87,10 @@ func TestGate1_StandaloneCLIEndToEnd_SecretScrubbing_Backup_AndActionableErrors(
 		"--state-dir", stateDir,
 		"--tenant", "acme-infra",
 		"--actor", "intruder",
-		"--cmd", "/bin/sh",
-		"--arg=-c",
-		"--arg", "echo unauthorized",
+		"--cmd", selfExe,
+		"--arg=-test.run=^TestOpsHelperProcess$",
+		"--arg=--",
+		"--arg=unauthorized",
 		"--json",
 	}, &outBuf, &errBuf)
 	if code != 3 || !strings.Contains(outBuf.String(), "ERR_FORBIDDEN") {
@@ -63,9 +105,10 @@ func TestGate1_StandaloneCLIEndToEnd_SecretScrubbing_Backup_AndActionableErrors(
 		"--state-dir", stateDir,
 		"--tenant", "acme-infra",
 		"--actor", "ops-bot",
-		"--cmd", "/bin/sh",
-		"--arg=-c",
-		"--arg", "echo host_ready token=$DEPLOY_TOKEN",
+		"--cmd", selfExe,
+		"--arg=-test.run=^TestOpsHelperProcess$",
+		"--arg=--",
+		"--arg=echo-secret",
 		"--artifact", artifactFile,
 		"--idempotency-key", "probe-1",
 		"--json",
@@ -88,9 +131,10 @@ func TestGate1_StandaloneCLIEndToEnd_SecretScrubbing_Backup_AndActionableErrors(
 		"--state-dir", stateDir,
 		"--tenant", "acme-infra",
 		"--actor", "ops-bot",
-		"--cmd", "/bin/sh",
-		"--arg=-c",
-		"--arg", "echo host_ready token=$DEPLOY_TOKEN",
+		"--cmd", selfExe,
+		"--arg=-test.run=^TestOpsHelperProcess$",
+		"--arg=--",
+		"--arg=echo-secret",
 		"--artifact", artifactFile,
 		"--idempotency-key", "probe-1",
 		"--json",
@@ -183,12 +227,13 @@ func TestGate1_Cancellation_CrashRestartRecovery_BoundedConcurrency_AndCleanShut
 		t.Fatalf("StartWorkers: %v", err)
 	}
 
+	selfExe := os.Args[0]
 	markerStarted := filepath.Join(t.TempDir(), "started.marker")
 	sleepJob, err := rtCancel.Submit(ctx, ops.SubmitRequest{
 		TenantID: "tenant-a",
 		ActorID:  "alice",
-		Command:  "/bin/sh",
-		Args:     []string{"-c", "touch " + markerStarted + " && sleep 30"},
+		Command:  selfExe,
+		Args:     []string{"-test.run=^TestOpsHelperProcess$", "--", "touch-and-sleep", markerStarted},
 	})
 	if err != nil {
 		t.Fatalf("Submit sleepJob: %v", err)
@@ -247,8 +292,8 @@ func TestGate1_Cancellation_CrashRestartRecovery_BoundedConcurrency_AndCleanShut
 	cJob, err := rtCrash1.Submit(ctx, ops.SubmitRequest{
 		TenantID:     "tenant-crash",
 		ActorID:      "bob",
-		Command:      "/bin/sh",
-		Args:         []string{"-c", "echo run >> " + counterFile + " && echo committed-v1 > " + crashArt},
+		Command:      selfExe,
+		Args:         []string{"-test.run=^TestOpsHelperProcess$", "--", "count-and-commit", counterFile, crashArt},
 		ArtifactPath: crashArt,
 	})
 	if err != nil {
@@ -321,8 +366,8 @@ func TestGate1_Cancellation_CrashRestartRecovery_BoundedConcurrency_AndCleanShut
 		j, err := rtBound.Submit(ctx, ops.SubmitRequest{
 			TenantID: "t1",
 			ActorID:  "op1",
-			Command:  "/bin/sh",
-			Args:     []string{"-c", "sleep 0.05 && echo ok"},
+			Command:  selfExe,
+			Args:     []string{"-test.run=^TestOpsHelperProcess$", "--", "sleep-short"},
 		})
 		if err != nil {
 			t.Fatalf("Submit t1 #%d: %v", i, err)
@@ -332,8 +377,8 @@ func TestGate1_Cancellation_CrashRestartRecovery_BoundedConcurrency_AndCleanShut
 	if _, err := rtBound.Submit(ctx, ops.SubmitRequest{
 		TenantID: "t1",
 		ActorID:  "op1",
-		Command:  "/bin/echo",
-		Args:     []string{"overflow"},
+		Command:  selfExe,
+		Args:     []string{"-test.run=^TestOpsHelperProcess$", "--", "overflow"},
 	}); !errors.Is(err, queue.ErrTenantQuotaExceeded) {
 		t.Fatalf("expected ErrTenantQuotaExceeded on 7th pending job for t1, got %v", err)
 	}
@@ -343,8 +388,8 @@ func TestGate1_Cancellation_CrashRestartRecovery_BoundedConcurrency_AndCleanShut
 		j, err := rtBound.Submit(ctx, ops.SubmitRequest{
 			TenantID: "t2",
 			ActorID:  "op2",
-			Command:  "/bin/sh",
-			Args:     []string{"-c", "sleep 0.05 && echo ok"},
+			Command:  selfExe,
+			Args:     []string{"-test.run=^TestOpsHelperProcess$", "--", "sleep-short"},
 		})
 		if err != nil {
 			t.Fatalf("Submit t2 #%d: %v", i, err)

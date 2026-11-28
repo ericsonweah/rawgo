@@ -232,8 +232,17 @@ func TestSustainedMultiProtocolLoadAndMemorySoak(t *testing.T) {
 		firstErrMu sync.Mutex
 		firstErr   string
 	)
+	var stopping atomic.Bool
+	soakCtx, stopSoak := context.WithCancel(ctx)
+	defer stopSoak()
+	stopTimer := time.AfterFunc(soakDur, func() {
+		stopping.Store(true)
+		stopSoak()
+	})
+	defer stopTimer.Stop()
+
 	recordErr := func(tag string, e error) {
-		if e == nil {
+		if e == nil || stopping.Load() || soakCtx.Err() != nil {
 			return
 		}
 		errCount.Add(1)
@@ -261,8 +270,6 @@ func TestSustainedMultiProtocolLoadAndMemorySoak(t *testing.T) {
 		latMu.Unlock()
 	}
 
-	soakCtx, stopSoak := context.WithTimeout(ctx, soakDur)
-	defer stopSoak()
 	startWall := time.Now()
 
 	var wg sync.WaitGroup

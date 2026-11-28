@@ -25,8 +25,8 @@ func TestLinuxIsolationFailClosedAndCgroupV2SliceAttachment(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		if err := sup.Register(ProcessSpec{
 			Name:    "ns-fail-closed",
-			Command: "/bin/echo",
-			Args:    []string{"hello"},
+			Command: os.Args[0],
+			Args:    []string{"-test.run=^TestHelperProcess$"},
 			Mode:    ModeOneshot,
 			LinuxIsolation: &LinuxIsolationConfig{
 				UnsharePID:  true,
@@ -45,8 +45,8 @@ func TestLinuxIsolationFailClosedAndCgroupV2SliceAttachment(t *testing.T) {
 	cgDir := filepath.Join(t.TempDir(), "rawx.slice", "tenant-a")
 	if err := sup.Register(ProcessSpec{
 		Name:    "cg-attached-oneshot",
-		Command: "/bin/sh",
-		Args:    []string{"-c", "sleep 0.05"},
+		Command: os.Args[0],
+		Args:    []string{"-test.run=^TestHelperProcess$"},
 		Mode:    ModeOneshot,
 		LinuxIsolation: &LinuxIsolationConfig{
 			CgroupV2SliceDir: cgDir,
