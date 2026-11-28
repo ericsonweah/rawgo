@@ -68,14 +68,14 @@ func principalForRole(role string) *admin.Principal {
 	case "author":
 		return &admin.Principal{
 			ID:       "usr_author",
-			Name:     "Jordan Alvarez (Author)",
+			Name:     "Avery Author",
 			TenantID: "tenant_studio",
 			Roles:    []string{"author"},
 		}
 	case "editor":
 		return &admin.Principal{
 			ID:          "usr_editor",
-			Name:        "Maya Lin (Editor)",
+			Name:        "Eli Editor",
 			TenantID:    "tenant_studio",
 			Roles:       []string{"editor"},
 			Permissions: []string{"cms.publish"},
@@ -83,7 +83,7 @@ func principalForRole(role string) *admin.Principal {
 	case "admin":
 		return &admin.Principal{
 			ID:           "usr_admin",
-			Name:         "Alex Rivera (Administrator)",
+			Name:         "Ada Operator",
 			TenantID:     "tenant_studio",
 			Roles:        []string{"administrator"},
 			IsSuperAdmin: true,
@@ -292,7 +292,50 @@ func BuildShowcaseMux(dataDir string) (*http.ServeMux, *admin.Panel, error) {
 	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			_ = r.ParseForm()
-			role := r.FormValue("role")
+			role := strings.TrimSpace(r.FormValue("role"))
+			if role == "" {
+				logUser := strings.ToLower(strings.TrimSpace(r.FormValue("log")))
+				pwd := r.FormValue("pwd")
+				switch logUser {
+				case "admin", "ada", "ada@rawgo.dev":
+					if pwd == "wrong-password" || pwd == "invalid" {
+						w.Header().Set("Content-Type", "text/html; charset=utf-8")
+						w.WriteHeader(http.StatusUnauthorized)
+						_, _ = fmt.Fprint(w, admin.RenderLoginPageHTML(admin.LoginViewOptions{
+							BrandTitle:       "RawGo Studio & Ops",
+							SiteURL:          "/",
+							AssetsPrefix:     "/admin",
+							ActionURL:        "/login",
+							Username:         r.FormValue("log"),
+							ErrorMessage:     "The password you entered for the username " + r.FormValue("log") + " is incorrect.",
+							ShowDemoPersonas: true,
+						}))
+						return
+					}
+					role = "admin"
+				case "editor", "eli@rawgo.dev":
+					role = "editor"
+				case "author", "avery@rawgo.dev":
+					role = "author"
+				case "contributor":
+					role = "contributor"
+				case "subscriber":
+					role = "subscriber"
+				default:
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = fmt.Fprint(w, admin.RenderLoginPageHTML(admin.LoginViewOptions{
+						BrandTitle:       "RawGo Studio & Ops",
+						SiteURL:          "/",
+						AssetsPrefix:     "/admin",
+						ActionURL:        "/login",
+						Username:         r.FormValue("log"),
+						ErrorMessage:     "The username " + r.FormValue("log") + " is not registered on this site.",
+						ShowDemoPersonas: true,
+					}))
+					return
+				}
+			}
 			switch role {
 			case "admin", "editor", "author", "contributor", "subscriber":
 			default:
@@ -309,48 +352,19 @@ func BuildShowcaseMux(dataDir string) (*http.ServeMux, *admin.Panel, error) {
 			http.Redirect(w, r, "/admin", http.StatusSeeOther)
 			return
 		}
+		errMsg := ""
+		if r.URL.Query().Get("login_error") != "" {
+			errMsg = r.URL.Query().Get("login_error")
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprint(w, `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sign In — RawGo Studio &amp; Ops</title>
-  <link rel="stylesheet" href="/admin/assets/admin.css">
-</head>
-<body class="rg-admin-body">
-  <main class="rg-main">
-    <section class="rg-card">
-      <h1 class="rg-page-title">RawGo Studio &amp; Ops — Demo Sign In</h1>
-      <p class="rg-subtitle">Select a WordPress-familiar operator persona to explore the zero-dependency Back-Office &amp; Publishing Studio:</p>
-      <hr>
-      <div class="rg-inline-form">
-        <form method="post" action="/login">
-          <input type="hidden" name="role" value="admin">
-          <button class="rg-btn rg-btn-primary" type="submit">Administrator (Full Site + Users + Settings)</button>
-        </form>
-        <form method="post" action="/login">
-          <input type="hidden" name="role" value="editor">
-          <button class="rg-btn" type="submit">Editor (All Content + Moderation)</button>
-        </form>
-        <form method="post" action="/login">
-          <input type="hidden" name="role" value="author">
-          <button class="rg-btn" type="submit">Author (Own Posts + Media)</button>
-        </form>
-        <form method="post" action="/login">
-          <input type="hidden" name="role" value="contributor">
-          <button class="rg-btn" type="submit">Contributor (Drafts Only)</button>
-        </form>
-        <form method="post" action="/login">
-          <input type="hidden" name="role" value="subscriber">
-          <button class="rg-btn" type="submit">Subscriber (Profile Only)</button>
-        </form>
-        <a class="rg-btn" href="/">View Public Storefront</a>
-      </div>
-    </section>
-  </main>
-</body>
-</html>`)
+		_, _ = fmt.Fprint(w, admin.RenderLoginPageHTML(admin.LoginViewOptions{
+			BrandTitle:       "RawGo Studio & Ops",
+			SiteURL:          "/",
+			AssetsPrefix:     "/admin",
+			ActionURL:        "/login",
+			ErrorMessage:     errMsg,
+			ShowDemoPersonas: true,
+		}))
 	})
 
 	mux.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {

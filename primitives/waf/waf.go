@@ -284,7 +284,11 @@ func AnalyzeTaint(pkt RequestPacket) []TaintFinding {
 		}
 
 		// 3. Server-Side Request Forgery (OWASP CRS 934xxx)
-		if ssrfMatch := detectSSRFTaint(lower); ssrfMatch != "" {
+		ssrfInput := lower
+		if loc.name == "referer" {
+			ssrfInput = refererSSRFTaintTarget(lower, norm, pkt)
+		}
+		if ssrfMatch := detectSSRFTaint(ssrfInput); ssrfMatch != "" {
 			findings = append(findings, TaintFinding{
 				Category:    CategorySSRF,
 				RuleID:      "CRS-934100-SSRF",
@@ -366,6 +370,36 @@ func detectXSSTaint(lower string) string {
 		}
 	}
 	return ""
+}
+
+func refererSSRFTaintTarget(lower, norm string, pkt RequestPacket) string {
+	u, err := url.Parse(strings.TrimSpace(norm))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return lower
+	}
+	reqHost := strings.TrimSpace(firstHeaderCI(pkt.Headers, "Host"))
+	sameHost := reqHost != "" && strings.EqualFold(u.Host, reqHost)
+	loopbackNav := isLoopbackAddrOrHost(pkt.ClientIP) && isLoopbackAddrOrHost(u.Hostname())
+	if sameHost || loopbackNav {
+		return strings.ToLower(u.RequestURI())
+	}
+	return lower
+}
+
+func isLoopbackAddrOrHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return false
+	}
+	if splitHost, _, err := net.SplitHostPort(h); err == nil {
+		h = splitHost
+	}
+	h = strings.Trim(h, "[]")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 func detectSSRFTaint(lower string) string {
@@ -626,9 +660,13 @@ func (s *Shield) Inspect(pkt RequestPacket, fp *ClientFingerprint) AttackTelemet
 		totalScore += fpScore
 		botReasons = append(botReasons, reasons...)
 	} else {
+		var ciphers []uint16
+		if pkt.CipherSuite != 0 {
+			ciphers = []uint16{pkt.CipherSuite}
+		}
 		autoFP := ClientFingerprint{
 			TLSVersion:     pkt.TLSVersion,
-			CipherSuites:   []uint16{pkt.CipherSuite},
+			CipherSuites:   ciphers,
 			UserAgent:      firstHeaderCI(pkt.Headers, "User-Agent"),
 			AcceptLanguage: firstHeaderCI(pkt.Headers, "Accept-Language"),
 		}

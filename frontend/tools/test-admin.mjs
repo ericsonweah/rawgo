@@ -9,6 +9,7 @@ import {
   AdminCollaborativeStudioSession,
   AdminCommandPaletteController,
   AdminDeliveryClient,
+  AdminGutenbergState,
   AdminPrivacyBeaconClient,
   AdminResumableUploader,
   computeBlockReadingStats,
@@ -20,6 +21,7 @@ import * as AdminViaAlias from '#admin';
 assert.equal(AdminViaAlias.AdminBlockComposerState, AdminBlockComposerState);
 assert.equal(AdminViaAlias.AdminAutosaveController, AdminAutosaveController);
 assert.equal(AdminViaAlias.AdminResumableUploader, AdminResumableUploader);
+assert.equal(AdminViaAlias.AdminGutenbergState, AdminGutenbergState);
 
 // 1. Block Studio state & StudioBlock round-trip + XSS URL guard
 const composer = new AdminBlockComposerState([
@@ -337,5 +339,33 @@ assert.ok(progressEvents.some((p) => p.percent === 100));
 await uploader.abort();
 assert.equal(uploader.state, 'aborted');
 assert.equal(abortedServerSession, true);
+
+// 10. Gutenberg UI state controller (fullscreen, secondary sidebar, inspector tabs, pre-publish, viewport)
+const gb = new AdminGutenbergState();
+assert.equal(gb.fullscreen, true);
+assert.equal(gb.inspectorOpen, true);
+assert.equal(gb.inspectorTab, 'document');
+assert.equal(gb.leftPane, '');
+gb.toggleLeftPane('inserter');
+assert.equal(gb.leftPane, 'inserter');
+gb.toggleLeftPane('overview');
+assert.equal(gb.leftPane, 'overview');
+gb.setOverviewTab('outline');
+assert.equal(gb.overviewTab, 'outline');
+gb.toggleLeftPane('overview');
+assert.equal(gb.leftPane, '');
+gb.selectBlock(1);
+assert.equal(gb.selectedBlockIndex, 1);
+gb.setInspectorTab('block');
+assert.equal(gb.inspectorTab, 'block');
+gb.openPrePublish();
+assert.equal(gb.prePublishOpen, true);
+gb.closePrePublish();
+assert.equal(gb.prePublishOpen, false);
+gb.setViewport('tablet');
+assert.equal(gb.viewport, 'tablet');
+gb.setViewport('watch');
+assert.equal(gb.viewport, 'tablet');
+assert.equal(gb.toggleFullscreen(), false);
 
 process.stdout.write('@rawgo/frontend/admin (#admin) contracts verified: OK\n');

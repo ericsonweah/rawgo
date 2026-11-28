@@ -681,3 +681,14 @@ func resolveCoreAdminPrincipal(r *http.Request, app *core.App) (*rawadmin.Princi
 		Attributes:   sp.Attributes,
 	}, nil
 }
+
+// RenderLoginPageHTML renders the 1:1 wp-login.php sign-in view using primitives/admin's public helper.
+func (p *Pack) RenderLoginPageHTML(opts rawadmin.LoginViewOptions) string {
+	if opts.BrandTitle == "" && p != nil {
+		opts.BrandTitle = p.opts.BrandTitle
+	}
+	if opts.AssetsPrefix == "" && p != nil && p.Panel != nil {
+		opts.AssetsPrefix = p.Panel.Prefix()
+	}
+	return rawadmin.RenderLoginPageHTML(opts)
+}

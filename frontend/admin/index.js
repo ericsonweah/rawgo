@@ -980,3 +980,113 @@ export class AdminResumableUploader {
     return doneData?.item || doneData;
   }
 }
+
+/**
+ * 1:1 WordPress Block Editor (Gutenberg) UI State Controller.
+ * Coordinates Fullscreen mode, 350px left Inserter / Document Overview pane,
+ * 280px right Settings Inspector (Post/Block tabs), Pre-Publish drawer,
+ * device preview viewport, and selected contextual block index.
+ */
+export class AdminGutenbergState {
+  #fullscreen = true;
+  #leftPane = ''; // '' | 'inserter' | 'overview'
+  #overviewTab = 'listview'; // 'listview' | 'outline'
+  #inspectorOpen = true;
+  #inspectorTab = 'document'; // 'document' | 'block'
+  #prePublishOpen = false;
+  #viewport = 'desktop'; // 'desktop' | 'tablet' | 'mobile'
+  #selectedBlockIndex = -1;
+
+  constructor({ fullscreen = true, inspectorOpen = true } = {}) {
+    this.#fullscreen = Boolean(fullscreen);
+    this.#inspectorOpen = Boolean(inspectorOpen);
+  }
+
+  get fullscreen() {
+    return this.#fullscreen;
+  }
+
+  get leftPane() {
+    return this.#leftPane;
+  }
+
+  get overviewTab() {
+    return this.#overviewTab;
+  }
+
+  get inspectorOpen() {
+    return this.#inspectorOpen;
+  }
+
+  get inspectorTab() {
+    return this.#inspectorTab;
+  }
+
+  get prePublishOpen() {
+    return this.#prePublishOpen;
+  }
+
+  get viewport() {
+    return this.#viewport;
+  }
+
+  get selectedBlockIndex() {
+    return this.#selectedBlockIndex;
+  }
+
+  toggleFullscreen() {
+    this.#fullscreen = !this.#fullscreen;
+    return this.#fullscreen;
+  }
+
+  toggleLeftPane(pane) {
+    if (pane !== 'inserter' && pane !== 'overview') {
+      this.#leftPane = '';
+      return this.#leftPane;
+    }
+    this.#leftPane = this.#leftPane === pane ? '' : pane;
+    return this.#leftPane;
+  }
+
+  setOverviewTab(tab) {
+    if (tab === 'listview' || tab === 'outline') {
+      this.#overviewTab = tab;
+    }
+    return this.#overviewTab;
+  }
+
+  toggleInspector() {
+    this.#inspectorOpen = !this.#inspectorOpen;
+    return this.#inspectorOpen;
+  }
+
+  setInspectorTab(tab) {
+    if (tab === 'document' || tab === 'block') {
+      this.#inspectorTab = tab;
+    }
+    return this.#inspectorTab;
+  }
+
+  openPrePublish() {
+    this.#inspectorOpen = true;
+    this.#prePublishOpen = true;
+    return true;
+  }
+
+  closePrePublish() {
+    this.#prePublishOpen = false;
+    return false;
+  }
+
+  setViewport(vp) {
+    if (vp === 'desktop' || vp === 'tablet' || vp === 'mobile') {
+      this.#viewport = vp;
+    }
+    return this.#viewport;
+  }
+
+  selectBlock(index) {
+    this.#selectedBlockIndex = Number.isInteger(index) && index >= -1 ? index : -1;
+    return this.#selectedBlockIndex;
+  }
+}

@@ -118,4 +118,33 @@ func TestWAFBPFVMOWASPCRSTaintJA3ScoringAndTarpitShield(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden from WAF middleware, got %d", rec.Code)
 	}
+
+	// 5. Same-origin / loopback browser Referer on localhost is allowed, while spoofed external Referer SSRF is blocked
+	localNavEv := shield.Inspect(RequestPacket{
+		ClientIP: "127.0.0.1",
+		Method:   "POST",
+		Path:     "/login",
+		Headers: map[string][]string{
+			"Host":            {"127.0.0.1:8097"},
+			"Referer":         {"http://127.0.0.1:8097/login"},
+			"User-Agent":      {"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130.0.0.0 Safari/537.36"},
+			"Accept-Language": {"en-US,en;q=0.9"},
+		},
+	}, nil)
+	if localNavEv.Verdict != VerdictAllow || localNavEv.AnomalyScore != 0 {
+		t.Fatalf("expected localhost same-origin Referer to be ALLOW with score 0, got %+v", localNavEv)
+	}
+
+	spoofedRefererEv := shield.Inspect(RequestPacket{
+		ClientIP: "198.51.100.88",
+		Method:   "GET",
+		Path:     "/",
+		Headers: map[string][]string{
+			"Host":    {"cloud.example.com"},
+			"Referer": {"http://127.0.0.1:8080/internal-admin"},
+		},
+	}, nil)
+	if spoofedRefererEv.Verdict != VerdictBlock || len(spoofedRefererEv.Findings) == 0 || spoofedRefererEv.Findings[0].Category != CategorySSRF {
+		t.Fatalf("expected external loopback Referer SSRF probe to be BLOCK, got %+v", spoofedRefererEv)
+	}
 }

@@ -958,6 +958,156 @@ func TestV5Scenario6ScreenOptionsCommentsWXRImportSiteHealthAndAccessibilityScan
 	}
 }
 
+func TestWordPressVisualParityInvariantsAndCSP(t *testing.T) {
+	ctx := context.Background()
+	adminPr := &admin.Principal{ID: "u_admin", Name: "Ada Operator", Roles: []string{"administrator"}, IsSuperAdmin: true}
+
+	panel, err := admin.New(admin.Config{
+		BrandTitle: "RawGo Studio & Ops",
+		DataDir:    t.TempDir(),
+		CSRFSecret: []byte("wp-parity-invariants-csrf-secret-2026"),
+		Authenticator: admin.AuthenticatorFunc(func(_ *http.Request) (*admin.Principal, error) {
+			return adminPr, nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("admin.New: %v", err)
+	}
+	if err := panel.RegisterResource(admin.ResourceSpec{
+		Slug:          "subscribers",
+		Title:         "Subscribers",
+		SingularTitle: "Subscriber",
+		Fields: []admin.FieldSpec{
+			{Name: "email", Label: "Email", Type: admin.FieldEmail, Required: true, Sortable: true},
+			{Name: "verified", Label: "Verified", Type: admin.FieldBoolean},
+		},
+	}); err != nil {
+		t.Fatalf("RegisterResource: %v", err)
+	}
+	_, _ = panel.CreateRecord(ctx, adminPr, "subscribers", admin.Record{"email": "ada@rawgo.dev", "verified": true})
+	post, err := panel.SaveContent(ctx, adminPr, "post", "", admin.ContentInput{
+		Title:  "Parity Structural Invariants",
+		Blocks: []admin.ContentBlock{{Type: "paragraph", Text: "WordPress 1:1 anatomy check."}},
+	})
+	if err != nil {
+		t.Fatalf("SaveContent: %v", err)
+	}
+
+	// 1. Standalone wp-login.php Sign-In HTML (default + #login_error validation state, zero inline styles/handlers)
+	loginHTML := admin.RenderLoginPageHTML(admin.LoginViewOptions{
+		BrandTitle:       "RawGo Studio & Ops",
+		SiteURL:          "/",
+		AssetsPrefix:     "/admin",
+		ActionURL:        "/login",
+		Username:         "admin",
+		ErrorMessage:     "Incorrect password.",
+		ShowDemoPersonas: true,
+	})
+	for _, want := range []string{`class="login wp-core-ui"`, `id="login"`, `id="login_error"`, `id="loginform"`, `id="user_login"`, `id="user_pass"`, `id="wp-submit"`} {
+		if !strings.Contains(loginHTML, want) {
+			t.Fatalf("RenderLoginPageHTML missing %s", want)
+		}
+	}
+	if strings.Contains(loginHTML, " style=") || strings.Contains(loginHTML, "<style") || strings.Contains(loginHTML, " onclick=") {
+		t.Fatalf("RenderLoginPageHTML violated strict CSP cleanliness")
+	}
+
+	// 2. Dashboard wp-admin chrome & .postbox anatomy (no SaaS .rg-topbar or uppercase sidebar headers)
+	dashRec := httptest.NewRecorder()
+	panel.ServeHTTP(dashRec, httptest.NewRequest(http.MethodGet, "/admin", nil))
+	assertStrictCSPAndAccessibleHTML(t, "/admin", dashRec)
+	dashHTML := dashRec.Body.String()
+	for _, want := range []string{
+		`id="wpadminbar"`,
+		`id="adminmenuwrap"`,
+		`id="adminmenu"`,
+		`class="wp-menu-separator"`,
+		`id="screen-meta-links"`,
+		`id="show-settings-link"`,
+		`id="contextual-help-link"`,
+		`class="metabox-holder"`,
+		`class="postbox"`,
+		`id="rg-confirm-dialog"`,
+	} {
+		if !strings.Contains(dashHTML, want) {
+			t.Fatalf("/admin missing expected wp-admin anatomy %s", want)
+		}
+	}
+	if strings.Contains(dashHTML, `class="rg-topbar"`) || strings.Contains(dashHTML, "EDITORIAL &amp; CONTENT") {
+		t.Fatalf("/admin retained legacy SaaS topbar or uppercase sidebar section header")
+	}
+
+	// 3. Posts List (.subsubsub, .tablenav, .wp-list-table, tr.inline-edit-row, .toggle-row)
+	postsRec := httptest.NewRecorder()
+	panel.ServeHTTP(postsRec, httptest.NewRequest(http.MethodGet, "/admin/cms/post", nil))
+	assertStrictCSPAndAccessibleHTML(t, "/admin/cms/post", postsRec)
+	postsHTML := postsRec.Body.String()
+	for _, want := range []string{
+		`class="wp-heading-inline"`,
+		`class="page-title-action"`,
+		`class="subsubsub"`,
+		`class="tablenav top"`,
+		`wp-list-table widefat fixed striped`,
+		`class="inline-edit-row"`,
+		`QUICK EDIT`,
+		`class="toggle-row"`,
+	} {
+		if !strings.Contains(postsHTML, want) {
+			t.Fatalf("/admin/cms/post missing %s", want)
+		}
+	}
+
+	// 4. Block Editor Fullscreen, Non-Fullscreen (?fullscreen=0), and Classic Mode (?classic=1)
+	edFullRec := httptest.NewRecorder()
+	panel.ServeHTTP(edFullRec, httptest.NewRequest(http.MethodGet, "/admin/cms/post/"+post.ID, nil))
+	assertStrictCSPAndAccessibleHTML(t, "/admin/cms/post/{id}", edFullRec)
+	edFullHTML := edFullRec.Body.String()
+	for _, want := range []string{
+		`is-fullscreen-mode`,
+		`class="rg-gutenberg-shell"`,
+		`class="rg-gb-header"`,
+		`class="rg-gb-back-tile"`,
+		`id="rg-gb-secondary-sidebar"`,
+		`id="rg-gb-contextual-toolbar"`,
+		`id="rg-gb-inspector"`,
+		`id="rg-gb-prepublish-panel"`,
+	} {
+		if !strings.Contains(edFullHTML, want) {
+			t.Fatalf("Fullscreen Block Editor missing %s", want)
+		}
+	}
+
+	edNonFullRec := httptest.NewRecorder()
+	panel.ServeHTTP(edNonFullRec, httptest.NewRequest(http.MethodGet, "/admin/cms/post/"+post.ID+"?fullscreen=0", nil))
+	assertStrictCSPAndAccessibleHTML(t, "/admin/cms/post/{id}?fullscreen=0", edNonFullRec)
+	if strings.Contains(edNonFullRec.Body.String(), `is-fullscreen-mode`) {
+		t.Fatalf("expected ?fullscreen=0 to omit is-fullscreen-mode body class")
+	}
+
+	edClassicRec := httptest.NewRecorder()
+	panel.ServeHTTP(edClassicRec, httptest.NewRequest(http.MethodGet, "/admin/cms/post/"+post.ID+"?classic=1", nil))
+	assertStrictCSPAndAccessibleHTML(t, "/admin/cms/post/{id}?classic=1", edClassicRec)
+	for _, want := range []string{`id="poststuff"`, `id="titlediv"`, `class="quicktags-toolbar"`, `id="submitdiv"`} {
+		if !strings.Contains(edClassicRec.Body.String(), want) {
+			t.Fatalf("Classic Editor (?classic=1) missing %s", want)
+		}
+	}
+
+	// 5. Nova-Style Generic Resource rendered in 100% authentic .wp-list-table & .form-table
+	resListRec := httptest.NewRecorder()
+	panel.ServeHTTP(resListRec, httptest.NewRequest(http.MethodGet, "/admin/resources/subscribers", nil))
+	assertStrictCSPAndAccessibleHTML(t, "/admin/resources/subscribers", resListRec)
+	if !strings.Contains(resListRec.Body.String(), `wp-list-table widefat fixed striped`) || !strings.Contains(resListRec.Body.String(), `class="rg-wp-status"`) {
+		t.Fatalf("generic resource list missing wp-list-table or native rg-wp-status")
+	}
+	resNewRec := httptest.NewRecorder()
+	panel.ServeHTTP(resNewRec, httptest.NewRequest(http.MethodGet, "/admin/resources/subscribers/new", nil))
+	assertStrictCSPAndAccessibleHTML(t, "/admin/resources/subscribers/new", resNewRec)
+	if !strings.Contains(resNewRec.Body.String(), `class="form-table"`) {
+		t.Fatalf("generic resource form missing .form-table")
+	}
+}
+
 func BenchmarkQueryContentV5(b *testing.B) {
 	ctx := context.Background()
 	pr := &admin.Principal{ID: "bench_admin", Roles: []string{"administrator"}, IsSuperAdmin: true}

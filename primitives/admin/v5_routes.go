@@ -263,8 +263,8 @@ func (p *Panel) serveDashboardV5HTML(w http.ResponseWriter, r *http.Request, pr 
 	lctx.HelpTabs = []uiHelpTab{
 		{
 			ID:       "dash-overview",
-			Title:    "Dashboard Overview",
-			BodyHTML: "<p class=\"rg-help\">Welcome to RawGo Admin. Use <strong>At a Glance</strong> to jump into content and moderation queues, <strong>Quick Draft</strong> to capture ideas immediately, and <strong>Screen Options</strong> to customize visible dashboard panels.</p>",
+			Title:    "Control Plane Dashboard Overview",
+			BodyHTML: "<p class=\"rg-help\">Welcome to the RawGo Control Plane Dashboard. Use <strong>At a Glance</strong> to jump into content and moderation queues, <strong>Quick Draft</strong> to capture ideas immediately, and <strong>Screen Options</strong> to customize visible dashboard panels.</p>",
 		},
 	}
 
@@ -316,6 +316,9 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 		}
 	}
 
+	isClassic := r.URL.Query().Get("classic") == "1"
+	isFullscreen := !isClassic && r.URL.Query().Get("fullscreen") != "0"
+
 	buildEditorExtras := func(item ContentItem, isCreate bool, revs []ContentRevision, conflict *EditConflictError) cmsEditorV5Extras {
 		ext := cmsEditorV5Extras{
 			CustomBlockTypes: p.CustomBlockTypes(),
@@ -327,6 +330,8 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 			CanEditOthers:    canEditOthers,
 			AutosaveSec:      autosaveIntervalSec,
 			SiteBaseURL:      p.cfg.SiteURL,
+			ClassicMode:      isClassic,
+			FullscreenMode:   isFullscreen,
 		}
 		if ct.Hierarchical {
 			ext.ParentOptions = p.ListContent(tid, ct.Slug, "", "")
@@ -428,6 +433,8 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 				terms := p.listTerms(tid, "")
 				media, _ := p.media.List(ctx, tid, "")
 				lctx := p.buildV5LayoutContext(r, pr, "cms:"+ct.Slug, "Add New "+sing, csrfToken, "", parseErr.Error())
+				lctx.IsBlockEditor = !isClassic
+				lctx.EditorFullscreen = isFullscreen
 				writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderCMSEditorV5Body(p.prefix, ct, ContentItem{Title: in.Title, Slug: in.Slug, Excerpt: in.Excerpt}, true, nil, terms, media, ve, csrfToken, buildEditorExtras(ContentItem{}, true, nil, nil))))
 				return
 			}
@@ -438,6 +445,8 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 					terms := p.listTerms(tid, "")
 					media, _ := p.media.List(ctx, tid, "")
 					lctx := p.buildV5LayoutContext(r, pr, "cms:"+ct.Slug, "Add New "+sing, csrfToken, "", "Please fix the highlighted validation errors.")
+					lctx.IsBlockEditor = !isClassic
+					lctx.EditorFullscreen = isFullscreen
 					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderCMSEditorV5Body(p.prefix, ct, ContentItem{Title: in.Title, Slug: in.Slug, Excerpt: in.Excerpt, Blocks: in.Blocks}, true, nil, terms, media, verr, csrfToken, buildEditorExtras(ContentItem{}, true, nil, nil))))
 					return
 				}
@@ -460,6 +469,8 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 		ext := buildEditorExtras(ContentItem{}, true, nil, nil)
 		ext.ActiveLocale = ext.DefaultLocale
 		lctx := p.buildV5LayoutContext(r, pr, "cms:"+ct.Slug, "Add New "+sing, csrfToken, flash, flashErr)
+		lctx.IsBlockEditor = !isClassic
+		lctx.EditorFullscreen = isFullscreen
 		lctx.Breadcrumbs = []uiBreadcrumb{
 			{Label: "Dashboard", URL: p.prefix},
 			{Label: ct.Title, URL: cmsBase},
@@ -555,6 +566,8 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 			}
 
 			lctx := p.buildV5LayoutContext(r, pr, "cms:"+ct.Slug, displayItem.Title, csrfToken, flash, flashErr)
+			lctx.IsBlockEditor = !isClassic
+			lctx.EditorFullscreen = isFullscreen
 			lctx.Breadcrumbs = []uiBreadcrumb{
 				{Label: "Dashboard", URL: p.prefix},
 				{Label: ct.Title, URL: cmsBase},
@@ -607,6 +620,8 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 					item.Excerpt = in.Excerpt
 					item.Blocks = in.Blocks
 					lctx := p.buildV5LayoutContext(r, pr, "cms:"+ct.Slug, item.Title, csrfToken, "", "")
+					lctx.IsBlockEditor = !isClassic
+					lctx.EditorFullscreen = isFullscreen
 					writeHTML(w, http.StatusConflict, renderShellHTML(lctx, renderCMSEditorV5Body(p.prefix, ct, item, false, revs, terms, media, nil, csrfToken, ext)))
 					return
 				}
