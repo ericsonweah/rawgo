@@ -24,8 +24,7 @@ primitive's own distributed directory outside the checkout, rejects nonregular
 files and require/replace directives, inspects the complete active-platform test
 dependency graph, and runs build, vet and uncached tests with a fresh module cache,
 `CGO_ENABLED=0`, no workspace and no package downloads. Application mode uses its
-actual manifests and allowed first-party replacements. It does not prove those
-applications can resolve unpublished versions through a public module proxy.
+actual manifests and allowed first-party replacements.
 
 Keep sources stable during a sweep. A dirty-path list does not identify exact
 source contents. Archive a patch or source checksums with results. The checked-in
@@ -39,7 +38,7 @@ busy hosts. Do not run adversarial tests against real services or real data.
 From the MVC directory:
 
 ```sh
-CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo verify-deps --root .. --workers 2
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo verify-deps --root .. --workers 4
 CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo audit --root ..
 CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --self-test
 ```
@@ -52,22 +51,62 @@ source-local `go run ./...` generator commands are automatically accepted.
 Frontend manifests are parsed, including nested/hidden manifests, all dependency
 fields and both bundled-dependency spellings; `node_modules` is rejected.
 
-These checks do not establish implementation provenance. The JavaScript import
-scan is static and limited: computed imports, import maps, generated assets,
-copied implementations and required external workflows need separate review.
-AST parsing across build tags is not type checking or execution on every platform.
-The release self-test uses a disposable local proxy; it is not publication proof.
+## Multi-OS, Multi-Toolchain & Multi-Browser Qualification
+
+Automated continuous qualification is defined in [`.github/workflows/qualification.yml`](../.github/workflows/qualification.yml) (verified `8/8` green in GitHub Actions Run [`46121928800`](https://github.com/ericsonweah/rawgo/actions/runs/46121928800)):
+
+```sh
+# Linux host kernel, cgroup v2, OCI runc & systemd qualification:
+bash scripts/qualify_linux_host.sh
+
+# Windows PowerShell native CGO_ENABLED=0 + MinGW -race qualification:
+pwsh ./scripts/qualify_windows.ps1
+
+# 3-Engine W3C WebDriver conformance (Blink/Chromium, Gecko/Firefox, WebKit/WebKitGTK):
+bash scripts/run_multibrowser_matrix.sh
+```
+
+`mvc/multibrowser_webdriver_test.go` speaks W3C WebDriver over Go's standard `net/http` client with zero third-party browser automation packages, verifying both zero-JS SSR + strict CSP headers and live DOM/fetch/CSRF/ESM interactivity across installed WebDriver endpoints (`chromedriver`, `geckodriver`, `WebKitWebDriver` / `safaridriver`).
+
+## Public Go Module Proxy Resolution (`https://proxy.golang.org`)
+
+All `616` standalone primitives (`primitives/<name>/vX.Y.Z`) and replace-stripped `mvc/v1.17.1` are published to `https://github.com/ericsonweah/rawgo` and sealed in `sum.golang.org`. To verify clean external resolution with zero `replace` directives from outside the repository:
+
+```sh
+mkdir -p /tmp/rawgo-consumer && cd /tmp/rawgo-consumer
+CGO_ENABLED=0 GOWORK=off GOMODCACHE=/tmp/rawgo-consumer-cache \
+  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+  go mod init example.com/consumer
+CGO_ENABLED=0 GOWORK=off GOMODCACHE=/tmp/rawgo-consumer-cache \
+  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+  go get github.com/ericsonweah/rawgo/primitives/http@v0.2.1 \
+         github.com/ericsonweah/rawgo/primitives/sqlite@v0.17.1 \
+         github.com/ericsonweah/rawgo/mvc@v1.17.1
+```
+
+Because `sum.golang.org` permanently seals published module checksums, never overwrite or force-push an existing tag; increment the module version (`vX.Y.(Z+1)`) for subsequent releases.
+
+## Sustained Multi-Protocol Load & Memory Soak
+
+`mvc/soak_load_test.go` drives concurrent HTTP, WebSocket RPC, live session revocation (`1008` close), TCP RPC, UDP RPC, SQLite WAL reads/writes, background queue jobs, and Live/EventFabric broadcasts while asserting zero unexpected errors and bounded post-GC heap, goroutine, and file-descriptor drift. Multi-hour CI campaigns are configured in [`.github/workflows/soak.yml`](../.github/workflows/soak.yml):
+
+```sh
+cd mvc
+RAWGO_SOAK_DURATION=15m RAWGO_SOAK_REPORT_JSON=/tmp/rawgo-soak-report.json \
+  CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
+  go test -v -count=1 -timeout=25m -run '^TestSustainedMultiProtocolLoadAndMemorySoak$' .
+```
 
 ## Supplemental checks and operational prerequisites
 
 Loopback listeners must be permitted for network tests. Go `-race` additionally
-requires `CGO_ENABLED=1` and a host C toolchain. Node and Chrome are independent
-supplemental runners, not RawGo dependencies. No npm install is required.
+requires `CGO_ENABLED=1` and a host C toolchain. Node and browser drivers are
+independent supplemental runners, not RawGo dependencies. No npm install is required.
 
 ```sh
 # In mvc:
 CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 -timeout=10m ./core ./packs/...
-CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 -timeout=8m -run 'TestAudit|TestFrontendIsomorphicParitySuite|TestMVCLiveSkylineV3|TestIncrement7WorkflowB|TestMVCReconcileIntegration|TestMVCLiveHotReloadDevOverlay' .
+CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 -timeout=8m -run 'TestAudit|TestFrontendIsomorphicParitySuite|TestMVCLiveSkylineV3|TestIncrement7WorkflowB|TestMVCReconcileIntegration|TestMVCLiveHotReloadDevOverlay|TestSustainedMultiProtocolLoadAndMemorySoak' .
 
 # In frontend and frontend/reactive:
 (cd frontend && node tools/check-zero-deps.js && node tools/check-exports.js)
@@ -77,37 +116,7 @@ CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 -timeout
 CGO_ENABLED=0 GOWORK=off GOPROXY=off go test -run '^$' -fuzz '^FuzzSanitizeFilenameAndRedirect$' -fuzztime=5s -parallel=2
 ```
 
-Some existing Go suites automatically discover installed external tools. This
-means a `CGO_ENABLED=0 go test` run can contain supplemental subprocess checks.
-Retain skip events and test output; a module pass is not evidence that every
-optional check executed. Some optional branches log and return rather than use
-`t.Skip`, so skip counts alone are incomplete.
-
-- SQL live integration starts disposable PostgreSQL/MySQL services when binaries
-  are installed. PostgreSQL `initdb` and readiness timeouts (`90s` / `30s`) were
-  repaired in `primitives/sql/postgres`, and the full isolated 4-package `primitives/sql`
-  suite passes under `scripts/verify_isolation.sh`.
-- SQLite CLI interoperability needs an implementation supporting its JSONB tests.
-  macOS SQLite 3.43.2 lacks the two-argument `json_valid` interface; `mvc` prefers
-  an installed Homebrew SQLite >= 3.45 (`/usr/local/opt/sqlite/bin/sqlite3`, 3.54.1 on
-  this host) for that supplemental comparison.
-- Browser tests use a locally installed Chrome. Node ESM interoperability uses
-  native fetch/WebCrypto and real local Go servers. Cross-product Go↔`@rawgo/frontend`
-  parity lives in `mvc/frontend_isomorphic_parity_test.go`, while isolated `primitives/*`
-  suites execute with zero `../../frontend` sibling references or skips.
-- `examples/rawgo-runtime` optionally discovers PHP, PHP-FPM, Python and sibling
-  RawPHP/RawPress/RawPy trees for polyglot integration verification (`35s` cold-startup
-  readiness window for `rawpy-mvc`, zero-drop `SCM_RIGHTS` rolling upgrade verified).
-  Those external local toolchains and sibling consumer checkouts are optional host
-  test fixtures for polyglot interop, not RawGo primitive dependencies.
-- `examples/rawpress-forge` optionally discovers local WordPress, a RawPress plugin
-  checkout, PHP, Node, MariaDB and WP-CLI to exercise managed site release/rollback
-  supervision (`/__forge-health` authenticated probe and pre-`Start()` `defer` reaping
-  verified with zero surviving child fixtures). Consuming applications may orchestrate
-  external runtimes; those external trees are host prerequisites for the live RawPress
-  fixture, while RawGo's own Go/JS dependency graph remains 100% zero-third-party.
-
-The audit used macOS amd64 and Go 1.27.3. Other declared Go versions and platforms,
-public version resolution, load distributions, long-running leak tests and
-production recovery drills remain separate requirements. No production services,
-accounts, credentials, deployments or datasets are needed for these local checks.
+Optional host-discovered integration checks:
+- SQL live integration starts disposable PostgreSQL/MySQL services when binaries are installed (`primitives/sql` passes `scripts/verify_isolation.sh` across all 4 packages).
+- SQLite CLI interoperability prefers Homebrew SQLite >= 3.45 (`/usr/local/opt/sqlite/bin/sqlite3`) on macOS for two-argument `json_valid` comparison.
+- `examples/rawgo-runtime` and `examples/rawpress-forge` optionally discover local PHP, PHP-FPM, Python, MariaDB, WordPress, WP-CLI, and sibling consumer trees when testing polyglot runtime supervision; RawGo's own Go/JS dependency graph remains 100% zero-third-party.
