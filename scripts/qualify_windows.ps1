@@ -81,10 +81,10 @@ if (Get-Command gcc -ErrorAction SilentlyContinue) {
         }
     }
 
-    Write-Host "--> [Windows -race] mvc/core, mvc/packs/runtime, mvc/packs/security & mvc unified/soak"
+    Write-Host "--> [Windows -race] mvc/core, mvc/packs/... & mvc unified/soak"
     Push-Location (Join-Path $RepoRoot "mvc")
     try {
-        go test -race -count=1 ./core ./packs/runtime ./packs/security
+        go test -race -count=1 ./core ./packs/...
         if ($LASTEXITCODE -ne 0) { $Failures += "-race mvc/core+packs" }
         go test -race -count=1 -run "^(TestMVCUnifiedAllFourProtocolsAndAdapter|TestSustainedMultiProtocolLoadAndMemorySoak)$" .
         if ($LASTEXITCODE -ne 0) { $Failures += "-race mvc unified/soak" }

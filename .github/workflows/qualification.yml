@@ -49,7 +49,8 @@ jobs:
             echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/rawgo-ci-delegated.slice/rawgo-pool/cgroup.subtree_control >/dev/null || true
             sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/rawgo-ci-delegated.slice
             (
-              echo "$BASHPID" | sudo tee /sys/fs/cgroup/rawgo-ci-delegated.slice/supervisor/cgroup.procs >/dev/null
+              SUB_PID="$BASHPID"
+              echo "$SUB_PID" | sudo tee /sys/fs/cgroup/rawgo-ci-delegated.slice/supervisor/cgroup.procs >/dev/null
               cd primitives/unified && RAWGO_CGROUPV2_LIVE_ROOT=/sys/fs/cgroup/rawgo-ci-delegated.slice/rawgo-pool CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v -count=1 -run TestLinuxLiveKernelCgroupV2StrictEnforceLifecycle .
             )
             sudo rmdir /sys/fs/cgroup/rawgo-ci-delegated.slice/rawgo-pool/rawgo-live-qual 2>/dev/null || true

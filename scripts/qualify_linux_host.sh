@@ -300,7 +300,8 @@ if [ "$CGROUP_V2" = "true" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 
   echo "+memory +cpu +pids" | sudo tee "$CG_SLICE/rawgo-pool/cgroup.subtree_control" >/dev/null || true
   sudo chown -R "$(id -u):$(id -g)" "$CG_SLICE"
   (
-    echo "$BASHPID" | sudo tee "$CG_SLICE/supervisor/cgroup.procs" >/dev/null
+    SUB_PID="$BASHPID"
+    echo "$SUB_PID" | sudo tee "$CG_SLICE/supervisor/cgroup.procs" >/dev/null
     cd "$WORK_ROOT/primitives/unified" && RAWGO_CGROUPV2_LIVE_ROOT="$CG_SLICE/rawgo-pool" CGO_ENABLED=0 go test -v -count=1 -run TestLinuxLiveKernelCgroupV2StrictEnforceLifecycle .
   )
   sudo rmdir "$CG_SLICE/rawgo-pool/rawgo-live-qual" 2>/dev/null || true

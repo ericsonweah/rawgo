@@ -208,6 +208,7 @@ func TestProofGuardedMCPAndCEGARToolRepairLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
+	defer func() { _ = cApp.Shutdown(context.Background()) }()
 	pk := New()
 	if err := pk.Attach(cApp); err != nil {
 		t.Fatalf("pk.Attach(cApp): %v", err)
@@ -390,6 +391,7 @@ func TestVerifyRealCohesivePDELAndUFLRAGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
+	defer func() { _ = cApp.Shutdown(context.Background()) }()
 	if err := cApp.Use(New()); err != nil {
 		t.Fatalf("cApp.Use(ai.New()): %v", err)
 	}

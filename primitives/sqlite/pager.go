@@ -36,6 +36,7 @@ type pager struct {
 	cipher      *pageCipher
 
 	// Read-only WAL snapshot fields (used by concurrent snapshot readers).
+	ownsHandles  bool
 	isSnapshot   bool
 	snapWALFrame uint32
 
@@ -72,6 +73,7 @@ func openPagerWithKey(path string, readOnly bool, rawKey []byte) (*pager, error)
 		path:        path,
 		inMemory:    inMem,
 		readOnly:    readOnly,
+		ownsHandles: true,
 		journalMode: "delete",
 		baseStore:   newBasePageStore(),
 	}
@@ -194,11 +196,11 @@ func (p *pager) close() error {
 		p.rollbackTx()
 	}
 	var walErr error
-	if p.wal != nil && !p.isSnapshot {
+	if p.wal != nil && p.ownsHandles {
 		walErr = p.wal.release()
 		p.wal = nil
 	}
-	if p.file != nil && !p.isSnapshot {
+	if p.file != nil && p.ownsHandles {
 		err := p.file.Close()
 		p.file = nil
 		if err != nil {

@@ -252,5 +252,11 @@ func URIToPath(uri DocumentURI) (string, error) {
 	if decodedPath == "" {
 		return "", fmt.Errorf("%w: empty file path", ErrInvalidURI)
 	}
+	// RFC 8089 Windows drive-letter URI path: "/D:/path/to/file" -> "D:/path/to/file".
+	if len(decodedPath) >= 3 && decodedPath[0] == '/' &&
+		((decodedPath[1] >= 'A' && decodedPath[1] <= 'Z') || (decodedPath[1] >= 'a' && decodedPath[1] <= 'z')) &&
+		decodedPath[2] == ':' {
+		decodedPath = decodedPath[1:]
+	}
 	return filepath.Clean(filepath.FromSlash(decodedPath)), nil
 }

@@ -201,9 +201,7 @@ func TestHeaderSanitizationAndSecretRedaction(t *testing.T) {
 
 func TestTCPRelayHalfCloseOverloadAndUncertainOutcomeNoReplay(t *testing.T) {
 	// 1. Half-close TCP relay over Unix socket.
-	sockPath := filepath.Join("/tmp", fmt.Sprintf("rawgo-tcprelay-%d.sock", time.Now().UnixNano()))
-	_ = os.Remove(sockPath)
-	defer func() { _ = os.Remove(sockPath) }()
+	sockPath := shortUnixSocketPath(t, "tcprelay")
 
 	unixLn, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -536,9 +534,7 @@ func TestHTTPRelaySSEStreamingWebSocketBufferedFramesAndNonReplay(t *testing.T) 
 }
 
 func TestWireV1NegotiationUnaryStreamingWireCancelIncompatiblePeerAndUncertainOutcome(t *testing.T) {
-	sockPath := filepath.Join("/tmp", fmt.Sprintf("rawgo-bridgev1-%d.sock", time.Now().UnixNano()))
-	_ = os.Remove(sockPath)
-	defer func() { _ = os.Remove(sockPath) }()
+	sockPath := shortUnixSocketPath(t, "bridgev1")
 
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {

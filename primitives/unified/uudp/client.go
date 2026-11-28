@@ -640,7 +640,11 @@ func (c *Client) Ping(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	return time.Since(start), nil
+	rtt := time.Since(start)
+	if rtt <= 0 {
+		rtt = time.Nanosecond
+	}
+	return rtt, nil
 }
 
 // CallFragmented splits a large Request into multiple MsgFragment Envelopes (each at most

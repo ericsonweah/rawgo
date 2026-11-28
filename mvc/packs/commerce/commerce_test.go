@@ -132,7 +132,7 @@ func TestQuantRiskExactRationalCeilingMarginAndAlmgrenChrissConservation(t *test
 	if err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
-	_ = app
+	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	// Seed prime-brokerage cash & inventory accounts
 	if _, err := pack.Ledger.Mint("mint-pb-cash", "acct_prime_cash", 10_000_000); err != nil {
@@ -214,9 +214,11 @@ func TestRegimeWassersteinBarycenterMarginHoldAndDebiasedDivergence(t *testing.T
 	cfg.Set("APP_SECRET", "barycenter-commerce-secret-2026-test")
 	cfg.Set("DATA_DIR", t.TempDir())
 	pack := commercepack.New()
-	if _, err := core.New(core.Options{Config: cfg, Extensions: []core.Extension{pack}}); err != nil {
+	app, err := core.New(core.Options{Config: cfg, Extensions: []core.Extension{pack}})
+	if err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
+	defer func() { _ = app.Shutdown(context.Background()) }()
 	if len(pack.Primitives()) != 83 {
 		t.Fatalf("expected 83 primitives in commerce pack, got %d", len(pack.Primitives()))
 	}
@@ -301,9 +303,11 @@ func TestEvaluateFRTBSolvencyAnd3DRDEMargin(t *testing.T) {
 	cfg.Set("APP_SECRET", "frtb-solvency-commerce-secret-2026")
 	cfg.Set("DATA_DIR", t.TempDir())
 	pack := commercepack.New()
-	if _, err := core.New(core.Options{Config: cfg, Extensions: []core.Extension{pack}}); err != nil {
+	app, err := core.New(core.Options{Config: cfg, Extensions: []core.Extension{pack}})
+	if err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
+	defer func() { _ = app.Shutdown(context.Background()) }()
 	const seedMinor int64 = 10_000_000 // $100,000.00
 	if _, err := pack.Ledger.Mint("mint-frtb-cash", "acct_frtb_cash", seedMinor); err != nil {
 		t.Fatalf("Mint cash: %v", err)

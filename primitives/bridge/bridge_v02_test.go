@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -20,7 +21,14 @@ import (
 
 func shortUnixSocketPath(t *testing.T, prefix string) string {
 	t.Helper()
-	return filepath.Join("/tmp", fmt.Sprintf("rg_%s_%d.sock", prefix, time.Now().UnixNano()))
+	base := "/tmp"
+	if st, err := os.Stat(base); err != nil || !st.IsDir() {
+		base = os.TempDir()
+	}
+	sock := filepath.Join(base, fmt.Sprintf("rg_%s_%d.sock", prefix, time.Now().UnixNano()))
+	_ = os.Remove(sock)
+	t.Cleanup(func() { _ = os.Remove(sock) })
+	return sock
 }
 
 func TestBidirectionalHostCallbacksAndCancellation(t *testing.T) {
