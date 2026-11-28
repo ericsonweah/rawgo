@@ -141,6 +141,30 @@ export function formatICUMessage(locale, template, args = {}, options = {}) {
   return evalSegment(String(template));
 }
 
+function formatDurationFallback(durationObj, style = 'long') {
+  const days = durationObj.days || 0;
+  const hours = durationObj.hours || 0;
+  const minutes = durationObj.minutes || 0;
+  if (style === 'narrow') {
+    const parts = [];
+    if (days) parts.push(`${days}d`);
+    if (hours) parts.push(`${hours}h`);
+    if (minutes || parts.length === 0) parts.push(`${minutes}m`);
+    return parts.join(' ');
+  }
+  if (style === 'short') {
+    const parts = [];
+    if (days) parts.push(`${days} ${days === 1 ? 'day' : 'days'}`);
+    if (hours) parts.push(`${hours} hr`);
+    if (minutes || parts.length === 0) parts.push(`${minutes} min`);
+    return parts.join(', ');
+  }
+  const parts = [];
+  if (days) parts.push(`${days} ${days === 1 ? 'day' : 'days'}`);
+  if (hours) parts.push(`${hours} ${hours === 1 ? 'hour' : 'hours'}`);
+  if (minutes || parts.length === 0) parts.push(`${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`);
+  return parts.join(', ');
+}
 /**
  * Calculates DST-aware or balanced event differentials and formats both localized
  * human durations (via Intl.DurationFormat / .toLocaleString) and ISO 8601 strings (.toString).
@@ -213,11 +237,7 @@ export function calculateEventDifferential(startInput, endInput, options = {}) {
   if (typeof Intl !== 'undefined' && typeof Intl.DurationFormat === 'function') {
     formatted = new Intl.DurationFormat(locale, { style }).format(durationObj);
   } else {
-    const parts = [];
-    if (days) parts.push(`${days}d`);
-    if (hours) parts.push(`${hours}h`);
-    if (minutes || parts.length === 0) parts.push(`${minutes}m`);
-    formatted = parts.join(' ');
+    formatted = formatDurationFallback(durationObj, style);
   }
 
   return {
@@ -265,7 +285,7 @@ export class I18nClient {
     if (typeof Intl !== 'undefined' && typeof Intl.DurationFormat === 'function') {
       return new Intl.DurationFormat(this.locale, options).format(durationObj);
     }
-    return JSON.stringify(durationObj);
+    return formatDurationFallback(durationObj || {}, options?.style || 'long');
   }
 }
 

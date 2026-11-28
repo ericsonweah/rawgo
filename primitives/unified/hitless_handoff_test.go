@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,6 +96,9 @@ func callFXTKTCP(addr, op string) (string, error) {
 }
 
 func TestHitlessHandoffAuthRejectionAndSocketSecurity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix SCM_RIGHTS FD passing is unsupported on Windows")
+	}
 	ctx := context.Background()
 	sockDir := shortUnixSocketDir(t)
 	sockPath := filepath.Join(sockDir, "handoff.sock")
@@ -181,6 +185,9 @@ func TestHitlessHandoffAuthRejectionAndSocketSecurity(t *testing.T) {
 }
 
 func TestHitlessHandoffFailedCanaryAbortZeroDowntime(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix SCM_RIGHTS FD passing is unsupported on Windows")
+	}
 	ctx := context.Background()
 	sockDir := shortUnixSocketDir(t)
 	sockPath := filepath.Join(sockDir, "abort.sock")
@@ -264,6 +271,9 @@ func TestHitlessHandoffFailedCanaryAbortZeroDowntime(t *testing.T) {
 }
 
 func TestHitlessHandoffLiveUpgradeZeroDroppedHTTPAndTCP(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix SCM_RIGHTS FD passing is unsupported on Windows")
+	}
 	ctx := context.Background()
 	sockDir := shortUnixSocketDir(t)
 	sockPath := filepath.Join(sockDir, "live-upgrade.sock")

@@ -291,23 +291,29 @@ func TestLifecycleStartReadyReloadAndGracefulStop(t *testing.T) {
 	}
 	initialPID := st.PID
 
-	// Trigger live Reload (SIGHUP) and verify PID does not change
-	if err := sup.Reload("worker"); err != nil {
-		t.Fatalf("Reload: %v", err)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(reloadFile); err == nil {
-			break
+	// Trigger live Reload (SIGHUP) on platforms supporting GracefulReloadSignal
+	if CurrentPlatformCapabilities().GracefulReloadSignal {
+		if err := sup.Reload("worker"); err != nil {
+			t.Fatalf("Reload: %v", err)
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if _, err := os.Stat(reloadFile); err != nil {
-		t.Fatalf("expected reload marker file to be written on SIGHUP: %v", err)
-	}
-	stAfterReload, _ := sup.Status("worker")
-	if stAfterReload.PID != initialPID {
-		t.Fatalf("expected PID %d preserved across SIGHUP reload, got %d", initialPID, stAfterReload.PID)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(reloadFile); err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if _, err := os.Stat(reloadFile); err != nil {
+			t.Fatalf("expected reload marker file to be written on SIGHUP: %v", err)
+		}
+		stAfterReload, _ := sup.Status("worker")
+		if stAfterReload.PID != initialPID {
+			t.Fatalf("expected PID %d preserved across SIGHUP reload, got %d", initialPID, stAfterReload.PID)
+		}
+	} else {
+		if err := sup.Reload("worker"); !errors.Is(err, ErrUnsupportedPlatformOp) {
+			t.Fatalf("expected ErrUnsupportedPlatformOp for Reload when GracefulReloadSignal=false, got %v", err)
+		}
 	}
 
 	// Graceful stop
@@ -321,6 +327,9 @@ func TestLifecycleStartReadyReloadAndGracefulStop(t *testing.T) {
 }
 
 func TestGracePeriodTimeoutAndEscalatedSigkill(t *testing.T) {
+	if !CurrentPlatformCapabilities().PosixSignals {
+		t.Skip("POSIX SIGTERM escalation requires PosixSignals support")
+	}
 	tmpDir := t.TempDir()
 	readyFile := filepath.Join(tmpDir, "unresponsive.ready")
 
@@ -417,6 +426,9 @@ func TestPipeKeeperDefenseAndProcessGroupCleanup(t *testing.T) {
 	}
 
 	// Part 2: Long-running parent + grandchild in process group -> Stop() kills entire process group
+	if !CurrentPlatformCapabilities().ProcessGroups {
+		return
+	}
 	gcPidFile2 := filepath.Join(tmpDir, "gc2.pid")
 	readyFile2 := filepath.Join(tmpDir, "tree.ready")
 	spec2 := helperSpec("process-tree", "spawn-grandchild-pipe-keeper", map[string]string{

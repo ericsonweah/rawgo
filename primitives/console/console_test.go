@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -877,24 +878,26 @@ func TestConcurrentExecutionAndSubprocessSignals(t *testing.T) {
 		t.Fatalf("expected subprocess exit code %d, got err=%v", console.ExitUsage, err)
 	}
 
-	// SIGTERM -> ExitTerminated (143)
-	cmdSig := exec.Command(exe, "-test.run=^TestConsoleSubprocessHelper$")
-	cmdSig.Env = append(os.Environ(),
-		"RAWGO_CONSOLE_SUBPROC_HELPER=1",
-		"RAWGO_CONSOLE_SUBPROC_MODE=signal-wait",
-	)
-	stdoutPipe, err := cmdSig.StdoutPipe()
-	if err != nil {
-		t.Fatalf("StdoutPipe: %v", err)
-	}
-	if err := cmdSig.Start(); err != nil {
-		t.Fatalf("cmdSig.Start: %v", err)
-	}
-	buf := make([]byte, 64)
-	_, _ = stdoutPipe.Read(buf)
-	_ = cmdSig.Process.Signal(syscall.SIGTERM)
-	waitErr := cmdSig.Wait()
-	if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != console.ExitTerminated {
-		t.Fatalf("expected subprocess SIGTERM exit code %d, got err=%v", console.ExitTerminated, waitErr)
+	// SIGTERM -> ExitTerminated (143) on POSIX platforms
+	if runtime.GOOS != "windows" {
+		cmdSig := exec.Command(exe, "-test.run=^TestConsoleSubprocessHelper$")
+		cmdSig.Env = append(os.Environ(),
+			"RAWGO_CONSOLE_SUBPROC_HELPER=1",
+			"RAWGO_CONSOLE_SUBPROC_MODE=signal-wait",
+		)
+		stdoutPipe, err := cmdSig.StdoutPipe()
+		if err != nil {
+			t.Fatalf("StdoutPipe: %v", err)
+		}
+		if err := cmdSig.Start(); err != nil {
+			t.Fatalf("cmdSig.Start: %v", err)
+		}
+		buf := make([]byte, 64)
+		_, _ = stdoutPipe.Read(buf)
+		_ = cmdSig.Process.Signal(syscall.SIGTERM)
+		waitErr := cmdSig.Wait()
+		if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != console.ExitTerminated {
+			t.Fatalf("expected subprocess SIGTERM exit code %d, got err=%v", console.ExitTerminated, waitErr)
+		}
 	}
 }

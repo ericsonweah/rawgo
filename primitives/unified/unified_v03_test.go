@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,9 @@ import (
 )
 
 func TestHitlessSCMRightsListenerHandoffZeroDrops(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix SCM_RIGHTS FD passing is unsupported on Windows")
+	}
 	ctx := context.Background()
 
 	slowEntered := make(chan struct{})

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -252,6 +253,9 @@ func TestDrainControllerZeroMaxInFlightShedsAllNewRequestsAndTimeout(t *testing.
 }
 
 func TestHitlessHandoffWithDrainBackpressureKeepAliveCycling(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix SCM_RIGHTS FD passing is unsupported on Windows")
+	}
 	ctx := context.Background()
 	sockDir := shortUnixSocketDir(t)
 	sockPath := filepath.Join(sockDir, "drain-hitless.sock")

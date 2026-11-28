@@ -826,36 +826,37 @@ func TestV080FTS5Advanced_UnindexedNearCaretAndControlCommands(t *testing.T) {
 				strings.ReplaceAll(d.payload, "'", "''"),
 			)
 		}
-		ftsDiffQueries := []string{
-			`vaultkey_omega_99`,
-			`raw_payload:vaultkey_omega_99`,
-			`NEAR(storage engine, 0)`,
-			`NEAR(engine storage, 2)`,
-			`NEAR(engine storage)`,
-			`NEAR("write ahead" snapshots, 1)`,
-			`^pure`,
-			`^"pure go"`,
-			`body:^snapshot*`,
-		}
-		for _, fq := range ftsDiffQueries {
-			qScript := cliScript.String() + fmt.Sprintf("SELECT rowid FROM articles WHERE articles MATCH '%s' ORDER BY rowid;\n", strings.ReplaceAll(fq, "'", "''"))
-			cmd := exec.Command(sqliteBin, ":memory:", qScript)
-			outBytes, err := cmd.CombinedOutput()
-			if err != nil {
-				// Only enforce if the system sqlite3 build includes FTS5 enabled.
-				if !strings.Contains(strings.ToLower(string(outBytes)), "no such module: fts5") {
+		probeCmd := exec.Command(sqliteBin, "-batch", "-noheader", "-list", ":memory:")
+		probeCmd.Stdin = strings.NewReader(cliScript.String() + "SELECT count(*) FROM articles;\n")
+		if probeOut, probeErr := probeCmd.CombinedOutput(); probeErr == nil && strings.TrimSpace(string(probeOut)) == "4" {
+			ftsDiffQueries := []string{
+				`vaultkey_omega_99`,
+				`raw_payload:vaultkey_omega_99`,
+				`NEAR(storage engine, 0)`,
+				`NEAR(engine storage, 2)`,
+				`NEAR(engine storage)`,
+				`NEAR("write ahead" snapshots, 1)`,
+				`^pure`,
+				`^"pure go"`,
+				`body:^snapshot*`,
+			}
+			for _, fq := range ftsDiffQueries {
+				qScript := cliScript.String() + fmt.Sprintf("SELECT rowid FROM articles WHERE articles MATCH '%s' ORDER BY rowid;\n", strings.ReplaceAll(fq, "'", "''"))
+				cmd := exec.Command(sqliteBin, "-batch", "-noheader", "-list", ":memory:")
+				cmd.Stdin = strings.NewReader(qScript)
+				outBytes, err := cmd.CombinedOutput()
+				if err != nil {
 					t.Fatalf("sqlite3 :memory: fts5 query %q failed: %v (%s)", fq, err, string(outBytes))
 				}
-				break
-			}
-			qrGot, err := eng.Query(ctx, `SELECT rowid FROM articles WHERE articles MATCH ? ORDER BY rowid`, fq)
-			if err != nil {
-				t.Fatalf("RawGo fts5 query %q failed: %v", fq, err)
-			}
-			gotPipe := formatEngineRowsPipe(qrGot)
-			wantPipe := strings.ReplaceAll(strings.TrimSpace(string(outBytes)), "\r\n", "\n")
-			if gotPipe != wantPipe {
-				t.Fatalf("FTS5 differential mismatch on %q: got %q, sqlite3 %q", fq, gotPipe, wantPipe)
+				qrGot, err := eng.Query(ctx, `SELECT rowid FROM articles WHERE articles MATCH ? ORDER BY rowid`, fq)
+				if err != nil {
+					t.Fatalf("RawGo fts5 query %q failed: %v", fq, err)
+				}
+				gotPipe := formatEngineRowsPipe(qrGot)
+				wantPipe := strings.ReplaceAll(strings.TrimSpace(string(outBytes)), "\r\n", "\n")
+				if gotPipe != wantPipe {
+					t.Fatalf("FTS5 differential mismatch on %q: got %q, sqlite3 %q", fq, gotPipe, wantPipe)
+				}
 			}
 		}
 	}

@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -549,7 +550,7 @@ func TestSynthesizeAndVerifyProductionBundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat env template: %v", err)
 	}
-	if envInfo.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && envInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 permissions on env.example, got %04o", envInfo.Mode().Perm())
 	}
 	envRaw, err := os.ReadFile(res1.EnvTemplatePath)
