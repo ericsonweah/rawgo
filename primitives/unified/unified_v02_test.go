@@ -301,8 +301,11 @@ func TestV02_CallerOwnedListenersPreservedAndReusedAcrossRestarts(t *testing.T) 
 		}
 		uResp, err := uCli.Call(context.Background(), UDPRequest{Route: "GEN.PING", Payload: []byte("?"), Idempotent: true})
 		_ = uCli.Close()
-		if err != nil || string(uResp.Payload) != gen {
-			t.Fatalf("expected UDP generation %q, got %q (err=%v)", gen, string(uResp.Payload), err)
+		if err != nil {
+			t.Fatalf("UDP Call(%s) failed: %v", gen, err)
+		}
+		if string(uResp.Payload) != gen {
+			t.Fatalf("expected UDP generation %q, got %q", gen, string(uResp.Payload))
 		}
 
 		serveCancel()

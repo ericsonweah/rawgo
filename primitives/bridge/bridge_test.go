@@ -18,7 +18,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -657,10 +656,11 @@ func TestWireV1NegotiationUnaryStreamingWireCancelIncompatiblePeerAndUncertainOu
 
 	// 5. Worker crash mid-call -> UncertainOutcome=true, attempts==1 (never replayed), then recovery on next call!
 	var crashWorkerCalls atomic.Int32
-	crashSock := filepath.Join("/tmp", fmt.Sprintf("rawgo-bridgev1-crash-%d.sock", time.Now().UnixNano()))
-	_ = os.Remove(crashSock)
-	defer func() { _ = os.Remove(crashSock) }()
-	crashLn, _ := net.Listen("unix", crashSock)
+	crashSock := shortUnixSocketPath(t, "bridgev1_crash")
+	crashLn, err := net.Listen("unix", crashSock)
+	if err != nil {
+		t.Fatalf("listen unix crashSock: %v", err)
+	}
 	defer func() { _ = crashLn.Close() }()
 
 	go func() {

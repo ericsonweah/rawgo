@@ -305,8 +305,21 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 	})
 
 	var connWG sync.WaitGroup
+	stopDone := make(chan struct{})
+	var watchWG sync.WaitGroup
+	watchWG.Add(1)
+	go func() {
+		defer watchWG.Done()
+		select {
+		case <-ctx.Done():
+			_ = pc.SetReadDeadline(time.Now())
+		case <-stopDone:
+		}
+	}()
 
 	defer func() {
+		close(stopDone)
+		watchWG.Wait()
 		connWG.Wait()
 		s.mu.Lock()
 		delete(s.conns, pc)
@@ -322,15 +335,9 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 		})
 	}()
 
-	stopDone := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = pc.SetReadDeadline(time.Now())
-		case <-stopDone:
-		}
-	}()
-	defer close(stopDone)
+	if !ownConn {
+		_ = pc.SetReadDeadline(time.Time{})
+	}
 
 	var sem chan struct{}
 	if s.cfg.MaxInFlight > 1 {
