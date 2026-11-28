@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -607,11 +608,16 @@ func (rl *ReleaseLayout) atomicSymlinkLocked(targetDir string) error {
 	var suffix [4]byte
 	_, _ = rand.Read(suffix[:])
 	tmpLink := filepath.Join(rl.baseDir, ".current.tmp."+hex.EncodeToString(suffix[:]))
+	currentLink := filepath.Join(rl.baseDir, "current")
 	_ = os.Remove(tmpLink)
 	if err := os.Symlink(targetDir, tmpLink); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpLink, filepath.Join(rl.baseDir, "current")); err != nil {
+	if runtime.GOOS == "windows" {
+		// Windows MoveFileExW rejects replacing an existing directory symlink reparse point.
+		_ = os.Remove(currentLink)
+	}
+	if err := os.Rename(tmpLink, currentLink); err != nil {
 		_ = os.Remove(tmpLink)
 		return err
 	}

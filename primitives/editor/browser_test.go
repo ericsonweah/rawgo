@@ -69,19 +69,24 @@ func TestBrowserHeadlessEndToEndSuite(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, chromeBin,
-		"--headless",
+		"--headless=new",
 		"--user-data-dir="+t.TempDir(),
 		"--disable-gpu",
 		"--no-sandbox",
 		"--disable-dev-shm-usage",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-extensions",
+		"--disable-background-networking",
 		"--virtual-time-budget=10000",
 		"--dump-dom",
 		ts.URL+"/",
 	)
+	cmd.Env = append(os.Environ(), "DBUS_SESSION_BUS_ADDRESS=/dev/null")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Headless Chrome execution failed: %v\nOutput:\n%s", err, string(out))

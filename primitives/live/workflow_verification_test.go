@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -1045,15 +1046,22 @@ func TestBrowserFocusCursorDirtyInputAndReactiveStatePreserved(t *testing.T) {
 	browserSrv := httptest.NewServer(mux)
 	defer browserSrv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, chromeBin,
-		"--headless",
+		"--headless=new",
+		"--user-data-dir="+t.TempDir(),
 		"--disable-gpu",
 		"--no-sandbox",
+		"--disable-dev-shm-usage",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-extensions",
+		"--disable-background-networking",
 		"--dump-dom",
 		browserSrv.URL+"/browser-test",
 	)
+	cmd.Env = append(os.Environ(), "DBUS_SESSION_BUS_ADDRESS=/dev/null")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("headless chrome failed: %v\n%s", err, string(out))

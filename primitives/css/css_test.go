@@ -3,6 +3,7 @@ package css_test
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericsonweah/rawgo/primitives/css"
 )
@@ -488,14 +490,22 @@ func TestHeadlessChromeComputedStylesAndCoexistence(t *testing.T) {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 
-	cmd := exec.Command(chromeBin,
-		"--headless",
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, chromeBin,
+		"--headless=new",
+		"--user-data-dir="+t.TempDir(),
 		"--disable-gpu",
+		"--no-sandbox",
+		"--disable-dev-shm-usage",
 		"--no-first-run",
 		"--no-default-browser-check",
+		"--disable-extensions",
+		"--disable-background-networking",
 		"--dump-dom",
 		"file://"+htmlPath,
 	)
+	cmd.Env = append(os.Environ(), "DBUS_SESSION_BUS_ADDRESS=/dev/null")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("headless Chrome execution failed: %v\n%s", err, string(out))
