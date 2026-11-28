@@ -52,7 +52,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
 		{Name: "telemetry", ModulePath: "github.com/ericsonweah/rawgo/primitives/telemetry", Version: "v0.1.0"},
 		{Name: "monitor", ModulePath: "github.com/ericsonweah/rawgo/primitives/monitor", Version: "v0.2.0"},
-		{Name: "waf", ModulePath: "github.com/ericsonweah/rawgo/primitives/waf", Version: "v0.2.0"},
+		{Name: "waf", ModulePath: "github.com/ericsonweah/rawgo/primitives/waf", Version: "v0.2.1"},
 		{Name: "ahocorasick", ModulePath: "github.com/ericsonweah/rawgo/primitives/ahocorasick", Version: "v0.1.0"},
 		{Name: "allauzenraffinot", ModulePath: "github.com/ericsonweah/rawgo/primitives/allauzenraffinot", Version: "v0.1.0"},
 		{Name: "apostolico", ModulePath: "github.com/ericsonweah/rawgo/primitives/apostolico", Version: "v0.1.0"},

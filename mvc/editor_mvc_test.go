@@ -41,7 +41,7 @@ func TestMVCEditorIntegration(t *testing.T) {
 	// Verify "editor" is listed in IntegratedPrimitives()
 	found := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "editor" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/editor" && p.Version == "v0.1.0" {
+		if p.Name == "editor" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/editor" && p.Version == "v0.1.1" {
 			found = true
 			break
 		}

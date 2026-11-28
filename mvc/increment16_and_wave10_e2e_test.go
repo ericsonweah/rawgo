@@ -25,7 +25,7 @@ func TestIncrement16AndWave10MVCEndToEnd(t *testing.T) {
 	// 1. Verify IntegratedPrimitives() reports all 24 Grand Unification VI upgraded primitives
 	//    and exact 169 primitives past v0.1.0 out of 301 total integrated primitives.
 	wantVersions := map[string]string{
-		"sqlite":         "v0.17.0",
+		"sqlite":         "v0.17.1",
 		"ukkonen":        "v0.2.0",
 		"aho":            "v0.2.0",
 		"bitap":          "v0.2.0",
@@ -33,16 +33,16 @@ func TestIncrement16AndWave10MVCEndToEnd(t *testing.T) {
 		"arithcode":      "v0.2.0",
 		"networksimplex": "v0.2.0",
 		"ledger":         "v0.14.0",
-		"jwt":            "v0.3.0",
-		"crypto":         "v0.3.0",
+		"jwt":            "v0.3.1",
+		"crypto":         "v0.3.1",
 		"schemareg":      "v0.2.0",
 		"eventsource":    "v0.2.0",
-		"auth":           "v0.16.0",
+		"auth":           "v0.16.1",
 		"ldpc":           "v0.2.0",
 		"polar":          "v0.2.0",
 		"graphql":        "v0.3.0",
 		"cache":          "v0.3.0",
-		"reconcile":      "v0.3.0",
+		"reconcile":      "v0.3.1",
 		"gentzen":        "v0.11.0",
 		"angluin":        "v0.2.0",
 		"vass":           "v0.2.0",
@@ -67,8 +67,8 @@ func TestIncrement16AndWave10MVCEndToEnd(t *testing.T) {
 			t.Fatalf("IntegratedPrimitives()[%q] = %q, want %q", name, got, want)
 		}
 	}
-	if pastV010 != 167 {
-		t.Fatalf("expected 167 primitives past v0.1.0 in IntegratedPrimitives(), got %d", pastV010)
+	if pastV010 != 184 {
+		t.Fatalf("expected 184 primitives past v0.1.0 in IntegratedPrimitives(), got %d", pastV010)
 	}
 
 	// 2. Warm cached sync.OnceValues dev keys and prove configureIncrement16AndWave10Integration

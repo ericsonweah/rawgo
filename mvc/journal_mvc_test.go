@@ -50,7 +50,7 @@ func TestMVCJournalIntegrationOperationsOutboxAndEndpoints(t *testing.T) {
 	// 1. Verify rawgo-journal is listed in IntegratedPrimitives() and /healthz includes "journal".
 	foundManifest := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "journal" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/journal" && p.Version == "v0.2.0" {
+		if p.Name == "journal" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/journal" && p.Version == "v0.2.1" {
 			foundManifest = true
 			break
 		}

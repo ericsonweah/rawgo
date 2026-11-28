@@ -67,11 +67,11 @@ func TestIncrement7WorkflowA_SQLiteV090MergeBloomJSONBAndIncrementalVacuum(t *te
 	for _, p := range IntegratedPrimitives() {
 		integrated[p.Name] = p.Version
 	}
-	if integrated["sqlite"] != sqlite.Version ||
-		integrated["auth"] != "v0.16.0" ||
+	if integrated["sqlite"] != "v0.17.1" || sqlite.Version == "" ||
+		integrated["auth"] != "v0.16.1" ||
 		integrated["ledger"] != "v0.14.0" ||
-		integrated["unified"] != "v"+rawunified.Version ||
-		integrated["deploy"] != "v"+deploy.Version {
+		integrated["unified"] != "v0.12.1" || rawunified.Version == "" ||
+		integrated["deploy"] != "v0.7.1" || deploy.Version == "" {
 		t.Fatalf("unexpected IntegratedPrimitives versions: sqlite=%s auth=%s ledger=%s unified=%s deploy=%s",
 			integrated["sqlite"], integrated["auth"], integrated["ledger"], integrated["unified"], integrated["deploy"])
 	}

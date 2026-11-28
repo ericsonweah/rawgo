@@ -61,20 +61,20 @@ func TestIncrement10AndWave5_FullEndToEndMVC(t *testing.T) {
 		integrated[p.Name] = p.Version
 	}
 	expectedVersions := map[string]string{
-		"sqlite":  "v0.17.0",
-		"raft":    "v0.3.0",
-		"auth":    "v0.16.0",
+		"sqlite":  "v0.17.1",
+		"raft":    "v0.3.1",
+		"auth":    "v0.16.1",
 		"ledger":  "v0.14.0",
-		"unified": "v0.12.0",
-		"zkp":     "v0.2.0",
-		"wasm":    "v0.2.0",
+		"unified": "v0.12.1",
+		"zkp":     "v0.2.1",
+		"wasm":    "v0.2.1",
 		"wasi":    "v0.2.0",
-		"smt":     "v0.3.0",
+		"smt":     "v0.3.1",
 		"gentzen": "v0.11.0",
 		"kripke":  "v0.5.0",
 		"fem":     "v0.3.0",
-		"sde":     "v0.4.0",
-		"deploy":  "v0.7.0",
+		"sde":     "v0.4.1",
+		"deploy":  "v0.7.1",
 	}
 	for name, wantVer := range expectedVersions {
 		if got := integrated[name]; got != wantVer {

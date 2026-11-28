@@ -38,12 +38,12 @@ func TestIncrement15ManifestAndCoreVersions(t *testing.T) {
 		t.Fatalf("len(IntegratedPrimitives()) = %d, want 616", len(all))
 	}
 	wantV020 := map[string]string{
-		"reconcile":  "v0.3.0",
-		"resilience": "v0.2.0",
-		"proxy":      "v0.2.0",
+		"reconcile":  "v0.3.1",
+		"resilience": "v0.2.1",
+		"proxy":      "v0.2.1",
 		"session":    "v0.2.0",
 		"cache":      "v0.3.0",
-		"scheduler":  "v0.2.0",
+		"scheduler":  "v0.2.1",
 	}
 	got := make(map[string]string, len(all))
 	pastV010 := 0
@@ -58,8 +58,8 @@ func TestIncrement15ManifestAndCoreVersions(t *testing.T) {
 			t.Fatalf("IntegratedPrimitives()[%q] = %q, want %q", name, got[name], want)
 		}
 	}
-	if pastV010 != 167 {
-		t.Fatalf("pastV010 = %d, want 167", pastV010)
+	if pastV010 != 184 {
+		t.Fatalf("pastV010 = %d, want 184", pastV010)
 	}
 }
 

@@ -47,15 +47,15 @@ func (p *Pack) Name() string { return "data" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.17.0"},
-		{Name: "sql", ModulePath: "github.com/ericsonweah/rawgo/primitives/sql", Version: "v0.4.0"},
+		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.17.1"},
+		{Name: "sql", ModulePath: "github.com/ericsonweah/rawgo/primitives/sql", Version: "v0.4.1"},
 		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.2.0"},
-		{Name: "cdc", ModulePath: "github.com/ericsonweah/rawgo/primitives/cdc", Version: "v0.2.0"},
-		{Name: "crdt", ModulePath: "github.com/ericsonweah/rawgo/primitives/crdt", Version: "v0.3.0"},
+		{Name: "cdc", ModulePath: "github.com/ericsonweah/rawgo/primitives/cdc", Version: "v0.2.1"},
+		{Name: "crdt", ModulePath: "github.com/ericsonweah/rawgo/primitives/crdt", Version: "v0.3.1"},
 		{Name: "parquet", ModulePath: "github.com/ericsonweah/rawgo/primitives/parquet", Version: "v0.2.0"},
 		{Name: "roaring", ModulePath: "github.com/ericsonweah/rawgo/primitives/roaring", Version: "v0.2.0"},
-		{Name: "erasure", ModulePath: "github.com/ericsonweah/rawgo/primitives/erasure", Version: "v0.2.0"},
-		{Name: "olap", ModulePath: "github.com/ericsonweah/rawgo/primitives/olap", Version: "v0.2.0"},
+		{Name: "erasure", ModulePath: "github.com/ericsonweah/rawgo/primitives/erasure", Version: "v0.2.1"},
+		{Name: "olap", ModulePath: "github.com/ericsonweah/rawgo/primitives/olap", Version: "v0.2.1"},
 		{Name: "fmindex", ModulePath: "github.com/ericsonweah/rawgo/primitives/fmindex", Version: "v0.2.0"},
 		{Name: "succinct", ModulePath: "github.com/ericsonweah/rawgo/primitives/succinct", Version: "v0.2.0"},
 		{Name: "fst", ModulePath: "github.com/ericsonweah/rawgo/primitives/fst", Version: "v0.2.0"},

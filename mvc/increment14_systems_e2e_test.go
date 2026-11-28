@@ -59,11 +59,11 @@ func TestIncrement14WorkflowA_SQLPGOutputAndCausalReplicaRouterMVC(t *testing.T)
 		gotVers[p.Name] = p.Version
 	}
 	wantVers := map[string]string{
-		"sql":     "v0.4.0",
-		"iam":     "v0.2.0",
+		"sql":     "v0.4.1",
+		"iam":     "v0.2.1",
 		"access":  "v0.3.0",
-		"deploy":  "v0.7.0",
-		"unified": "v0.12.0",
+		"deploy":  "v0.7.1",
+		"unified": "v0.12.1",
 		"queue":   "v0.3.0",
 	}
 	for k, want := range wantVers {

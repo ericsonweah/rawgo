@@ -30,7 +30,7 @@ func TestHTMLMVCIntegration(t *testing.T) {
 	// 1. Verify rawgo-html is listed in IntegratedPrimitives()
 	found := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "html" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/html" && p.Version == "v0.1.0" {
+		if p.Name == "html" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/html" && p.Version == "v0.1.1" {
 			found = true
 			break
 		}

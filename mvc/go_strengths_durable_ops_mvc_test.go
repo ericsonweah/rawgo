@@ -22,8 +22,8 @@ func TestMVCDurableRaftAndStreamsRestartAndGracefulDrainProbes(t *testing.T) {
 		t.Fatalf("expected >= 300 IntegratedPrimitives(), got %d", len(prims))
 	}
 	wantVers := map[string]string{
-		"observe": "v0.2.0",
-		"raft":    "v0.3.0",
+		"observe": "v0.2.1",
+		"raft":    "v0.3.1",
 		"stream":  "v0.2.0",
 	}
 	for _, p := range prims {

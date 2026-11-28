@@ -21,7 +21,7 @@ func TestPushMVCIntegrationAndOperations(t *testing.T) {
 	// Verify manifest registration
 	foundInManifest := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "push" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/push" && p.Version == "v0.1.0" {
+		if p.Name == "push" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/push" && p.Version == "v0.1.1" {
 			foundInManifest = true
 			break
 		}

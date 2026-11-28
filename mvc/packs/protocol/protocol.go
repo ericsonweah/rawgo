@@ -50,10 +50,10 @@ func (p *Pack) Name() string { return "protocol" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "quic", ModulePath: "github.com/ericsonweah/rawgo/primitives/quic", Version: "v0.3.0"},
-		{Name: "ws", ModulePath: "github.com/ericsonweah/rawgo/primitives/ws", Version: "v0.2.0"},
+		{Name: "quic", ModulePath: "github.com/ericsonweah/rawgo/primitives/quic", Version: "v0.3.1"},
+		{Name: "ws", ModulePath: "github.com/ericsonweah/rawgo/primitives/ws", Version: "v0.2.1"},
 		{Name: "rpc", ModulePath: "github.com/ericsonweah/rawgo/primitives/rpc", Version: "v0.2.0"},
-		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.12.0"},
+		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.12.1"},
 		{Name: "fountain", ModulePath: "github.com/ericsonweah/rawgo/primitives/fountain", Version: "v0.2.0"},
 		{Name: "disruptor", ModulePath: "github.com/ericsonweah/rawgo/primitives/disruptor", Version: "v0.2.0"},
 		{Name: "stm", ModulePath: "github.com/ericsonweah/rawgo/primitives/stm", Version: "v0.2.0"},

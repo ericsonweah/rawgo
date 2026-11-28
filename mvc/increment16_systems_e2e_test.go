@@ -40,13 +40,13 @@ func TestIncrement16ManifestAndCoreVersions(t *testing.T) {
 	}
 	wantV020 := map[string]string{
 		"concurrency": "v0.2.0",
-		"journal":     "v0.2.0",
+		"journal":     "v0.2.1",
 		"logger":      "v0.2.0",
-		"redis":       "v0.2.0",
+		"redis":       "v0.2.1",
 		"graphql":     "v0.3.0",
 		"search":      "v0.2.0",
-		"crypto":      "v0.3.0",
-		"jwt":         "v0.3.0",
+		"crypto":      "v0.3.1",
+		"jwt":         "v0.3.1",
 		"config":      "v0.2.0",
 	}
 	got := make(map[string]string, len(all))
@@ -62,8 +62,8 @@ func TestIncrement16ManifestAndCoreVersions(t *testing.T) {
 			t.Fatalf("IntegratedPrimitives()[%q] = %q, want %q", name, got[name], want)
 		}
 	}
-	if pastV010 != 167 {
-		t.Fatalf("pastV010 = %d, want 167", pastV010)
+	if pastV010 != 184 {
+		t.Fatalf("pastV010 = %d, want 184", pastV010)
 	}
 
 	corePrims := core.CorePrimitives()
@@ -71,7 +71,7 @@ func TestIncrement16ManifestAndCoreVersions(t *testing.T) {
 	for _, cp := range corePrims {
 		coreMap[cp.Name] = cp.Version
 	}
-	if coreMap["config"] != "v0.2.0" || coreMap["jwt"] != "v0.3.0" {
+	if coreMap["config"] != "v0.2.0" || coreMap["jwt"] != "v0.3.1" {
 		t.Fatalf("expected core config=v0.2.0 and jwt=v0.3.0, got config=%q jwt=%q", coreMap["config"], coreMap["jwt"])
 	}
 }

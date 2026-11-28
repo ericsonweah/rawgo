@@ -47,7 +47,7 @@ func newMVCSQLTestConfig(t *testing.T) (*config.Config, string) {
 func TestSQLMVCIntegratedManifestAndUnconfiguredSafety(t *testing.T) {
 	found := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "sql" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/sql" && p.Version == "v0.4.0" {
+		if p.Name == "sql" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/sql" && p.Version == "v0.4.1" {
 			found = true
 			break
 		}

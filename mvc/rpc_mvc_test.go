@@ -51,7 +51,7 @@ func TestMVCRPCIntegration(t *testing.T) {
 	// Verify "rpc" is listed in IntegratedPrimitives()
 	foundPrimitive := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "rpc" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/rpc" && p.Version == "v0.1.0" {
+		if p.Name == "rpc" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/rpc" && p.Version == "v0.1.1" {
 			foundPrimitive = true
 			break
 		}

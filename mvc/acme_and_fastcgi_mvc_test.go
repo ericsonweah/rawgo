@@ -25,7 +25,7 @@ func TestMVCACMEAutoTLSFastCGIRelayAndHitlessExport(t *testing.T) {
 	}
 	foundACME := false
 	for _, p := range prims {
-		if p.Name == "acme" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/acme" && p.Version == "v0.2.0" {
+		if p.Name == "acme" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/acme" && p.Version == "v0.2.1" {
 			foundACME = true
 			break
 		}

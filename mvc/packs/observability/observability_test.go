@@ -60,8 +60,8 @@ func TestObservabilityPackStandaloneWithCore(t *testing.T) {
 	}
 
 	// 4. WAF v0.2.0 lexical SQLi/XSS + path traversal + AnomalyMiddleware bridge
-	if got := pack.Primitives()[2].Version; got != "v0.2.0" {
-		t.Fatalf("expected waf v0.2.0 in observability.Primitives(), got %q", got)
+	if got := pack.Primitives()[2].Version; got != "v0.2.1" {
+		t.Fatalf("expected waf v0.2.1 in observability.Primitives(), got %q", got)
 	}
 	wafRepRaw, err := app.ExecuteOperation(ctx, "observability.wave9.waf_lexical_anomaly", nil)
 	if err != nil {
