@@ -15,9 +15,11 @@ export function isSafeJSBigInt(bi) {
   return typeof bi === 'bigint' && bi >= MIN_SAFE_JS_INT && bi <= MAX_SAFE_JS_INT;
 }
 
+const ZERO_PADS = ['', '0', '00', '000', '0000', '00000', '000000', '0000000', '00000000'];
+
 export function formatMinorUnitsDecimal(amountMinorBigInt, scale = 2) {
-  const s = Math.max(0, Number(scale) || 0);
-  const bi = BigInt(amountMinorBigInt);
+  const s = scale === 2 ? 2 : Math.max(0, Number(scale) || 0);
+  const bi = typeof amountMinorBigInt === 'bigint' ? amountMinorBigInt : BigInt(amountMinorBigInt);
   const neg = bi < 0n;
   const mag = neg ? -bi : bi;
   let digits = mag.toString(10);
@@ -25,18 +27,38 @@ export function formatMinorUnitsDecimal(amountMinorBigInt, scale = 2) {
     return neg && mag !== 0n ? '-' + digits : digits;
   }
   if (digits.length <= s) {
-    digits = '0'.repeat(s - digits.length + 1) + digits;
+    const padLen = s - digits.length + 1;
+    digits = (padLen < ZERO_PADS.length ? ZERO_PADS[padLen] : '0'.repeat(padLen)) + digits;
   }
   const split = digits.length - s;
   const out = digits.slice(0, split) + '.' + digits.slice(split);
   return neg && mag !== 0n ? '-' + out : out;
 }
 
+function normalizeCurrencyFast(currency) {
+  if (!currency) return '';
+  if (typeof currency === 'string' && currency.length === 3) {
+    const c0 = currency.charCodeAt(0);
+    const c1 = currency.charCodeAt(1);
+    const c2 = currency.charCodeAt(2);
+    if (c0 >= 65 && c0 <= 90 && c1 >= 65 && c1 <= 90 && c2 >= 65 && c2 <= 90) {
+      return currency;
+    }
+  }
+  return String(currency ?? '').trim().toUpperCase();
+}
+
 export class PortableMoney {
   constructor({ amountMinor = 0n, currency = '', scale = 2, decimal = '' } = {}) {
-    this.scale = Math.max(0, Number(scale) || 0);
-    this.currency = String(currency ?? '').trim().toUpperCase();
-    if (amountMinor !== undefined && amountMinor !== null && String(amountMinor).trim() !== '') {
+    this.scale = scale === 2 ? 2 : Math.max(0, Number(scale) || 0);
+    this.currency = normalizeCurrencyFast(currency);
+    if (typeof amountMinor === 'bigint') {
+      this.amountMinor = amountMinor;
+      this.decimal = formatMinorUnitsDecimal(amountMinor, this.scale);
+    } else if (typeof amountMinor === 'number' && Number.isFinite(amountMinor)) {
+      this.amountMinor = BigInt(Math.trunc(amountMinor));
+      this.decimal = formatMinorUnitsDecimal(this.amountMinor, this.scale);
+    } else if (amountMinor !== undefined && amountMinor !== null && String(amountMinor).trim() !== '') {
       this.amountMinor = BigInt(String(amountMinor).trim());
       this.decimal = formatMinorUnitsDecimal(this.amountMinor, this.scale);
     } else if (decimal && String(decimal).trim() !== '') {
@@ -45,7 +67,7 @@ export class PortableMoney {
       this.decimal = parsed.decimal;
     } else {
       this.amountMinor = 0n;
-      this.decimal = formatMinorUnitsDecimal(0n, this.scale);
+      this.decimal = this.scale === 2 ? '0.00' : formatMinorUnitsDecimal(0n, this.scale);
     }
   }
 
@@ -84,8 +106,8 @@ export class PortableMoney {
   }
 
   format() {
-    const dec = formatMinorUnitsDecimal(this.amountMinor, this.scale);
-    return this.currency ? `${this.currency} ${dec}` : dec;
+    const dec = this.decimal || formatMinorUnitsDecimal(this.amountMinor, this.scale);
+    return this.currency ? this.currency + ' ' + dec : dec;
   }
 
   toString() {
@@ -93,15 +115,18 @@ export class PortableMoney {
   }
 
   toJSON() {
+    const dec = this.decimal || formatMinorUnitsDecimal(this.amountMinor, this.scale);
     return {
       [RAWGO_TYPE_KEY]: RAWGO_TYPE_MONEY,
       amount_minor: this.amountMinor.toString(10),
       currency: this.currency,
       scale: this.scale,
-      decimal: formatMinorUnitsDecimal(this.amountMinor, this.scale),
+      decimal: dec,
     };
   }
 }
+
+const UNHANDLED_PORTABLE = Object.freeze({ formatted: '', handled: false });
 
 export function isPortableEnvelope(val) {
   return Boolean(
@@ -113,13 +138,17 @@ export function isPortableEnvelope(val) {
 }
 
 export function formatPortableValue(val) {
-  if (typeof val === 'bigint') {
+  const t = typeof val;
+  if (t === 'string' || t === 'number' || t === 'boolean' || val === null || val === undefined) {
+    return UNHANDLED_PORTABLE;
+  }
+  if (t === 'bigint') {
     return { formatted: val.toString(10), handled: true };
   }
   if (val instanceof PortableMoney) {
     return { formatted: val.format(), handled: true };
   }
-  if (isPortableEnvelope(val)) {
+  if (t === 'object' && !Array.isArray(val) && typeof val[RAWGO_TYPE_KEY] === 'string') {
     const kind = val[RAWGO_TYPE_KEY];
     if (kind === RAWGO_TYPE_INT64 || kind === RAWGO_TYPE_UINT64) {
       return { formatted: String(val.value ?? '0').trim(), handled: true };
@@ -134,13 +163,13 @@ export function formatPortableValue(val) {
       return { formatted: pm.format(), handled: true };
     }
   }
-  return { formatted: '', handled: false };
+  return UNHANDLED_PORTABLE;
 }
 
 export function tryExtractBigInt(val) {
   if (typeof val === 'bigint') return val;
   if (typeof val === 'number' && Number.isSafeInteger(val)) return BigInt(val);
-  if (isPortableEnvelope(val)) {
+  if (val && typeof val === 'object' && !Array.isArray(val) && typeof val[RAWGO_TYPE_KEY] === 'string') {
     const kind = val[RAWGO_TYPE_KEY];
     if (kind === RAWGO_TYPE_INT64 || kind === RAWGO_TYPE_UINT64) {
       try {
@@ -154,59 +183,68 @@ export function tryExtractBigInt(val) {
 }
 
 export function revivePortableState(raw) {
-  if (raw === null || raw === undefined) return raw;
+  if (raw === null || raw === undefined || typeof raw !== 'object') return raw;
   if (raw instanceof PortableMoney) return raw;
   if (Array.isArray(raw)) {
-    return raw.map((item) => revivePortableState(item));
-  }
-  if (typeof raw === 'object') {
-    if (isPortableEnvelope(raw)) {
-      const kind = raw[RAWGO_TYPE_KEY];
-      if (kind === RAWGO_TYPE_INT64 || kind === RAWGO_TYPE_UINT64) {
-        return BigInt(String(raw.value ?? '0').trim());
-      }
-      if (kind === RAWGO_TYPE_MONEY) {
-        return new PortableMoney({
-          amountMinor: raw.amount_minor,
-          currency: raw.currency,
-          scale: raw.scale,
-          decimal: raw.decimal,
-        });
-      }
+    const len = raw.length;
+    const arr = new Array(len);
+    for (let i = 0; i < len; i++) {
+      arr[i] = revivePortableState(raw[i]);
     }
-    const out = {};
-    for (const [k, v] of Object.entries(raw)) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      out[k] = revivePortableState(v);
-    }
-    return out;
+    return arr;
   }
-  return raw;
+  const kind = raw[RAWGO_TYPE_KEY];
+  if (typeof kind === 'string') {
+    if (kind === RAWGO_TYPE_INT64 || kind === RAWGO_TYPE_UINT64) {
+      const v = raw.value;
+      return BigInt(typeof v === 'string' ? v.trim() : String(v ?? '0').trim());
+    }
+    if (kind === RAWGO_TYPE_MONEY) {
+      return new PortableMoney({
+        amountMinor: raw.amount_minor,
+        currency: raw.currency,
+        scale: raw.scale,
+        decimal: raw.decimal,
+      });
+    }
+  }
+  const out = {};
+  for (const k in raw) {
+    if (!Object.prototype.hasOwnProperty.call(raw, k)) continue;
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    out[k] = revivePortableState(raw[k]);
+  }
+  return out;
 }
 
 export function encodePortableValue(val) {
   if (val === null || val === undefined) return val;
-  if (typeof val === 'bigint') {
-    if (isSafeJSBigInt(val)) return Number(val);
+  const t = typeof val;
+  if (t === 'bigint') {
+    if (val >= MIN_SAFE_JS_INT && val <= MAX_SAFE_JS_INT) return Number(val);
     if (val >= 0n && val > MAX_INT64) {
       return { [RAWGO_TYPE_KEY]: RAWGO_TYPE_UINT64, value: val.toString(10) };
     }
     return { [RAWGO_TYPE_KEY]: RAWGO_TYPE_INT64, value: val.toString(10) };
   }
+  if (t !== 'object') return val;
   if (val instanceof PortableMoney) {
     return val.toJSON();
   }
   if (Array.isArray(val)) {
-    return val.map((item) => encodePortableValue(item));
-  }
-  if (typeof val === 'object') {
-    if (isPortableEnvelope(val)) return { ...val };
-    const out = {};
-    for (const [k, v] of Object.entries(val)) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      out[k] = encodePortableValue(v);
+    const len = val.length;
+    const arr = new Array(len);
+    for (let i = 0; i < len; i++) {
+      arr[i] = encodePortableValue(val[i]);
     }
-    return out;
+    return arr;
   }
-  return val;
+  if (typeof val[RAWGO_TYPE_KEY] === 'string') return { ...val };
+  const out = {};
+  for (const k in val) {
+    if (!Object.prototype.hasOwnProperty.call(val, k)) continue;
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    out[k] = encodePortableValue(val[k]);
+  }
+  return out;
 }

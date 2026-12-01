@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ericsonweah/rawgo/primitives/view"
@@ -748,9 +750,146 @@ func TestViewEngineDevToolbarAutoInjectAndHotReloadRevision(t *testing.T) {
 	}
 }
 
+func TestBladeScriptContextAttributesAndASTCacheEdgeCases(t *testing.T) {
+	eng := view.NewEngine(nil, nil)
 
+	// 1. Mixed-case <SCRIPT>, quoted '>' in attributes, self-closing <script />, and <scripting> non-script tag
+	tpl := `<SCRIPT data-gt=">">const msg = {{ $xss }};</SCRIPT>` +
+		`<script src="/app.js" /><span>{{ $xss }}</span>` +
+		`<scripting>{{ $xss }}</scripting>` +
+		`<script data-val="{{ $xss }}">const ok = 1;</script>`
+	out, err := eng.RenderBladeString(tpl, map[string]any{"xss": `</script><img onerror=1>`})
+	if err != nil {
+		t.Fatalf("RenderBladeString script edge cases: %v", err)
+	}
+	if strings.Contains(out, `<img onerror=1>`) {
+		t.Fatalf("unescaped XSS survived script/HTML interpolation: %s", out)
+	}
+	if !strings.Contains(out, `\u003c/script\u003e`) {
+		t.Fatalf("expected JSON-safe script body escaping inside <SCRIPT>, got: %s", out)
+	}
 
+	// 2. AttributesBag edge cases (nil/empty, invalid attribute names, boolean true/false)
+	var nilBag *view.AttributesBag
+	if nilBag.String() != "" {
+		t.Fatalf("expected empty string for nil AttributesBag")
+	}
+	bag := view.NewAttributesBag(map[string]any{
+		"data-ok_1:x.y": `a"b`,
+		"disabled":      true,
+		"hidden":        false,
+		"nil_attr":      nil,
+		"1invalid":      "nope",
+		"bad\"name":     "nope",
+		"bad space":     "nope",
+		"":              "nope",
+	})
+	bagStr := bag.String()
+	if bagStr != `data-ok_1:x.y="a&#34;b" disabled` {
+		t.Fatalf("unexpected AttributesBag.String(): %q", bagStr)
+	}
 
+	// 3. Bounded Blade AST cache (>512 templates) & negative disk lookup invalidation on SetDevReload(true)
+	for i := 0; i < 530; i++ {
+		s, rerr := eng.RenderBladeString("<div>item-"+strconv.Itoa(i)+": {{ $v }}</div>", map[string]any{"v": i})
+		if rerr != nil || !strings.Contains(s, strconv.Itoa(i)) {
+			t.Fatalf("AST cache boundary iteration %d failed: err=%v out=%q", i, rerr, s)
+		}
+	}
 
+	root := t.TempDir()
+	if err := eng.SetRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	eng.SetDevReload(false)
+	// First render when component does not exist on disk populates negative cache ("__MISS__")
+	missOut, err := eng.RenderBladeString(`<x-late-comp />`, nil)
+	if err != nil || strings.TrimSpace(missOut) != "" {
+		t.Fatalf("expected empty render for missing component, err=%v out=%q", err, missOut)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "components"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "components", "late-comp.blade.html"), []byte(`<b>loaded</b>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Enabling DevReload clears negative cache so the newly added file is picked up
+	eng.SetDevReload(true)
+	hitOut, err := eng.RenderBladeString(`<x-late-comp />`, nil)
+	if err != nil || strings.TrimSpace(hitOut) != "<b>loaded</b>" {
+		t.Fatalf("expected late-comp after SetDevReload(true), err=%v out=%q", err, hitOut)
+	}
+}
 
+func TestViewNegativeCacheInvalidationHeaderIsolationAndCRLF(t *testing.T) {
+	eng := view.NewEngine(nil, nil)
+	root := t.TempDir()
+	if err := eng.SetRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	eng.SetDevReload(false)
 
+	// 1. Trigger negative disk cache ("__MISS__") for "promo", then RegisterPage("promo", ...) in memory!
+	recMiss := httptest.NewRecorder()
+	_ = eng.Render(recMiss, httptest.NewRequest(http.MethodGet, "/promo", nil), http.StatusOK, "promo", nil)
+	if err := eng.RegisterPage("promo", `@if(true)<h1>{{ $headline }}</h1>@endif`); err != nil {
+		t.Fatalf("RegisterPage promo: %v", err)
+	}
+	recHit := httptest.NewRecorder()
+	if err := eng.Render(recHit, httptest.NewRequest(http.MethodGet, "/promo", nil), http.StatusOK, "promo", map[string]any{"headline": "Flash Sale"}); err != nil {
+		t.Fatalf("Render promo after RegisterPage failed: %v", err)
+	}
+	if !strings.Contains(recHit.Body.String(), "Flash Sale") {
+		t.Fatalf("unexpected promo body: %q", recHit.Body.String())
+	}
+
+	// 2. Trigger negative disk cache for <x-hot-banner />, create file, and call BumpReloadRevision() while DevReload==false!
+	if out, err := eng.RenderBladeString(`<x-hot-banner />`, nil); err != nil || strings.TrimSpace(out) != "" {
+		t.Fatalf("expected empty miss for hot-banner, got %q (%v)", out, err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "components"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "components", "hot-banner.blade.html"), []byte(`<em>reloaded</em>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng.BumpReloadRevision()
+	if out, err := eng.RenderBladeString(`<x-hot-banner />`, nil); err != nil || strings.TrimSpace(out) != "<em>reloaded</em>" {
+		t.Fatalf("expected BumpReloadRevision to clear negative cache even when DevReload=false, got %q (%v)", out, err)
+	}
+
+	// 3. CRLF sanitization on X-RawGo-SPA-Title & X-RawGo-SPA-URL + header slice isolation under concurrent mutation
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 60; i++ {
+				req := httptest.NewRequest(http.MethodGet, "/promo", nil)
+				req.Header.Set("X-RawGo-SPA", "1")
+				rec := httptest.NewRecorder()
+				_ = eng.Render(rec, req, http.StatusOK, "promo", view.PageData{
+					Title: "Hello\r\nX-Injected: bad",
+					Data:  map[string]any{"headline": "Safe"},
+				})
+				if strings.ContainsAny(rec.Header().Get("X-RawGo-SPA-Title"), "\r\n") {
+					t.Errorf("unsanitized CRLF in X-RawGo-SPA-Title: %q", rec.Header().Get("X-RawGo-SPA-Title"))
+				}
+				rec.Header()["Content-Type"][0] = "mutated/type"
+				rec.Header()["Vary"][0] = "Mutated-Vary"
+			}
+		}()
+	}
+	wg.Wait()
+
+	cleanRec := httptest.NewRecorder()
+	if err := eng.Render(cleanRec, httptest.NewRequest(http.MethodGet, "/promo", nil), http.StatusOK, "promo", map[string]any{"headline": "Clean"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cleanRec.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Fatalf("global view Content-Type slice was poisoned: %q", got)
+	}
+	if got := cleanRec.Header().Get("Vary"); got != "X-RawGo-SPA, X-RawNode-SPA, X-RawGo-Fragment" {
+		t.Fatalf("global view Vary slice was poisoned: %q", got)
+	}
+}

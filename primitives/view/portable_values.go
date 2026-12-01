@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"unicode/utf8"
 )
 
 const (
@@ -148,22 +150,57 @@ func formatMinorUnitsDecimal(amountMinor int64, scale int) string {
 	} else {
 		mag = uint64(amountMinor)
 	}
-	digits := strconv.FormatUint(mag, 10)
+	var rawDigits [24]byte
+	digits := strconv.AppendUint(rawDigits[:0], mag, 10)
 	if scale == 0 {
 		if neg && mag != 0 {
-			return "-" + digits
+			var out [25]byte
+			out[0] = '-'
+			copy(out[1:], digits)
+			return string(out[:1+len(digits)])
 		}
-		return digits
+		return string(digits)
 	}
-	if len(digits) <= scale {
-		digits = strings.Repeat("0", scale-len(digits)+1) + digits
+	if scale <= 18 {
+		var out [48]byte
+		pos := 0
+		if neg && mag != 0 {
+			out[pos] = '-'
+			pos++
+		}
+		if len(digits) <= scale {
+			out[pos] = '0'
+			pos++
+			out[pos] = '.'
+			pos++
+			zeros := scale - len(digits)
+			for i := 0; i < zeros; i++ {
+				out[pos] = '0'
+				pos++
+			}
+			copy(out[pos:], digits)
+			pos += len(digits)
+		} else {
+			split := len(digits) - scale
+			copy(out[pos:], digits[:split])
+			pos += split
+			out[pos] = '.'
+			pos++
+			copy(out[pos:], digits[split:])
+			pos += scale
+		}
+		return string(out[:pos])
 	}
-	split := len(digits) - scale
-	out := digits[:split] + "." + digits[split:]
+	sDigits := string(digits)
+	if len(sDigits) <= scale {
+		sDigits = strings.Repeat("0", scale-len(sDigits)+1) + sDigits
+	}
+	split := len(sDigits) - scale
+	res := sDigits[:split] + "." + sDigits[split:]
 	if neg && mag != 0 {
-		return "-" + out
+		return "-" + res
 	}
-	return out
+	return res
 }
 
 // NormalizedDecimal returns the canonical exact decimal string without floating-point rounding.
@@ -493,94 +530,361 @@ func PreparePortableHydrationValue(v any) any {
 	}
 }
 
-// EncodePortableState serializes an arbitrary state payload into deterministic, lossless JSON bytes
-// preserving unsafe 64-bit integers and PortableMoney values via "$rawgo_type" envelopes.
-func EncodePortableState(v any) ([]byte, error) {
-	prepared := PreparePortableHydrationValue(v)
-	canonical, err := marshalCanonicalPortableJSON(prepared)
-	if err != nil {
-		return nil, err
-	}
-	return canonical, nil
+var portableJSONBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 512)
+		return &b
+	},
 }
 
-func marshalCanonicalPortableJSON(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := writeCanonicalJSON(&buf, v); err != nil {
-		return nil, err
+const portableHexDigits = "0123456789abcdef"
+
+func appendPortableJSONString(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if b >= 0x20 && b != '\\' && b != '"' {
+				i++
+				continue
+			}
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			switch b {
+			case '\\', '"':
+				dst = append(dst, '\\', b)
+			case '\b':
+				dst = append(dst, '\\', 'b')
+			case '\f':
+				dst = append(dst, '\\', 'f')
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				dst = append(dst, '\\', 'u', '0', '0', portableHexDigits[b>>4], portableHexDigits[b&0x0f])
+			}
+			i++
+			start = i
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, `\ufffd`...)
+			i += size
+			start = i
+			continue
+		}
+		if r == '\u2028' || r == '\u2029' {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, '\\', 'u', '2', '0', '2', portableHexDigits[r&0x0f])
+			i += size
+			start = i
+			continue
+		}
+		i += size
 	}
-	return buf.Bytes(), nil
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	return append(dst, '"')
 }
 
-func writeCanonicalJSON(buf *bytes.Buffer, v any) error {
+func appendPortableFloat(dst []byte, f float64, bits int) ([]byte, error) {
+	if math.IsInf(f, 0) || math.IsNaN(f) {
+		return dst, fmt.Errorf("view: unsupported float value %v in portable state", f)
+	}
+	abs := math.Abs(f)
+	fmtByte := byte('f')
+	if bits == 64 && (abs != 0 && (abs < 1e-6 || abs >= 1e21)) || bits == 32 && (float32(abs) != 0 && (float32(abs) < 1e-6 || float32(abs) >= 1e21)) {
+		fmtByte = 'e'
+	}
+	dst = strconv.AppendFloat(dst, f, fmtByte, -1, bits)
+	if fmtByte == 'e' {
+		n := len(dst)
+		if n >= 4 && dst[n-4] == 'e' && dst[n-3] == '-' && dst[n-2] == '0' {
+			dst[n-2] = dst[n-1]
+			dst = dst[:n-1]
+		}
+	}
+	return dst, nil
+}
+
+func appendPortableInt64(dst []byte, n int64) []byte {
+	if IsSafeJSInt(n) {
+		return strconv.AppendInt(dst, n, 10)
+	}
+	dst = append(dst, `{"$rawgo_type":"int64","value":"`...)
+	dst = strconv.AppendInt(dst, n, 10)
+	return append(dst, `"}`...)
+}
+
+func appendPortableUint64(dst []byte, u uint64) []byte {
+	if IsSafeJSUint(u) {
+		return strconv.AppendUint(dst, u, 10)
+	}
+	dst = append(dst, `{"$rawgo_type":"uint64","value":"`...)
+	dst = strconv.AppendUint(dst, u, 10)
+	return append(dst, `"}`...)
+}
+
+func appendPortableMoneyJSON(dst []byte, m PortableMoney) []byte {
+	minor := m.NormalizedAmountMinor()
+	scale := m.Scale
+	if scale < 0 {
+		scale = 0
+	}
+	var dec string
+	if m.AmountMinor != 0 && m.Scale >= 0 && m.Decimal != "" && m.Decimal[0] > ' ' && m.Decimal[len(m.Decimal)-1] > ' ' {
+		dec = m.NormalizedDecimal()
+	} else {
+		dec = m.NormalizedDecimal()
+	}
+	cur := strings.TrimSpace(m.Currency)
+	dst = append(dst, `{"$rawgo_type":"money","amount_minor":"`...)
+	dst = strconv.AppendInt(dst, minor, 10)
+	dst = append(dst, `","currency":`...)
+	dst = appendPortableJSONString(dst, cur)
+	dst = append(dst, `,"decimal":`...)
+	dst = appendPortableJSONString(dst, dec)
+	dst = append(dst, `,"scale":`...)
+	dst = strconv.AppendInt(dst, int64(scale), 10)
+	return append(dst, '}')
+}
+
+func isForbiddenPortableKey(k string) bool {
+	return k == "__proto__" || k == "constructor" || k == "prototype"
+}
+
+func appendCanonicalPortableValue(dst []byte, v any) ([]byte, error) {
 	if v == nil {
-		buf.WriteString("null")
-		return nil
+		return append(dst, "null"...), nil
 	}
 	switch val := v.(type) {
+	case string:
+		return appendPortableJSONString(dst, val), nil
+	case bool:
+		if val {
+			return append(dst, "true"...), nil
+		}
+		return append(dst, "false"...), nil
+	case int:
+		return appendPortableInt64(dst, int64(val)), nil
+	case int64:
+		return appendPortableInt64(dst, val), nil
+	case int32:
+		return strconv.AppendInt(dst, int64(val), 10), nil
+	case int16:
+		return strconv.AppendInt(dst, int64(val), 10), nil
+	case int8:
+		return strconv.AppendInt(dst, int64(val), 10), nil
+	case uint:
+		return appendPortableUint64(dst, uint64(val)), nil
+	case uint64:
+		return appendPortableUint64(dst, val), nil
+	case uint32:
+		return strconv.AppendUint(dst, uint64(val), 10), nil
+	case uint16:
+		return strconv.AppendUint(dst, uint64(val), 10), nil
+	case uint8:
+		return strconv.AppendUint(dst, uint64(val), 10), nil
+	case float64:
+		return appendPortableFloat(dst, val, 64)
+	case float32:
+		return appendPortableFloat(dst, float64(val), 32)
+	case json.Number:
+		s := strings.TrimSpace(val.String())
+		if !strings.ContainsAny(s, ".eE") {
+			if iv, err := strconv.ParseInt(s, 10, 64); err == nil {
+				if !IsSafeJSInt(iv) {
+					dst = append(dst, `{"$rawgo_type":"int64","value":`...)
+					dst = appendPortableJSONString(dst, s)
+					return append(dst, '}'), nil
+				}
+				return strconv.AppendInt(dst, iv, 10), nil
+			}
+			if uv, err := strconv.ParseUint(s, 10, 64); err == nil {
+				if !IsSafeJSUint(uv) {
+					dst = append(dst, `{"$rawgo_type":"uint64","value":`...)
+					dst = appendPortableJSONString(dst, s)
+					return append(dst, '}'), nil
+				}
+				return strconv.AppendUint(dst, uv, 10), nil
+			}
+		}
+		if fv, err := strconv.ParseFloat(s, 64); err == nil {
+			return appendPortableFloat(dst, fv, 64)
+		}
+		return appendPortableJSONString(dst, s), nil
+	case PortableMoney:
+		return appendPortableMoneyJSON(dst, val), nil
+	case *PortableMoney:
+		if val == nil {
+			return append(dst, "null"...), nil
+		}
+		return appendPortableMoneyJSON(dst, *val), nil
 	case map[string]any:
-		keys := make([]string, 0, len(val))
+		if rawType, ok := val[rawgoTypeKey].(string); ok {
+			switch rawType {
+			case rawgoTypeInt64, rawgoTypeUint64:
+				dst = append(dst, `{"$rawgo_type":`...)
+				dst = appendPortableJSONString(dst, rawType)
+				dst = append(dst, `,"value":`...)
+				dst = appendPortableJSONString(dst, fmt.Sprint(val["value"]))
+				return append(dst, '}'), nil
+			case rawgoTypeMoney:
+				if pm, isPM, err := decodePortableMoneyMap(val); err == nil && isPM {
+					return appendPortableMoneyJSON(dst, pm), nil
+				}
+			}
+		}
+		var stackKeys [16]string
+		var keys []string
+		if len(val) <= len(stackKeys) {
+			keys = stackKeys[:0]
+		} else {
+			keys = make([]string, 0, len(val))
+		}
 		for k := range val {
-			keys = append(keys, k)
+			if !isForbiddenPortableKey(k) {
+				keys = append(keys, k)
+			}
 		}
 		sort.Strings(keys)
-		buf.WriteByte('{')
+		dst = append(dst, '{')
 		for i, k := range keys {
 			if i > 0 {
-				buf.WriteByte(',')
+				dst = append(dst, ',')
 			}
-			kb, err := jsonStringNoEscapeHTML(k)
+			dst = appendPortableJSONString(dst, k)
+			dst = append(dst, ':')
+			var err error
+			dst, err = appendCanonicalPortableValue(dst, val[k])
 			if err != nil {
-				return err
-			}
-			buf.Write(kb)
-			buf.WriteByte(':')
-			if err := writeCanonicalJSON(buf, val[k]); err != nil {
-				return err
+				return dst, err
 			}
 		}
-		buf.WriteByte('}')
-		return nil
+		return append(dst, '}'), nil
+	case map[string]string:
+		var stackKeys [16]string
+		var keys []string
+		if len(val) <= len(stackKeys) {
+			keys = stackKeys[:0]
+		} else {
+			keys = make([]string, 0, len(val))
+		}
+		for k := range val {
+			if !isForbiddenPortableKey(k) {
+				keys = append(keys, k)
+			}
+		}
+		sort.Strings(keys)
+		dst = append(dst, '{')
+		for i, k := range keys {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendPortableJSONString(dst, k)
+			dst = append(dst, ':')
+			dst = appendPortableJSONString(dst, val[k])
+		}
+		return append(dst, '}'), nil
 	case []any:
-		buf.WriteByte('[')
+		dst = append(dst, '[')
 		for i, elem := range val {
 			if i > 0 {
-				buf.WriteByte(',')
+				dst = append(dst, ',')
 			}
-			if err := writeCanonicalJSON(buf, elem); err != nil {
-				return err
+			var err error
+			dst, err = appendCanonicalPortableValue(dst, elem)
+			if err != nil {
+				return dst, err
 			}
 		}
-		buf.WriteByte(']')
-		return nil
+		return append(dst, ']'), nil
+	case []map[string]any:
+		dst = append(dst, '[')
+		for i, elem := range val {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			var err error
+			dst, err = appendCanonicalPortableValue(dst, elem)
+			if err != nil {
+				return dst, err
+			}
+		}
+		return append(dst, ']'), nil
+	case []string:
+		dst = append(dst, '[')
+		for i, elem := range val {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendPortableJSONString(dst, elem)
+		}
+		return append(dst, ']'), nil
+	}
+
+	prepared := PreparePortableHydrationValue(v)
+	switch pv := prepared.(type) {
+	case nil, string, bool, int, int64, uint, uint64, float64, float32, map[string]any, []any:
+		return appendCanonicalPortableValue(dst, pv)
 	default:
 		var elemBuf bytes.Buffer
 		enc := json.NewEncoder(&elemBuf)
 		enc.SetEscapeHTML(false)
-		if err := enc.Encode(val); err != nil {
-			return err
+		if err := enc.Encode(pv); err != nil {
+			return dst, err
 		}
 		trimmed := bytes.TrimSuffix(elemBuf.Bytes(), []byte("\n"))
-		buf.Write(trimmed)
-		return nil
+		return append(dst, trimmed...), nil
 	}
 }
 
-func jsonStringNoEscapeHTML(s string) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(s); err != nil {
+// EncodePortableState serializes an arbitrary state payload into deterministic, lossless JSON bytes
+// preserving unsafe 64-bit integers and PortableMoney values via "$rawgo_type" envelopes.
+func EncodePortableState(v any) ([]byte, error) {
+	bp := portableJSONBufPool.Get().(*[]byte)
+	buf := (*bp)[:0]
+	var err error
+	buf, err = appendCanonicalPortableValue(buf, v)
+	if err != nil {
+		if cap(buf) <= 64*1024 {
+			*bp = buf[:0]
+			portableJSONBufPool.Put(bp)
+		}
 		return nil, err
 	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+	out := make([]byte, len(buf))
+	copy(out, buf)
+	if cap(buf) <= 64*1024 {
+		*bp = buf[:0]
+		portableJSONBufPool.Put(bp)
+	}
+	return out, nil
+}
+
+func marshalCanonicalPortableJSON(v any) ([]byte, error) {
+	return EncodePortableState(v)
 }
 
 // DecodePortableState decodes JSON state bytes produced by EncodePortableState (or browser clients),
 // restoring "$rawgo_type":"int64" -> int64, "$rawgo_type":"uint64" -> uint64, and
 // "$rawgo_type":"money" -> PortableMoney without IEEE-754 float precision loss.
 func DecodePortableState(data []byte) (map[string]any, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	var rd bytes.Reader
+	rd.Reset(data)
+	dec := json.NewDecoder(&rd)
 	dec.UseNumber()
 	var raw any
 	if err := dec.Decode(&raw); err != nil {
@@ -589,7 +893,7 @@ func DecodePortableState(data []byte) (map[string]any, error) {
 	if raw == nil {
 		return map[string]any{}, nil
 	}
-	revived, err := revivePortableValue(raw)
+	revived, err := revivePortableValueInPlace(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -600,14 +904,14 @@ func DecodePortableState(data []byte) (map[string]any, error) {
 	return mp, nil
 }
 
-func revivePortableValue(v any) (any, error) {
+func revivePortableValueInPlace(v any) (any, error) {
 	if v == nil {
 		return nil, nil
 	}
 	switch val := v.(type) {
 	case json.Number:
 		s := val.String()
-		if !strings.ContainsAny(s, ".eE") {
+		if strings.IndexByte(s, '.') == -1 && strings.IndexByte(s, 'e') == -1 && strings.IndexByte(s, 'E') == -1 {
 			if iv, err := strconv.ParseInt(s, 10, 64); err == nil {
 				return iv, nil
 			}
@@ -621,27 +925,36 @@ func revivePortableValue(v any) (any, error) {
 		}
 		return fv, nil
 	case []any:
-		out := make([]any, len(val))
 		for i, elem := range val {
-			rev, err := revivePortableValue(elem)
+			rev, err := revivePortableValueInPlace(elem)
 			if err != nil {
 				return nil, err
 			}
-			out[i] = rev
+			val[i] = rev
 		}
-		return out, nil
+		return val, nil
 	case map[string]any:
 		if rawType, ok := val[rawgoTypeKey].(string); ok {
 			switch rawType {
 			case rawgoTypeInt64:
-				valStr := strings.TrimSpace(fmt.Sprint(val["value"]))
+				var valStr string
+				if sv, isS := val["value"].(string); isS {
+					valStr = strings.TrimSpace(sv)
+				} else {
+					valStr = strings.TrimSpace(fmt.Sprint(val["value"]))
+				}
 				iv, err := strconv.ParseInt(valStr, 10, 64)
 				if err != nil {
 					return nil, fmt.Errorf("view: invalid $rawgo_type int64 value %q: %w", valStr, err)
 				}
 				return iv, nil
 			case rawgoTypeUint64:
-				valStr := strings.TrimSpace(fmt.Sprint(val["value"]))
+				var valStr string
+				if sv, isS := val["value"].(string); isS {
+					valStr = strings.TrimSpace(sv)
+				} else {
+					valStr = strings.TrimSpace(fmt.Sprint(val["value"]))
+				}
 				uv, err := strconv.ParseUint(valStr, 10, 64)
 				if err != nil {
 					return nil, fmt.Errorf("view: invalid $rawgo_type uint64 value %q: %w", valStr, err)
@@ -655,18 +968,18 @@ func revivePortableValue(v any) (any, error) {
 				return pm, nil
 			}
 		}
-		out := make(map[string]any, len(val))
 		for k, elem := range val {
-			if k == "__proto__" || k == "constructor" || k == "prototype" {
+			if isForbiddenPortableKey(k) {
+				delete(val, k)
 				continue
 			}
-			rev, err := revivePortableValue(elem)
+			rev, err := revivePortableValueInPlace(elem)
 			if err != nil {
 				return nil, err
 			}
-			out[k] = rev
+			val[k] = rev
 		}
-		return out, nil
+		return val, nil
 	default:
 		return val, nil
 	}

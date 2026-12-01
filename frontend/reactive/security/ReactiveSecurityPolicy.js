@@ -8,6 +8,18 @@ import { StateSanitizer } from './StateSanitizer.js';
 import { CspPolicy } from './CspPolicy.js';
 import { TrustedHtml, TrustedModule, TrustedStyle, TrustedUrl } from './TrustedValues.js';
 
+function decodeCssCommentsAndEscapes(css) {
+  const noComments = String(css ?? '').replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
+  return noComments.replace(/\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|([^\r\n\f0-9a-fA-F]))/g, (_, hex, ch) => {
+    if (hex) {
+      const cp = Number.parseInt(hex, 16);
+      if (!cp || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return '\ufffd';
+      return String.fromCodePoint(cp);
+    }
+    return ch || '';
+  });
+}
+
 export class ReactiveSecurityPolicy {
   constructor(options = {}) {
     this.profile = options.profile || 'compat';
@@ -23,7 +35,12 @@ export class ReactiveSecurityPolicy {
   module(value, metadata) { const resolved = this.imports.resolve(value); return new TrustedModule(resolved.url, metadata); }
   style(value, metadata) {
     const raw = String(value ?? '');
-    if (/(?:expression\s*\(|javascript\s*:|vbscript\s*:|-moz-binding\s*:|behavior\s*:|@import\b)/i.test(raw)) {
+    const decoded = decodeCssCommentsAndEscapes(raw);
+    const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, '');
+    if (
+      /(?:<\/style|<!--|@import\b)/i.test(decoded) ||
+      /(?:expression\(|javascript:|vbscript:|-moz-binding:|behavior:)/i.test(compact)
+    ) {
       throw new Error('Style rejected by security policy.');
     }
     return new TrustedStyle(raw, metadata);

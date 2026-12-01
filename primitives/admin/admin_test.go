@@ -242,10 +242,10 @@ func TestCMSBlockStudioWorkflowRevisionsScheduledPublishMediaAndPersistence(t *t
 	op := &admin.Principal{ID: "editor_1", Name: "Chief Editor", TenantID: "t_pub", IsSuperAdmin: true}
 
 	panel, err := admin.New(admin.Config{
-		BrandTitle:     "RawGo Publishing Studio",
-		DataDir:        dataDir,
+		BrandTitle:           "RawGo Publishing Studio",
+		DataDir:              dataDir,
 		AllowUnauthenticated: false,
-		MaxUploadBytes: 64 * 1024,
+		MaxUploadBytes:       64 * 1024,
 		Authenticator: admin.AuthenticatorFunc(func(_ *http.Request) (*admin.Principal, error) {
 			return op, nil
 		}),

@@ -124,7 +124,6 @@
     input,
     select,
     textarea {
-      forced-color-adjust: none;
       border: 1px solid ButtonText;
       background-color: Canvas;
       color: CanvasText;

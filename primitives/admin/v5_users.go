@@ -117,7 +117,17 @@ func AllKnownCapabilities() []FieldOption {
 		{Value: "delete_files", Label: "Delete Any Media Files"},
 		{Value: "manage_categories", Label: "Manage Categories, Tags & Taxonomies"},
 		{Value: "moderate_comments", Label: "Moderate & Reply to Comments"},
-		{Value: "edit_theme_options", Label: "Manage Navigation Menus & Themes"},
+		{Value: "edit_theme_options", Label: "Manage Navigation Menus, Widgets & Themes"},
+		{Value: "switch_themes", Label: "Switch & Activate Themes"},
+		{Value: "install_themes", Label: "Install & Upload Themes"},
+		{Value: "delete_themes", Label: "Delete Inactive Themes"},
+		{Value: "edit_themes", Label: "Edit Theme Files"},
+		{Value: "customize", Label: "Use Live Customizer"},
+		{Value: "activate_plugins", Label: "Activate & Deactivate Plugins"},
+		{Value: "install_plugins", Label: "Install & Upload Plugins"},
+		{Value: "update_plugins", Label: "Update & Auto-Update Plugins"},
+		{Value: "delete_plugins", Label: "Delete Inactive Plugins"},
+		{Value: "edit_plugins", Label: "Edit Plugin Files"},
 		{Value: "list_users", Label: "View User Directory"},
 		{Value: "create_users", Label: "Create Users"},
 		{Value: "edit_users", Label: "Edit Users & Passwords"},
@@ -127,61 +137,82 @@ func AllKnownCapabilities() []FieldOption {
 		{Value: "export", Label: "Export Site Content (JSON / WXR / Static)"},
 		{Value: "import", Label: "Import Site Content (JSON / WXR)"},
 		{Value: "view_site_health", Label: "View Site Health & Audit Trail"},
+		{Value: "update_core", Label: "View & Run WordPress/RawGo Updates"},
+		{Value: "manage_privacy_options", Label: "Manage Site Privacy Policy Settings"},
+		{Value: "export_others_personal_data", Label: "Export Personal Data Archives (GDPR/CCPA)"},
+		{Value: "erase_others_personal_data", Label: "Erase & Anonymize Personal Data (GDPR/CCPA)"},
 	}
 }
 
 // UserAccount represents an administrative or editorial user account managed in CMSState.
 type UserAccount struct {
-	ID           string    `json:"id"`
-	TenantID     string    `json:"tenant_id,omitempty"`
-	Username     string    `json:"username"`
-	Email        string    `json:"email"`
-	DisplayName  string    `json:"display_name"`
-	Bio          string    `json:"bio,omitempty"`
-	Website      string    `json:"website,omitempty"`
-	AvatarMedia  string    `json:"avatar_media_id,omitempty"`
-	Locale       string    `json:"locale,omitempty"`
-	Roles        []string  `json:"roles"`
-	Status       string    `json:"status"` // active | suspended
-	PasswordHash string    `json:"password_hash,omitempty"`
-	SessionEpoch int       `json:"session_epoch"`
+	ID           string     `json:"id"`
+	TenantID     string     `json:"tenant_id,omitempty"`
+	Username     string     `json:"username"`
+	Email        string     `json:"email"`
+	FirstName    string     `json:"first_name,omitempty"`
+	LastName     string     `json:"last_name,omitempty"`
+	Nickname     string     `json:"nickname,omitempty"`
+	DisplayName  string     `json:"display_name"`
+	Bio          string     `json:"bio,omitempty"`
+	Website      string     `json:"website,omitempty"`
+	AvatarMedia  string     `json:"avatar_media_id,omitempty"`
+	Locale       string     `json:"locale,omitempty"`
+	Roles        []string   `json:"roles"`
+	Status       string     `json:"status"` // active | suspended
+	PasswordHash string     `json:"password_hash,omitempty"`
+	SessionEpoch int        `json:"session_epoch"`
+	Meta         Record     `json:"meta,omitempty"`
+	TermIDs      []string   `json:"term_ids,omitempty"`
 	LastLoginAt  *time.Time `json:"last_login_at,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 // PublicView returns a copy of UserAccount with PasswordHash scrubbed for safe JSON serialization.
 func (u UserAccount) PublicView() UserAccount {
 	u.PasswordHash = ""
 	u.Roles = slices.Clone(u.Roles)
+	u.TermIDs = slices.Clone(u.TermIDs)
+	u.Meta = cloneRecord(u.Meta)
 	return u
 }
 
 // UserInput carries fields for creating or updating a UserAccount.
 type UserInput struct {
-	ID          string   `json:"id,omitempty"`
-	Username    string   `json:"username"`
-	Email       string   `json:"email"`
-	DisplayName string   `json:"display_name"`
-	Bio         string   `json:"bio,omitempty"`
-	Website     string   `json:"website,omitempty"`
-	AvatarMedia string   `json:"avatar_media_id,omitempty"`
-	Locale      string   `json:"locale,omitempty"`
-	Roles       []string `json:"roles,omitempty"`
-	Status      string   `json:"status,omitempty"`
-	Password    string   `json:"password,omitempty"`
+	ID                   string         `json:"id,omitempty"`
+	Username             string         `json:"username"`
+	Email                string         `json:"email"`
+	FirstName            string         `json:"first_name,omitempty"`
+	LastName             string         `json:"last_name,omitempty"`
+	Nickname             string         `json:"nickname,omitempty"`
+	DisplayName          string         `json:"display_name"`
+	Bio                  string         `json:"bio,omitempty"`
+	Website              string         `json:"website,omitempty"`
+	AvatarMedia          string         `json:"avatar_media_id,omitempty"`
+	Locale               string         `json:"locale,omitempty"`
+	Roles                []string       `json:"roles,omitempty"`
+	Status               string         `json:"status,omitempty"`
+	Password             string         `json:"password,omitempty"`
+	SendUserNotification bool           `json:"send_user_notification,omitempty"`
+	Meta                 map[string]any `json:"meta,omitempty"`
+	TermIDs              []string       `json:"term_ids,omitempty"`
 }
 
 // ProfileInput carries self-service fields an authenticated user may update on /admin/profile.
 type ProfileInput struct {
-	DisplayName     string `json:"display_name"`
-	Email           string `json:"email"`
-	Bio             string `json:"bio,omitempty"`
-	Website         string `json:"website,omitempty"`
-	AvatarMedia     string `json:"avatar_media_id,omitempty"`
-	Locale          string `json:"locale,omitempty"`
-	CurrentPassword string `json:"current_password,omitempty"`
-	NewPassword     string `json:"new_password,omitempty"`
+	FirstName       string         `json:"first_name,omitempty"`
+	LastName        string         `json:"last_name,omitempty"`
+	Nickname        string         `json:"nickname,omitempty"`
+	DisplayName     string         `json:"display_name"`
+	Email           string         `json:"email"`
+	Bio             string         `json:"bio,omitempty"`
+	Website         string         `json:"website,omitempty"`
+	AvatarMedia     string         `json:"avatar_media_id,omitempty"`
+	Locale          string         `json:"locale,omitempty"`
+	CurrentPassword string         `json:"current_password,omitempty"`
+	NewPassword     string         `json:"new_password,omitempty"`
+	Meta            map[string]any `json:"meta,omitempty"`
 }
 
 // HashAdminPassword derives a salted PBKDF2-HMAC-SHA256 password hash using Go's standard library.
@@ -860,7 +891,16 @@ func (p *Panel) CreateUser(ctx context.Context, pr *Principal, in UserInput) (Us
 	if status != "suspended" {
 		status = "active"
 	}
+	firstName := strings.TrimSpace(in.FirstName)
+	lastName := strings.TrimSpace(in.LastName)
+	nickname := strings.TrimSpace(in.Nickname)
+	if nickname == "" {
+		nickname = username
+	}
 	disp := strings.TrimSpace(in.DisplayName)
+	if disp == "" {
+		disp = strings.TrimSpace(firstName + " " + lastName)
+	}
 	if disp == "" {
 		disp = username
 	}
@@ -897,6 +937,9 @@ func (p *Panel) CreateUser(ctx context.Context, pr *Principal, in UserInput) (Us
 		TenantID:     tid,
 		Username:     username,
 		Email:        email,
+		FirstName:    firstName,
+		LastName:     lastName,
+		Nickname:     nickname,
 		DisplayName:  disp,
 		Bio:          strings.TrimSpace(in.Bio),
 		Website:      strings.TrimSpace(in.Website),
@@ -906,6 +949,7 @@ func (p *Panel) CreateUser(ctx context.Context, pr *Principal, in UserInput) (Us
 		Status:       status,
 		PasswordHash: pwHash,
 		SessionEpoch: 1,
+		TermIDs:      slices.Clone(in.TermIDs),
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
@@ -917,9 +961,22 @@ func (p *Panel) CreateUser(ctx context.Context, pr *Principal, in UserInput) (Us
 	}
 	p.cms.mu.Unlock()
 
+	if len(in.Meta) > 0 {
+		savedMeta, mErr := p.SaveObjectMeta(ctx, pr, ObjectMetaTarget{Kind: "user", ObjectID: uid, TenantID: tid}, in.Meta)
+		if mErr != nil {
+			return UserAccount{}, mErr
+		}
+		acct.Meta = savedMeta
+	}
+
+	auditMeta := map[string]any{
+		"username":               acct.Username,
+		"roles":                  acct.Roles,
+		"send_user_notification": in.SendUserNotification,
+	}
 	if err := p.recordAudit(ctx, pr, "user.created", "users", acct.ID,
 		fmt.Sprintf("Created user %q (%s) with roles [%s]", acct.Username, acct.Email, strings.Join(acct.Roles, ",")),
-		map[string]any{"username": acct.Username, "roles": acct.Roles}); err != nil {
+		auditMeta); err != nil {
 		return UserAccount{}, err
 	}
 	return acct.PublicView(), nil
@@ -1004,6 +1061,15 @@ func (p *Panel) UpdateUser(ctx context.Context, pr *Principal, id string, in Use
 
 	updated := existing
 	updated.Email = email
+	if in.FirstName != "" {
+		updated.FirstName = strings.TrimSpace(in.FirstName)
+	}
+	if in.LastName != "" {
+		updated.LastName = strings.TrimSpace(in.LastName)
+	}
+	if in.Nickname != "" {
+		updated.Nickname = strings.TrimSpace(in.Nickname)
+	}
 	if strings.TrimSpace(in.DisplayName) != "" {
 		updated.DisplayName = strings.TrimSpace(in.DisplayName)
 	}
@@ -1025,6 +1091,9 @@ func (p *Panel) UpdateUser(ctx context.Context, pr *Principal, id string, in Use
 			sessionEpoch++
 		}
 	}
+	if len(in.TermIDs) > 0 {
+		updated.TermIDs = slices.Clone(in.TermIDs)
+	}
 	updated.Roles = roles
 	updated.PasswordHash = pwHash
 	updated.SessionEpoch = sessionEpoch
@@ -1037,6 +1106,14 @@ func (p *Panel) UpdateUser(ctx context.Context, pr *Principal, id string, in Use
 		return UserAccount{}, err
 	}
 	p.cms.mu.Unlock()
+
+	if len(in.Meta) > 0 {
+		savedMeta, mErr := p.SaveObjectMeta(ctx, pr, ObjectMetaTarget{Kind: "user", ObjectID: id, TenantID: tid}, in.Meta)
+		if mErr != nil {
+			return UserAccount{}, mErr
+		}
+		updated.Meta = savedMeta
+	}
 
 	if err := p.recordAudit(ctx, pr, "user.updated", "users", id,
 		fmt.Sprintf("Updated user %q (roles: %s, status: %s)", updated.Username, strings.Join(updated.Roles, ","), updated.Status),
@@ -1069,6 +1146,7 @@ func (p *Panel) UpdateOwnProfile(ctx context.Context, pr *Principal, in ProfileI
 
 	tid := effectiveTenantID(pr, true)
 	now := time.Now().UTC()
+	fallbackBase := p.EnsurePrincipalUserAccount(pr)
 
 	p.cms.mu.Lock()
 	if p.cms.Users == nil {
@@ -1076,10 +1154,9 @@ func (p *Panel) UpdateOwnProfile(ctx context.Context, pr *Principal, in ProfileI
 	}
 	acct, existed := p.cms.Users[pr.ID]
 	if !existed {
-		base := p.EnsurePrincipalUserAccount(pr)
-		base.CreatedAt = now
-		base.SessionEpoch = 1
-		acct = base
+		fallbackBase.CreatedAt = now
+		fallbackBase.SessionEpoch = 1
+		acct = fallbackBase
 	}
 	prev := acct
 
@@ -1110,6 +1187,15 @@ func (p *Panel) UpdateOwnProfile(ctx context.Context, pr *Principal, in ProfileI
 		return UserAccount{}, verr
 	}
 
+	if in.FirstName != "" {
+		acct.FirstName = strings.TrimSpace(in.FirstName)
+	}
+	if in.LastName != "" {
+		acct.LastName = strings.TrimSpace(in.LastName)
+	}
+	if in.Nickname != "" {
+		acct.Nickname = strings.TrimSpace(in.Nickname)
+	}
 	if strings.TrimSpace(in.DisplayName) != "" {
 		acct.DisplayName = strings.TrimSpace(in.DisplayName)
 	}
@@ -1131,6 +1217,14 @@ func (p *Panel) UpdateOwnProfile(ctx context.Context, pr *Principal, in ProfileI
 		return UserAccount{}, err
 	}
 	p.cms.mu.Unlock()
+
+	if len(in.Meta) > 0 {
+		savedMeta, mErr := p.SaveObjectMeta(ctx, pr, ObjectMetaTarget{Kind: "profile", ObjectID: pr.ID, TenantID: tid}, in.Meta)
+		if mErr != nil {
+			return UserAccount{}, mErr
+		}
+		acct.Meta = savedMeta
+	}
 
 	if err := p.recordAudit(ctx, pr, "profile.updated", "profile", pr.ID, fmt.Sprintf("Updated own profile (%s)", acct.DisplayName), nil); err != nil {
 		return UserAccount{}, err

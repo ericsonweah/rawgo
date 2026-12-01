@@ -39,8 +39,12 @@ func (e *Engine) ReloadRevision() uint64 {
 	return atomic.LoadUint64(&e.reloadRevision)
 }
 
-// BumpReloadRevision increments the Engine's hot-reload revision counter and notifies any observer.
+// BumpReloadRevision increments the Engine's hot-reload revision counter, clears cached disk view revisions, and notifies any observer.
 func (e *Engine) BumpReloadRevision() uint64 {
+	e.mu.Lock()
+	clear(e.cachedFileRevs)
+	clear(e.cachedLayeredViews)
+	e.mu.Unlock()
 	rev := atomic.AddUint64(&e.reloadRevision, 1)
 	e.emitEvent(context.Background(), "view.hot_reload", map[string]any{
 		"revision": rev,

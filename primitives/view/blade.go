@@ -1,8 +1,6 @@
 package view
 
 import (
-	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 )
@@ -19,7 +17,23 @@ func (s SafeHTML) String() string { return string(s) }
 // ToHTML returns the raw HTML string.
 func (s SafeHTML) ToHTML() string { return string(s) }
 
-var safeAttrNameRe = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9:._-]*$`)
+// isValidSafeAttrName matches ^[a-zA-Z_:][a-zA-Z0-9:._-]*$ without regexp overhead.
+func isValidSafeAttrName(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_' || c0 == ':') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ':' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // AttributesBag models Laravel Blade / @rawgo/reactive component $attributes with
 // .Merge, .Class, .Style, .Only, .Except, .Forget, .Has, and .Get.
@@ -30,22 +44,22 @@ type AttributesBag struct {
 
 // NewAttributesBag creates a component attribute bag from a map of props/attributes.
 func NewAttributesBag(initial map[string]any) *AttributesBag {
-	bag := &AttributesBag{
-		attrs: make(map[string]any, len(initial)),
-	}
 	if len(initial) == 0 {
-		return bag
+		return &AttributesBag{
+			attrs: make(map[string]any),
+		}
 	}
+	attrs := make(map[string]any, len(initial))
 	keys := make([]string, 0, len(initial))
-	for k := range initial {
+	for k, v := range initial {
 		keys = append(keys, k)
+		attrs[k] = v
 	}
 	sort.Strings(keys)
-	for _, k := range keys {
-		bag.keys = append(bag.keys, k)
-		bag.attrs[k] = initial[k]
+	return &AttributesBag{
+		keys:  keys,
+		attrs: attrs,
 	}
-	return bag
 }
 
 func (b *AttributesBag) clone() *AttributesBag {
@@ -198,23 +212,31 @@ func (b *AttributesBag) String() string {
 	if b == nil || len(b.attrs) == 0 {
 		return ""
 	}
-	var parts []string
+	var sb strings.Builder
+	wrote := false
 	for _, k := range b.keys {
 		vRaw, ok := b.attrs[k]
 		if !ok || vRaw == nil || vRaw == false {
 			continue
 		}
-		if !safeAttrNameRe.MatchString(k) {
+		if !isValidSafeAttrName(k) {
 			continue
 		}
+		if wrote {
+			sb.WriteByte(' ')
+		}
+		wrote = true
 		if vRaw == true {
-			parts = append(parts, k)
+			sb.WriteString(k)
 			continue
 		}
 		valStr := bladeEscapeString(vRaw)
-		parts = append(parts, fmt.Sprintf(`%s="%s"`, k, valStr))
+		sb.WriteString(k)
+		sb.WriteString(`="`)
+		sb.WriteString(valStr)
+		sb.WriteByte('"')
 	}
-	return strings.Join(parts, " ")
+	return sb.String()
 }
 
 // SlotsBag models $slots inside a Blade component (matching __rn_createSlotsBag in @rawgo/reactive).
@@ -223,7 +245,12 @@ type SlotsBag struct {
 }
 
 // NewSlotsBag creates a SlotsBag from named slot strings.
+var emptySlotsBag = &SlotsBag{}
+
 func NewSlotsBag(slots map[string]string) *SlotsBag {
+	if len(slots) == 0 {
+		return emptySlotsBag
+	}
 	cp := make(map[string]string, len(slots))
 	for k, v := range slots {
 		cp[k] = v
@@ -318,6 +345,13 @@ func NewBladeLexer(input string) *BladeLexer {
 
 // Tokenize scans the input into a slice of BladeTokens.
 func (l *BladeLexer) Tokenize() []BladeToken {
+	if l.tokens == nil && len(l.input) > 0 {
+		est := len(l.input)/24 + 4
+		if est > 256 {
+			est = 256
+		}
+		l.tokens = make([]BladeToken, 0, est)
+	}
 	for l.cursor < len(l.input) {
 		// 1. Blade comments: {{-- ... --}}
 		if l.startsWith("{{--") {
@@ -407,23 +441,32 @@ func (l *BladeLexer) isEmailOrWordAt() bool {
 
 func (l *BladeLexer) readText() {
 	start := l.cursor
-	for l.cursor < len(l.input) {
-		if l.startsWith("{{--") ||
-			l.startsWith("@@") ||
-			l.startsWith("@{{") ||
-			l.startsWith("{!!") ||
-			l.startsWith("{{") ||
-			l.startsWith("<x-") ||
-			l.startsWith("<x:") ||
-			l.startsWith("</x-") ||
-			l.startsWith("</x:") ||
-			l.input[l.cursor] == '@' {
+	input := l.input
+	n := len(input)
+	for l.cursor < n {
+		ch := input[l.cursor]
+		if ch != '{' && ch != '@' && ch != '<' {
+			l.cursor++
+			continue
+		}
+		if ch == '@' {
+			break
+		}
+		if ch == '{' {
+			if l.cursor+1 < n && (input[l.cursor+1] == '{' || (l.cursor+2 < n && input[l.cursor+1] == '!' && input[l.cursor+2] == '!')) {
+				break
+			}
+			l.cursor++
+			continue
+		}
+		// ch == '<'
+		if l.startsWith("<x-") || l.startsWith("<x:") || l.startsWith("</x-") || l.startsWith("</x:") {
 			break
 		}
 		l.cursor++
 	}
 	if l.cursor > start {
-		l.tokens = append(l.tokens, BladeToken{Type: TokenText, Value: l.input[start:l.cursor]})
+		l.tokens = append(l.tokens, BladeToken{Type: TokenText, Value: input[start:l.cursor]})
 	}
 }
 
@@ -553,7 +596,7 @@ func (l *BladeLexer) readDirective() (name string, args string, hasArgs bool, ok
 		return "", "", false, false
 	}
 	switch strings.ToLower(name) {
-	case "media", "supports", "container", "keyframes", "layer", "font-face", "charset", "property":
+	case "media", "supports", "container", "keyframes", "layer", "font-face", "charset", "property", "scope", "starting-style", "view-transition", "page", "counter-style", "font-palette-values":
 		l.cursor = start
 		return "", "", false, false
 	}
@@ -955,6 +998,122 @@ type BladeSwitchCase struct {
 	Children  []*BladeNode
 }
 
+type bladeParsedAttr struct {
+	key     string
+	rawVal  string
+	dynamic bool
+	isBool  bool
+}
+
+type bladeForeachSpec struct {
+	collExpr string
+	keyVar   string
+	valVar   string
+}
+
+func preParseComponentAttrs(attrs string) []bladeParsedAttr {
+	s := strings.TrimSpace(attrs)
+	if s == "" {
+		return nil
+	}
+	var out []bladeParsedAttr
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		keyStart := i
+		for i < len(s) && s[i] != '=' && s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r' {
+			i++
+		}
+		rawKey := s[keyStart:i]
+		if rawKey == "" {
+			i++
+			continue
+		}
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) || s[i] != '=' {
+			out = append(out, bladeParsedAttr{
+				key:    strings.TrimPrefix(rawKey, ":"),
+				isBool: true,
+			})
+			continue
+		}
+		i++ // '='
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		var rawVal string
+		if s[i] == '"' || s[i] == '\'' {
+			quote := s[i]
+			i++
+			valStart := i
+			for i < len(s) {
+				if s[i] == '\\' && i+1 < len(s) {
+					i += 2
+					continue
+				}
+				if s[i] == quote {
+					break
+				}
+				i++
+			}
+			rawVal = s[valStart:i]
+			if i < len(s) && s[i] == quote {
+				i++
+			}
+		} else {
+			valStart := i
+			for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r' {
+				i++
+			}
+			rawVal = s[valStart:i]
+		}
+		isDynamic := len(rawKey) > 0 && rawKey[0] == ':'
+		key := rawKey
+		if isDynamic {
+			key = rawKey[1:]
+		}
+		out = append(out, bladeParsedAttr{
+			key:     key,
+			rawVal:  rawVal,
+			dynamic: isDynamic,
+		})
+	}
+	return out
+}
+
+func preParseForeachSpec(rawArgs string) *bladeForeachSpec {
+	args := strings.TrimSpace(rawArgs)
+	asIdx := findKeywordAsOutsideQuotes(args)
+	if asIdx == -1 {
+		return nil
+	}
+	collExpr := strings.TrimSpace(args[:asIdx])
+	varsExpr := strings.TrimSpace(args[asIdx+4:])
+	var keyVar, valVar string
+	arrowIdx := findTopLevelArrow(varsExpr)
+	if arrowIdx != -1 {
+		keyVar = strings.TrimPrefix(strings.TrimSpace(varsExpr[:arrowIdx]), "$")
+		valVar = strings.TrimPrefix(strings.TrimSpace(varsExpr[arrowIdx+2:]), "$")
+	} else {
+		valVar = strings.TrimPrefix(strings.TrimSpace(varsExpr), "$")
+	}
+	return &bladeForeachSpec{
+		collExpr: collExpr,
+		keyVar:   keyVar,
+		valVar:   valVar,
+	}
+}
+
 // BladeNode is a node in the parsed Blade AST.
 type BladeNode struct {
 	Type          BladeNodeType
@@ -968,6 +1127,9 @@ type BladeNode struct {
 	EmptyChildren []*BladeNode
 	Branches      []BladeIfBranch
 	Cases         []BladeSwitchCase
+	parsedAttrs   []bladeParsedAttr
+	foreachSpec   *bladeForeachSpec
+	hasScriptOpen bool
 }
 
 var bladeBlockClosers = map[string][]string{
@@ -1038,7 +1200,11 @@ func (p *BladeParser) walk() *BladeNode {
 	switch t.Type {
 	case TokenText:
 		p.cursor++
-		return &BladeNode{Type: NodeText, Value: t.Value}
+		return &BladeNode{
+			Type:          NodeText,
+			Value:         t.Value,
+			hasScriptOpen: len(t.Value) >= 7 && lastIndexScriptTagOpen(t.Value, len(t.Value)) != -1,
+		}
 	case TokenInterpolation:
 		p.cursor++
 		return &BladeNode{Type: NodeInterpolation, Value: t.Value}
@@ -1059,9 +1225,10 @@ func (p *BladeParser) parseComponent() *BladeNode {
 	open := p.tokens[p.cursor]
 	p.cursor++
 	node := &BladeNode{
-		Type:  NodeComponent,
-		Name:  open.Name,
-		Attrs: open.Attrs,
+		Type:        NodeComponent,
+		Name:        open.Name,
+		Attrs:       open.Attrs,
+		parsedAttrs: preParseComponentAttrs(open.Attrs),
 	}
 	if open.SelfClosing {
 		return node
@@ -1120,6 +1287,9 @@ func (p *BladeParser) parseDirective() *BladeNode {
 		Name:    name,
 		Args:    args,
 		HasArgs: hasArgs,
+	}
+	if name == "foreach" {
+		node.foreachSpec = preParseForeachSpec(args)
 	}
 	inElse := false
 	for !p.eof() {
@@ -1181,10 +1351,11 @@ func (p *BladeParser) parseIf(initialCond string) *BladeNode {
 
 func (p *BladeParser) parseForelse(args string) *BladeNode {
 	node := &BladeNode{
-		Type:    NodeDirective,
-		Name:    "forelse",
-		Args:    args,
-		HasArgs: true,
+		Type:        NodeDirective,
+		Name:        "forelse",
+		Args:        args,
+		HasArgs:     true,
+		foreachSpec: preParseForeachSpec(args),
 	}
 	inEmpty := false
 	for !p.eof() {

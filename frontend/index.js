@@ -26,6 +26,7 @@ import * as Feature from './feature/index.js';
 import * as Nexos from './nexos/index.js';
 import * as CRDT from './crdt/index.js';
 import * as Admin from './admin/index.js';
+import * as Booking from './booking/index.js';
 import * as Storage from './storage/opfs_wal_sync.js';
 import * as Security from './security/http_sig_content_digest.js';
 import * as Crypto from './crypto/mls_treekem_ratchet.js';
@@ -131,6 +132,7 @@ export {
   Nexos,
   CRDT,
   Admin,
+  Booking,
   Storage,
   Security,
   Crypto,
@@ -217,6 +219,7 @@ export function installRawGoFrontendGlobals(target = globalThis) {
     Nexos,
     CRDT,
     Admin,
+    Booking,
     Storage,
     Security,
     Crypto,
@@ -260,6 +263,7 @@ export default {
   Nexos,
   CRDT,
   Admin,
+  Booking,
   Storage,
   Security,
   Crypto,

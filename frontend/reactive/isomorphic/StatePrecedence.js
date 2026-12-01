@@ -25,13 +25,21 @@ export const STATE_TIERS = Object.freeze({
 });
 
 export class StatePrecedenceCoordinator {
-  constructor({ initialServerState = {}, revision = 0, derivations = {} } = {}) {
+  constructor({ initialServerState = {}, revision = 0, derivations = null } = {}) {
     this.serverRevision = Number(revision) || 0;
-    this.tierA = { ...(revivePortableState(initialServerState) || {}) };
+    const rev = revivePortableState(initialServerState);
+    this.tierA = rev && typeof rev === 'object' ? rev : {};
     this.tierB = new Map(); // mutationId -> { baseRevision, patch }
     this.tierC = new Map(); // fieldKey -> draftValue
     this.tierD = new Map(); // uiKey -> ephemeralValue
-    this.derivations = new Map(Object.entries(derivations || {}));
+    this.derivations = new Map();
+    if (derivations && typeof derivations === 'object') {
+      for (const k in derivations) {
+        if (Object.prototype.hasOwnProperty.call(derivations, k)) {
+          this.derivations.set(k, derivations[k]);
+        }
+      }
+    }
     this.tierECache = new Map();
     this._dirty = true;
     this._cachedEffective = null;
@@ -53,17 +61,19 @@ export class StatePrecedenceCoordinator {
     }
     const revived = revivePortableState(patchOrSnapshot) || {};
     if (replace) {
-      this.tierA = { ...revived };
+      this.tierA = revived;
     } else {
       Object.assign(this.tierA, revived);
     }
-    if (ackMutationId && this.tierB.has(ackMutationId)) {
-      this.tierB.delete(ackMutationId);
-    }
-    if (Number.isFinite(rev)) {
-      for (const [mutId, entry] of this.tierB.entries()) {
-        if (entry.baseRevision < rev) {
-          this.tierB.delete(mutId);
+    if (this.tierB.size > 0) {
+      if (ackMutationId && this.tierB.has(ackMutationId)) {
+        this.tierB.delete(ackMutationId);
+      }
+      if (Number.isFinite(rev)) {
+        for (const [mutId, entry] of this.tierB.entries()) {
+          if (entry.baseRevision < rev) {
+            this.tierB.delete(mutId);
+          }
         }
       }
     }
@@ -88,7 +98,8 @@ export class StatePrecedenceCoordinator {
   }
 
   setLocalDraft(fieldKey, value) {
-    this.tierC.set(String(fieldKey), revivePortableState(value));
+    const k = typeof fieldKey === 'string' ? fieldKey : String(fieldKey);
+    this.tierC.set(k, typeof value === 'object' && value !== null ? revivePortableState(value) : value);
     this._dirty = true;
   }
 
@@ -96,18 +107,18 @@ export class StatePrecedenceCoordinator {
     if (fieldKey === undefined) {
       this.tierC.clear();
     } else {
-      this.tierC.delete(String(fieldKey));
+      this.tierC.delete(typeof fieldKey === 'string' ? fieldKey : String(fieldKey));
     }
     this._dirty = true;
   }
 
   setEphemeralUI(uiKey, value) {
-    this.tierD.set(String(uiKey), value);
+    this.tierD.set(typeof uiKey === 'string' ? uiKey : String(uiKey), value);
     this._dirty = true;
   }
 
   registerDerivation(key, computeFn) {
-    this.derivations.set(String(key), computeFn);
+    this.derivations.set(typeof key === 'string' ? key : String(key), computeFn);
     this._dirty = true;
   }
 
@@ -119,34 +130,44 @@ export class StatePrecedenceCoordinator {
     const effective = { ...this.tierA };
 
     // Overlay Tier B: In-flight Optimistic Mutations (in insertion order)
-    for (const { patch } of this.tierB.values()) {
-      Object.assign(effective, patch);
+    if (this.tierB.size > 0) {
+      for (const { patch } of this.tierB.values()) {
+        Object.assign(effective, patch);
+      }
     }
 
     // Overlay Tier C: Uncommitted Local Drafts (focused/dirty form inputs survive background pushes)
-    for (const [k, v] of this.tierC.entries()) {
-      effective[k] = v;
+    if (this.tierC.size > 0) {
+      for (const [k, v] of this.tierC.entries()) {
+        effective[k] = v;
+      }
     }
 
     // Overlay Tier D: Ephemeral Client UI State (only for keys not owned by Tier A unless explicitly UI)
-    for (const [k, v] of this.tierD.entries()) {
-      if (!Object.prototype.hasOwnProperty.call(this.tierA, k)) {
-        effective[k] = v;
-      } else {
-        effective[`$ui_${k}`] = v;
+    if (this.tierD.size > 0) {
+      for (const [k, v] of this.tierD.entries()) {
+        if (!Object.prototype.hasOwnProperty.call(this.tierA, k)) {
+          effective[k] = v;
+        } else {
+          effective[`$ui_${k}`] = v;
+        }
       }
     }
 
     // Compute Tier E: Derived / Cached Projections
-    this.tierECache.clear();
-    for (const [k, fn] of this.derivations.entries()) {
-      if (typeof fn === 'function') {
-        const val = fn(effective);
-        this.tierECache.set(k, val);
-        if (!Object.prototype.hasOwnProperty.call(this.tierA, k)) {
-          effective[k] = val;
+    if (this.derivations.size > 0) {
+      this.tierECache.clear();
+      for (const [k, fn] of this.derivations.entries()) {
+        if (typeof fn === 'function') {
+          const val = fn(effective);
+          this.tierECache.set(k, val);
+          if (!Object.prototype.hasOwnProperty.call(this.tierA, k)) {
+            effective[k] = val;
+          }
         }
       }
+    } else if (this.tierECache.size > 0) {
+      this.tierECache.clear();
     }
 
     this._cachedEffective = effective;

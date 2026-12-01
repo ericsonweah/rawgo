@@ -334,7 +334,7 @@ export async function hydrateIslands(root, opts = {}) {
 
     if (spec.id != null) {
       const key = String(spec.id).replace(/"/g, '\\"');
-      return root.querySelector(`[data-rnr-island="${key}"]`);
+      return root.querySelector(`[data-rnr-island="${key}"], [data-rn-island="${key}"]`);
     }
 
     return null;

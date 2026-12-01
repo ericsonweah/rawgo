@@ -14,6 +14,7 @@ import {
   encodePortableValue,
   StatePrecedenceCoordinator,
 } from '../reactive/isomorphic/IsomorphicBladeEngine.js';
+import { ReactiveSecurityPolicy } from '../reactive/security/ReactiveSecurityPolicy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -153,6 +154,36 @@ const loadedManifest = await engine.fetchManifest('/_view/manifest', async () =>
   json: async () => mockManifest,
 }));
 assert.equal(loadedManifest.views[0].name, 'dashboard');
+
+// 7. Regression checks: @foreach with quoted 'as' key, per-iteration @php local scope isolation, and loadArtifact template refresh
+const foreachEdgeTpl = `@foreach($groups['as'] as $idx => $label)@if($idx === 0)@php($badge = 'featured')@endif[{{ $label }}:{{ $badge ?? 'none' }}]@endforeach`;
+const foreachEdgeHtml = engine.renderString(foreachEdgeTpl, { groups: { as: ['alpha', 'beta'] } }, { target: 'server' });
+assert.equal(foreachEdgeHtml, '[alpha:featured][beta:none]', 'foreach must parse quoted as-key and clear iteration-local @php vars');
+
+engine.loadArtifact({ view: 'art-edge', revision: 'rev-1', template: '<span>v1</span>' });
+assert.equal(engine.render('art-edge', {}), '<span>v1</span>');
+engine.loadArtifact({ view: 'art-edge', revision: 'rev-1', template: '<span>v2</span>' });
+assert.equal(engine.render('art-edge', {}), '<span>v2</span>', 'loadArtifact must update template even if static revision repeats');
+
+// 8. Multi-hop @extends, @scope/@starting-style CSS at-rules, <style @themeStyle> stripping, URL scheme guard & CSS escape policy
+engine.registerLayout(
+  'layouts/themes/BaseShell',
+  `<style @themeStyle>@scope (.shell) { :scope { color: red; } }</style><div class="shell">@section('sidebar')<span>Base</span>@show<main>@yield('content')</main></div>`
+);
+engine.registerLayout(
+  'layouts/themes/ChildShell',
+  `@extends('layouts.themes.BaseShell')@section('sidebar')@parent<span>Child</span>@endsection@section('content')<section>@yield('body')</section>@endsection`
+);
+const multiHopHtml = engine.renderString(
+  `@extends('layouts.themes.ChildShell')@section('body')<a href="{{ $badUrl }}">Link</a>@endsection`,
+  { badUrl: 'javascript:alert(1)' },
+  { target: 'browser' }
+);
+assert.equal(multiHopHtml, `<div class="shell"><span>Base</span><span>Child</span><main><section><a href="#">Link</a></section></main></div>`);
+
+const secPolicy = new ReactiveSecurityPolicy({ profile: 'strict' });
+assert.throws(() => secPolicy.style('@\\69mport "https://evil.example/a.css";'), /Style rejected/);
+assert.throws(() => secPolicy.style('width: exp\\72 ession(alert(1));'), /Style rejected/);
 
 console.log(
   `PASSED: Isomorphic Blade Conformance (${corpus.render_cases.length} render + ${corpus.diagnostic_cases.length} diagnostic cases, lossless int64/money, and Tiers A-E precedence)`

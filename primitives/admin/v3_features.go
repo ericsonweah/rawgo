@@ -277,13 +277,7 @@ func contentCanonicalURLWithStructure(siteURL, structure string, item ContentIte
 
 // ContentPermalinkURL computes the canonical public URL of item honoring Settings -> Permalinks.
 func (p *Panel) ContentPermalinkURL(siteURL, tenantID string, item ContentItem) string {
-	structure := "post_name"
-	if perms := p.getSettingsValues(tenantID)["permalinks"]; perms != nil {
-		if st := strings.TrimSpace(fmt.Sprint(perms["permalink_structure"])); st != "" {
-			structure = st
-		}
-	}
-	return contentCanonicalURLWithStructure(siteURL, structure, item)
+	return p.FormatConfiguredPostPermalink(siteURL, tenantID, item)
 }
 
 func (p *Panel) listPublicDeliverableContent(tenantID, contentType, search string) []ContentItem {
@@ -314,11 +308,12 @@ func (p *Panel) resolveSiteIdentity(tenantID string) (title string, tagline stri
 	return title, tagline
 }
 
-// RenderRSS20Feed generates a standards-compliant RSS 2.0 XML document for published posts.
+// RenderRSS20Feed generates a standards-compliant RSS 2.0 XML document for published posts,
+// honoring Reading -> PostsPerRSS (`posts_per_rss`) and `rss_use_excerpt`.
 func (p *Panel) RenderRSS20Feed(siteURL, tenantID string) string {
 	base := normalizeSiteBaseURL(siteURL)
 	siteTitle, tagline := p.resolveSiteIdentity(tenantID)
-	items := p.listPublicDeliverableContent(tenantID, "post", "")
+	items, useExcerpt := p.ResolveFeedItemsAndMode(tenantID)
 
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
@@ -339,7 +334,9 @@ func (p *Panel) RenderRSS20Feed(siteURL, tenantID string) string {
 		fmt.Fprintf(&b, "      <guid isPermaLink=\"true\">%s</guid>\n", xmlEscape(link))
 		fmt.Fprintf(&b, "      <pubDate>%s</pubDate>\n", pubTime.UTC().Format(time.RFC1123Z))
 		desc := it.Excerpt
-		if desc == "" {
+		if useExcerpt {
+			desc = FeedSummaryForItem(it)
+		} else if desc == "" {
 			desc = it.RenderedHTML
 		}
 		fmt.Fprintf(&b, "      <description>%s</description>\n", xmlEscape(desc))
@@ -353,7 +350,7 @@ func (p *Panel) RenderRSS20Feed(siteURL, tenantID string) string {
 func (p *Panel) RenderAtom10Feed(siteURL, tenantID string) string {
 	base := normalizeSiteBaseURL(siteURL)
 	siteTitle, tagline := p.resolveSiteIdentity(tenantID)
-	items := p.listPublicDeliverableContent(tenantID, "post", "")
+	items, useExcerpt := p.ResolveFeedItemsAndMode(tenantID)
 	updated := time.Now().UTC()
 	if len(items) > 0 {
 		updated = items[0].UpdatedAt.UTC()
@@ -375,10 +372,13 @@ func (p *Panel) RenderAtom10Feed(siteURL, tenantID string) string {
 		fmt.Fprintf(&b, "    <id>%s</id>\n", xmlEscape(link))
 		fmt.Fprintf(&b, "    <link href=%q/>\n", xmlEscape(link))
 		fmt.Fprintf(&b, "    <updated>%s</updated>\n", it.UpdatedAt.UTC().Format(time.RFC3339))
-		if it.Excerpt != "" {
-			fmt.Fprintf(&b, "    <summary>%s</summary>\n", xmlEscape(it.Excerpt))
+		summary := FeedSummaryForItem(it)
+		if summary != "" {
+			fmt.Fprintf(&b, "    <summary>%s</summary>\n", xmlEscape(summary))
 		}
-		fmt.Fprintf(&b, "    <content type=\"html\">%s</content>\n", xmlEscape(it.RenderedHTML))
+		if !useExcerpt {
+			fmt.Fprintf(&b, "    <content type=\"html\">%s</content>\n", xmlEscape(it.RenderedHTML))
+		}
 		b.WriteString("  </entry>\n")
 	}
 	b.WriteString("</feed>\n")
@@ -389,14 +389,14 @@ func (p *Panel) RenderAtom10Feed(siteURL, tenantID string) string {
 func (p *Panel) RenderJSONFeed11(siteURL, tenantID string) ([]byte, error) {
 	base := normalizeSiteBaseURL(siteURL)
 	siteTitle, tagline := p.resolveSiteIdentity(tenantID)
-	items := p.listPublicDeliverableContent(tenantID, "post", "")
+	items, useExcerpt := p.ResolveFeedItemsAndMode(tenantID)
 
 	type jfItem struct {
 		ID            string `json:"id"`
 		URL           string `json:"url"`
 		Title         string `json:"title"`
 		Summary       string `json:"summary,omitempty"`
-		ContentHTML   string `json:"content_html"`
+		ContentHTML   string `json:"content_html,omitempty"`
 		DatePublished string `json:"date_published"`
 		DateModified  string `json:"date_modified"`
 	}
@@ -407,12 +407,17 @@ func (p *Panel) RenderJSONFeed11(siteURL, tenantID string) ([]byte, error) {
 			pub = it.PublishedAt.UTC()
 		}
 		link := p.ContentPermalinkURL(base, tenantID, it)
+		summary := FeedSummaryForItem(it)
+		contentHTML := it.RenderedHTML
+		if useExcerpt {
+			contentHTML = ""
+		}
 		outItems = append(outItems, jfItem{
 			ID:            it.ID,
 			URL:           link,
 			Title:         it.Title,
-			Summary:       it.Excerpt,
-			ContentHTML:   it.RenderedHTML,
+			Summary:       summary,
+			ContentHTML:   contentHTML,
 			DatePublished: pub.Format(time.RFC3339),
 			DateModified:  it.UpdatedAt.UTC().Format(time.RFC3339),
 		})
@@ -529,6 +534,9 @@ func (p *Panel) PublicSyndicationHandler(siteURL, tenantID string) http.Handler 
 		case "sitemap.xml":
 			writeConditionalBytes(w, r, "application/xml; charset=utf-8", []byte(p.RenderXMLSitemap(siteURL, tenantID)))
 		default:
+			if p.serveScopedSyndicationHTTP(w, r, siteURL, tenantID, "/"+name) {
+				return
+			}
 			http.NotFound(w, r)
 		}
 	})
@@ -1185,13 +1193,9 @@ func (p *Panel) BuildStaticSiteFiles(ctx context.Context, pr *Principal, opts St
 	}
 	base := normalizeSiteBaseURL(opts.SiteURL)
 
-	th := p.ActiveTheme()
+	th := p.ActiveThemeForTenant(tid)
 	if opts.ThemeID != "" {
-		p.mu.RLock()
-		if found, ok := p.themes[Slugify(opts.ThemeID)]; ok {
-			th = found
-		}
-		p.mu.RUnlock()
+		th = p.lookupThemeForTenant(tid, opts.ThemeID)
 	}
 	tone := th.PaletteTone
 	if tone == "" {
@@ -1199,10 +1203,12 @@ func (p *Panel) BuildStaticSiteFiles(ctx context.Context, pr *Principal, opts St
 	}
 	siteTitle, tagline := p.resolveSiteIdentity(tid)
 	primaryMenu, _ := p.GetMenu(tid, "primary")
+	globalStyles := p.GetThemeGlobalStyles(tid, th.ID)
 
 	files := make(map[string][]byte)
-	if cssBytes, err := embeddedAssets.ReadFile("assets/admin.css"); err == nil {
-		files["assets/admin.css"] = cssBytes
+	files["assets/theme.css"] = []byte(p.CompileTenantThemeCSS(tid, th.ID, false))
+	if themeJSONBytes, err := p.ExportThemeJSON(tid, th.ID); err == nil {
+		files["theme.json"] = themeJSONBytes
 	}
 
 	published := p.listPublicDeliverableContent(tid, "", "")
@@ -1212,29 +1218,30 @@ func (p *Panel) BuildStaticSiteFiles(ctx context.Context, pr *Principal, opts St
 			posts = append(posts, it)
 		}
 		relOut := "posts/" + Slugify(it.Slug) + "/index.html"
-		cssRel := "../../assets/admin.css"
+		cssRel := "../../assets/theme.css"
 		if it.Type == "page" {
 			relOut = Slugify(it.Slug) + "/index.html"
-			cssRel = "../assets/admin.css"
+			cssRel = "../assets/theme.css"
 		} else if it.Type != "post" {
 			relOut = Slugify(it.Type) + "/" + Slugify(it.Slug) + "/index.html"
-			cssRel = "../../assets/admin.css"
+			cssRel = "../../assets/theme.css"
 		}
 		hreflang := p.RenderHreflangLinksHTML(base, it)
-		files[relOut] = []byte(renderStaticArticlePageHTML(base, siteTitle, tone, cssRel, primaryMenu.Items, it, hreflang))
+		files[relOut] = []byte(renderBlockThemeStaticArticleHTML(base, siteTitle, cssRel, primaryMenu.Items, it, globalStyles.FooterCreditText, hreflang))
 		for locCode := range it.Translations {
 			locItem := p.ResolveContentLocalized(it, locCode)
 			locRel := locCode + "/posts/" + Slugify(locItem.Slug) + "/index.html"
-			locCSS := "../../../assets/admin.css"
+			locCSS := "../../../assets/theme.css"
 			if it.Type == "page" {
 				locRel = locCode + "/" + Slugify(locItem.Slug) + "/index.html"
-				locCSS = "../../assets/admin.css"
+				locCSS = "../../assets/theme.css"
 			}
-			files[locRel] = []byte(renderStaticArticlePageHTML(base, siteTitle, tone, locCSS, primaryMenu.Items, locItem, hreflang))
+			files[locRel] = []byte(renderBlockThemeStaticArticleHTML(base, siteTitle, locCSS, primaryMenu.Items, locItem, globalStyles.FooterCreditText, hreflang))
 		}
 	}
 
-	files["index.html"] = []byte(renderStaticIndexPageHTML(base, siteTitle, tagline, tone, primaryMenu.Items, posts))
+	_ = tone
+	files["index.html"] = []byte(renderBlockThemeStaticIndexHTML(base, siteTitle, tagline, "assets/theme.css", primaryMenu.Items, posts, globalStyles.FooterCreditText))
 	files["feed.xml"] = []byte(p.RenderRSS20Feed(base, tid))
 	files["atom.xml"] = []byte(p.RenderAtom10Feed(base, tid))
 	if jf, err := p.RenderJSONFeed11(base, tid); err == nil {
@@ -1420,16 +1427,16 @@ func renderPublicFormStandaloneHTML(prefix string, form FormSpec, vals map[strin
 	}
 	b.WriteString("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
 	fmt.Fprintf(&b, "  <title>%s</title>\n  <link rel=\"stylesheet\" href=\"%s/assets/admin.css\">\n</head>\n", html.EscapeString(form.Title), escPrefix)
-	b.WriteString("<body class=\"rg-admin-body\"><main class=\"rg-main\"><section class=\"rg-card\">\n")
-	fmt.Fprintf(&b, "  <h1 class=\"rg-page-title\">%s</h1>\n", html.EscapeString(form.Title))
+	b.WriteString("<body class=\"wp-core-ui\"><main class=\"wrap\"><section class=\"postbox\"><div class=\"inside\">\n")
+	fmt.Fprintf(&b, "  <h1 class=\"wp-heading-inline\">%s</h1>\n", html.EscapeString(form.Title))
 	if form.Description != "" {
-		fmt.Fprintf(&b, "  <p class=\"rg-subtitle\">%s</p>\n", html.EscapeString(form.Description))
+		fmt.Fprintf(&b, "  <p class=\"description\">%s</p>\n", html.EscapeString(form.Description))
 	}
 	if sent {
-		fmt.Fprintf(&b, "  <div class=\"rg-alert rg-alert-success\" role=\"status\">%s</div>\n", html.EscapeString(form.SuccessMessage))
+		fmt.Fprintf(&b, "  <div class=\"notice notice-success\" role=\"status\"><p>%s</p></div>\n", html.EscapeString(form.SuccessMessage))
 	}
 	b.WriteString("  <form method=\"post\" novalidate>\n")
-	fmt.Fprintf(&b, "    <div class=\"rg-sr-only\" aria-hidden=\"true\"><label for=\"hp-trap\">Leave blank</label><input id=\"hp-trap\" type=\"text\" name=%q tabindex=\"-1\" autocomplete=\"off\"></div>\n", html.EscapeString(hp))
+	fmt.Fprintf(&b, "    <div class=\"screen-reader-text\" aria-hidden=\"true\"><label for=\"hp-trap\">Leave blank</label><input id=\"hp-trap\" type=\"text\" name=%q tabindex=\"-1\" autocomplete=\"off\"></div>\n", html.EscapeString(hp))
 	for _, f := range form.Fields {
 		var cur any
 		if vals != nil {
@@ -1447,11 +1454,14 @@ func renderPublicFormStandaloneHTML(prefix string, form FormSpec, vals map[strin
 	if submitLbl == "" {
 		submitLbl = "Submit"
 	}
-	fmt.Fprintf(&b, "    <button class=\"rg-btn rg-btn-primary\" type=\"submit\">%s</button>\n  </form>\n</section></main></body>\n</html>\n", html.EscapeString(submitLbl))
+	fmt.Fprintf(&b, "    <p class=\"submit\"><button class=\"button button-primary\" type=\"submit\">%s</button></p>\n  </form>\n</div></section></main></body>\n</html>\n", html.EscapeString(submitLbl))
 	return b.String()
 }
 
 func (p *Panel) serveDeliveryAPI(w http.ResponseWriter, r *http.Request, subPath string) {
+	if p.serveV11EnhancedDeliveryAPI(w, r, subPath) {
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return

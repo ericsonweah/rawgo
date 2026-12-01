@@ -12,6 +12,7 @@
 
     /* Tier 1: Scale & Palette Primitives */
     --raw-font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+    --raw-font-heading: var(--raw-font-sans);
     --raw-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 
     /* Relative typography scale (rem) respecting OS text scale */

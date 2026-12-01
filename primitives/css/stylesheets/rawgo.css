@@ -17,6 +17,7 @@
 
     /* Tier 1: Scale & Palette Primitives */
     --raw-font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+    --raw-font-heading: var(--raw-font-sans);
     --raw-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 
     /* Relative typography scale (rem) respecting OS text scale */
@@ -285,8 +286,10 @@
   }
 
   :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(h1, h2, h3, h4, h5, h6) {
+    font-family: var(--raw-font-heading);
     line-height: var(--raw-leading-tight);
     font-weight: var(--raw-weight-bold);
+    text-wrap: balance;
     margin-block-end: var(--raw-space-3);
   }
 
@@ -446,7 +449,6 @@
     input,
     select,
     textarea {
-      forced-color-adjust: none;
       border: 1px solid ButtonText;
       background-color: Canvas;
       color: CanvasText;
@@ -860,6 +862,7 @@
      4. Forms, Field Groups, Hints & Late Validation (:user-invalid)
      ------------------------------------------------------------------------ */
   .raw-field,
+  .form-field,
   .field,
   .form-group {
     display: flex;
@@ -869,7 +872,8 @@
   }
 
   .raw-label,
-  :where(.raw-field, .field, .form-group) > label {
+  .field-label,
+  :where(.raw-field, .form-field, .field, .form-group) > label {
     font-weight: var(--raw-weight-semibold);
     font-size: var(--raw-text-sm);
     color: var(--raw-text);
@@ -877,6 +881,7 @@
 
   /* Hints & Rules List placed ABOVE inputs for screen-reader and mobile keyboard clarity */
   .raw-hint,
+  .field-help,
   .hint,
   .rules-list {
     font-size: var(--raw-text-sm);
@@ -889,9 +894,10 @@
   }
 
   .raw-input,
+  .input-control,
   .raw-select,
   .raw-textarea,
-  :where(.raw-field, .field, .form-group, .raw-scope) :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea) {
+  :where(.raw-field, .form-field, .field, .form-group, .raw-scope) :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea) {
     inline-size: 100%;
     min-block-size: var(--raw-size-touch-min);
     padding-block: var(--raw-space-2);
@@ -908,12 +914,12 @@
   }
 
   .raw-textarea,
-  :where(.raw-field, .field, .form-group, .raw-scope) :where(textarea) {
+  :where(.raw-field, .form-field, .field, .form-group, .raw-scope) :where(textarea) {
     min-block-size: 6rem;
     resize: vertical;
   }
 
-  :where(.raw-field, .field, .form-group, .raw-scope) :where(input[type="checkbox"], input[type="radio"]) {
+  :where(.raw-field, .form-field, .field, .form-group, .raw-scope) :where(input[type="checkbox"], input[type="radio"]) {
     inline-size: 1.25rem;
     block-size: 1.25rem;
     accent-color: var(--raw-primary);
@@ -921,9 +927,10 @@
   }
 
   .raw-input:disabled,
+  .input-control:disabled,
   .raw-select:disabled,
   .raw-textarea:disabled,
-  :where(.raw-field, .field, .form-group, .raw-scope) :where(input, select, textarea):disabled {
+  :where(.raw-field, .form-field, .field, .form-group, .raw-scope) :where(input, select, textarea):disabled {
     opacity: 0.6;
     cursor: not-allowed;
     background-color: var(--raw-surface-raised);
@@ -933,29 +940,32 @@
   @media (pointer: coarse) {
     .raw-btn,
     .raw-input,
+    .input-control,
     .raw-select,
-    :where(.raw-field, .field, .form-group, .raw-scope) :where(input:not([type="checkbox"]):not([type="radio"]), select, button) {
+    :where(.raw-field, .form-field, .field, .form-group, .raw-scope) :where(input:not([type="checkbox"]):not([type="radio"]), select, button) {
       min-block-size: 3.25rem;
     }
   }
 
   /* Late Validation States (:user-invalid, :user-valid, [aria-invalid="true"], .user-invalid-fallback)
      Includes border thickness & style variation so validity is not conveyed by color alone */
-  :where(input, select, textarea, .raw-input, .raw-select, .raw-textarea):user-invalid,
-  :where(input, select, textarea, .raw-input, .raw-select, .raw-textarea).user-invalid-fallback,
-  :where(input, select, textarea, .raw-input, .raw-select, .raw-textarea)[aria-invalid="true"],
-  .raw-input-invalid {
+  :where(input, select, textarea, .raw-input, .input-control, .raw-select, .raw-textarea):user-invalid,
+  :where(input, select, textarea, .raw-input, .input-control, .raw-select, .raw-textarea).user-invalid-fallback,
+  :where(input, select, textarea, .raw-input, .input-control, .raw-select, .raw-textarea)[aria-invalid="true"],
+  .raw-input-invalid,
+  .input-invalid {
     border-color: var(--raw-danger);
     border-width: var(--raw-border-width-strong);
     background-color: var(--raw-danger-bg);
   }
 
-  :where(input, select, textarea, .raw-input, .raw-select, .raw-textarea):user-valid,
+  :where(input, select, textarea, .raw-input, .input-control, .raw-select, .raw-textarea):user-valid,
   .raw-input-valid {
     border-color: var(--raw-success);
   }
 
   .raw-error,
+  .field-error,
   .error-msg {
     display: none;
     color: var(--raw-danger);
@@ -964,8 +974,13 @@
     margin-block-start: var(--raw-space-1);
   }
 
+  .field-error {
+    display: block;
+  }
+
   /* Non-color prefix indicator for validation messages */
   .raw-error::before,
+  .field-error::before,
   .error-msg::before {
     content: "! ";
     font-weight: var(--raw-weight-bold);
@@ -983,20 +998,21 @@
   }
 
   /* Parent field state awareness via :has() */
-  :where(.raw-field, .field, .form-group):has(:where(input, select, textarea):user-invalid) .rules-list,
-  :where(.raw-field, .field, .form-group):has(:where(input, select, textarea)[aria-invalid="true"]) .rules-list {
+  :where(.raw-field, .form-field, .field, .form-group):has(:where(input, select, textarea):user-invalid) .rules-list,
+  :where(.raw-field, .form-field, .field, .form-group):has(:where(input, select, textarea)[aria-invalid="true"]) .rules-list {
     color: var(--raw-danger);
     font-weight: var(--raw-weight-semibold);
   }
 
-  :where(.raw-field, .field, .form-group):has(:where(input, select, textarea):user-valid) .rules-list {
+  :where(.raw-field, .form-field, .field, .form-group):has(:where(input, select, textarea):user-valid) .rules-list {
     color: var(--raw-success);
   }
 
   /* ------------------------------------------------------------------------
      5. Cards & Surfaces
      ------------------------------------------------------------------------ */
-  .raw-card {
+  .raw-card,
+  .card {
     background-color: var(--raw-surface);
     color: var(--raw-text);
     border: var(--raw-border-width) solid var(--raw-border);
@@ -1006,7 +1022,8 @@
     margin-block-end: var(--raw-space-4);
   }
 
-  .raw-card-header {
+  .raw-card-header,
+  .card-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1016,7 +1033,12 @@
     border-block-end: var(--raw-border-width) solid var(--raw-border);
   }
 
-  .raw-card-footer {
+  .card-body {
+    display: block;
+  }
+
+  .raw-card-footer,
+  .card-footer {
     display: flex;
     align-items: center;
     justify-content: flex-end;
@@ -1056,6 +1078,7 @@
   }
 
   .raw-table,
+  .data-table,
   :where(.raw-table-wrapper, .table-wrapper) table {
     inline-size: 100%;
     border-collapse: collapse;
@@ -1063,14 +1086,14 @@
     font-size: var(--raw-text-sm);
   }
 
-  :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) :where(th, td) {
+  :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) :where(th, td) {
     padding-block: var(--raw-space-3);
     padding-inline: var(--raw-space-4);
     border-block-end: var(--raw-border-width) solid var(--raw-border);
     vertical-align: middle;
   }
 
-  :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) thead {
+  :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) thead {
     position: sticky;
     inset-block-start: 0;
     z-index: var(--raw-z-sticky);
@@ -1079,19 +1102,19 @@
     font-weight: var(--raw-weight-semibold);
   }
 
-  :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) tbody th {
+  :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) tbody th {
     position: sticky;
     inset-inline-start: 0;
     background-color: var(--raw-surface);
     font-weight: var(--raw-weight-semibold);
   }
 
-  :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) tbody tr:hover {
+  :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) tbody tr:hover {
     background-color: var(--raw-surface-raised);
   }
 
-  :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) tbody tr[aria-selected="true"],
-  :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) tbody tr.is-selected {
+  :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) tbody tr[aria-selected="true"],
+  :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) tbody tr.is-selected {
     background-color: var(--raw-info-bg);
     outline: 2px solid var(--raw-primary);
     outline-offset: -2px;
@@ -1106,18 +1129,18 @@
 
   /* Container-query stacked mobile table layout (< 600px) */
   @container (width < 600px) {
-    :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) thead {
+    :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) thead {
       display: none;
     }
 
-    :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) tr {
+    :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) tr {
       display: flex;
       flex-direction: column;
       border-block-end: var(--raw-border-width-strong) solid var(--raw-border);
       padding-block: var(--raw-space-2);
     }
 
-    :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) :where(td, tbody th) {
+    :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) :where(td, tbody th) {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
@@ -1126,24 +1149,25 @@
       padding-block: var(--raw-space-1);
     }
 
-    :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) td[data-label]::before {
+    :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) td[data-label]::before {
       content: attr(data-label) ": ";
       font-weight: var(--raw-weight-bold);
       color: var(--raw-muted);
     }
 
-    :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(1)::before { content: var(--label-1, ""); font-weight: var(--raw-weight-bold); }
-    :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(2)::before { content: var(--label-2, ""); font-weight: var(--raw-weight-bold); }
-    :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(3)::before { content: var(--label-3, ""); font-weight: var(--raw-weight-bold); }
-    :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(4)::before { content: var(--label-4, ""); font-weight: var(--raw-weight-bold); }
-    :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(5)::before { content: var(--label-5, ""); font-weight: var(--raw-weight-bold); }
-    :where(.raw-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(6)::before { content: var(--label-6, ""); font-weight: var(--raw-weight-bold); }
+    :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(1)::before { content: var(--label-1, ""); font-weight: var(--raw-weight-bold); }
+    :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(2)::before { content: var(--label-2, ""); font-weight: var(--raw-weight-bold); }
+    :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(3)::before { content: var(--label-3, ""); font-weight: var(--raw-weight-bold); }
+    :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(4)::before { content: var(--label-4, ""); font-weight: var(--raw-weight-bold); }
+    :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(5)::before { content: var(--label-5, ""); font-weight: var(--raw-weight-bold); }
+    :where(.raw-table, .data-table, .raw-table-wrapper table, .table-wrapper table) td:nth-child(6)::before { content: var(--label-6, ""); font-weight: var(--raw-weight-bold); }
   }
 
   /* ------------------------------------------------------------------------
      7. Alerts, Flash Banners, Badges & Status Indicators
      ------------------------------------------------------------------------ */
   .raw-alert,
+  .alert,
   .flash-banner {
     display: flex;
     align-items: flex-start;
@@ -1160,6 +1184,7 @@
   }
 
   .raw-alert-info,
+  .alert-info,
   .flash-info {
     background-color: var(--raw-info-bg);
     color: var(--raw-info);
@@ -1167,6 +1192,7 @@
   }
 
   .raw-alert-success,
+  .alert-success,
   .flash-success {
     background-color: var(--raw-success-bg);
     color: var(--raw-success);
@@ -1174,6 +1200,7 @@
   }
 
   .raw-alert-warning,
+  .alert-warning,
   .flash-warning {
     background-color: var(--raw-warning-bg);
     color: var(--raw-warning);
@@ -1184,6 +1211,8 @@
 
   .raw-alert-danger,
   .raw-alert-error,
+  .alert-danger,
+  .alert-error,
   .flash-error {
     background-color: var(--raw-danger-bg);
     color: var(--raw-danger);
@@ -1303,6 +1332,58 @@
     transition: inline-size var(--raw-duration-normal) ease-out,
                 opacity var(--raw-duration-normal) ease-in;
     pointer-events: none;
+  }
+
+  /* Breadcrumbs, Pagination & Live/SPA Outlets */
+  .breadcrumbs ol,
+  .breadcrumbs ul,
+  .pagination ul {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--raw-space-2);
+    list-style: none;
+    padding: 0;
+    margin-block: 0 var(--raw-space-4);
+  }
+
+  .pagination a,
+  .pagination span {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 2.25rem;
+    min-block-size: 2.25rem;
+    padding-inline: var(--raw-space-2);
+    border: var(--raw-border-width) solid var(--raw-border);
+    border-radius: var(--raw-radius-sm);
+    text-decoration: none;
+    color: var(--raw-text);
+    background-color: var(--raw-surface);
+  }
+
+  .pagination [aria-current="page"] {
+    background-color: var(--raw-primary);
+    border-color: var(--raw-primary);
+    color: var(--raw-primary-contrast);
+    font-weight: var(--raw-weight-semibold);
+  }
+
+  .raw-presence-widget,
+  .raw-crdt-widget {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--raw-space-2);
+    padding: var(--raw-space-3);
+    border: var(--raw-border-width) solid var(--raw-border);
+    border-radius: var(--raw-radius-sm);
+    background-color: var(--raw-surface-raised);
+  }
+
+  [data-raw-spa-outlet] {
+    display: block;
+    min-inline-size: 0;
   }
 }
 /* ==========================================================================

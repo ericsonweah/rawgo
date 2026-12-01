@@ -461,7 +461,7 @@ func tableAlignAttr(alignments []string, idx int) string {
 	if idx < 0 || idx >= len(alignments) || alignments[idx] == "" {
 		return ""
 	}
-	return ` style="text-align:` + alignments[idx] + `"`
+	return ` class="rge-align-` + alignments[idx] + `"`
 }
 
 func sanitizeTokenIdent(s string) string {
@@ -684,27 +684,27 @@ func splitLinkTarget(raw string) (urlPart, titlePart string) {
 }
 
 var allowedInlineHTMLTags = map[string]string{
-	"<b>":        "<b>",
-	"</b>":       "</b>",
-	"<i>":        "<i>",
-	"</i>":       "</i>",
-	"<em>":       "<em>",
-	"</em>":      "</em>",
-	"<strong>":   "<strong>",
-	"</strong>":  "</strong>",
-	"<code>":     "<code>",
-	"</code>":    "</code>",
-	"<kbd>":      "<kbd>",
-	"</kbd>":     "</kbd>",
-	"<mark>":     "<mark>",
-	"</mark>":    "</mark>",
-	"<sub>":      "<sub>",
-	"</sub>":     "</sub>",
-	"<sup>":      "<sup>",
-	"</sup>":     "</sup>",
-	"<br>":       "<br>",
-	"<br/>":      "<br>",
-	"<br />":     "<br>",
+	"<b>":       "<b>",
+	"</b>":      "</b>",
+	"<i>":       "<i>",
+	"</i>":      "</i>",
+	"<em>":      "<em>",
+	"</em>":     "</em>",
+	"<strong>":  "<strong>",
+	"</strong>": "</strong>",
+	"<code>":    "<code>",
+	"</code>":   "</code>",
+	"<kbd>":     "<kbd>",
+	"</kbd>":    "</kbd>",
+	"<mark>":    "<mark>",
+	"</mark>":   "</mark>",
+	"<sub>":     "<sub>",
+	"</sub>":    "</sub>",
+	"<sup>":     "<sup>",
+	"</sup>":    "</sup>",
+	"<br>":      "<br>",
+	"<br/>":     "<br>",
+	"<br />":    "<br>",
 }
 
 func matchSafeInlineTag(s string) (string, int, bool) {

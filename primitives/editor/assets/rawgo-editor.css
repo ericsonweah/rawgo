@@ -1,5 +1,7 @@
 /* rawgo-editor v0.1.0 — Zero-Dependency Adaptive CSS Stylesheet */
+@layer reset, tokens, base, themes, layout, components, utilities, overrides;
 
+@layer components {
 :root {
   color-scheme: light dark;
 
@@ -39,16 +41,16 @@
   --rge-tok-operator-light: #be123c;
   --rge-tok-operator-dark: #fda4af;
 
-  --rge-bg: var(--rge-bg-light);
-  --rge-surface: var(--rge-surface-light);
-  --rge-fg: var(--rge-fg-light);
-  --rge-muted: var(--rge-muted-light);
-  --rge-border: var(--rge-border-light);
-  --rge-accent: var(--rge-accent-light);
-  --rge-focus: var(--rge-focus-light);
-  --rge-danger: var(--rge-danger-light);
-  --rge-success: var(--rge-success-light);
-  --rge-warn: var(--rge-warn-light);
+  --rge-bg: var(--raw-surface, var(--rge-bg-light));
+  --rge-surface: var(--raw-bg, var(--rge-surface-light));
+  --rge-fg: var(--raw-text, var(--rge-fg-light));
+  --rge-muted: var(--raw-text-muted, var(--raw-muted, var(--rge-muted-light)));
+  --rge-border: var(--raw-border, var(--rge-border-light));
+  --rge-accent: var(--raw-primary, var(--rge-accent-light));
+  --rge-focus: var(--raw-focus-ring, var(--raw-primary-hover, var(--rge-focus-light)));
+  --rge-danger: var(--raw-danger, var(--rge-danger-light));
+  --rge-success: var(--raw-success, var(--rge-success-light));
+  --rge-warn: var(--raw-warning, var(--rge-warn-light));
   --rge-tok-keyword: var(--rge-tok-keyword-light);
   --rge-tok-type: var(--rge-tok-type-light);
   --rge-tok-string: var(--rge-tok-string-light);
@@ -56,20 +58,27 @@
   --rge-tok-comment: var(--rge-tok-comment-light);
   --rge-tok-function: var(--rge-tok-function-light);
   --rge-tok-operator: var(--rge-tok-operator-light);
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --rge-bg: var(--rge-bg-dark);
-    --rge-surface: var(--rge-surface-dark);
-    --rge-fg: var(--rge-fg-dark);
-    --rge-muted: var(--rge-muted-dark);
-    --rge-border: var(--rge-border-dark);
-    --rge-accent: var(--rge-accent-dark);
-    --rge-focus: var(--rge-focus-dark);
-    --rge-danger: var(--rge-danger-dark);
-    --rge-success: var(--rge-success-dark);
-    --rge-warn: var(--rge-warn-dark);
+    --rge-bg: var(--raw-surface, var(--rge-bg-dark));
+    --rge-surface: var(--raw-bg, var(--rge-surface-dark));
+    --rge-fg: var(--raw-text, var(--rge-fg-dark));
+    --rge-muted: var(--raw-text-muted, var(--raw-muted, var(--rge-muted-dark)));
+    --rge-border: var(--raw-border, var(--rge-border-dark));
+    --rge-accent: var(--raw-primary, var(--rge-accent-dark));
+    --rge-focus: var(--raw-focus-ring, var(--raw-primary-hover, var(--rge-focus-dark)));
+    --rge-danger: var(--raw-danger, var(--rge-danger-dark));
+    --rge-success: var(--raw-success, var(--rge-success-dark));
+    --rge-warn: var(--raw-warning, var(--rge-warn-dark));
     --rge-tok-keyword: var(--rge-tok-keyword-dark);
     --rge-tok-type: var(--rge-tok-type-dark);
     --rge-tok-string: var(--rge-tok-string-dark);
@@ -82,16 +91,16 @@
 
 @supports (color: light-dark(white, black)) {
   :root {
-    --rge-bg: light-dark(var(--rge-bg-light), var(--rge-bg-dark));
-    --rge-surface: light-dark(var(--rge-surface-light), var(--rge-surface-dark));
-    --rge-fg: light-dark(var(--rge-fg-light), var(--rge-fg-dark));
-    --rge-muted: light-dark(var(--rge-muted-light), var(--rge-muted-dark));
-    --rge-border: light-dark(var(--rge-border-light), var(--rge-border-dark));
-    --rge-accent: light-dark(var(--rge-accent-light), var(--rge-accent-dark));
-    --rge-focus: light-dark(var(--rge-focus-light), var(--rge-focus-dark));
-    --rge-danger: light-dark(var(--rge-danger-light), var(--rge-danger-dark));
-    --rge-success: light-dark(var(--rge-success-light), var(--rge-success-dark));
-    --rge-warn: light-dark(var(--rge-warn-light), var(--rge-warn-dark));
+    --rge-bg: var(--raw-surface, light-dark(var(--rge-bg-light), var(--rge-bg-dark)));
+    --rge-surface: var(--raw-bg, light-dark(var(--rge-surface-light), var(--rge-surface-dark)));
+    --rge-fg: var(--raw-text, light-dark(var(--rge-fg-light), var(--rge-fg-dark)));
+    --rge-muted: var(--raw-text-muted, var(--raw-muted, light-dark(var(--rge-muted-light), var(--rge-muted-dark))));
+    --rge-border: var(--raw-border, light-dark(var(--rge-border-light), var(--rge-border-dark)));
+    --rge-accent: var(--raw-primary, light-dark(var(--rge-accent-light), var(--rge-accent-dark)));
+    --rge-focus: var(--raw-focus-ring, var(--raw-primary-hover, light-dark(var(--rge-focus-light), var(--rge-focus-dark))));
+    --rge-danger: var(--raw-danger, light-dark(var(--rge-danger-light), var(--rge-danger-dark)));
+    --rge-success: var(--raw-success, light-dark(var(--rge-success-light), var(--rge-success-dark)));
+    --rge-warn: var(--raw-warning, light-dark(var(--rge-warn-light), var(--rge-warn-dark)));
     --rge-tok-keyword: light-dark(var(--rge-tok-keyword-light), var(--rge-tok-keyword-dark));
     --rge-tok-type: light-dark(var(--rge-tok-type-light), var(--rge-tok-type-dark));
     --rge-tok-string: light-dark(var(--rge-tok-string-light), var(--rge-tok-string-dark));
@@ -464,6 +473,18 @@
   forced-color-adjust: none;
 }
 
+.rge-align-left {
+  text-align: start;
+}
+
+.rge-align-center {
+  text-align: center;
+}
+
+.rge-align-right {
+  text-align: end;
+}
+
 @media (forced-colors: active) {
   .rge-root {
     border-color: CanvasText;
@@ -480,4 +501,5 @@
     transition: none !important;
     animation: none !important;
   }
+}
 }

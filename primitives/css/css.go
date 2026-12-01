@@ -31,6 +31,7 @@ const (
 	LayerLayouts    LayerName = "layouts"
 	LayerComponents LayerName = "components"
 	LayerUtilities  LayerName = "utilities"
+	LayerOverrides  LayerName = "overrides"
 )
 
 // OrderedLayers returns the canonical cascade layer order declared by rawgo-css.
@@ -276,7 +277,7 @@ func buildBundleInternal(opts BundleOptions) (*Bundle, error) {
 		}
 		for _, l := range opts.IncludeLayers {
 			switch l {
-			case LayerReset, LayerTokens, LayerBase, LayerThemes, LayerLayouts, LayerComponents, LayerUtilities:
+			case LayerReset, LayerTokens, LayerBase, LayerThemes, LayerLayouts, LayerComponents, LayerUtilities, LayerOverrides:
 				wantLayer[l] = true
 			default:
 				return nil, fmt.Errorf("rawgo-css: unknown layer %q", l)
@@ -369,12 +370,21 @@ func buildBundleInternal(opts BundleOptions) (*Bundle, error) {
 
 	// 8. Optional validated theme overrides
 	if opts.Theme != nil {
+		if opts.Theme.Layer == LayerOverrides || wantLayer[LayerOverrides] {
+			sb.WriteString("\n@layer overrides;\n")
+			if !wantLayer[LayerOverrides] {
+				included = append(included, LayerOverrides)
+			}
+		}
 		themeCSS, err := BuildThemeCSS(*opts.Theme)
 		if err != nil {
 			return nil, err
 		}
 		sb.WriteByte('\n')
 		sb.WriteString(themeCSS)
+	} else if wantLayer[LayerOverrides] {
+		sb.WriteString("\n@layer overrides;\n")
+		included = append(included, LayerOverrides)
 	}
 
 	// 9. Optional validated custom CSS

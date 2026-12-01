@@ -76,9 +76,9 @@ func TestV2WorkflowsSavedViewsCustomBlocksSignedThemePreviewCollabAndReplication
 			StateField: "stage",
 			Initial:    "queued",
 			Transitions: map[string][]string{
-				"queued":  {"canary", "aborted"},
-				"canary":  {"live", "rolled_back"},
-				"live":    {"rolled_back"},
+				"queued": {"canary", "aborted"},
+				"canary": {"live", "rolled_back"},
+				"live":   {"rolled_back"},
 			},
 		},
 	})

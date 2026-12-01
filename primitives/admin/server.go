@@ -3,7 +3,9 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,29 +40,29 @@ type MediaUploadHook func(ctx context.Context, item *MediaItem, raw []byte) erro
 
 // Config configures a standalone *Panel instance.
 type Config struct {
-	BrandTitle           string
-	Prefix               string // Defaults to "/admin"
-	LoginURL             string // Optional redirect target for unauthenticated HTML requests
-	DataDir              string // Optional directory for automatic FileDataStore / FileAuditSink / CMSState / LocalMediaStore
-	Store                DataStore
-	Audit                AuditSink
-	Media                MediaStore
-	CMS                  *CMSState
-	CMSBackend           CMSBackend        // V2: Relational SQL CMS backend (SQLite/PostgreSQL/MySQL)
-	ClusterReplicator    ClusterReplicator // V2: Multi-node linearizable consensus replicator (e.g., Raft)
-	Collab               CollabEngine      // V2: Real-time collaborative editing session engine (e.g., CRDT)
-	Authenticator        Authenticator
-	Authorizer           Authorizer
-	AllowUnauthenticated bool // Defaults to false (fail-closed authentication required)
-	DisableMandatoryAudit bool // Defaults to false (fail-closed mandatory audit required)
-	DisableCMS           bool // Defaults to false (CMS & Publishing Studio enabled)
-	CSRFSecret           []byte
-	CSRFTTL              time.Duration
-	DisableCSRF          bool
-	CSRFExemptFunc       func(r *http.Request, p *Principal) bool
-	MaxRequestBytes      int64 // Defaults to 4 MiB for JSON/form bodies
-	MaxUploadBytes       int64 // Defaults to 16 MiB for media multipart bodies
-	AllowedMediaMIMEs    []string
+	BrandTitle                 string
+	Prefix                     string // Defaults to "/admin"
+	LoginURL                   string // Optional redirect target for unauthenticated HTML requests
+	DataDir                    string // Optional directory for automatic FileDataStore / FileAuditSink / CMSState / LocalMediaStore
+	Store                      DataStore
+	Audit                      AuditSink
+	Media                      MediaStore
+	CMS                        *CMSState
+	CMSBackend                 CMSBackend        // V2: Relational SQL CMS backend (SQLite/PostgreSQL/MySQL)
+	ClusterReplicator          ClusterReplicator // V2: Multi-node linearizable consensus replicator (e.g., Raft)
+	Collab                     CollabEngine      // V2: Real-time collaborative editing session engine (e.g., CRDT)
+	Authenticator              Authenticator
+	Authorizer                 Authorizer
+	AllowUnauthenticated       bool // Defaults to false (fail-closed authentication required)
+	DisableMandatoryAudit      bool // Defaults to false (fail-closed mandatory audit required)
+	DisableCMS                 bool // Defaults to false (CMS & Publishing Studio enabled)
+	CSRFSecret                 []byte
+	CSRFTTL                    time.Duration
+	DisableCSRF                bool
+	CSRFExemptFunc             func(r *http.Request, p *Principal) bool
+	MaxRequestBytes            int64 // Defaults to 4 MiB for JSON/form bodies
+	MaxUploadBytes             int64 // Defaults to 16 MiB for media multipart bodies
+	AllowedMediaMIMEs          []string
 	MaxInFlightRequests        int // Defaults to 128 concurrent requests
 	SiteURL                    string
 	PublicDeliveryWithoutToken bool
@@ -69,6 +72,22 @@ type Config struct {
 	Assistant                  EditorialAssistant
 	SearchHooks                []SearchHook
 	MediaUploadHooks           []MediaUploadHook
+	ACFJSONDir                 string
+	// StorageBridge plugs an external storage stack (e.g. RawGo MVC rawgo-fs, KMS vaults, WebDAV drives) into V9
+	// storage profiles using driver "bridge" or "webdav". Native local/memory/cas/s3 drivers need no bridge.
+	StorageBridge StorageBridge
+	// ContinuityEdgeBridge optionally plugs snapshot attestation, an external edge-cache tier, and an
+	// alternative line differ into V10 continuity, staging, and edge performance. Nil uses stdlib built-ins.
+	ContinuityEdgeBridge ContinuityEdgeBridge
+	// BookingBridge optionally connects V12 Booking, Appointments, Calendars & Events OS to payment, ledger,
+	// PDF 1.7 ticket/invoice, WebRTC virtual room, and notification subsystems. Nil runs 100% standalone.
+	BookingBridge BookingEcosystemBridge
+	// V16 Dual-Persona Theming: Programmatic Admin white-labeling, public theme overrides, and mounted fs.FS themes.
+	WhiteLabel             AdminWhiteLabelConfig
+	AppThemeOverrides      ThemeAppOverrides
+	RequireWCAGAAOnPublish bool
+	BaseStylesheetProvider func() string
+	CustomizerPreviewURL   string
 }
 
 // Panel is a self-contained, concurrent-safe Back-Office and Publishing Admin http.Handler.
@@ -94,14 +113,53 @@ type Panel struct {
 	resources     map[string]ResourceSpec
 	contentTypes  map[string]ContentTypeSpec
 	taxonomies    map[string]TaxonomySpec
+	fieldGroups   map[string]FieldGroupSpec
+	optionsPages  map[string]OptionsPageSpec
+	metaBoxes     map[string]MetaBoxSpec
+	publicForms   map[string]PublicSubmissionFormSpec
 	customBlocks  map[string]CustomBlockSpec
+	patterns      map[string]BlockPatternSpec
 	themes        map[string]ThemeSpec
+	plugins       map[string]PluginSpec
+	pluginOrder   []string
 	locales       map[string]LocaleSpec
 	activeThemeID string
 	widgets       []WidgetSpec
 	settings      map[string]SettingsGroup
 	searchHooks   []SearchHook
 	mediaHooks    []MediaUploadHook
+	rtHub         *adminRealtimeHub
+	v9            *v9StorageRuntime
+	v10           *v10Runtime
+	bookingMu     sync.Mutex
+
+	// V10 staging sandbox views (set only on panels returned by StagingPanel).
+	v10parent  *Panel
+	v10envID   string
+	v10envSlug string
+	v10envName string
+
+	// V16 Lock-free atomic compiled snapshots & change hooks (Dual-Persona Theming).
+	appThemeOverrides   ThemeAppOverrides
+	themeChangeHooks    []func(tenantID, themeID string)
+	themeRevSeq         atomic.Uint64
+	themeSnapshots      atomic.Pointer[map[string]*AdminThemeSnapshot]
+	adminThemeSnapshots atomic.Pointer[map[string]*AdminBackofficeSnapshot]
+
+	// V25 WP-Cron registered programmatic hook handlers.
+	v25CronHooks map[string]registeredCronHook
+
+	// V27 WordPress 6.5+ Block Bindings sources (`core/post-meta`, `core/post-data`, `rawgo/site-data`, + custom).
+	blockBindingSources map[string]BlockBindingSourceSpec
+
+	// V28 WordPress Block Variations (`query_loop`, `wp_accordion`, `wp_tabs`, etc.).
+	blockVariations map[string]BlockVariationSpec
+
+	// V29 Section Style Variations, Checksum Baselines, Block Hooks, and Plugin Block Templates.
+	sectionStyleVariations map[string]SectionStyleVariation
+	checksumBaselines      map[string]string
+	blockHooks             map[string]BlockHookSpec
+	pluginTemplates        map[string]PluginBlockTemplateSpec
 }
 
 // New constructs an explicit *Panel without starting background goroutines or opening sockets.
@@ -199,10 +257,10 @@ func New(cfg Config) (*Panel, error) {
 	}
 
 	p := &Panel{
-		cfg:          cfg,
-		prefix:       prefix,
-		store:        store,
-		audit:        audit,
+		cfg:           cfg,
+		prefix:        prefix,
+		store:         store,
+		audit:         audit,
 		media:         mediaStore,
 		cms:           cmsState,
 		collab:        collabEngine,
@@ -216,14 +274,24 @@ func New(cfg Config) (*Panel, error) {
 		resources:     make(map[string]ResourceSpec),
 		contentTypes:  make(map[string]ContentTypeSpec),
 		taxonomies:    make(map[string]TaxonomySpec),
+		fieldGroups:   make(map[string]FieldGroupSpec),
+		optionsPages:  make(map[string]OptionsPageSpec),
+		metaBoxes:     make(map[string]MetaBoxSpec),
+		publicForms:   make(map[string]PublicSubmissionFormSpec),
 		customBlocks:  make(map[string]CustomBlockSpec),
+		patterns:      make(map[string]BlockPatternSpec),
 		themes:        make(map[string]ThemeSpec),
+		plugins:       make(map[string]PluginSpec),
 		locales:       make(map[string]LocaleSpec),
 		activeThemeID: "default-editorial",
 		settings:      make(map[string]SettingsGroup),
 		searchHooks:   slices.Clone(cfg.SearchHooks),
 		mediaHooks:    slices.Clone(cfg.MediaUploadHooks),
+		rtHub:         newAdminRealtimeHub(),
+		v9:            newV9StorageRuntime(dataDir, cfg.StorageBridge),
+		v10:           newV10Runtime(dataDir, cfg.ContinuityEdgeBridge),
 	}
+	p.initV16ThemeRuntime()
 
 	for _, loc := range DefaultLocales() {
 		p.RegisterLocale(loc)
@@ -234,6 +302,12 @@ func New(cfg Config) (*Panel, error) {
 	for _, th := range DefaultThemes() {
 		p.RegisterTheme(th)
 	}
+	for _, pat := range DefaultBlockPatterns() {
+		_ = p.RegisterBlockPattern(pat)
+	}
+	for _, plg := range DefaultBuiltInPlugins() {
+		_ = p.RegisterPlugin(plg)
+	}
 
 	if !cfg.DisableCMS {
 		for _, ct := range DefaultContentTypes() {
@@ -242,6 +316,12 @@ func New(cfg Config) (*Panel, error) {
 		for _, tx := range DefaultTaxonomies() {
 			_ = p.RegisterTaxonomy(tx)
 		}
+		p.hydratePersistedV7Schemas()
+		p.registerV9DocumentLibraryBlock()
+		p.registerV12BookingBlocks()
+		p.registerV26SyncedBlockSpec()
+		p.registerDefaultV27BlockBindingsAndFootnotes()
+		p.registerDefaultV28InteractiveBlocksAndVariations()
 	}
 
 	p.registerDefaultSettingsGroups(brand)
@@ -250,11 +330,12 @@ func New(cfg Config) (*Panel, error) {
 	return p, nil
 }
 
-func (p *Panel) Prefix() string           { return p.prefix }
-func (p *Panel) Store() DataStore         { return p.store }
-func (p *Panel) AuditSink() AuditSink     { return p.audit }
-func (p *Panel) MediaStore() MediaStore   { return p.media }
+func (p *Panel) Prefix() string             { return p.prefix }
+func (p *Panel) Store() DataStore           { return p.store }
+func (p *Panel) AuditSink() AuditSink       { return p.audit }
+func (p *Panel) MediaStore() MediaStore     { return p.media }
 func (p *Panel) CollabEngine() CollabEngine { return p.collab }
+func (p *Panel) CMS() *CMSState             { return p.cms }
 
 // RegisterCustomBlock registers an extensible custom ContentBlock type (e.g., WASI-sandboxed widget).
 func (p *Panel) RegisterCustomBlock(spec CustomBlockSpec) error {
@@ -297,6 +378,7 @@ func (p *Panel) RegisterTheme(th ThemeSpec) {
 	p.mu.Lock()
 	p.themes[id] = th
 	p.mu.Unlock()
+	p.invalidateTenantThemeSnapshots("", id)
 }
 
 // Themes returns all registered ThemeSpecs sorted deterministically by ID.
@@ -335,6 +417,7 @@ func (p *Panel) SetActiveTheme(ctx context.Context, pr *Principal, themeID strin
 	}
 	p.activeThemeID = id
 	p.mu.Unlock()
+	p.invalidateTenantThemeSnapshots("", id)
 
 	if err := p.recordAudit(ctx, pr, "theme.activated", "themes", id, fmt.Sprintf("Activated theme %q", th.Title), nil); err != nil {
 		return ThemeSpec{}, err
@@ -436,10 +519,109 @@ func (p *Panel) SyncFromClusterReplicator(ctx context.Context) (bool, error) {
 	if snap.UserPrefs != nil {
 		p.cms.UserPrefs = snap.UserPrefs
 	}
+	if snap.GlobalStyles != nil {
+		p.cms.GlobalStyles = snap.GlobalStyles
+	}
+	if snap.DynamicContentTypes != nil {
+		p.cms.DynamicContentTypes = snap.DynamicContentTypes
+	}
+	if snap.DynamicTaxonomies != nil {
+		p.cms.DynamicTaxonomies = snap.DynamicTaxonomies
+	}
+	if snap.FieldGroups != nil {
+		p.cms.FieldGroups = snap.FieldGroups
+	}
+	if snap.FieldGroupRevisions != nil {
+		p.cms.FieldGroupRevisions = snap.FieldGroupRevisions
+	}
+	if snap.OptionsPages != nil {
+		p.cms.OptionsPages = snap.OptionsPages
+	}
+	if snap.OptionsValues != nil {
+		p.cms.OptionsValues = snap.OptionsValues
+	}
+	if snap.StorageProfiles != nil {
+		p.cms.StorageProfiles = snap.StorageProfiles
+	}
+	if snap.StorageRoutingRules != nil {
+		p.cms.StorageRoutingRules = snap.StorageRoutingRules
+	}
+	if snap.StorageObjects != nil {
+		p.cms.StorageObjects = snap.StorageObjects
+	}
+	if snap.MediaFolders != nil {
+		p.cms.MediaFolders = snap.MediaFolders
+	}
+	if snap.MediaMeta != nil {
+		p.cms.MediaMeta = snap.MediaMeta
+	}
+	if snap.MediaVersions != nil {
+		p.cms.MediaVersions = snap.MediaVersions
+	}
+	if snap.DocumentLibraries != nil {
+		p.cms.DocumentLibraries = snap.DocumentLibraries
+	}
+	if snap.SignedDownloadLinks != nil {
+		p.cms.SignedDownloadLinks = snap.SignedDownloadLinks
+	}
+	if snap.MediaDownloadLogs != nil {
+		p.cms.MediaDownloadLogs = snap.MediaDownloadLogs
+	}
+	if snap.RelationshipEdges != nil {
+		p.cms.RelationshipEdges = snap.RelationshipEdges
+	}
+	if snap.PublicForms != nil {
+		p.cms.PublicForms = snap.PublicForms
+	}
+	if snap.ObjectMeta != nil {
+		p.cms.ObjectMeta = snap.ObjectMeta
+	}
+	if snap.GlobalStyles != nil {
+		p.cms.GlobalStyles = snap.GlobalStyles
+	}
+	if snap.AppearanceThemes != nil {
+		p.cms.AppearanceThemes = snap.AppearanceThemes
+	}
+	if snap.AppearanceCustomizer != nil {
+		p.cms.AppearanceCustomizer = snap.AppearanceCustomizer
+	}
+	if snap.AppearanceWidgets != nil {
+		p.cms.AppearanceWidgets = snap.AppearanceWidgets
+	}
+	if snap.AppearanceMenuLocations != nil {
+		p.cms.AppearanceMenuLocations = snap.AppearanceMenuLocations
+	}
+	if snap.AppearancePatterns != nil {
+		p.cms.AppearancePatterns = snap.AppearancePatterns
+	}
+	if snap.AppearanceTemplates != nil {
+		p.cms.AppearanceTemplates = snap.AppearanceTemplates
+	}
+	if snap.AppearanceRevisions != nil {
+		p.cms.AppearanceRevisions = snap.AppearanceRevisions
+	}
+	if snap.AdminWhiteLabel != nil {
+		p.cms.AdminWhiteLabel = snap.AdminWhiteLabel
+	}
+	if snap.PluginsState != nil {
+		p.cms.PluginsState = snap.PluginsState
+	}
+	if snap.AppPasswords != nil {
+		p.cms.AppPasswords = snap.AppPasswords
+	}
+	if snap.PrivacyRequests != nil {
+		p.cms.PrivacyRequests = snap.PrivacyRequests
+	}
+	if snap.UpdateCoreStatus != nil {
+		p.cms.UpdateCoreStatus = snap.UpdateCoreStatus
+	}
 	if p.cms.backend != nil {
 		_ = p.cms.backend.PersistCMSState(ctx, p.cms)
 	}
 	p.cms.mu.Unlock()
+	p.invalidateTenantThemeSnapshots("", "")
+	p.invalidateAdminBackofficeSnapshot("")
+	p.hydratePersistedV7Schemas()
 	return true, nil
 }
 
@@ -517,12 +699,11 @@ func (p *Panel) RegisterContentType(ct ContentTypeSpec) error {
 		return errors.New("admin: content type slug is required")
 	}
 	ct.Slug = slug
-	if strings.TrimSpace(ct.Title) == "" {
-		ct.Title = slug
-	}
+	ct = normalizeContentTypeSpec(ct)
 	p.mu.Lock()
 	p.contentTypes[slug] = ct
 	p.mu.Unlock()
+	p.syncTaxonomyAttachmentsToContentTypes()
 	return nil
 }
 
@@ -534,7 +715,20 @@ func (p *Panel) ContentTypes() []ContentTypeSpec {
 	for _, ct := range p.contentTypes {
 		out = append(out, ct)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].MenuPosition != out[j].MenuPosition {
+			if out[i].MenuPosition > 0 && out[j].MenuPosition > 0 {
+				return out[i].MenuPosition < out[j].MenuPosition
+			}
+			if out[i].MenuPosition > 0 {
+				return true
+			}
+			if out[j].MenuPosition > 0 {
+				return false
+			}
+		}
+		return out[i].Slug < out[j].Slug
+	})
 	return out
 }
 
@@ -545,12 +739,11 @@ func (p *Panel) RegisterTaxonomy(tx TaxonomySpec) error {
 		return errors.New("admin: taxonomy slug is required")
 	}
 	tx.Slug = slug
-	if strings.TrimSpace(tx.Title) == "" {
-		tx.Title = slug
-	}
+	tx = normalizeTaxonomySpec(tx)
 	p.mu.Lock()
 	p.taxonomies[slug] = tx
 	p.mu.Unlock()
+	p.syncTaxonomyAttachmentsToContentTypes()
 	return nil
 }
 
@@ -740,6 +933,8 @@ func (p *Panel) recordAudit(ctx context.Context, pr *Principal, event, resource,
 	if err != nil && !p.cfg.DisableMandatoryAudit {
 		return fmt.Errorf("%w: %v", ErrAuditFailed, err)
 	}
+	p.emitRealtimeForAudit(pr, event, resource, recordID, summary)
+	p.v10AutoInvalidateForAudit(event, resource, recordID)
 	return nil
 }
 
@@ -771,6 +966,14 @@ func (p *Panel) CreateRecord(ctx context.Context, pr *Principal, slug string, ra
 		return nil, err
 	}
 	createdID := fmt.Sprint(created["id"])
+	if rawMeta, okM := raw["_meta"].(map[string]any); okM && len(rawMeta) > 0 {
+		savedMeta, mErr := p.SaveObjectMeta(ctx, pr, ObjectMetaTarget{Kind: "resource", Subtype: spec.Slug, ObjectID: createdID, TenantID: tid}, rawMeta)
+		if mErr != nil {
+			_ = p.store.Delete(ctx, spec.Table, tid, createdID)
+			return nil, mErr
+		}
+		created["_meta"] = savedMeta
+	}
 	if auditErr := p.recordAudit(ctx, pr, "resource.created", spec.Slug, createdID, fmt.Sprintf("Created %s %s", spec.Slug, createdID), coerced); auditErr != nil {
 		_ = p.store.Delete(ctx, spec.Table, tid, createdID)
 		return nil, auditErr
@@ -808,6 +1011,13 @@ func (p *Panel) UpdateRecord(ctx context.Context, pr *Principal, slug, id string
 	}
 	updated, err := p.store.Update(ctx, spec.Table, tid, id, coerced)
 	if err == nil {
+		if rawMeta, okM := raw["_meta"].(map[string]any); okM && len(rawMeta) > 0 {
+			savedMeta, mErr := p.SaveObjectMeta(ctx, pr, ObjectMetaTarget{Kind: "resource", Subtype: spec.Slug, ObjectID: id, TenantID: tid}, rawMeta)
+			if mErr != nil {
+				return nil, mErr
+			}
+			updated["_meta"] = savedMeta
+		}
 		_, _ = p.DispatchWebhooks(ctx, tid, "resource.updated", map[string]any{"resource": spec.Slug, "record": updated})
 	}
 	return updated, err
@@ -929,6 +1139,7 @@ type ContentInput struct {
 	ParentID        string         `json:"parent_id,omitempty"`
 	Blocks          []ContentBlock `json:"blocks,omitempty"`
 	Fields          map[string]any `json:"fields,omitempty"`
+	DeleteFieldKeys []string       `json:"delete_field_keys,omitempty"`
 	TermIDs         []string       `json:"term_ids,omitempty"`
 	FeaturedMediaID string         `json:"featured_media_id,omitempty"`
 	ChangeNote      string         `json:"change_note,omitempty"`
@@ -971,7 +1182,7 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 		return ContentItem{}, err
 	}
 	if in.Status != "" {
-		if !ValidContentStatus(in.Status) {
+		if !ValidContentStatusForType(ct, in.Status) {
 			ve := &ValidationError{}
 			ve.Add("status", fmt.Sprintf("Invalid editorial status %q", in.Status))
 			return ContentItem{}, ve
@@ -984,7 +1195,7 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 			if err := p.checkContentAuthz(ctx, pr, "cms.transition", ct, existingPtr, in.Status, ""); err != nil {
 				return ContentItem{}, err
 			}
-			if !CanTransitionContentStatus(curSt, in.Status) {
+			if !CanTransitionContentStatusForType(ct, curSt, in.Status) {
 				return ContentItem{}, fmt.Errorf("%w: %s -> %s", ErrInvalidTransition, curSt, in.Status)
 			}
 		}
@@ -1003,7 +1214,13 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 		verr.Add("slug", "Valid URL slug is required")
 	}
 
-	blocks, blkErr := NormalizeAndValidateBlocksWithCustom(in.Blocks, customSpecs)
+	rawBlocks := in.Blocks
+	if isCreate && len(rawBlocks) == 0 && strings.TrimSpace(ct.DefaultPatternSlug) != "" {
+		if patBlocks, okPat := p.InstantiateBlockPattern(ct.DefaultPatternSlug); okPat {
+			rawBlocks = patBlocks
+		}
+	}
+	blocks, blkErr := NormalizeAndValidateBlocksWithCustom(rawBlocks, customSpecs)
 	if blkErr != nil {
 		verr.Add("blocks", blkErr.Error())
 	}
@@ -1015,12 +1232,97 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 			verr.Add("blocks", rErr.Error())
 		}
 	}
+	var existingFields Record
+	if existingPtr != nil {
+		existingFields = existingPtr.Fields
+	}
 	coercedFields, fieldVerr := ValidateAndCoerceFields(ct.Fields, in.Fields, false)
 	if fieldVerr != nil {
 		for k, msgs := range fieldVerr.Errors {
 			for _, m := range msgs {
 				verr.Add(k, m)
 			}
+		}
+	}
+	if coercedFields == nil {
+		coercedFields = make(Record)
+	}
+	for k, v := range existingFields {
+		if _, managed := coercedFields[k]; !managed {
+			coercedFields[k] = cloneAnyValue(v)
+		}
+	}
+
+	effStatus := StatusDraft
+	if existingPtr != nil && existingPtr.Status != "" {
+		effStatus = existingPtr.Status
+	}
+	if in.Status != "" {
+		effStatus = in.Status
+	}
+	pageTpl := ""
+	if in.Fields != nil && strOrEmpty(in.Fields["layout_template"]) != "" {
+		pageTpl = strOrEmpty(in.Fields["layout_template"])
+	} else if existingFields != nil && strOrEmpty(existingFields["layout_template"]) != "" {
+		pageTpl = strOrEmpty(existingFields["layout_template"])
+	}
+	normalizedTermIDs := p.normalizeContentTermIDs(tid, ct.Slug, in.TermIDs, verr)
+	matchedGroups := p.MatchFieldGroups(FieldGroupMatchContext{
+		TenantID:     tid,
+		PostType:     ct.Slug,
+		PostStatus:   string(effStatus),
+		PageTemplate: pageTpl,
+		TermIDs:      normalizedTermIDs,
+		Principal:    pr,
+	})
+	// Include declarative ACFFieldSpecs registered via programmatic MetaBoxSpec on this screen.
+	metaBoxGroups := p.metaBoxFieldGroupsForPost(tid, ct.Slug, string(effStatus), pageTpl, normalizedTermIDs, pr)
+	allValidationGroups := append(slices.Clone(matchedGroups), metaBoxGroups...)
+	modeledKeys := p.AllModeledContentFieldNames(tid, ct)
+	if len(allValidationGroups) > 0 {
+		acfNorm, acfVerr := p.ValidateAndNormalizeFieldGroups(ctx, pr, tid, allValidationGroups, in.Fields, existingFields)
+		if acfVerr != nil {
+			for k, msgs := range acfVerr.Errors {
+				for _, m := range msgs {
+					verr.Add(k, m)
+				}
+			}
+		} else {
+			for k, v := range acfNorm {
+				coercedFields[k] = v
+			}
+			p.validateUniqueContentFields(tid, ct.Slug, id, allValidationGroups, coercedFields, verr)
+		}
+	}
+	if in.Fields != nil {
+		for k, v := range in.Fields {
+			if !modeledKeys[k] {
+				coercedFields[k] = cloneAnyValue(v)
+			}
+		}
+	}
+	for _, delKey := range in.DeleteFieldKeys {
+		cleanKey := strings.TrimSpace(delKey)
+		if cleanKey != "" && !modeledKeys[cleanKey] {
+			delete(coercedFields, cleanKey)
+		}
+	}
+	if ct.Slug == "post" {
+		if coercedFields == nil {
+			coercedFields = make(Record)
+		}
+		if rawFmt, hasFmt := coercedFields["post_format"]; hasFmt && rawFmt != nil && strings.TrimSpace(fmt.Sprint(rawFmt)) != "" {
+			coercedFields["post_format"] = NormalizePostFormat(fmt.Sprint(rawFmt))
+		} else if isCreate {
+			coercedFields["post_format"] = NormalizePostFormat(p.GetWritingSettings(tid).DefaultPostFormat)
+		}
+		if rawPing, hasPing := coercedFields["ping_status"]; hasPing && rawPing != nil {
+			ps := strings.ToLower(strings.TrimSpace(fmt.Sprint(rawPing)))
+			if ps == "open" || ps == "closed" {
+				coercedFields["ping_status"] = ps
+			}
+		} else if isCreate {
+			coercedFields["ping_status"] = ItemPingStatus(ContentItem{}, p.GetDiscussionSettings(tid).DefaultPingStatus)
 		}
 	}
 
@@ -1111,8 +1413,30 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 			newID = newRandomID("cnt")
 		}
 		defCmt := "open"
-		if disc := p.cms.Settings["discussion"]; disc != nil && fmt.Sprint(disc["default_comment_status"]) == "closed" {
+		discGrp := p.cms.Settings[settingsTenantGroupKey(tid, "discussion")]
+		if discGrp == nil {
+			discGrp = p.cms.Settings["discussion"]
+		}
+		if discGrp != nil && fmt.Sprint(discGrp["default_comment_status"]) == "closed" {
 			defCmt = "closed"
+		}
+		if ct.Slug == "post" && len(normalizedTermIDs) == 0 {
+			wrGrp := p.cms.Settings[settingsTenantGroupKey(tid, "writing")]
+			if wrGrp == nil {
+				wrGrp = p.cms.Settings["writing"]
+			}
+			if wrGrp != nil {
+				defCat := strings.TrimSpace(fmt.Sprint(wrGrp["default_post_category"]))
+				if defCat != "" && defCat != "<nil>" {
+					for _, tm := range p.cms.Terms {
+						if tm.Taxonomy == "category" && (tid == "" || tm.TenantID == "" || tm.TenantID == tid) &&
+							(tm.ID == defCat || tm.Slug == Slugify(defCat)) {
+							normalizedTermIDs = []string{tm.ID}
+							break
+						}
+					}
+				}
+			}
 		}
 		item = ContentItem{
 			ID:              newID,
@@ -1132,6 +1456,9 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 			return ContentItem{}, ErrNotFound
 		}
 		item = existing
+		if existing.Status == StatusPublished && existing.Slug != "" && existing.Slug != slug {
+			coercedFields = appendOldSlugToFields(coercedFields, existing.Slug, slug)
+		}
 	}
 
 	// Check slug uniqueness within (type, tenant)
@@ -1175,10 +1502,19 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 	if in.Status != "" && in.Status != item.Status {
 		if in.Status == StatusPublished {
 			newlyPublished = true
-			item.PublishedAt = &now
+			if in.PublishAt != nil && !in.PublishAt.IsZero() {
+				utcPub := in.PublishAt.UTC()
+				item.PublishedAt = &utcPub
+			} else {
+				item.PublishedAt = &now
+			}
 			item.PublishAt = nil
 		}
 		item.Status = in.Status
+	} else if item.Status == StatusPublished && in.PublishAt != nil && !in.PublishAt.IsZero() {
+		utcPub := in.PublishAt.UTC()
+		item.PublishedAt = &utcPub
+		item.PublishAt = nil
 	}
 	if in.PublishAt != nil && !in.PublishAt.IsZero() && item.Status == StatusScheduled {
 		utcPub := in.PublishAt.UTC()
@@ -1213,7 +1549,7 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 	item.Blocks = blocks
 	item.RenderedHTML = renderedHTML
 	item.Fields = coercedFields
-	item.TermIDs = slices.Clone(in.TermIDs)
+	item.TermIDs = slices.Clone(normalizedTermIDs)
 	item.FeaturedMediaID = strings.TrimSpace(in.FeaturedMediaID)
 	item.CurrentRevision++
 	item.UpdatedAt = now
@@ -1280,6 +1616,13 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 	if newlyPublished {
 		_, _ = p.DispatchWebhooks(ctx, item.TenantID, "cms.published", map[string]any{"item": item})
 	}
+	if len(allValidationGroups) > 0 {
+		p.syncBidirectionalRelationships(ctx, tid, allValidationGroups, item, prevItem)
+	}
+	p.runMetaBoxSaveHooks(ctx, pr, ObjectMetaTarget{Kind: "post", Subtype: ct.Slug, ObjectID: item.ID, TenantID: tid}, item.Fields)
+	if ct.DedicatedTable {
+		_ = p.syncDedicatedContentTypeRow(ctx, ct, allValidationGroups, item)
+	}
 	return item, nil
 }
 
@@ -1317,7 +1660,7 @@ func (p *Panel) TransitionContent(ctx context.Context, pr *Principal, contentTyp
 		p.cms.mu.Unlock()
 		return ContentItem{}, ErrNotFound
 	}
-	if !CanTransitionContentStatus(item.Status, target) {
+	if !CanTransitionContentStatusForType(ct, item.Status, target) {
 		p.cms.mu.Unlock()
 		return ContentItem{}, fmt.Errorf("%w: %s -> %s", ErrInvalidTransition, item.Status, target)
 	}
@@ -1330,7 +1673,12 @@ func (p *Panel) TransitionContent(ctx context.Context, pr *Principal, contentTyp
 		item.PublishAt = &utcPub
 	}
 	if target == StatusPublished {
-		item.PublishedAt = &now
+		if publishAt != nil && !publishAt.IsZero() {
+			utcPub := publishAt.UTC()
+			item.PublishedAt = &utcPub
+		} else {
+			item.PublishedAt = &now
+		}
 		item.PublishAt = nil
 	}
 	prev := item
@@ -1366,6 +1714,7 @@ func (p *Panel) TransitionContent(ctx context.Context, pr *Principal, contentTyp
 		return ContentItem{}, err
 	}
 	if target == StatusPublished {
+		p.MaybeAutoAddPageToMenus(item)
 		_, _ = p.DispatchWebhooks(ctx, item.TenantID, "cms.published", map[string]any{"item": item})
 	}
 	return item, nil
@@ -1531,6 +1880,7 @@ func (p *Panel) PublishDueScheduled(ctx context.Context, pr *Principal, now time
 // ListContent returns filtered CMS ContentItems sorted newest-first.
 func (p *Panel) ListContent(tenantID, contentType, statusFilter, search string) []ContentItem {
 	needle := strings.ToLower(strings.TrimSpace(search))
+	matchSite := p.contentSiteMatcher(tenantID)
 	p.cms.mu.RLock()
 	defer p.cms.mu.RUnlock()
 	var out []ContentItem
@@ -1538,7 +1888,7 @@ func (p *Panel) ListContent(tenantID, contentType, statusFilter, search string) 
 		if contentType != "" && it.Type != contentType {
 			continue
 		}
-		if tenantID != "" && it.TenantID != "" && it.TenantID != tenantID {
+		if !matchSite(it.TenantID) {
 			continue
 		}
 		if statusFilter == "" {
@@ -1635,6 +1985,16 @@ func (p *Panel) DeleteTerm(ctx context.Context, pr *Principal, termID string) er
 		return err
 	}
 
+	defCatSlug := "uncategorized"
+	if tm.Taxonomy == "category" {
+		if wr := p.GetWritingSettings(tid); strings.TrimSpace(wr.DefaultPostCategory) != "" {
+			defCatSlug = strings.TrimSpace(wr.DefaultPostCategory)
+		}
+		if tm.ID == defCatSlug || Slugify(tm.Slug) == Slugify(defCatSlug) {
+			return fmt.Errorf("%w: cannot delete the default post category %q", ErrConflict, tm.Name)
+		}
+	}
+
 	p.cms.mu.Lock()
 	for _, other := range p.cms.Terms {
 		if other.ParentID == termID {
@@ -1642,10 +2002,43 @@ func (p *Panel) DeleteTerm(ctx context.Context, pr *Principal, termID string) er
 			return fmt.Errorf("%w: cannot delete term %q while child term %q references it", ErrConflict, tm.Name, other.Name)
 		}
 	}
+
+	// Locate default category ID (if deleting a non-default category) so orphaned posts inherit it like WordPress.
+	defaultCatID := ""
+	catTermIDs := make(map[string]bool)
+	if tm.Taxonomy == "category" {
+		wantDef := Slugify(defCatSlug)
+		for _, other := range p.cms.Terms {
+			if other.ID == termID || other.Taxonomy != "category" {
+				continue
+			}
+			if tid != "" && other.TenantID != "" && other.TenantID != tid {
+				continue
+			}
+			catTermIDs[other.ID] = true
+			if other.ID == defCatSlug || Slugify(other.Slug) == wantDef {
+				defaultCatID = other.ID
+			}
+		}
+	}
+
 	delete(p.cms.Terms, termID)
 	for cid, ci := range p.cms.Content {
 		if slices.Contains(ci.TermIDs, termID) {
-			ci.TermIDs = slices.DeleteFunc(slices.Clone(ci.TermIDs), func(s string) bool { return s == termID })
+			nextTerms := slices.DeleteFunc(slices.Clone(ci.TermIDs), func(s string) bool { return s == termID })
+			if tm.Taxonomy == "category" && ci.Type == "post" && defaultCatID != "" {
+				hasRemainingCat := false
+				for _, remID := range nextTerms {
+					if catTermIDs[remID] {
+						hasRemainingCat = true
+						break
+					}
+				}
+				if !hasRemainingCat {
+					nextTerms = append(nextTerms, defaultCatID)
+				}
+			}
+			ci.TermIDs = nextTerms
 			p.cms.Content[cid] = ci
 		}
 	}
@@ -1851,7 +2244,15 @@ func (p *Panel) SearchGlobal(ctx context.Context, pr *Principal, query string) (
 			SearchHit{Kind: "nav", ID: "analytics", Title: "Privacy Content Analytics", URL: p.prefix + "/analytics"},
 		)
 		if p.PrincipalHasCapability(pr, "edit_posts") {
-			navItems = append(navItems, SearchHit{Kind: "nav", ID: "posts", Title: "All Posts", URL: p.prefix + "/cms/post"})
+			navItems = append(navItems,
+				SearchHit{Kind: "nav", ID: "posts", Title: "All Posts", URL: p.prefix + "/cms/post"},
+				SearchHit{Kind: "nav", ID: "booking", Title: "Bookings, Appointments & Calendar Workspace", URL: p.prefix + "/booking"},
+				SearchHit{Kind: "nav", ID: "booking_availability", Title: "Provider Availability & Shifts", URL: p.prefix + "/booking/availability"},
+				SearchHit{Kind: "nav", ID: "booking_services", Title: "Services, Routing Forms & Meeting Polls", URL: p.prefix + "/booking/services"},
+				SearchHit{Kind: "nav", ID: "booking_events", Title: "Events Calendar Pro++, Tickets & SVG Seating", URL: p.prefix + "/booking/events"},
+				SearchHit{Kind: "nav", ID: "booking_checkin", Title: "Live QR Door Check-In Desk", URL: p.prefix + "/booking/checkin"},
+				SearchHit{Kind: "nav", ID: "booking_analytics", Title: "Booking & Event Revenue Analytics", URL: p.prefix + "/booking/analytics"},
+			)
 		}
 		if p.PrincipalHasCapability(pr, "edit_pages") {
 			navItems = append(navItems, SearchHit{Kind: "nav", ID: "pages", Title: "All Pages", URL: p.prefix + "/cms/page"})
@@ -1867,15 +2268,70 @@ func (p *Panel) SearchGlobal(ctx context.Context, pr *Principal, query string) (
 		}
 		if p.PrincipalHasCapability(pr, "edit_theme_options") {
 			navItems = append(navItems,
-				SearchHit{Kind: "nav", ID: "menus", Title: "Navigation Menus", URL: p.prefix + "/menus"},
-				SearchHit{Kind: "nav", ID: "themes", Title: "Themes & Preview Switcher", URL: p.prefix + "/themes"},
+				SearchHit{Kind: "nav", ID: "themes", Title: "Appearance — Themes", URL: p.prefix + "/themes"},
+				SearchHit{Kind: "nav", ID: "themes_install", Title: "Appearance — Add New Theme", URL: p.prefix + "/themes/install"},
+				SearchHit{Kind: "nav", ID: "site_editor", Title: "Appearance — Site Editor (FSE)", URL: p.prefix + "/site-editor"},
+				SearchHit{Kind: "nav", ID: "customize", Title: "Appearance — Live Customizer", URL: p.prefix + "/customize"},
+				SearchHit{Kind: "nav", ID: "widgets", Title: "Appearance — Widgets", URL: p.prefix + "/widgets"},
+				SearchHit{Kind: "nav", ID: "menus", Title: "Appearance — Navigation Menus", URL: p.prefix + "/menus"},
+				SearchHit{Kind: "nav", ID: "navigation", Title: "Appearance — Block Navigation (wp_navigation)", URL: p.prefix + "/navigation"},
+				SearchHit{Kind: "nav", ID: "patterns", Title: "Appearance — Patterns", URL: p.prefix + "/patterns"},
+				SearchHit{Kind: "nav", ID: "synced_blocks", Title: "Appearance — Synced Blocks (wp_block)", URL: p.prefix + "/synced-blocks"},
+				SearchHit{Kind: "nav", ID: "fonts", Title: "Appearance — Fonts (Font Library)", URL: p.prefix + "/fonts"},
+				SearchHit{Kind: "nav", ID: "theme_editor", Title: "Appearance — Theme File Editor", URL: p.prefix + "/theme-editor"},
+			)
+		}
+		if p.PrincipalHasCapability(pr, "activate_plugins") || p.PrincipalHasCapability(pr, "manage_options") {
+			navItems = append(navItems,
+				SearchHit{Kind: "nav", ID: "plugins", Title: "Plugins — Installed Plugins", URL: p.prefix + "/plugins"},
+				SearchHit{Kind: "nav", ID: "plugins_install", Title: "Plugins — Add New Plugin", URL: p.prefix + "/plugins/install"},
+				SearchHit{Kind: "nav", ID: "plugin_editor", Title: "Plugins — Plugin File Editor", URL: p.prefix + "/plugin-editor"},
 			)
 		}
 		if p.PrincipalHasCapability(pr, "manage_options") {
 			navItems = append(navItems,
+				SearchHit{Kind: "nav", ID: "about", Title: "Dashboard — About RawGo", URL: p.prefix + "/about"},
+				SearchHit{Kind: "nav", ID: "update_core", Title: "Dashboard — Updates", URL: p.prefix + "/update-core"},
+				SearchHit{Kind: "nav", ID: "site_health", Title: "Tools — Site Health", URL: p.prefix + "/tools/site-health"},
+				SearchHit{Kind: "nav", ID: "maintenance", Title: "Tools — Maintenance & Recovery", URL: p.prefix + "/tools/maintenance"},
+				SearchHit{Kind: "nav", ID: "search_replace", Title: "Tools — Search & Replace / WP-CLI", URL: p.prefix + "/tools/search-replace"},
+				SearchHit{Kind: "nav", ID: "import", Title: "Tools — Import", URL: p.prefix + "/tools/import"},
+				SearchHit{Kind: "nav", ID: "export", Title: "Tools — Export", URL: p.prefix + "/tools/export"},
+				SearchHit{Kind: "nav", ID: "tax_converter", Title: "Tools — Categories & Tags Converter", URL: p.prefix + "/tools/tax-converter"},
+				SearchHit{Kind: "nav", ID: "permalinks", Title: "Settings — Permalinks", URL: p.prefix + "/settings?group=permalinks"},
+				SearchHit{Kind: "nav", ID: "privacy", Title: "Settings — Privacy", URL: p.prefix + "/privacy"},
+				SearchHit{Kind: "nav", ID: "export_personal_data", Title: "Tools — Export Personal Data", URL: p.prefix + "/tools/export-personal-data"},
+				SearchHit{Kind: "nav", ID: "erase_personal_data", Title: "Tools — Erase Personal Data", URL: p.prefix + "/tools/erase-personal-data"},
 				SearchHit{Kind: "nav", ID: "forms", Title: "Form Builder & Submissions", URL: p.prefix + "/forms"},
 				SearchHit{Kind: "nav", ID: "delivery", Title: "Headless Delivery, Feeds & Static Export", URL: p.prefix + "/delivery-console"},
+				SearchHit{Kind: "nav", ID: "acf_field_groups", Title: "Custom Fields — Field Groups", URL: p.prefix + "/acf/field-groups"},
+				SearchHit{Kind: "nav", ID: "acf_post_types", Title: "Custom Fields — Post Types (CPT Studio)", URL: p.prefix + "/acf/post-types"},
+				SearchHit{Kind: "nav", ID: "acf_taxonomies", Title: "Custom Fields — Custom Taxonomies", URL: p.prefix + "/acf/taxonomies"},
+				SearchHit{Kind: "nav", ID: "acf_options_pages", Title: "Custom Fields — Options Pages", URL: p.prefix + "/acf/options-pages"},
+				SearchHit{Kind: "nav", ID: "acf_tools", Title: "Custom Fields — Local JSON & Go Types", URL: p.prefix + "/acf/tools"},
 			)
+			for _, op := range p.OptionsPages(tid) {
+				navItems = append(navItems, SearchHit{
+					Kind:     "options",
+					ID:       "options:" + op.Slug,
+					Title:    op.PageTitle,
+					Subtitle: "Options Page",
+					URL:      p.prefix + "/options/" + op.Slug,
+				})
+			}
+		}
+		if p.PrincipalHasCapability(pr, "edit_posts") {
+			for _, ct := range p.ContentTypes() {
+				if ct.Slug != "post" && ct.Slug != "page" {
+					navItems = append(navItems, SearchHit{
+						Kind:     "cpt",
+						ID:       "cms:" + ct.Slug,
+						Title:    ct.Title,
+						Subtitle: "Custom Post Type",
+						URL:      p.prefix + "/cms/" + ct.Slug,
+					})
+				}
+			}
 		}
 	}
 	for _, ni := range navItems {
@@ -1984,9 +2440,66 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rel = "/"
 	}
 
-	// 1. Static embedded CSS/JS assets (no admission slot / auth required so login/error pages style cleanly)
+	// 1. Static embedded CSS/JS & hosted Font Library assets (no admission slot / auth required so login/error pages style cleanly)
+	if strings.HasPrefix(rel, "/assets/fonts/") {
+		p.ServeHostedFontAssetHTTP(w, r, r.URL.Query().Get("tenant"), strings.TrimPrefix(rel, "/assets/fonts/"))
+		return
+	}
 	if strings.HasPrefix(rel, "/assets/") {
 		p.serveEmbeddedAsset(w, r, strings.TrimPrefix(rel, "/assets/"))
+		return
+	}
+
+	// V10: route admin requests into the operator's active staging sandbox (rawgo_admin_env cookie).
+	if p.v10StagingDelegate(w, r, rel) {
+		return
+	}
+
+	isSPA := IsAdminSPARequest(r)
+	isPrefetch := IsAdminPrefetchRequest(r)
+	if p.rtHub != nil {
+		p.rtHub.totalRequests.Add(1)
+		if isSPA {
+			p.rtHub.spaNavigations.Add(1)
+		}
+		if isPrefetch {
+			p.rtHub.prefetchRequests.Add(1)
+		}
+	}
+
+	if isPrefetch && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		applyAdminSecurityHeaders(w, p.prefix, false)
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "prefetch allowed only for GET/HEAD", http.StatusMethodNotAllowed)
+		return
+	}
+	if isSPA || isPrefetch || rel == "/api/events" {
+		if err := validateAdminFetchMetadata(r); err != nil {
+			if p.rtHub != nil {
+				p.rtHub.crossSiteBlocked.Add(1)
+			}
+			applyAdminSecurityHeaders(w, p.prefix, false)
+			writeJSONError(w, http.StatusForbidden, "CROSS_SITE_FORBIDDEN", err.Error(), nil)
+			return
+		}
+	}
+
+	// 1b. Real-Time SSE stream (/admin/api/events) uses its own bounded SSE client pool rather than holding an inFlightSem slot.
+	if rel == "/api/events" {
+		applyAdminSecurityHeaders(w, p.prefix, false)
+		pr, authErr := p.resolvePrincipal(r)
+		if authErr != nil || (pr == nil && !p.cfg.AllowUnauthenticated) {
+			writeJSONError(w, http.StatusUnauthorized, "UNAUTHENTICATED", ErrUnauthenticated.Error(), nil)
+			return
+		}
+		if pr == nil && p.cfg.AllowUnauthenticated {
+			pr = &Principal{ID: "local-dev", Name: "Local Operator", IsSuperAdmin: true}
+		}
+		if acctErr := p.enforceAccountActive(pr); acctErr != nil {
+			writeDomainError(w, acctErr)
+			return
+		}
+		p.serveRealtimeSSE(w, r, pr)
 		return
 	}
 
@@ -2034,6 +2547,13 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if strings.HasPrefix(rel, "/public-content-forms/") && !p.cfg.DisableCMS {
+		segs := splitCleanSegments(strings.TrimPrefix(rel, "/public-content-forms"))
+		if len(segs) == 1 {
+			p.servePublicContentFormBySlug(w, r, r.URL.Query().Get("tenant_id"), segs[0])
+			return
+		}
+	}
 	if strings.HasPrefix(rel, "/public-comments/") && !p.cfg.DisableCMS {
 		segs := splitCleanSegments(strings.TrimPrefix(rel, "/public-comments"))
 		if len(segs) == 1 {
@@ -2041,11 +2561,46 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// V9: public/gated Document Library delivery (/dl/<slug>, /dl/file/<id>) and token-scoped presigned uploads.
+	if strings.HasPrefix(rel, "/dl/") && !p.cfg.DisableCMS {
+		p.serveV9Delivery(w, r, strings.TrimPrefix(rel, "/dl"))
+		return
+	}
+	if strings.HasPrefix(rel, "/api/storage/presigned-upload/") && r.Method == http.MethodPut {
+		p.serveV9PresignedPUT(w, r, strings.TrimPrefix(rel, "/api/storage/presigned-upload/"))
+		return
+	}
+
+	// 2c. Native WordPress Login, Registration, Lost-Password, Logout & Recovery Mode (`/admin/login`, `/admin/wp-login`, `/admin/logout`, `/admin/recovery-mode`)
+	if !isAPI && p.serveWPRecoveryModeEntryHTTP(w, r, rel) {
+		return
+	}
+	if !isAPI && p.serveWPLoginAndLogoutHTTP(w, r, rel) {
+		return
+	}
 
 	// 3. Resolve Principal & verify active account/session epoch
-	pr, authErr := p.resolvePrincipal(r)
+	var (
+		pr             *Principal
+		authErr        error
+		viaAppPassword bool
+	)
+	if isAPI {
+		if appPr, ok := p.AuthenticateApplicationPasswordRequest(r); ok {
+			pr = appPr
+			viaAppPassword = true
+			r = r.WithContext(context.WithValue(r.Context(), appPasswordAuthCtxKey{}, true))
+		}
+	}
+	if !viaAppPassword {
+		pr, authErr = p.resolvePrincipal(r)
+	}
 	if authErr != nil || (pr == nil && !p.cfg.AllowUnauthenticated) {
 		if !isAPI && strings.TrimSpace(p.cfg.LoginURL) != "" {
+			if isSPA {
+				writeAdminSPAForceReload(w, p.cfg.LoginURL)
+				return
+			}
 			http.Redirect(w, r, p.cfg.LoginURL, http.StatusSeeOther)
 			return
 		}
@@ -2057,17 +2612,29 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if acctErr := p.enforceAccountActive(pr); acctErr != nil {
 		if errors.Is(acctErr, ErrUnauthenticated) && !isAPI && strings.TrimSpace(p.cfg.LoginURL) != "" {
+			if isSPA {
+				writeAdminSPAForceReload(w, p.cfg.LoginURL)
+				return
+			}
 			http.Redirect(w, r, p.cfg.LoginURL, http.StatusSeeOther)
 			return
 		}
 		writeDomainError(w, acctErr)
 		return
 	}
+	if !isAPI && !p.checkClientSPAEpoch(r, pr) {
+		target := p.cfg.LoginURL
+		if strings.TrimSpace(target) == "" {
+			target = p.prefix
+		}
+		writeAdminSPAForceReload(w, target)
+		return
+	}
 
-	// 4. Enforce CSRF on state-changing requests
+	// 4. Enforce CSRF on state-changing requests (stateless HTTP Basic Application Password API calls are exempt)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
-		if !p.cfg.DisableCSRF && (p.cfg.CSRFExemptFunc == nil || !p.cfg.CSRFExemptFunc(r, pr)) {
-			isMultipart := strings.HasPrefix(rel, "/media") || strings.HasPrefix(rel, "/api/media") || strings.HasPrefix(rel, "/tools/import")
+		if !p.cfg.DisableCSRF && !viaAppPassword && (p.cfg.CSRFExemptFunc == nil || !p.cfg.CSRFExemptFunc(r, pr)) {
+			isMultipart := strings.HasPrefix(rel, "/media") || strings.HasPrefix(rel, "/api/media") || strings.HasPrefix(rel, "/tools/import") || strings.HasPrefix(rel, "/synced-blocks") || strings.HasPrefix(rel, "/fonts")
 			if !p.verifyRequestCSRF(w, r, pr, isMultipart) {
 				writeJSONError(w, http.StatusForbidden, "INVALID_CSRF", ErrInvalidCSRF.Error(), nil)
 				return
@@ -2079,12 +2646,32 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.serveAPI(w, r, pr, strings.TrimPrefix(rel, "/api"))
 		return
 	}
-	p.serveHTML(w, r, pr, rel)
+	p.serveHTMLWithSDSPA(w, r, pr, rel)
 }
 
 func (p *Panel) resolvePrincipal(r *http.Request) (*Principal, error) {
+	basePr, err := p.resolveBasePrincipal(r)
+	if err != nil || basePr == nil {
+		return basePr, err
+	}
+	if p.IsNetworkSuperAdmin(basePr) {
+		if ck, cErr := r.Cookie("rg_network_site"); cErr == nil && ck != nil && strings.TrimSpace(ck.Value) != "" {
+			if site, ok := p.GetNetworkSite(ck.Value); ok {
+				cp := *basePr
+				cp.TenantID = site.Slug
+				return &cp, nil
+			}
+		}
+	}
+	return basePr, nil
+}
+
+func (p *Panel) resolveBasePrincipal(r *http.Request) (*Principal, error) {
 	if pr, ok := PrincipalFromContext(r.Context()); ok {
 		return pr, nil
+	}
+	if sessionPr, ok := p.AuthenticateLoginSessionCookie(r); ok {
+		return sessionPr, nil
 	}
 	if p.cfg.Authenticator != nil {
 		return p.cfg.Authenticator.Authenticate(r)
@@ -2097,7 +2684,7 @@ func (p *Panel) verifyRequestCSRF(w http.ResponseWriter, r *http.Request, pr *Pr
 		return p.csrf.Verify(pr, tok)
 	}
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
-	if strings.HasPrefix(ct, "multipart/form-data") || isUpload {
+	if strings.HasPrefix(ct, "multipart/form-data") {
 		r.Body = http.MaxBytesReader(w, r.Body, p.maxUpBytes+65536)
 		if err := r.ParseMultipartForm(4 * 1024 * 1024); err != nil {
 			return false
@@ -2111,12 +2698,35 @@ func (p *Panel) verifyRequestCSRF(w http.ResponseWriter, r *http.Request, pr *Pr
 		}
 		return p.csrf.Verify(pr, r.FormValue("_csrf"))
 	}
+	if isUpload {
+		r.Body = http.MaxBytesReader(w, r.Body, p.maxUpBytes+65536)
+		if err := r.ParseMultipartForm(4 * 1024 * 1024); err != nil {
+			return false
+		}
+		return p.csrf.Verify(pr, r.FormValue("_csrf"))
+	}
 	return false
 }
 
-func (p *Panel) serveEmbeddedAsset(w http.ResponseWriter, _ *http.Request, name string) {
+func (p *Panel) serveEmbeddedAsset(w http.ResponseWriter, r *http.Request, name string) {
 	if strings.Contains(name, "..") || strings.Contains(name, "/") {
 		http.NotFound(w, nil)
+		return
+	}
+	if name == "admin-theme.css" {
+		p.serveAdminThemeStylesheetHTTP(w, r)
+		return
+	}
+	if name == "public-theme.css" {
+		tid := ""
+		thID := ""
+		draft := false
+		if r != nil {
+			tid = strings.TrimSpace(r.URL.Query().Get("tenant"))
+			thID = Slugify(r.URL.Query().Get("theme"))
+			draft = r.URL.Query().Get("draft") == "1"
+		}
+		p.ServePublicThemeStylesheetHTTP(w, r, tid, thID, draft)
 		return
 	}
 	raw, err := embeddedAssets.ReadFile("assets/" + name)
@@ -2124,7 +2734,19 @@ func (p *Panel) serveEmbeddedAsset(w http.ResponseWriter, _ *http.Request, name 
 		http.NotFound(w, nil)
 		return
 	}
+	sum := sha256.Sum256(raw)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	if r != nil && strings.TrimSpace(r.URL.Query().Get("ver")) == "" {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=3600, must-revalidate")
+	}
 	applyAdminSecurityHeaders(w, p.prefix, true)
+	if r != nil && r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	ext := filepath.Ext(name)
 	ct := mime.TypeByExtension(ext)
 	if ext == ".css" {
@@ -2142,6 +2764,9 @@ func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request, pr *Principal, 
 	segs := splitCleanSegments(apiPath)
 
 	// GET /admin/api/dashboard
+	if p.serveV16ThemeAPIRoutes(w, r, pr, segs) {
+		return
+	}
 	if len(segs) == 1 && segs[0] == "dashboard" && r.Method == http.MethodGet {
 		widgets := p.resolveVisibleWidgets(ctx, pr)
 		audits, _ := p.audit.List(ctx, effectiveTenantID(pr, true), 15, "")
@@ -2163,6 +2788,19 @@ func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request, pr *Principal, 
 	// /admin/api/resources...
 	if len(segs) >= 1 && segs[0] == "resources" {
 		p.serveResourcesAPI(w, r, pr, segs[1:])
+		return
+	}
+
+	if p.serveV8RealtimeAndLocksAPI(w, r, pr, segs) {
+		return
+	}
+	if p.serveV13API(w, r, pr, segs) {
+		return
+	}
+	if p.serveV14API(w, r, pr, segs) {
+		return
+	}
+	if p.serveV15API(w, r, pr, segs) {
 		return
 	}
 
@@ -2488,6 +3126,36 @@ func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request, pr *Principal, 
 	}
 
 	if p.serveV5APIRoutes(w, r, pr, segs) {
+		return
+	}
+	if p.serveV6APIRoutes(w, r, pr, segs) {
+		return
+	}
+	if p.serveV7APIRoutes(w, r, pr, segs) {
+		return
+	}
+	if p.serveV9APIRoutes(w, r, pr, segs) {
+		return
+	}
+	if p.serveV10APIRoutes(w, r, pr, segs) {
+		return
+	}
+	if p.serveV11APIRoutes(w, r, pr, segs) {
+		return
+	}
+	if p.serveV12APIRoutes(w, r, pr, segs) {
+		return
+	}
+
+	// V24 WordPress Heartbeat API (`POST /admin/api/heartbeat`)
+	if len(segs) == 1 && segs[0] == "heartbeat" && r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, p.maxReqBytes)
+		var req HeartbeatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, p.ProcessHeartbeat(ctx, pr, req))
 		return
 	}
 
@@ -2984,7 +3652,7 @@ func (p *Panel) serveMediaAPI(w http.ResponseWriter, r *http.Request, pr *Princi
 	}
 
 	if len(segs) == 2 && segs[1] == "blob" && r.Method == http.MethodGet {
-		item, blob, err := p.media.Get(ctx, tid, segs[0])
+		item, blob, err := p.ReadMediaBytes(ctx, tid, segs[0])
 		if err != nil {
 			writeDomainError(w, err)
 			return
@@ -3022,6 +3690,9 @@ func (p *Panel) serveMediaAPI(w http.ResponseWriter, r *http.Request, pr *Princi
 	if p.serveV5MediaAPIRoutes(w, r, pr, segs) {
 		return
 	}
+	if p.serveV9MediaAPIRoutes(w, r, pr, segs) {
+		return
+	}
 
 	writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "media endpoint not found", nil)
 }
@@ -3052,6 +3723,9 @@ func (p *Panel) handleMultipartMediaUpload(w http.ResponseWriter, r *http.Reques
 	}
 
 	tid := effectiveTenantID(pr, true)
+	if qErr := p.CheckSiteUploadQuota(ctx, tid, int64(len(raw))); qErr != nil {
+		return MediaItem{}, qErr
+	}
 	actor := "system"
 	if pr != nil && pr.ID != "" {
 		actor = pr.ID
@@ -3077,6 +3751,15 @@ func (p *Panel) handleMultipartMediaUpload(w http.ResponseWriter, r *http.Reques
 			return MediaItem{}, err
 		}
 	}
+	if err := p.v9AfterMediaUpload(ctx, &item, raw, v9UploadOptions{
+		FolderID:   r.FormValue("folder_id"),
+		ProfileID:  r.FormValue("storage_profile_id"),
+		Visibility: r.FormValue("visibility"),
+	}); err != nil {
+		_ = p.media.Delete(ctx, tid, item.ID)
+		p.v9PurgeMediaArtifacts(ctx, item.ID)
+		return MediaItem{}, err
+	}
 
 	if err := p.recordAudit(ctx, pr, "media.uploaded", "media", item.ID,
 		fmt.Sprintf("Uploaded %s (%s, %d bytes)", item.Filename, item.MIMEType, item.SizeBytes),
@@ -3098,14 +3781,91 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 		return p.buildV5LayoutContext(r, pr, activeNav, title, csrfToken, flash, flashErr)
 	}
 
+	// V23 HTML Routes: Multisite Network Admin (/admin/network/...) & ?switch_site=
+	if p.serveV23HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+
 	// Dashboard: GET /admin
 	if len(segs) == 0 && r.Method == http.MethodGet {
 		p.serveDashboardV5HTML(w, r, pr, csrfToken, flash, flashErr)
 		return
 	}
 
+	// V21 HTML Routes: /media/new, /media-new
+	if p.serveV21HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V20 HTML Routes: /user-new, /users/new, POST /users, /users/{id}
+	if p.serveV20HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V19 HTML Routes: /settings?group=general|media, /options-general, /options-media, /taxonomies (inline Quick Edit + Popular Cloud)
+	if p.serveV19HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V18 HTML Routes: /cms/{type}/{id}/revisions, /comments, /settings?group=reading|writing|discussion, /options-*
+	if p.serveV18HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V15 HTML Routes: /about, /welcome-panel, /tools/site-health, /tools/import, /tools/export, /tools/tax-converter, /settings?group=permalinks, /media/{id}/image-editor
+	if p.serveV15HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V14 HTML Routes: /update-core, /privacy, /tools/export-personal-data, /tools/erase-personal-data, /profile
+	if p.serveV14HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
 	// V5 HTML Routes: /preferences, /dashboard/quick-draft, /comments, /users, /profile, /roles, /tools
 	if p.serveV5HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V6 HTML Routes: /site-editor, /site-editor/theme.css
+	if p.serveV6HTMLRoutes(w, r, pr, segs, csrfToken) {
+		return
+	}
+	// V7 HTML Routes: /acf/* (Field Groups, Post Types, Taxonomies, Options Pages, Tools) & /options/{slug}
+	if p.serveV7HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V9 HTML Routes: /settings-storage, /media-folders, /document-libraries
+	if p.serveV9HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V10 HTML Routes: /tools-backups, /tools-staging, /settings-performance, /staging/<slug>/preview
+	if p.serveV10HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V12 HTML Routes: /booking, /booking/availability, /booking/services, /booking/events, /booking/checkin, /booking/analytics
+	if p.serveV12HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V16 HTML Route: /white-label (Admin Branding & Back-Office Theme)
+	if len(segs) == 1 && segs[0] == "white-label" {
+		p.serveV16WhiteLabelHTMLRoute(w, r, pr, csrfToken)
+		return
+	}
+	// V13 HTML Routes: Native WordPress Appearance (/themes, /customize, /widgets, /menus, /patterns, /theme-editor) & Plugins (/plugins, /plugins/install, /plugin-editor)
+	if p.serveV13HTMLRoutes(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V26 HTML Routes: Appearance -> Synced Blocks (`/synced-blocks` & `/synced-blocks/export`)
+	if p.serveWPSyncedBlocksScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V27 HTML Routes: Appearance -> Fonts (`/fonts` Font Library)
+	if p.serveWPFontLibraryScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V28 HTML Routes: Appearance -> Navigation (`/navigation` FSE `wp_navigation`)
+	if p.serveWPNavigationScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V29 HTML Routes: Appearance -> Global Styles (`/global-styles`) & DataViews (`/dataviews`)
+	if p.serveWPGlobalStylesScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	if p.serveWPDataViewsScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
 		return
 	}
 
@@ -3150,20 +3910,34 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 			return
 		}
 		tid := effectiveTenantID(pr, true)
+		returnMediaMode := func(raw string) string {
+			if strings.EqualFold(strings.TrimSpace(raw), "list") {
+				return "list"
+			}
+			if strings.EqualFold(strings.TrimSpace(raw), "grid") {
+				return "grid"
+			}
+			return p.EffectiveMediaMode(pr, "")
+		}
 		if (len(segs) == 1 || len(segs) == 2) && r.Method == http.MethodGet {
 			sv := p.GetScreenViewPref(pr, "media")
 			defPP := 24
 			if sv.PerPage > 0 {
 				defPP = sv.PerPage
 			}
+			effMode := p.EffectiveMediaMode(pr, r.URL.Query().Get("mode"))
+			sortDirDesc := !strings.EqualFold(r.URL.Query().Get("dir"), "asc")
 			mq := MediaQuery{
-				TenantID:   tid,
-				Mode:       r.URL.Query().Get("mode"),
-				MIMEFilter: r.URL.Query().Get("mime"),
-				Month:      r.URL.Query().Get("month"),
-				Search:     r.URL.Query().Get("q"),
-				Page:       parsePageInt(r.URL.Query().Get("page"), 1),
-				PerPage:    parsePageInt(r.URL.Query().Get("per_page"), defPP),
+				TenantID:     tid,
+				Mode:         effMode,
+				MIMEFilter:   r.URL.Query().Get("mime"),
+				AuthorFilter: r.URL.Query().Get("author"),
+				SortField:    r.URL.Query().Get("sort"),
+				SortDesc:     sortDirDesc,
+				Month:        r.URL.Query().Get("month"),
+				Search:       r.URL.Query().Get("q"),
+				Page:         parsePageInt(r.URL.Query().Get("page"), 1),
+				PerPage:      parsePageInt(r.URL.Query().Get("per_page"), defPP),
 			}
 			res, _ := p.QueryMedia(ctx, pr, mq)
 			selID := strings.TrimSpace(r.URL.Query().Get("item"))
@@ -3172,66 +3946,187 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 			}
 			var selItem *MediaItem
 			var selRefs []MediaUsageRef
+			var mediaMetaHTML string
 			if selID != "" {
-				if m, _, gErr := p.media.Get(ctx, tid, selID); gErr == nil {
+				if m, gErr := p.GetMediaItem(ctx, tid, selID); gErr == nil {
 					selItem = &m
 					selRefs = p.FindMediaUsage(tid, selID)
+					mTarget := ObjectMetaTarget{Kind: "media", Subtype: m.MIMEType, ObjectID: m.ID, TenantID: tid}
+					mediaMetaHTML = p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "media", mTarget, p.GetObjectMeta(tid, mTarget), nil, "", "")
 				}
+			}
+			var ext mediaLibraryV16Extras
+			if effMode == "list" {
+				ext.UsageRefsByMedia = make(map[string][]MediaUsageRef, len(res.Items))
+				for _, m := range res.Items {
+					ext.UsageRefsByMedia[m.ID] = p.FindMediaUsage(tid, m.ID)
+				}
+				for _, ci := range p.ListContent(tid, "", "", "") {
+					if ci.Status != StatusTrash {
+						ext.AttachCandidates = append(ext.AttachCandidates, ci)
+					}
+					if len(ext.AttachCandidates) >= 60 {
+						break
+					}
+				}
+				ext.AuthorNames = make(map[string]string)
+				p.cms.mu.RLock()
+				for _, u := range p.cms.Users {
+					if tid == "" || u.TenantID == "" || u.TenantID == tid {
+						if u.DisplayName != "" {
+							ext.AuthorNames[u.ID] = u.DisplayName
+						} else {
+							ext.AuthorNames[u.ID] = u.Username
+						}
+					}
+				}
+				p.cms.mu.RUnlock()
 			}
 			lctx := makeLayout("media", "Media Library")
 			lctx.ScreenKey = "media"
 			canDel := p.PrincipalHasCapability(pr, "delete_files") || p.PrincipalHasCapability(pr, "upload_files")
-			writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderMediaLibraryV5Body(p.prefix, res, mq, selItem, selRefs, canDel, csrfToken)))
+			allActiveRes, _ := p.QueryMedia(ctx, pr, MediaQuery{TenantID: tid, Page: 1, PerPage: 1})
+			trashCnt := p.CountTrashedMedia(ctx, tid)
+			var selSizes []MediaIntermediateSize
+			if selItem != nil {
+				selSizes = p.GetMediaIntermediateSizes(tid, *selItem)
+			}
+			ext.V25BannerHTML = renderMediaV25ToolbarBannerHTML(p.prefix, effMode, mq.MIMEFilter, allActiveRes.Total, trashCnt, selItem, selSizes, canDel, csrfToken)
+			writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderMediaLibraryV16Body(p.prefix, res, mq, selItem, selRefs, canDel, csrfToken, mediaMetaHTML, ext)))
 			return
 		}
 		if len(segs) == 1 && r.Method == http.MethodPost {
 			item, err := p.handleMultipartMediaUpload(w, r, pr)
+			retMode := returnMediaMode(r.FormValue("return_mode"))
 			if err != nil {
 				if errors.Is(err, ErrForbidden) {
 					writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
 					return
 				}
-				http.Redirect(w, r, p.prefix+"/media?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 				return
 			}
-			http.Redirect(w, r, p.prefix+"/media?item="+url.QueryEscape(item.ID)+"&flash="+url.QueryEscape("Uploaded "+item.Filename), http.StatusSeeOther)
+			http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&item="+url.QueryEscape(item.ID)+"&flash="+url.QueryEscape("Uploaded "+item.Filename), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 2 && segs[1] == "attach" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			retMode := returnMediaMode(r.FormValue("return_mode"))
+			if err := p.AttachMediaToContent(ctx, pr, r.FormValue("media_id"), r.FormValue("content_id")); err != nil {
+				if errors.Is(err, ErrForbidden) {
+					writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
+					return
+				}
+				http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&flash="+url.QueryEscape("Attached media file."), http.StatusSeeOther)
 			return
 		}
 		if len(segs) == 2 && segs[1] == "bulk-delete" && r.Method == http.MethodPost {
 			_ = r.ParseForm()
+			retMode := returnMediaMode(r.FormValue("return_mode"))
 			n, err := p.BulkDeleteMedia(ctx, pr, r.Form["ids"], r.FormValue("confirm") == "true", r.FormValue("force") == "true")
 			if err != nil {
-				http.Redirect(w, r, p.prefix+"/media?mode=list&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 				return
 			}
-			http.Redirect(w, r, fmt.Sprintf("%s/media?mode=list&flash=%s", p.prefix, url.QueryEscape(fmt.Sprintf("Deleted %d media item(s).", n))), http.StatusSeeOther)
+			http.Redirect(w, r, fmt.Sprintf("%s/media?mode=%s&flash=%s", p.prefix, retMode, url.QueryEscape(fmt.Sprintf("Deleted %d media item(s).", n))), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 2 && segs[1] == "regenerate-thumbnails" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			retMode := returnMediaMode(r.FormValue("return_mode"))
+			rep, err := p.RegenerateMediaThumbnails(ctx, pr, r.FormValue("media_id"))
+			if err != nil {
+				http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, fmt.Sprintf("%s/media?mode=%s&flash=%s", p.prefix, retMode, url.QueryEscape(fmt.Sprintf("Regenerated thumbnails across %d image(s) (%d derivative sizes).", rep.Updated, rep.SizesGenerated))), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 2 && segs[1] == "empty-trash" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			retMode := returnMediaMode(r.FormValue("return_mode"))
+			n, err := p.EmptyMediaTrash(ctx, pr)
+			if err != nil {
+				http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&mime=trash&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, fmt.Sprintf("%s/media?mode=%s&flash=%s", p.prefix, retMode, url.QueryEscape(fmt.Sprintf("Permanently deleted %d trashed attachment(s).", n))), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 3 && segs[2] == "trash" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			retMode := returnMediaMode(r.FormValue("return_mode"))
+			trashed, err := p.TrashMedia(ctx, pr, segs[1])
+			if err != nil {
+				http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, fmt.Sprintf("%s/media?mode=%s&flash=%s", p.prefix, retMode, url.QueryEscape(fmt.Sprintf("Moved %q to Media Trash.", trashed.Filename))), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 3 && segs[2] == "restore" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			retMode := returnMediaMode(r.FormValue("return_mode"))
+			restored, err := p.RestoreMedia(ctx, pr, segs[1])
+			if err != nil {
+				http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&mime=trash&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, fmt.Sprintf("%s/media?mode=%s&item=%s&flash=%s", p.prefix, retMode, url.PathEscape(restored.ID), url.QueryEscape(fmt.Sprintf("Restored %q from Media Trash.", restored.Filename))), http.StatusSeeOther)
+			return
+		}
+		if len(segs) == 3 && segs[2] == "detach" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			retMode := returnMediaMode(r.FormValue("return_mode"))
+			if err := p.DetachMediaFromContent(ctx, pr, segs[1]); err != nil {
+				if errors.Is(err, ErrForbidden) {
+					writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
+					return
+				}
+				http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&flash="+url.QueryEscape("Detached media file."), http.StatusSeeOther)
 			return
 		}
 		if len(segs) == 3 && segs[2] == "edit" && r.Method == http.MethodPost {
 			_ = r.ParseForm()
+			retMode := returnMediaMode(r.FormValue("return_mode"))
 			updated, err := p.UpdateMediaDetails(ctx, pr, segs[1], r.FormValue("title"), r.FormValue("alt_text"), r.FormValue("caption"), r.FormValue("description"))
 			if err != nil {
 				if errors.Is(err, ErrForbidden) {
 					writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
 					return
 				}
-				http.Redirect(w, r, p.prefix+"/media?item="+url.QueryEscape(segs[1])+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&item="+url.QueryEscape(segs[1])+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 				return
 			}
-			http.Redirect(w, r, p.prefix+"/media?item="+url.QueryEscape(updated.ID)+"&flash="+url.QueryEscape("Saved attachment details."), http.StatusSeeOther)
+			mTarget := ObjectMetaTarget{Kind: "media", Subtype: updated.MIMEType, ObjectID: updated.ID, TenantID: tid}
+			if metaVals := p.extractUniversalObjectMetaFromRequest(r, pr, mTarget); len(metaVals) > 0 {
+				if _, mErr := p.SaveObjectMeta(ctx, pr, mTarget, metaVals); mErr != nil {
+					http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&item="+url.QueryEscape(updated.ID)+"&err="+url.QueryEscape(mErr.Error()), http.StatusSeeOther)
+					return
+				}
+			}
+			http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&item="+url.QueryEscape(updated.ID)+"&flash="+url.QueryEscape("Saved attachment details."), http.StatusSeeOther)
 			return
 		}
 		if len(segs) == 3 && segs[2] == "delete" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			retMode := returnMediaMode(r.FormValue("return_mode"))
 			_, err := p.SafeDeleteMedia(ctx, pr, segs[1], r.FormValue("confirm") == "true", r.FormValue("force") == "true")
 			if err != nil {
 				if errors.Is(err, ErrForbidden) {
 					writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
 					return
 				}
-				http.Redirect(w, r, p.prefix+"/media?item="+url.QueryEscape(segs[1])+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&item="+url.QueryEscape(segs[1])+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 				return
 			}
-			http.Redirect(w, r, p.prefix+"/media?flash="+url.QueryEscape("Deleted media asset."), http.StatusSeeOther)
+			http.Redirect(w, r, p.prefix+"/media?mode="+retMode+"&flash="+url.QueryEscape("Deleted media asset."), http.StatusSeeOther)
 			return
 		}
 	}
@@ -3255,10 +4150,23 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 			return
 		}
 		if len(segs) == 3 && segs[2] == "edit" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
 			tm, err := p.UpdateTerm(ctx, pr, segs[1], r.FormValue("name"), r.FormValue("slug"), r.FormValue("parent_id"), r.FormValue("description"))
 			if err != nil {
 				http.Redirect(w, r, p.prefix+"/taxonomies?edit="+url.QueryEscape(segs[1])+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 				return
+			}
+			if ordStr := strings.TrimSpace(r.FormValue("order")); ordStr != "" {
+				if ordVal, oErr := strconv.Atoi(ordStr); oErr == nil {
+					_ = p.ReorderTerms(ctx, pr, tm.Taxonomy, []TermOrderUpdate{{ID: tm.ID, ParentID: tm.ParentID, Order: ordVal}})
+				}
+			}
+			tTarget := ObjectMetaTarget{Kind: "taxonomy_term", Subtype: tm.Taxonomy, ObjectID: tm.ID, TenantID: tid}
+			if metaVals := p.extractUniversalObjectMetaFromRequest(r, pr, tTarget); len(metaVals) > 0 {
+				if _, mErr := p.SaveObjectMeta(ctx, pr, tTarget, metaVals); mErr != nil {
+					http.Redirect(w, r, p.prefix+"/taxonomies?edit="+url.QueryEscape(tm.ID)+"&err="+url.QueryEscape(mErr.Error()), http.StatusSeeOther)
+					return
+				}
 			}
 			http.Redirect(w, r, p.prefix+"/taxonomies?taxonomy="+url.QueryEscape(tm.Taxonomy)+"&flash="+url.QueryEscape("Updated term "+tm.Name+"."), http.StatusSeeOther)
 			return
@@ -3272,10 +4180,23 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 			return
 		}
 		if len(segs) == 1 && r.Method == http.MethodPost {
+			_ = r.ParseForm()
 			tm, err := p.CreateTerm(ctx, pr, r.FormValue("taxonomy"), r.FormValue("name"), r.FormValue("slug"), r.FormValue("parent_id"), r.FormValue("description"))
 			if err != nil {
 				http.Redirect(w, r, p.prefix+"/taxonomies?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 				return
+			}
+			if ordStr := strings.TrimSpace(r.FormValue("order")); ordStr != "" {
+				if ordVal, oErr := strconv.Atoi(ordStr); oErr == nil {
+					_ = p.ReorderTerms(ctx, pr, tm.Taxonomy, []TermOrderUpdate{{ID: tm.ID, ParentID: tm.ParentID, Order: ordVal}})
+				}
+			}
+			tTarget := ObjectMetaTarget{Kind: "taxonomy_term", Subtype: tm.Taxonomy, ObjectID: tm.ID, TenantID: tid}
+			if metaVals := p.extractUniversalObjectMetaFromRequest(r, pr, tTarget); len(metaVals) > 0 {
+				if _, mErr := p.SaveObjectMeta(ctx, pr, tTarget, metaVals); mErr != nil {
+					http.Redirect(w, r, p.prefix+"/taxonomies?edit="+url.QueryEscape(tm.ID)+"&err="+url.QueryEscape(mErr.Error()), http.StatusSeeOther)
+					return
+				}
 			}
 			http.Redirect(w, r, p.prefix+"/taxonomies?taxonomy="+url.QueryEscape(tm.Taxonomy)+"&flash="+url.QueryEscape("Term created."), http.StatusSeeOther)
 			return
@@ -3302,9 +4223,22 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 					break
 				}
 			}
+		} else if prefillParent := strings.TrimSpace(r.URL.Query().Get("parent")); prefillParent != "" {
+			// Prefill ParentID when clicking "+ Add Child" on a hierarchical term row
+			editTm = nil
+			_ = prefillParent
 		}
+		var tTarget ObjectMetaTarget
+		if editTm != nil {
+			tTarget = ObjectMetaTarget{Kind: "taxonomy_term", Subtype: activeTax, ObjectID: editTm.ID, TenantID: tid}
+		} else {
+			tTarget = ObjectMetaTarget{Kind: "taxonomy_term", Subtype: activeTax, TenantID: tid}
+		}
+		termMetaHTML := p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "taxonomy:"+activeTax, tTarget, p.GetObjectMeta(tid, tTarget), nil, "", "")
 		navKey := "taxonomy:" + activeTax
-		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout(navKey, "Categories & Tags"), renderTaxonomiesV5Body(p.prefix, specs, activeTax, r.URL.Query().Get("q"), terms, p.CountTermUsage(tid), editTm, csrfToken)))
+		lctx := makeLayout(navKey, "Categories & Tags")
+		lctx.ScreenKey = "taxonomy:" + activeTax
+		writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderTaxonomiesV5Body(p.prefix, specs, activeTax, r.URL.Query().Get("q"), terms, p.CountTermUsage(tid), editTm, csrfToken, termMetaHTML)))
 		return
 	}
 
@@ -3338,21 +4272,39 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 			writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
 			return
 		}
+		tid := effectiveTenantID(pr, true)
 		if r.Method == http.MethodPost {
+			_ = r.ParseForm()
 			var items []MenuItem
 			if err := json.Unmarshal([]byte(r.FormValue("items_json")), &items); err != nil {
 				http.Redirect(w, r, p.prefix+"/menus?err="+url.QueryEscape("Invalid menu JSON: "+err.Error()), http.StatusSeeOther)
 				return
 			}
-			if _, err := p.SaveMenu(ctx, pr, r.FormValue("location"), r.FormValue("title"), items); err != nil {
+			loc := r.FormValue("location")
+			mnTarget := ObjectMetaTarget{Kind: "nav_menu_item", Subtype: loc, TenantID: tid}
+			if metaVals := p.extractUniversalObjectMetaFromRequest(r, pr, mnTarget); len(metaVals) > 0 && len(items) > 0 {
+				if items[0].Meta == nil {
+					items[0].Meta = make(Record)
+				}
+				for k, v := range metaVals {
+					items[0].Meta[k] = v
+				}
+			}
+			if _, err := p.SaveMenu(ctx, pr, loc, r.FormValue("title"), items); err != nil {
 				http.Redirect(w, r, p.prefix+"/menus?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 				return
 			}
 			http.Redirect(w, r, p.prefix+"/menus?flash="+url.QueryEscape("Menu saved."), http.StatusSeeOther)
 			return
 		}
-		menus := p.listMenus(effectiveTenantID(pr, true))
-		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("menus", "Navigation Menus"), renderMenusBody(p.prefix, menus, csrfToken)))
+		menus := p.listMenus(tid)
+		var firstItemMeta Record
+		if len(menus) > 0 && len(menus[0].Items) > 0 {
+			firstItemMeta = menus[0].Items[0].Meta
+		}
+		mnTarget := ObjectMetaTarget{Kind: "nav_menu_item", Subtype: "primary", TenantID: tid}
+		mnMetaHTML := p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "menus", mnTarget, firstItemMeta, nil, "", "")
+		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("menus", "Navigation Menus"), renderMenusBody(p.prefix, menus, csrfToken, mnMetaHTML)))
 		return
 	}
 
@@ -3600,14 +4552,23 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 		}
 		if r.Method == http.MethodPost {
 			rawMap := extractFormFieldsMap(r, spec.Fields)
+			rTarget := ObjectMetaTarget{Kind: "resource", Subtype: spec.Slug, TenantID: effectiveTenantID(pr, spec.TenantScoped)}
+			if metaVals := p.extractUniversalObjectMetaFromRequest(r, pr, rTarget); len(metaVals) > 0 {
+				rawMap["_meta"] = metaVals
+			}
 			created, err := p.CreateRecord(ctx, pr, slug, rawMap)
 			if err != nil {
 				var verr *ValidationError
 				if errors.As(err, &verr) {
 					btOpts, _ := resolveBT()
+					metaRec := Record(decodeMapAny(rawMap["_meta"]))
 					lctx := makeLayout("resource:"+spec.Slug, "New "+spec.Title)
 					lctx.FlashError = "Please correct the validation errors below."
-					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderResourceFormBody(p.prefix, spec, rawMap, true, verr, csrfToken, resourceFormExtras{BelongsToOptions: btOpts})))
+					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderResourceFormBody(p.prefix, spec, rawMap, true, verr, csrfToken, resourceFormExtras{
+						BelongsToOptions:  btOpts,
+						MetaBoxesHTML:     p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "resource:"+spec.Slug, rTarget, metaRec, verr, "", ""),
+						SideMetaBoxesHTML: p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "resource:"+spec.Slug, rTarget, metaRec, verr, "rg-resource-edit-form", string(MetaBoxSide)),
+					})))
 					return
 				}
 				writeDomainError(w, err)
@@ -3633,7 +4594,13 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 			}
 		}
 		btOpts, _ := resolveBT()
-		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("resource:"+spec.Slug, "New "+spec.Title), renderResourceFormBody(p.prefix, spec, prefill, true, nil, csrfToken, resourceFormExtras{BelongsToOptions: btOpts})))
+		rTarget := ObjectMetaTarget{Kind: "resource", Subtype: spec.Slug, TenantID: effectiveTenantID(pr, spec.TenantScoped)}
+		defMeta := p.GetObjectMeta(rTarget.TenantID, rTarget)
+		writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("resource:"+spec.Slug, "New "+spec.Title), renderResourceFormBody(p.prefix, spec, prefill, true, nil, csrfToken, resourceFormExtras{
+			BelongsToOptions:  btOpts,
+			MetaBoxesHTML:     p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "resource:"+spec.Slug, rTarget, defMeta, nil, "", ""),
+			SideMetaBoxesHTML: p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "resource:"+spec.Slug, rTarget, defMeta, nil, "rg-resource-edit-form", string(MetaBoxSide)),
+		})))
 		return
 	}
 
@@ -3666,6 +4633,7 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 	}
 
 	if len(segs) == 2 {
+		rTarget := ObjectMetaTarget{Kind: "resource", Subtype: spec.Slug, ObjectID: id, TenantID: tid}
 		if r.Method == http.MethodGet {
 			rec, err := p.store.Get(ctx, spec.Table, tid, id)
 			if err != nil {
@@ -3677,25 +4645,34 @@ func (p *Panel) serveResourcesHTML(w http.ResponseWriter, r *http.Request, pr *P
 				return
 			}
 			btOpts, _ := resolveBT()
+			curMeta := p.GetObjectMeta(tid, rTarget)
 			writeHTML(w, http.StatusOK, renderShellHTML(makeLayout("resource:"+spec.Slug, spec.Title), renderResourceFormBody(p.prefix, spec, rec, false, nil, csrfToken, resourceFormExtras{
-				BelongsToOptions: btOpts,
-				HasManyTables:    buildHasManyViews(),
+				BelongsToOptions:  btOpts,
+				HasManyTables:     buildHasManyViews(),
+				MetaBoxesHTML:     p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "resource:"+spec.Slug, rTarget, curMeta, nil, "", ""),
+				SideMetaBoxesHTML: p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "resource:"+spec.Slug, rTarget, curMeta, nil, "rg-resource-edit-form", string(MetaBoxSide)),
 			})))
 			return
 		}
 		if r.Method == http.MethodPost {
 			rawMap := extractFormFieldsMap(r, spec.Fields)
+			if metaVals := p.extractUniversalObjectMetaFromRequest(r, pr, rTarget); len(metaVals) > 0 {
+				rawMap["_meta"] = metaVals
+			}
 			updated, err := p.UpdateRecord(ctx, pr, slug, id, rawMap, false)
 			if err != nil {
 				var verr *ValidationError
 				if errors.As(err, &verr) {
 					rawMap["id"] = id
 					btOpts, _ := resolveBT()
+					metaRec := Record(decodeMapAny(rawMap["_meta"]))
 					lctx := makeLayout("resource:"+spec.Slug, spec.Title)
 					lctx.FlashError = "Please correct the validation errors below."
 					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderResourceFormBody(p.prefix, spec, rawMap, false, verr, csrfToken, resourceFormExtras{
-						BelongsToOptions: btOpts,
-						HasManyTables:    buildHasManyViews(),
+						BelongsToOptions:  btOpts,
+						HasManyTables:     buildHasManyViews(),
+						MetaBoxesHTML:     p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "resource:"+spec.Slug, rTarget, metaRec, verr, "", ""),
+						SideMetaBoxesHTML: p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "resource:"+spec.Slug, rTarget, metaRec, verr, "rg-resource-edit-form", string(MetaBoxSide)),
 					})))
 					return
 				}
@@ -4101,7 +5078,12 @@ func (p *Panel) listTerms(tenantID, taxonomy string) []Term {
 		}
 		out = append(out, tm)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Order != out[j].Order {
+			return out[i].Order < out[j].Order
+		}
+		return out[i].Name < out[j].Name
+	})
 	return out
 }
 
@@ -4291,6 +5273,16 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", err.Error(), nil)
 	case errors.Is(err, ErrPayloadTooLarge):
 		writeJSONError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", err.Error(), nil)
+	case errors.Is(err, ErrStorageQuotaExceeded):
+		writeJSONError(w, http.StatusInsufficientStorage, "STORAGE_QUOTA_EXCEEDED", err.Error(), nil)
+	case errors.Is(err, ErrSignedLinkInvalid), errors.Is(err, ErrDownloadDenied):
+		writeJSONError(w, http.StatusForbidden, "DOWNLOAD_DENIED", err.Error(), nil)
+	case errors.Is(err, ErrStorageUnavailable):
+		writeJSONError(w, http.StatusBadGateway, "STORAGE_UNAVAILABLE", err.Error(), nil)
+	case errors.Is(err, ErrStorageIntegrity):
+		writeJSONError(w, http.StatusInternalServerError, "STORAGE_INTEGRITY", err.Error(), nil)
+	case errors.Is(err, ErrOverloaded):
+		writeJSONError(w, http.StatusTooManyRequests, "OVERLOADED", err.Error(), nil)
 	case errors.Is(err, ErrAuditFailed):
 		writeJSONError(w, http.StatusInternalServerError, "AUDIT_FAILURE", err.Error(), nil)
 	default:

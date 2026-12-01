@@ -1,18 +1,43 @@
 package admin
 
 import (
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"html"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 //go:embed assets/*
 var embeddedAssets embed.FS
+
+var embeddedAssetVerOnce = sync.OnceValues(func() (string, string) {
+	hashOf := func(path string) string {
+		raw, err := embeddedAssets.ReadFile(path)
+		if err != nil {
+			return "v14"
+		}
+		sum := sha256.Sum256(raw)
+		return hex.EncodeToString(sum[:6])
+	}
+	return hashOf("assets/admin.css"), hashOf("assets/admin.js")
+})
+
+func adminCSSHref(prefix string) string {
+	cssVer, _ := embeddedAssetVerOnce()
+	return fmt.Sprintf("%s/assets/admin.css?ver=%s", html.EscapeString(prefix), cssVer)
+}
+
+func adminJSSrc(prefix string) string {
+	_, jsVer := embeddedAssetVerOnce()
+	return fmt.Sprintf("%s/assets/admin.js?ver=%s", html.EscapeString(prefix), jsVer)
+}
 
 type uiBreadcrumb struct {
 	Label string
@@ -43,10 +68,13 @@ type uiLayoutContext struct {
 	PendingComments  int
 	Resources        []ResourceSpec
 	ContentDefs      []ContentTypeSpec
+	Taxonomies       []TaxonomySpec
+	OptionsPages     []OptionsPageSpec
 	UserPrefs        ScreenPreference
 	ScreenKey        string
 	ScreenColumns    []FieldOption
 	ScreenWidgets    []FieldOption
+	ScreenMetaBoxes  []FieldOption
 	HelpTabs         []uiHelpTab
 	CanEditPosts     bool
 	CanEditPages     bool
@@ -58,21 +86,50 @@ type uiLayoutContext struct {
 	CanCreateUsers   bool
 	CanManageOpts    bool
 	CanTools         bool
+	CanPlugins       bool
 	IsBlockEditor    bool
 	EditorFullscreen bool
+	SessionEpoch     int
+	// V10 operator environment + edge cache indicators (#wp-admin-bar-rg-env / #wp-admin-bar-rg-cache).
+	EnvSlug        string
+	EnvName        string
+	EnvStaging     bool
+	EdgeCacheLabel string
+	// V13 & V14 Native WordPress Updates, Plugins badge, dynamic menus, and admin proverb notices.
+	TotalUpdatesCount  int
+	PluginUpdatesCount int
+	PluginMenus        []PluginMenuEntry
+	PluginAdminNotices []string
+	// V16 Admin Back-Office White-Labeling & Accessibility Mode
+	WhiteLabel         AdminWhiteLabelConfig
+	AdminThemeVersion  string
+	BrandEmblemHTML    string
+	MySitesToolbarHTML string
+	MaintenanceBarHTML string
+}
+
+// LoginDemoPersona describes a 1-click sign-in persona button rendered below wp-login.php in showcase/demo apps.
+type LoginDemoPersona struct {
+	Label  string
+	Fields map[string]string
 }
 
 // LoginViewOptions configures the clean-room wp-login.php sign-in screen.
 type LoginViewOptions struct {
-	BrandTitle       string
-	SiteURL          string
-	AssetsPrefix     string
-	ActionURL        string
-	Username         string
-	ErrorMessage     string
-	InfoMessage      string
-	CSRFToken        string
-	ShowDemoPersonas bool
+	BrandTitle        string
+	SiteURL           string
+	AssetsPrefix      string
+	ActionURL         string
+	RegisterURL       string
+	Username          string
+	ErrorMessage      string
+	InfoMessage       string
+	CSRFToken         string
+	CSRFTokenField    string // Defaults to "_csrf"
+	ShowDemoPersonas  bool
+	DemoPersonas      []LoginDemoPersona
+	BrandEmblemSVG    string // Optional white-label emblem SVG
+	HideRawGoBranding bool
 }
 
 // RenderLoginPageHTML renders a standalone clean-room wp-login.php 1:1 sign-in document.
@@ -95,13 +152,22 @@ func RenderLoginPageHTML(opts LoginViewOptions) string {
 	}
 
 	var b strings.Builder
-	b.WriteString(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`)
-	fmt.Fprintf(&b, `<title>Log In &lsaquo; %s &mdash; RawGo</title>`, html.EscapeString(brand))
-	fmt.Fprintf(&b, `<link rel="stylesheet" href="%s/assets/admin.css">`, html.EscapeString(assetsPrefix))
+	b.WriteString(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">`)
+	if opts.HideRawGoBranding {
+		fmt.Fprintf(&b, `<title>Log In &lsaquo; %s</title>`, html.EscapeString(brand))
+	} else {
+		fmt.Fprintf(&b, `<title>Log In &lsaquo; %s &mdash; RawGo</title>`, html.EscapeString(brand))
+	}
+	fmt.Fprintf(&b, `<link rel="stylesheet" href="%s">`, adminCSSHref(assetsPrefix))
+	fmt.Fprintf(&b, `<link rel="stylesheet" href="%s/assets/admin-theme.css">`, html.EscapeString(assetsPrefix))
 	b.WriteString(`</head><body class="login wp-core-ui">`)
 	b.WriteString(`<div id="login">`)
+	emblem := SanitizeBrandSVG(opts.BrandEmblemSVG)
+	if emblem == "" {
+		emblem = rawgoBrandEmblemSVG(84)
+	}
 	fmt.Fprintf(&b, `<h1><a href="%s" aria-label="%s">%s</a></h1>`,
-		html.EscapeString(siteURL), html.EscapeString(brand), rawgoBrandEmblemSVG(84))
+		html.EscapeString(siteURL), html.EscapeString(brand), emblem)
 
 	if strings.TrimSpace(opts.ErrorMessage) != "" {
 		fmt.Fprintf(&b, `<div id="login_error" role="alert"><strong>Error:</strong> %s</div>`, html.EscapeString(opts.ErrorMessage))
@@ -110,9 +176,13 @@ func RenderLoginPageHTML(opts LoginViewOptions) string {
 		fmt.Fprintf(&b, `<p class="message">%s</p>`, html.EscapeString(opts.InfoMessage))
 	}
 
+	csrfField := strings.TrimSpace(opts.CSRFTokenField)
+	if csrfField == "" {
+		csrfField = "_csrf"
+	}
 	fmt.Fprintf(&b, `<form name="loginform" id="loginform" action="%s" method="post">`, html.EscapeString(actionURL))
 	if opts.CSRFToken != "" {
-		fmt.Fprintf(&b, `<input type="hidden" name="_csrf" value="%s">`, html.EscapeString(opts.CSRFToken))
+		fmt.Fprintf(&b, `<input type="hidden" name="%s" value="%s">`, html.EscapeString(csrfField), html.EscapeString(opts.CSRFToken))
 	}
 	b.WriteString(`<p><label for="user_login">Username or Email Address</label>`)
 	fmt.Fprintf(&b, `<input type="text" name="log" id="user_login" class="input" value="%s" size="20" autocapitalize="off" autocomplete="username" required></p>`,
@@ -125,10 +195,31 @@ func RenderLoginPageHTML(opts LoginViewOptions) string {
 	b.WriteString(`<p class="submit"><input type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large" value="Log In"></p>`)
 	b.WriteString(`</form>`)
 
+	if strings.TrimSpace(opts.RegisterURL) != "" {
+		fmt.Fprintf(&b, `<p id="nav"><a href="%s">Register</a></p>`, html.EscapeString(opts.RegisterURL))
+	}
 	fmt.Fprintf(&b, `<p id="backtoblog"><a href="%s">&larr; Go to %s</a></p>`,
 		html.EscapeString(siteURL), html.EscapeString(brand))
 
-	if opts.ShowDemoPersonas {
+	if len(opts.DemoPersonas) > 0 {
+		b.WriteString(`<details class="rg-login-personas"><summary>Demo Operator Personas</summary><div class="rg-login-persona-row">`)
+		for _, dp := range opts.DemoPersonas {
+			fmt.Fprintf(&b, `<form method="post" action="%s">`, html.EscapeString(actionURL))
+			if opts.CSRFToken != "" {
+				fmt.Fprintf(&b, `<input type="hidden" name="%s" value="%s">`, html.EscapeString(csrfField), html.EscapeString(opts.CSRFToken))
+			}
+			keys := make([]string, 0, len(dp.Fields))
+			for k := range dp.Fields {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				fmt.Fprintf(&b, `<input type="hidden" name="%s" value="%s">`, html.EscapeString(k), html.EscapeString(dp.Fields[k]))
+			}
+			fmt.Fprintf(&b, `<button type="submit" class="button button-small">%s</button></form>`, html.EscapeString(dp.Label))
+		}
+		b.WriteString(`</div></details>`)
+	} else if opts.ShowDemoPersonas {
 		b.WriteString(`<details class="rg-login-personas"><summary>Demo Operator Personas</summary><div class="rg-login-persona-row">`)
 		for _, pair := range [][2]string{
 			{"admin", "Administrator"},
@@ -144,7 +235,7 @@ func RenderLoginPageHTML(opts LoginViewOptions) string {
 	}
 
 	b.WriteString(`</div>`)
-	fmt.Fprintf(&b, `<script type="module" src="%s/assets/admin.js"></script>`, html.EscapeString(assetsPrefix))
+	fmt.Fprintf(&b, `<script type="module" src="%s"></script>`, adminJSSrc(assetsPrefix))
 	b.WriteString(`</body></html>`)
 	return b.String()
 }
@@ -221,6 +312,7 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 	canCats := ctx.CanManageCats || !hasCaps
 	canCmts := ctx.CanModerateCmts || !hasCaps
 	canTheme := ctx.CanThemeOpts || !hasCaps
+	canPlugins := ctx.CanPlugins || !hasCaps
 	canUsers := ctx.CanListUsers || !hasCaps
 	canTools := ctx.CanTools || !hasCaps
 	canOpts := ctx.CanManageOpts || !hasCaps
@@ -242,10 +334,18 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 		m.WriteString(`</li>`)
 	}
 
-	// 1. Dashboard
-	dashActive := ctx.ActiveNav == "dashboard" || ctx.ActiveNav == "analytics"
+	// 1. Dashboard (Home + Updates)
+	dashActive := ctx.ActiveNav == "dashboard" || ctx.ActiveNav == "update-core" || ctx.ActiveNav == "analytics"
 	dashSubs := []wpSubItem{{Label: "Home", URL: ctx.Prefix, Current: ctx.ActiveNav == "dashboard"}}
 	if ctx.EnableCMS {
+		if canOpts {
+			dashSubs = append(dashSubs, wpSubItem{
+				Label:   "Updates",
+				URL:     ctx.Prefix + "/update-core",
+				Current: ctx.ActiveNav == "update-core",
+				Badge:   ctx.TotalUpdatesCount,
+			})
+		}
 		dashSubs = append(dashSubs, wpSubItem{Label: "Privacy Analytics", URL: ctx.Prefix + "/analytics", Current: ctx.ActiveNav == "analytics"})
 	}
 	addGroup("menu-dashboard", "dashboard", "Dashboard", ctx.Prefix, dashActive, 0, dashSubs)
@@ -255,9 +355,10 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 
 		// 2. Posts
 		if canPosts {
-			postsActive := ctx.ActiveNav == "cms:post" || strings.HasPrefix(ctx.ActiveNav, "taxonomy:")
+			postsActive := ctx.ActiveNav == "cms:post" || ctx.ActiveNav == "dataviews" || ctx.ActiveNav == "taxonomy:category" || ctx.ActiveNav == "taxonomy:tag"
 			postSubs := []wpSubItem{
 				{Label: "All Posts", URL: ctx.Prefix + "/cms/post", Current: ctx.ActiveNav == "cms:post" && !strings.HasSuffix(ctx.CurrentURL, "/new")},
+				{Label: "DataViews", URL: ctx.Prefix + "/dataviews?dataset=cms:post", Current: ctx.ActiveNav == "dataviews"},
 				{Label: "Add New Post", URL: ctx.Prefix + "/cms/post/new", Current: strings.Contains(ctx.CurrentURL, "/cms/post/new")},
 			}
 			if canCats {
@@ -265,16 +366,32 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 					wpSubItem{Label: "Categories", URL: ctx.Prefix + "/taxonomies?taxonomy=category", Current: ctx.ActiveNav == "taxonomy:category"},
 					wpSubItem{Label: "Tags", URL: ctx.Prefix + "/taxonomies?taxonomy=tag", Current: ctx.ActiveNav == "taxonomy:tag"},
 				)
+				for _, tx := range ctx.Taxonomies {
+					if tx.Slug != "category" && tx.Slug != "tag" && slices.Contains(tx.ObjectTypes, "post") {
+						if ctx.ActiveNav == "taxonomy:"+tx.Slug {
+							postsActive = true
+						}
+						postSubs = append(postSubs, wpSubItem{
+							Label:   tx.Title,
+							URL:     ctx.Prefix + "/taxonomies?taxonomy=" + url.QueryEscape(tx.Slug),
+							Current: ctx.ActiveNav == "taxonomy:"+tx.Slug,
+						})
+					}
+				}
 			}
 			addGroup("menu-posts", "post", "Posts", ctx.Prefix+"/cms/post", postsActive, 0, postSubs)
 		}
 
 		// 3. Media
 		if canMedia {
-			mediaActive := ctx.ActiveNav == "media"
+			mediaActive := ctx.ActiveNav == "media" || ctx.ActiveNav == "media:new" || ctx.ActiveNav == "media-folders" || ctx.ActiveNav == "document-libraries"
+			libActive := ctx.ActiveNav == "media"
+			newMediaActive := ctx.ActiveNav == "media:new" || (libActive && strings.Contains(ctx.CurrentURL, "upload=1"))
 			addGroup("menu-media", "media", "Media", ctx.Prefix+"/media", mediaActive, 0, []wpSubItem{
-				{Label: "Library", URL: ctx.Prefix + "/media", Current: mediaActive && !strings.Contains(ctx.CurrentURL, "upload=1")},
-				{Label: "Add New Media File", URL: ctx.Prefix + "/media?upload=1", Current: mediaActive && strings.Contains(ctx.CurrentURL, "upload=1")},
+				{Label: "Library", URL: ctx.Prefix + "/media", Current: libActive && !strings.Contains(ctx.CurrentURL, "upload=1")},
+				{Label: "Add New Media File", URL: ctx.Prefix + "/media/new", Current: newMediaActive},
+				{Label: "Folders & Smart Views", URL: ctx.Prefix + "/media-folders", Current: ctx.ActiveNav == "media-folders"},
+				{Label: "Document Libraries", URL: ctx.Prefix + "/document-libraries", Current: ctx.ActiveNav == "document-libraries"},
 			})
 		}
 
@@ -287,25 +404,75 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 			})
 		}
 
-		// 5. Custom Post Types
+		// 5. Custom Post Types (with custom icons, attached taxonomies & CPT sub-options pages)
 		for _, ct := range ctx.ContentDefs {
-			if ct.Slug == "post" || ct.Slug == "page" {
+			if ct.Slug == "post" || ct.Slug == "page" || !boolPtrOrTrue(ct.ShowInMenu) {
 				continue
 			}
 			if !canPosts {
 				continue
 			}
 			sing := singularName(ct.SingularTitle, ct.Title)
+			menuLbl := ct.MenuLabel
+			if strings.TrimSpace(menuLbl) == "" {
+				menuLbl = ct.Title
+			}
+			iconKind := ct.MenuIcon
+			if strings.TrimSpace(iconKind) == "" {
+				iconKind = "cpt"
+			}
 			cptActive := ctx.ActiveNav == "cms:"+ct.Slug
-			addGroup("menu-posts-"+ct.Slug, "cpt", ct.Title, ctx.Prefix+"/cms/"+ct.Slug, cptActive, 0, []wpSubItem{
+			cptSubs := []wpSubItem{
 				{Label: "All " + ct.Title, URL: ctx.Prefix + "/cms/" + ct.Slug, Current: cptActive && !strings.HasSuffix(ctx.CurrentURL, "/new")},
 				{Label: "Add New " + sing, URL: ctx.Prefix + "/cms/" + ct.Slug + "/new", Current: strings.Contains(ctx.CurrentURL, "/cms/"+ct.Slug+"/new")},
-			})
+			}
+			if canCats {
+				for _, tx := range ctx.Taxonomies {
+					if slices.Contains(tx.ObjectTypes, ct.Slug) || slices.Contains(ct.Taxonomies, tx.Slug) {
+						if tx.Slug != "category" && tx.Slug != "tag" && ctx.ActiveNav == "taxonomy:"+tx.Slug {
+							cptActive = true
+						}
+						cptSubs = append(cptSubs, wpSubItem{
+							Label:   tx.Title,
+							URL:     ctx.Prefix + "/taxonomies?taxonomy=" + url.QueryEscape(tx.Slug),
+							Current: ctx.ActiveNav == "taxonomy:"+tx.Slug,
+						})
+					}
+				}
+			}
+			if canOpts {
+				for _, op := range ctx.OptionsPages {
+					if op.ParentSlug == "cms:"+ct.Slug || op.ParentSlug == ct.Slug {
+						if ctx.ActiveNav == "options:"+op.Slug {
+							cptActive = true
+						}
+						cptSubs = append(cptSubs, wpSubItem{
+							Label:   op.MenuTitle,
+							URL:     ctx.Prefix + "/options/" + op.Slug,
+							Current: ctx.ActiveNav == "options:"+op.Slug,
+						})
+					}
+				}
+			}
+			addGroup("menu-posts-"+ct.Slug, iconKind, menuLbl, ctx.Prefix+"/cms/"+ct.Slug, cptActive, 0, cptSubs)
 		}
 
 		// 6. Comments
 		if canCmts {
 			addGroup("menu-comments", "comments", "Comments", ctx.Prefix+"/comments", ctx.ActiveNav == "comments", ctx.PendingComments, nil)
+		}
+
+		// 6b. Bookings, Appointments, Calendars & Events OS
+		if canPosts {
+			bkActive := strings.HasPrefix(ctx.ActiveNav, "booking:")
+			addGroup("menu-booking", "calendar", "Bookings & Events", ctx.Prefix+"/booking", bkActive, 0, []wpSubItem{
+				{Label: "Calendar Workspace", URL: ctx.Prefix + "/booking", Current: ctx.ActiveNav == "booking:calendar"},
+				{Label: "Availability & Shifts", URL: ctx.Prefix + "/booking/availability", Current: ctx.ActiveNav == "booking:availability"},
+				{Label: "Services & Links", URL: ctx.Prefix + "/booking/services", Current: ctx.ActiveNav == "booking:services"},
+				{Label: "Events & Seating", URL: ctx.Prefix + "/booking/events", Current: ctx.ActiveNav == "booking:events"},
+				{Label: "QR Check-In Desk", URL: ctx.Prefix + "/booking/checkin", Current: ctx.ActiveNav == "booking:checkin"},
+				{Label: "Analytics", URL: ctx.Prefix + "/booking/analytics", Current: ctx.ActiveNav == "booking:analytics"},
+			})
 		}
 	}
 
@@ -313,11 +480,50 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 
 	// 7. Appearance
 	if ctx.EnableCMS && canTheme {
-		appActive := ctx.ActiveNav == "themes" || ctx.ActiveNav == "menus"
-		addGroup("menu-appearance", "appearance", "Appearance", ctx.Prefix+"/themes", appActive, 0, []wpSubItem{
+		appActive := ctx.ActiveNav == "themes" || ctx.ActiveNav == "site-editor" || ctx.ActiveNav == "global-styles" || ctx.ActiveNav == "customize" ||
+			ctx.ActiveNav == "widgets" || ctx.ActiveNav == "menus" || ctx.ActiveNav == "navigation" || ctx.ActiveNav == "patterns" || ctx.ActiveNav == "synced-blocks" || ctx.ActiveNav == "fonts" ||
+			ctx.ActiveNav == "theme-editor" || ctx.ActiveNav == "white-label" || strings.HasPrefix(ctx.ActiveNav, "appearance:plugin:")
+		appSubs := []wpSubItem{
 			{Label: "Themes", URL: ctx.Prefix + "/themes", Current: ctx.ActiveNav == "themes"},
+			{Label: "Editor", URL: ctx.Prefix + "/site-editor", Current: ctx.ActiveNav == "site-editor"},
+			{Label: "Global Styles", URL: ctx.Prefix + "/global-styles", Current: ctx.ActiveNav == "global-styles"},
+			{Label: "Customize", URL: ctx.Prefix + "/customize", Current: ctx.ActiveNav == "customize"},
+			{Label: "Widgets", URL: ctx.Prefix + "/widgets", Current: ctx.ActiveNav == "widgets"},
 			{Label: "Menus", URL: ctx.Prefix + "/menus", Current: ctx.ActiveNav == "menus"},
-		})
+			{Label: "Navigation", URL: ctx.Prefix + "/navigation", Current: ctx.ActiveNav == "navigation"},
+			{Label: "Patterns", URL: ctx.Prefix + "/patterns", Current: ctx.ActiveNav == "patterns"},
+			{Label: "Synced Blocks", URL: ctx.Prefix + "/synced-blocks", Current: ctx.ActiveNav == "synced-blocks"},
+			{Label: "Fonts", URL: ctx.Prefix + "/fonts", Current: ctx.ActiveNav == "fonts"},
+		}
+		if canOpts {
+			appSubs = append(appSubs,
+				wpSubItem{Label: "Theme File Editor", URL: ctx.Prefix + "/theme-editor", Current: ctx.ActiveNav == "theme-editor"},
+				wpSubItem{Label: "Admin Branding", URL: ctx.Prefix + "/white-label", Current: ctx.ActiveNav == "white-label"},
+			)
+		}
+		for _, pm := range ctx.PluginMenus {
+			if pm.ParentSlug == "appearance" {
+				cur := ctx.ActiveNav == "appearance:plugin:"+pm.PluginSlug
+				if cur {
+					appActive = true
+				}
+				appSubs = append(appSubs, wpSubItem{Label: pm.Title, URL: pm.URL, Current: cur})
+			}
+		}
+		addGroup("menu-appearance", "appearance", "Appearance", ctx.Prefix+"/themes", appActive, 0, appSubs)
+	}
+
+	// 8. Plugins (Native WordPress position: directly below Appearance and above Users)
+	if canPlugins {
+		plgActive := ctx.ActiveNav == "plugins" || ctx.ActiveNav == "plugins:install" || ctx.ActiveNav == "plugin-editor"
+		plgSubs := []wpSubItem{
+			{Label: "Installed Plugins", URL: ctx.Prefix + "/plugins", Current: ctx.ActiveNav == "plugins"},
+			{Label: "Add New Plugin", URL: ctx.Prefix + "/plugins/install", Current: ctx.ActiveNav == "plugins:install"},
+		}
+		if canOpts {
+			plgSubs = append(plgSubs, wpSubItem{Label: "Plugin File Editor", URL: ctx.Prefix + "/plugin-editor", Current: ctx.ActiveNav == "plugin-editor"})
+		}
+		addGroup("menu-plugins", "plugins", "Plugins", ctx.Prefix+"/plugins", plgActive, ctx.PluginUpdatesCount, plgSubs)
 	}
 
 	// 8. Users / Profile
@@ -346,7 +552,22 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 			{Label: "Import", URL: ctx.Prefix + "/tools/import", Current: ctx.ActiveNav == "tools:import"},
 			{Label: "Export", URL: ctx.Prefix + "/tools/export", Current: ctx.ActiveNav == "tools:export"},
 			{Label: "Site Health", URL: ctx.Prefix + "/tools/site-health", Current: ctx.ActiveNav == "tools:site-health"},
-			{Label: "Audit Trail", URL: ctx.Prefix + "/audit", Current: ctx.ActiveNav == "audit"},
+			{Label: "Cron Events", URL: ctx.Prefix + "/tools/cron", Current: ctx.ActiveNav == "tools:cron"},
+			{Label: "Maintenance & Recovery", URL: ctx.Prefix + "/tools/maintenance", Current: ctx.ActiveNav == "tools:maintenance"},
+			{Label: "Search & Replace", URL: ctx.Prefix + "/tools/search-replace", Current: ctx.ActiveNav == "tools:search-replace"},
+		}
+		if canOpts && ctx.EnableCMS {
+			tSubs = append(tSubs,
+				wpSubItem{Label: "Export Personal Data", URL: ctx.Prefix + "/tools/export-personal-data", Current: ctx.ActiveNav == "tools:export-personal-data"},
+				wpSubItem{Label: "Erase Personal Data", URL: ctx.Prefix + "/tools/erase-personal-data", Current: ctx.ActiveNav == "tools:erase-personal-data"},
+			)
+		}
+		tSubs = append(tSubs, wpSubItem{Label: "Audit Trail", URL: ctx.Prefix + "/audit", Current: ctx.ActiveNav == "audit"})
+		if canOpts && ctx.EnableCMS {
+			tSubs = append(tSubs,
+				wpSubItem{Label: "Backups & Continuity", URL: ctx.Prefix + "/tools-backups", Current: ctx.ActiveNav == "tools:backups"},
+				wpSubItem{Label: "Staging & Cloning", URL: ctx.Prefix + "/tools-staging", Current: ctx.ActiveNav == "tools:staging"},
+			)
 		}
 		if canOpts {
 			if ctx.EnableCMS {
@@ -357,20 +578,86 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 			}
 			tSubs = append(tSubs, wpSubItem{Label: "Webhooks", URL: ctx.Prefix + "/webhooks", Current: ctx.ActiveNav == "webhooks"})
 		}
+		for _, pm := range ctx.PluginMenus {
+			if pm.ParentSlug == "tools" {
+				cur := ctx.ActiveNav == "tools:plugin:"+pm.PluginSlug
+				if cur {
+					tActive = true
+				}
+				tSubs = append(tSubs, wpSubItem{Label: pm.Title, URL: pm.URL, Current: cur})
+			}
+		}
 		addGroup("menu-tools", "tools", "Tools", ctx.Prefix+"/tools", tActive, 0, tSubs)
 	}
 
-	// 10. Settings
+	// 10. Settings + sub-menu Options Pages + Active Plugin Settings Pages + Top-Level Custom Fields (ACF/CPT Studio)
 	if canOpts {
 		sActive := strings.HasPrefix(ctx.ActiveNav, "settings")
-		addGroup("menu-settings", "settings", "Settings", ctx.Prefix+"/settings?group=general", sActive, 0, []wpSubItem{
+		sSubs := []wpSubItem{
 			{Label: "General", URL: ctx.Prefix + "/settings?group=general", Current: ctx.ActiveNav == "settings:general" || ctx.ActiveNav == "settings"},
 			{Label: "Writing", URL: ctx.Prefix + "/settings?group=writing", Current: ctx.ActiveNav == "settings:writing"},
 			{Label: "Reading", URL: ctx.Prefix + "/settings?group=reading", Current: ctx.ActiveNav == "settings:reading"},
 			{Label: "Discussion", URL: ctx.Prefix + "/settings?group=discussion", Current: ctx.ActiveNav == "settings:discussion"},
 			{Label: "Media", URL: ctx.Prefix + "/settings?group=media", Current: ctx.ActiveNav == "settings:media"},
 			{Label: "Permalinks", URL: ctx.Prefix + "/settings?group=permalinks", Current: ctx.ActiveNav == "settings:permalinks"},
-		})
+		}
+		if ctx.EnableCMS {
+			sSubs = append(sSubs,
+				wpSubItem{Label: "Privacy", URL: ctx.Prefix + "/privacy", Current: ctx.ActiveNav == "settings:privacy"},
+				wpSubItem{Label: "Storage & CDN", URL: ctx.Prefix + "/settings-storage", Current: ctx.ActiveNav == "settings:storage"},
+				wpSubItem{Label: "Performance & Edge Cache", URL: ctx.Prefix + "/settings-performance", Current: ctx.ActiveNav == "settings:performance"},
+			)
+		}
+		for _, op := range ctx.OptionsPages {
+			if op.ParentSlug == "settings" {
+				if ctx.ActiveNav == "options:"+op.Slug {
+					sActive = true
+				}
+				sSubs = append(sSubs, wpSubItem{
+					Label:   op.MenuTitle,
+					URL:     ctx.Prefix + "/options/" + op.Slug,
+					Current: ctx.ActiveNav == "options:"+op.Slug,
+				})
+			}
+		}
+		for _, pm := range ctx.PluginMenus {
+			if pm.ParentSlug == "settings" {
+				cur := ctx.ActiveNav == "settings:plugin:"+pm.PluginSlug
+				if cur {
+					sActive = true
+				}
+				sSubs = append(sSubs, wpSubItem{Label: pm.Title, URL: pm.URL, Current: cur})
+			}
+		}
+		addGroup("menu-settings", "settings", "Settings", ctx.Prefix+"/settings?group=general", sActive, 0, sSubs)
+
+		for _, pm := range ctx.PluginMenus {
+			if pm.ParentSlug == "" {
+				pCur := ctx.ActiveNav == "plugin:"+pm.PluginSlug
+				addGroup("menu-plugin-"+pm.PluginSlug, pm.Icon, pm.Title, pm.URL, pCur, 0, nil)
+			}
+		}
+
+		if ctx.EnableCMS {
+			for _, op := range ctx.OptionsPages {
+				if op.ParentSlug == "" {
+					opActive := ctx.ActiveNav == "options:"+op.Slug
+					addGroup("menu-options-"+op.Slug, op.Icon, op.MenuTitle, ctx.Prefix+"/options/"+op.Slug, opActive, 0, nil)
+				}
+			}
+
+			acfActive := strings.HasPrefix(ctx.ActiveNav, "acf:")
+			addGroup("menu-acf", "acf", "Custom Fields", ctx.Prefix+"/acf/field-groups", acfActive, 0, []wpSubItem{
+				{Label: "Field Groups", URL: ctx.Prefix + "/acf/field-groups", Current: ctx.ActiveNav == "acf:field-groups"},
+				{Label: "Add New", URL: ctx.Prefix + "/acf/field-groups/new", Current: ctx.ActiveNav == "acf:field-groups:new"},
+				{Label: "Post Types", URL: ctx.Prefix + "/acf/post-types", Current: ctx.ActiveNav == "acf:post-types"},
+				{Label: "Taxonomies", URL: ctx.Prefix + "/acf/taxonomies", Current: ctx.ActiveNav == "acf:taxonomies"},
+				{Label: "Options Pages", URL: ctx.Prefix + "/acf/options-pages", Current: ctx.ActiveNav == "acf:options-pages"},
+				{Label: "Front-End Forms", URL: ctx.Prefix + "/acf/forms", Current: ctx.ActiveNav == "acf:forms"},
+				{Label: "Schema Graph", URL: ctx.Prefix + "/acf/schema-graph", Current: ctx.ActiveNav == "acf:schema-graph"},
+				{Label: "Tools & Migrations", URL: ctx.Prefix + "/acf/tools", Current: ctx.ActiveNav == "acf:tools"},
+			})
+		}
 	}
 
 	// 11. Registered Nova-style Back-Office Resources
@@ -402,6 +689,9 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 
 func renderNoticesHTML(ctx uiLayoutContext) string {
 	var b strings.Builder
+	for _, proverb := range ctx.PluginAdminNotices {
+		fmt.Fprintf(&b, `<p class="rg-hello-rawgo-proverb" role="note">%s</p>`, html.EscapeString(proverb))
+	}
 	if ctx.FlashMsg != "" {
 		b.WriteString(`<div class="notice notice-success is-dismissible" role="status"><p>`)
 		b.WriteString(html.EscapeString(ctx.FlashMsg))
@@ -423,7 +713,7 @@ func renderNoticesHTML(ctx uiLayoutContext) string {
 }
 
 func renderScreenMetaHTML(ctx uiLayoutContext) string {
-	hasScreenOpts := ctx.ScreenKey != "" && (len(ctx.ScreenColumns) > 0 || len(ctx.ScreenWidgets) > 0 || ctx.ScreenKey != "dashboard")
+	hasScreenOpts := ctx.ScreenKey != "" && (len(ctx.ScreenColumns) > 0 || len(ctx.ScreenWidgets) > 0 || len(ctx.ScreenMetaBoxes) > 0 || ctx.ScreenKey != "dashboard")
 	hasHelp := len(ctx.HelpTabs) > 0
 	if !hasScreenOpts && !hasHelp {
 		// Provide lightweight contextual Help tab by default matching WordPress screens
@@ -446,6 +736,7 @@ func renderScreenMetaHTML(ctx uiLayoutContext) string {
 				}
 				viewPref.HiddenColumns = sv.HiddenColumns
 				viewPref.HiddenWidgets = sv.HiddenWidgets
+				viewPref.HiddenMetaBoxes = sv.HiddenMetaBoxes
 			}
 		}
 		b.WriteString(`<div id="screen-options-wrap" class="rg-screen-meta-panel" hidden>`)
@@ -476,7 +767,19 @@ func renderScreenMetaHTML(ctx uiLayoutContext) string {
 			}
 			b.WriteString(`</div>`)
 		}
-		if ctx.ScreenKey != "dashboard" {
+		if len(ctx.ScreenMetaBoxes) > 0 {
+			b.WriteString(`<h5>Meta Boxes</h5><div class="metabox-prefs">`)
+			for _, mb := range ctx.ScreenMetaBoxes {
+				chk := " checked"
+				if slices.Contains(viewPref.HiddenMetaBoxes, mb.Value) {
+					chk = ""
+				}
+				fmt.Fprintf(&b, `<input type="hidden" name="all_metaboxes" value="%s"><label><input type="checkbox" name="visible_metaboxes" value="%s"%s> %s</label>`,
+					html.EscapeString(mb.Value), html.EscapeString(mb.Value), chk, html.EscapeString(mb.Label))
+			}
+			b.WriteString(`</div>`)
+		}
+		if ctx.ScreenKey != "dashboard" && len(ctx.ScreenMetaBoxes) == 0 {
 			b.WriteString(`<h5>Pagination</h5><div class="metabox-prefs">`)
 			fmt.Fprintf(&b, `<label for="rg-screen-per-page">Number of items per page:</label> <input type="number" class="small-text" id="rg-screen-per-page" name="per_page" min="1" max="200" value="%d">`,
 				viewPref.PerPage)
@@ -505,22 +808,69 @@ func renderScreenMetaHTML(ctx uiLayoutContext) string {
 }
 
 func renderShellHTML(ctx uiLayoutContext, bodyHTML string) string {
-	var b strings.Builder
-	b.WriteString(`<!DOCTYPE html><html lang="en" class="wp-toolbar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`)
-	fmt.Fprintf(&b, `<title>%s &lsaquo; %s &mdash; RawGo</title>`, html.EscapeString(ctx.PageTitle), html.EscapeString(ctx.BrandTitle))
-	fmt.Fprintf(&b, `<link rel="stylesheet" href="%s/assets/admin.css">`, html.EscapeString(ctx.Prefix))
-	b.WriteString(`</head>`)
-
+	sdspaLayout := "wp-admin"
 	bodyClasses := "rg-admin-body wp-admin wp-core-ui"
 	if ctx.IsBlockEditor && ctx.EditorFullscreen {
+		sdspaLayout = "wp-fullscreen-editor"
 		bodyClasses += " is-fullscreen-mode"
 	}
+	adminMode := ctx.UserPrefs.AdminThemeMode
+	if adminMode == "" {
+		adminMode = ctx.WhiteLabel.DefaultThemeMode
+	}
+	adminMode = normalizeAdminThemeMode(adminMode)
+	colorSchemeMeta := "light"
+	switch adminMode {
+	case "dark":
+		colorSchemeMeta = "dark"
+	case "system":
+		colorSchemeMeta = "light dark"
+	}
+	density := "comfortable"
+	if ctx.UserPrefs.ListDensity == "compact" {
+		density = "compact"
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, `<!DOCTYPE html><html lang="en" class="wp-toolbar" data-sdspa="true" data-sdspa-layout="%s" data-rg-admin-mode="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`,
+		html.EscapeString(sdspaLayout), html.EscapeString(adminMode))
+	fmt.Fprintf(&b, `<meta name="color-scheme" content="%s">`, html.EscapeString(colorSchemeMeta))
+	if ctx.WhiteLabel.HideRawGoBranding {
+		fmt.Fprintf(&b, `<title>%s &lsaquo; %s</title>`, html.EscapeString(ctx.PageTitle), html.EscapeString(ctx.BrandTitle))
+	} else {
+		fmt.Fprintf(&b, `<title>%s &lsaquo; %s &mdash; RawGo</title>`, html.EscapeString(ctx.PageTitle), html.EscapeString(ctx.BrandTitle))
+	}
+	fmt.Fprintf(&b, `<meta name="sdspa-epoch" content="%d">`, ctx.SessionEpoch)
+	fmt.Fprintf(&b, `<link rel="stylesheet" href="%s">`, adminCSSHref(ctx.Prefix))
+	adminThemeHref := ctx.Prefix + "/assets/admin-theme.css"
+	themeSep := "?"
+	if ctx.Principal != nil && strings.TrimSpace(ctx.Principal.TenantID) != "" {
+		adminThemeHref += themeSep + "tenant=" + url.QueryEscape(strings.TrimSpace(ctx.Principal.TenantID))
+		themeSep = "&"
+	} else if strings.TrimSpace(ctx.WhiteLabel.TenantID) != "" {
+		adminThemeHref += themeSep + "tenant=" + url.QueryEscape(strings.TrimSpace(ctx.WhiteLabel.TenantID))
+		themeSep = "&"
+	}
+	if ctx.AdminThemeVersion != "" {
+		adminThemeHref += themeSep + "ver=" + url.QueryEscape(ctx.AdminThemeVersion)
+	}
+	fmt.Fprintf(&b, `<link rel="stylesheet" href="%s">`, html.EscapeString(adminThemeHref))
+	b.WriteString(`</head>`)
+
 	foldedAttr := ""
 	if ctx.UserPrefs.SidebarFolded {
 		foldedAttr = ` data-rg-sidebar-folded="true"`
 	}
-	fmt.Fprintf(&b, `<body class="%s" data-admin-prefix="%s" data-rg-csrf="%s"%s>`,
-		bodyClasses, html.EscapeString(ctx.Prefix), html.EscapeString(ctx.CSRFToken), foldedAttr)
+	uidAttr := ""
+	if ctx.Principal != nil && ctx.Principal.ID != "" {
+		uidAttr = fmt.Sprintf(` data-rg-user-id="%s"`, html.EscapeString(ctx.Principal.ID))
+	}
+	schemeAttr := ""
+	if sc := normalizeWPColorScheme(ctx.UserPrefs.AdminColorScheme); sc != "" && sc != "default" {
+		schemeAttr = fmt.Sprintf(` data-wp-color-scheme="%s"`, html.EscapeString(sc))
+	}
+	fmt.Fprintf(&b, `<body class="%s" data-admin-prefix="%s" data-rg-csrf="%s" data-rg-epoch="%d" data-sdspa-version="%s" data-rg-admin-mode="%s" data-rg-density="%s"%s%s%s>`,
+		bodyClasses, html.EscapeString(ctx.Prefix), html.EscapeString(ctx.CSRFToken), ctx.SessionEpoch, AdminSPAVersionValue, html.EscapeString(adminMode), html.EscapeString(density), uidAttr, foldedAttr, schemeAttr)
 	b.WriteString(`<a class="rg-skip-link" href="#rg-main-content">Skip to main content</a>`)
 
 	siteHref := strings.TrimSpace(ctx.SiteURL)
@@ -536,17 +886,38 @@ func renderShellHTML(ctx uiLayoutContext, bodyHTML string) string {
 		}
 	}
 
-	// Top Admin Bar (#wpadminbar)
-	b.WriteString(`<div id="wpadminbar" role="navigation" aria-label="Toolbar">`)
+	// Top Admin Bar (#wpadminbar — permanent across same-layout SDSPA swaps)
+	b.WriteString(`<div id="wpadminbar" role="navigation" aria-label="Toolbar" data-sdspa-permanent="wpadminbar">`)
 	b.WriteString(`<ul id="wp-admin-bar-root-default" class="ab-top-menu">`)
 	fmt.Fprintf(&b, `<li class="rg-mobile-menu-li"><button type="button" class="ab-item" data-rg-open-drawer="rg-mobile-nav" aria-controls="rg-mobile-nav" aria-expanded="false" aria-label="Menu">%s</button></li>`,
 		wpMenuSVG("menu"))
-	fmt.Fprintf(&b, `<li id="wp-admin-bar-wp-logo"><a class="ab-item" href="%s" aria-label="About RawGo">%s</a><ul class="ab-sub-wrapper"><li><a href="%s">About RawGo</a></li><li><a href="%s/tools/site-health">Site Health</a></li><li><a href="%s/delivery-console">Headless &amp; Syndication</a></li></ul></li>`,
-		html.EscapeString(ctx.Prefix), rawgoBrandEmblemSVG(20), html.EscapeString(ctx.Prefix), html.EscapeString(ctx.Prefix), html.EscapeString(ctx.Prefix))
+	emblemHTML := ctx.BrandEmblemHTML
+	if emblemHTML == "" {
+		emblemHTML = rawgoBrandEmblemSVG(20)
+	}
+	if ctx.WhiteLabel.HideRawGoBranding {
+		fmt.Fprintf(&b, `<li id="wp-admin-bar-wp-logo"><a class="ab-item" href="%s" aria-label="%s">%s</a><ul class="ab-sub-wrapper"><li><a href="%s/privacy">Privacy</a></li><li><a href="%s/tools/site-health">Site Health</a></li></ul></li>`,
+			html.EscapeString(ctx.Prefix), html.EscapeString(ctx.BrandTitle), emblemHTML, html.EscapeString(ctx.Prefix), html.EscapeString(ctx.Prefix))
+	} else {
+		fmt.Fprintf(&b, `<li id="wp-admin-bar-wp-logo"><a class="ab-item" href="%s/about" aria-label="About RawGo">%s</a><ul class="ab-sub-wrapper"><li><a href="%s/about">About RawGo</a></li><li><a href="%s/about?tab=credits">Credits</a></li><li><a href="%s/about?tab=freedoms">Freedoms</a></li><li><a href="%s/privacy">Privacy</a></li><li><a href="%s/tools/site-health">Site Health</a></li></ul></li>`,
+			html.EscapeString(ctx.Prefix), emblemHTML, html.EscapeString(ctx.Prefix), html.EscapeString(ctx.Prefix), html.EscapeString(ctx.Prefix), html.EscapeString(ctx.Prefix), html.EscapeString(ctx.Prefix))
+	}
+	if ctx.MySitesToolbarHTML != "" {
+		b.WriteString(ctx.MySitesToolbarHTML)
+	}
 	fmt.Fprintf(&b, `<li id="wp-admin-bar-site-name"><a class="ab-item" href="%s">%s<span class="ab-label">%s</span></a><ul class="ab-sub-wrapper"><li><a href="%s">Visit Site</a></li></ul></li>`,
 		html.EscapeString(siteHref), wpMenuSVG("home"), html.EscapeString(ctx.BrandTitle), html.EscapeString(siteHref))
 
 	if ctx.EnableCMS {
+		if ctx.CanManageOpts || ctx.Principal == nil || ctx.Principal.IsSuperAdmin {
+			if ctx.TotalUpdatesCount > 0 {
+				fmt.Fprintf(&b, `<li id="wp-admin-bar-updates"><a class="ab-item" href="%s/update-core" aria-label="%d updates available">%s<span class="ab-pending-count has-updates">%d</span></a></li>`,
+					html.EscapeString(ctx.Prefix), ctx.TotalUpdatesCount, wpMenuSVG("update"), ctx.TotalUpdatesCount)
+			} else {
+				fmt.Fprintf(&b, `<li id="wp-admin-bar-updates" hidden><a class="ab-item" href="%s/update-core" aria-label="0 updates available">%s<span class="ab-pending-count">0</span></a></li>`,
+					html.EscapeString(ctx.Prefix), wpMenuSVG("update"))
+			}
+		}
 		fmt.Fprintf(&b, `<li id="wp-admin-bar-comments"><a class="ab-item" href="%s/comments" aria-label="%d comments awaiting moderation">%s<span class="ab-pending-count">%d</span></a></li>`,
 			html.EscapeString(ctx.Prefix), ctx.PendingComments, wpMenuSVG("comments"), ctx.PendingComments)
 
@@ -577,6 +948,10 @@ func renderShellHTML(ctx uiLayoutContext, bodyHTML string) string {
 	b.WriteString(`</ul>`)
 
 	b.WriteString(`<ul id="wp-admin-bar-top-secondary" class="ab-top-menu ab-top-secondary">`)
+	if ctx.MaintenanceBarHTML != "" {
+		b.WriteString(ctx.MaintenanceBarHTML)
+	}
+	b.WriteString(v10AdminBarItemsHTML(ctx))
 	fmt.Fprintf(&b, `<li id="wp-admin-bar-my-account"><a class="ab-item" href="%s/profile"><span class="ab-label">Howdy, %s</span>%s</a><ul class="ab-sub-wrapper"><li><a href="%s/profile">%s</a></li><li><a href="%s/profile">Edit Profile</a></li><li><a href="/logout">Log Out</a></li></ul></li>`,
 		html.EscapeString(ctx.Prefix), html.EscapeString(displayName), wpMenuSVG("avatar"),
 		html.EscapeString(ctx.Prefix), html.EscapeString(displayName), html.EscapeString(ctx.Prefix))
@@ -585,12 +960,12 @@ func renderShellHTML(ctx uiLayoutContext, bodyHTML string) string {
 	// Left Admin Menu (#adminmenuback & #adminmenuwrap)
 	desktopMenuHTML, mobileMenuHTML := buildWPMenuItems(ctx)
 	b.WriteString(`<div id="adminmenuback" aria-hidden="true"></div>`)
-	b.WriteString(`<nav id="adminmenuwrap" aria-label="Main menu"><ul id="adminmenu">`)
+	b.WriteString(`<nav id="adminmenuwrap" aria-label="Main menu"><ul id="adminmenu" data-sdspa-outlet="adminmenu">`)
 	b.WriteString(desktopMenuHTML)
 	b.WriteString(`</ul></nav>`)
 
 	// Main Workspace (#wpcontent -> #wpbody -> #wpbody-content)
-	b.WriteString(`<div id="wpcontent"><div id="wpbody" role="main"><div id="wpbody-content">`)
+	b.WriteString(`<div id="wpcontent"><div id="wpbody" role="main"><div id="wpbody-content" data-sdspa-outlet="wpbody-content">`)
 	noticesHTML := renderNoticesHTML(ctx)
 	if ctx.IsBlockEditor {
 		b.WriteString(`<div id="rg-main-content" tabindex="-1">`)
@@ -612,8 +987,18 @@ func renderShellHTML(ctx uiLayoutContext, bodyHTML string) string {
 	b.WriteString(`<div class="clear"></div></div></div></div>`)
 
 	// Footer (#wpfooter)
-	fmt.Fprintf(&b, `<div id="wpfooter" role="contentinfo"><p id="footer-left">Thank you for creating with <a href="%s">%s</a>.</p><p id="footer-upgrade">RawGo Admin</p></div>`,
-		html.EscapeString(ctx.Prefix), html.EscapeString(ctx.BrandTitle))
+	footerLeft := fmt.Sprintf(`Thank you for creating with <a href="%s">%s</a>.`, html.EscapeString(ctx.Prefix), html.EscapeString(ctx.BrandTitle))
+	if strings.TrimSpace(ctx.WhiteLabel.FooterLeftText) != "" {
+		footerLeft = html.EscapeString(ctx.WhiteLabel.FooterLeftText)
+	}
+	footerRight := "RawGo Admin"
+	if strings.TrimSpace(ctx.WhiteLabel.FooterRightText) != "" {
+		footerRight = html.EscapeString(ctx.WhiteLabel.FooterRightText)
+	} else if ctx.WhiteLabel.HideRawGoBranding {
+		footerRight = html.EscapeString(ctx.BrandTitle)
+	}
+	fmt.Fprintf(&b, `<div id="wpfooter" role="contentinfo"><p id="footer-left">%s</p><p id="footer-upgrade">%s</p></div>`,
+		footerLeft, footerRight)
 
 	// Mobile Off-Canvas Drawer (<dialog id="rg-mobile-nav" closedby="any"> — native modal, no redundant role/aria-modal)
 	b.WriteString(`<dialog id="rg-mobile-nav" class="rg-drawer" aria-label="Mobile navigation" closedby="any">`)
@@ -635,11 +1020,31 @@ func renderShellHTML(ctx uiLayoutContext, bodyHTML string) string {
 	b.WriteString(`<div class="postbox-header"><h2 class="hndle">Confirm Action</h2></div>`)
 	b.WriteString(`<div class="inside"><p id="rg-confirm-message">Are you sure you want to proceed?</p><div class="rg-confirm-actions"><button type="button" id="rg-confirm-cancel" class="button" data-rg-close-dialog="rg-confirm-dialog">Cancel</button><button type="button" id="rg-confirm-accept" class="button rg-btn-danger">Delete Permanently</button></div></div>`)
 	b.WriteString(`</dialog>`)
+	if ctx.EnableCMS {
+		b.WriteString(RenderQuickCreateRelationalDialogHTML(ctx.Prefix, ctx.CSRFToken))
+	}
 
-	// Polite screen-reader live region for dynamic sort & post-interaction validation announcements
-	b.WriteString(`<div id="rg-a11y-announcer" class="visually-hidden" role="status" aria-live="polite"></div>`)
+	// Top-layer toast region (popover="manual" items) & polite screen-reader live region
+	b.WriteString(`<div id="rg-toast-region" class="rg-toast-region" role="region" aria-label="Notifications" data-sdspa-permanent="toasts"></div>`)
+	b.WriteString(`<p class="visually-hidden">Screen reader announcements</p>`)
+	b.WriteString(`<div id="rg-a11y-announcer" class="visually-hidden" role="status" aria-live="polite" data-sdspa-permanent="announcer"></div>`)
+	if ctx.EnableCMS {
+		if ctx.CanManageOpts || ctx.Principal == nil || ctx.Principal.IsSuperAdmin {
+			if ctx.TotalUpdatesCount > 0 {
+				fmt.Fprintf(&b, `<template data-sdspa-oob="#wp-admin-bar-updates" data-sdspa-swap="outerHTML"><li id="wp-admin-bar-updates"><a class="ab-item" href="%s/update-core" aria-label="%d updates available">%s<span class="ab-pending-count has-updates">%d</span></a></li></template>`,
+					html.EscapeString(ctx.Prefix), ctx.TotalUpdatesCount, wpMenuSVG("update"), ctx.TotalUpdatesCount)
+			} else {
+				fmt.Fprintf(&b, `<template data-sdspa-oob="#wp-admin-bar-updates" data-sdspa-swap="outerHTML"><li id="wp-admin-bar-updates" hidden><a class="ab-item" href="%s/update-core" aria-label="0 updates available">%s<span class="ab-pending-count">0</span></a></li></template>`,
+					html.EscapeString(ctx.Prefix), wpMenuSVG("update"))
+			}
+		}
+		fmt.Fprintf(&b, `<template data-sdspa-oob="#wp-admin-bar-comments" data-sdspa-swap="outerHTML"><li id="wp-admin-bar-comments"><a class="ab-item" href="%s/comments" aria-label="%d comments awaiting moderation">%s<span class="ab-pending-count">%d</span></a></li></template>`,
+			html.EscapeString(ctx.Prefix), ctx.PendingComments, wpMenuSVG("comments"), ctx.PendingComments)
+	}
+	fmt.Fprintf(&b, `<template data-sdspa-oob="#adminmenu-mobile" data-sdspa-swap="innerHTML">%s</template>`, mobileMenuHTML)
+	b.WriteString(v10AdminBarOOBHTML(ctx))
 
-	fmt.Fprintf(&b, `<script type="module" src="%s/assets/admin.js"></script>`, html.EscapeString(ctx.Prefix))
+	fmt.Fprintf(&b, `<script type="module" src="%s"></script>`, adminJSSrc(ctx.Prefix))
 	b.WriteString(`</body></html>`)
 	return b.String()
 }
@@ -794,14 +1199,14 @@ func renderResourceIndexBody(prefix string, spec ResourceSpec, res ListResult, q
 	}
 	b.WriteString(`</li></ul>`)
 
-	fmt.Fprintf(&b, `<form method="get" action="%s"><p class="search-box">`, html.EscapeString(base))
+	fmt.Fprintf(&b, `<search><form method="get" action="%s" data-rg-reactive-search="true"><p class="search-box">`, html.EscapeString(base))
 	if activeView != "" {
 		fmt.Fprintf(&b, `<input type="hidden" name="view" value="%s">`, html.EscapeString(activeView))
 	}
 	fmt.Fprintf(&b, `<label class="screen-reader-text" for="resource-search-input">Search %s:</label>`, html.EscapeString(spec.Title))
 	fmt.Fprintf(&b, `<input type="search" id="resource-search-input" name="q" value="%s">`, html.EscapeString(q.Search))
 	fmt.Fprintf(&b, `<button type="submit" id="search-submit" class="button">Search %s</button>`, html.EscapeString(spec.Title))
-	b.WriteString(`</p></form>`)
+	b.WriteString(`</p></form></search>`)
 
 	// Filter form & Bulk actions .tablenav.top
 	var bulkActions []ActionSpec
@@ -993,8 +1398,10 @@ type hasManyTableView struct {
 }
 
 type resourceFormExtras struct {
-	BelongsToOptions map[string][]FieldOption
-	HasManyTables    []hasManyTableView
+	BelongsToOptions  map[string][]FieldOption
+	HasManyTables     []hasManyTableView
+	MetaBoxesHTML     string
+	SideMetaBoxesHTML string
 }
 
 func renderResourceFormBody(prefix string, spec ResourceSpec, rec Record, isCreate bool, verr *ValidationError, csrfToken string, extras ...resourceFormExtras) string {
@@ -1019,7 +1426,7 @@ func renderResourceFormBody(prefix string, spec ResourceSpec, rec Record, isCrea
 	b.WriteString(`<hr class="wp-header-end">`)
 
 	b.WriteString(`<div id="poststuff"><div id="post-body" class="metabox-holder columns-2"><div id="post-body-content">`)
-	fmt.Fprintf(&b, `<form id="rg-resource-edit-form" method="post" action="%s" novalidate>`, html.EscapeString(actionURL))
+	fmt.Fprintf(&b, `<form id="rg-resource-edit-form" method="post" action="%s" data-rg-acf-form-scope="true" novalidate>`, html.EscapeString(actionURL))
 	fmt.Fprintf(&b, `<input type="hidden" name="_csrf" value="%s">`, html.EscapeString(csrfToken))
 	b.WriteString(`<table class="form-table" role="presentation"><tbody>`)
 	for _, f := range spec.Fields {
@@ -1046,6 +1453,11 @@ func renderResourceFormBody(prefix string, spec ResourceSpec, rec Record, isCrea
 		renderFormTableRowHTML(&b, f, val, fieldErrs)
 	}
 	b.WriteString(`</tbody></table>`)
+	if ext.MetaBoxesHTML != "" {
+		b.WriteString(`<div class="metabox-holder rg-universal-metaboxes">`)
+		b.WriteString(ext.MetaBoxesHTML)
+		b.WriteString(`</div>`)
+	}
 	if isCreate || !spec.DisableUpdate {
 		lbl := "Save Changes"
 		if isCreate {
@@ -1112,6 +1524,9 @@ func renderResourceFormBody(prefix string, spec ResourceSpec, rec Record, isCrea
 		b.WriteString(`</div><div><button type="submit" form="rg-resource-edit-form" class="button button-primary">Update</button></div></div>`)
 	}
 	b.WriteString(`</div></div>`)
+	if ext.SideMetaBoxesHTML != "" {
+		b.WriteString(ext.SideMetaBoxesHTML)
+	}
 
 	if !isCreate && spec.Workflow != nil && rec != nil {
 		curState := strings.TrimSpace(fmt.Sprint(rec[spec.Workflow.StateField]))
@@ -1317,15 +1732,20 @@ func renderTaxonomiesBody(prefix string, specs []TaxonomySpec, terms []Term, csr
 	return renderTaxonomiesV5Body(prefix, specs, active, "", terms, map[string]int{}, nil, csrfToken)
 }
 
-func renderMenusBody(prefix string, menus []NavigationMenu, csrfToken string) string {
+func renderMenusBody(prefix string, menus []NavigationMenu, csrfToken string, metaBoxesHTML ...string) string {
 	var b strings.Builder
 	b.WriteString(`<h1 class="wp-heading-inline">Menus</h1><hr class="wp-header-end">`)
 	b.WriteString(`<div id="col-container"><div id="col-left"><div class="col-wrap"><div class="form-wrap"><h2>Edit Menu Structure</h2>`)
-	fmt.Fprintf(&b, `<form method="post" action="%s/menus" data-rg-menu-builder="true">`, html.EscapeString(prefix))
+	fmt.Fprintf(&b, `<form method="post" action="%s/menus" data-rg-menu-builder="true" data-rg-acf-form-scope="true">`, html.EscapeString(prefix))
 	fmt.Fprintf(&b, `<input type="hidden" name="_csrf" value="%s">`, html.EscapeString(csrfToken))
 	b.WriteString(`<div class="form-field"><label for="menu-loc">Display Location</label><input id="menu-loc" type="text" name="location" value="primary" required></div>`)
 	b.WriteString(`<div class="form-field"><label for="menu-title">Menu Name</label><input id="menu-title" type="text" name="title" value="Primary Navigation" required></div>`)
 	b.WriteString(`<div class="form-field"><label for="rg-menu-json">Menu Items JSON</label><textarea id="rg-menu-json" name="items_json" rows="6">[{"label":"Home","url":"/"},{"label":"Articles","url":"/blog"}]</textarea></div>`)
+	if len(metaBoxesHTML) > 0 && metaBoxesHTML[0] != "" {
+		b.WriteString(`<div class="metabox-holder rg-universal-metaboxes">`)
+		b.WriteString(metaBoxesHTML[0])
+		b.WriteString(`</div>`)
+	}
 	b.WriteString(`<p class="submit"><button type="submit" class="button button-primary">Save Menu</button></p></form></div></div></div>`)
 
 	b.WriteString(`<div id="col-right"><div class="col-wrap"><table class="wp-list-table widefat fixed striped"><thead><tr><th scope="col">Location</th><th scope="col">Menu Name</th><th scope="col">Links</th><th scope="col">Updated</th></tr></thead><tbody>`)
@@ -1364,7 +1784,8 @@ func parsePageInt(s string, def int) int {
 
 func renderThemesBody(prefix string, themes []ThemeSpec, activeThemeID string, sampleItems []ContentItem, previewBuilder func(cType, cID, themeID string) string, csrfToken string) string {
 	var b strings.Builder
-	b.WriteString(`<h1 class="wp-heading-inline">Themes</h1><hr class="wp-header-end">`)
+	b.WriteString(`<h1 class="wp-heading-inline">Themes</h1> `)
+	fmt.Fprintf(&b, `<a class="page-title-action" href="%s/site-editor">Open Site Editor</a><hr class="wp-header-end">`, html.EscapeString(prefix))
 	b.WriteString(`<div class="rg-grid-2">`)
 	for _, th := range themes {
 		isActive := th.ID == activeThemeID
@@ -1377,9 +1798,14 @@ func renderThemesBody(prefix string, themes []ThemeSpec, activeThemeID string, s
 		b.WriteString(`</div><div class="inside">`)
 		fmt.Fprintf(&b, `<p>%s</p>`, html.EscapeString(th.Description))
 		b.WriteString(`<div class="actions">`)
-		if !isActive {
+		if isActive {
+			fmt.Fprintf(&b, `<a class="button button-primary" href="%s/site-editor?theme=%s">Customize</a> `,
+				html.EscapeString(prefix), url.QueryEscape(th.ID))
+		} else {
 			fmt.Fprintf(&b, `<form method="post" action="%s/themes" class="inline-form"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="theme_id" value="%s"><button type="submit" class="button button-primary">Activate</button></form> `,
 				html.EscapeString(prefix), html.EscapeString(csrfToken), html.EscapeString(th.ID))
+			fmt.Fprintf(&b, `<a class="button" href="%s/site-editor?theme=%s">Customize</a> `,
+				html.EscapeString(prefix), url.QueryEscape(th.ID))
 		}
 		if len(sampleItems) > 0 && previewBuilder != nil {
 			s0 := sampleItems[0]
@@ -1398,11 +1824,12 @@ func renderSignedPreviewHTML(prefix string, theme ThemeSpec, item ContentItem, r
 		tone = "light"
 	}
 	var b strings.Builder
-	b.WriteString(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`)
+	b.WriteString(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">`)
 	fmt.Fprintf(&b, `<title>Preview: %s (%s)</title>`, html.EscapeString(item.Title), html.EscapeString(theme.Title))
 	fmt.Fprintf(&b, `<link rel="stylesheet" href="%s/assets/admin.css">`, html.EscapeString(prefix))
+	fmt.Fprintf(&b, `<link rel="stylesheet" href="%s/assets/public-theme.css?theme=%s">`, html.EscapeString(prefix), url.QueryEscape(theme.ID))
 	b.WriteString(`</head>`)
-	fmt.Fprintf(&b, `<body class="rg-preview-doc" data-rg-theme="%s" data-theme-id="%s">`, html.EscapeString(tone), html.EscapeString(theme.ID))
+	fmt.Fprintf(&b, `<body class="rg-preview-doc wp-block-theme-body" data-rg-theme="%s" data-raw-theme="%s" data-theme-id="%s">`, html.EscapeString(tone), html.EscapeString(tone), html.EscapeString(theme.ID))
 	b.WriteString(`<header class="rg-preview-bar"><div>`)
 	fmt.Fprintf(&b, `<strong>Preview</strong> &middot; Theme: %s &middot; v%d (%s)`, html.EscapeString(theme.Title), rev, html.EscapeString(string(item.Status)))
 	b.WriteString(`</div><nav aria-label="Switch preview theme">`)

@@ -39,8 +39,10 @@
   }
 
   :where(.raw-scope, [data-raw-scope]) :where(h1, h2, h3, h4, h5, h6) {
+    font-family: var(--raw-font-heading);
     line-height: var(--raw-leading-tight);
     font-weight: var(--raw-weight-bold);
+    text-wrap: balance;
     margin-block-end: var(--raw-space-3);
   }
 

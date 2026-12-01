@@ -82,6 +82,7 @@ type Principal struct {
 	Roles        []string          `json:"roles,omitempty"`
 	Permissions  []string          `json:"permissions,omitempty"`
 	IsSuperAdmin bool              `json:"is_super_admin,omitempty"`
+	SessionEpoch int               `json:"session_epoch,omitempty"`
 	Attributes   map[string]string `json:"attributes,omitempty"`
 }
 
@@ -180,20 +181,38 @@ func (fn AuthorizerFunc) Authorize(ctx context.Context, principal *Principal, ac
 // Record represents a structured administrative entity map.
 type Record map[string]any
 
+func cloneAnyValue(v any) any {
+	switch tv := v.(type) {
+	case []string:
+		return slices.Clone(tv)
+	case map[string]any:
+		return cloneRecord(tv)
+	case Record:
+		return cloneRecord(tv)
+	case []map[string]any:
+		out := make([]map[string]any, len(tv))
+		for i, m := range tv {
+			out[i] = cloneRecord(m)
+		}
+		return out
+	case []any:
+		out := make([]any, len(tv))
+		for i, elem := range tv {
+			out[i] = cloneAnyValue(elem)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 func cloneRecord(in Record) Record {
 	if in == nil {
 		return nil
 	}
 	out := make(Record, len(in))
 	for k, v := range in {
-		switch tv := v.(type) {
-		case []string:
-			out[k] = slices.Clone(tv)
-		case map[string]any:
-			out[k] = cloneRecord(tv)
-		default:
-			out[k] = v
-		}
+		out[k] = cloneAnyValue(v)
 	}
 	return out
 }
@@ -258,21 +277,21 @@ type FieldOption struct {
 
 // FieldSpec defines a typed, validated field on a ResourceSpec, ContentTypeSpec, or SettingsGroup.
 type FieldSpec struct {
-	Name          string             `json:"name"`
-	Label         string             `json:"label"`
-	Type          FieldType          `json:"type"`
-	Required      bool               `json:"required,omitempty"`
-	ReadOnly      bool               `json:"read_only,omitempty"`
-	Sortable      bool               `json:"sortable,omitempty"`
-	Searchable    bool               `json:"searchable,omitempty"`
-	Filterable    bool               `json:"filterable,omitempty"`
-	HiddenOnIndex bool               `json:"hidden_on_index,omitempty"`
-	HiddenOnForm  bool               `json:"hidden_on_form,omitempty"`
-	Placeholder   string             `json:"placeholder,omitempty"`
-	HelpText      string             `json:"help_text,omitempty"`
-	Default       any                `json:"default,omitempty"`
-	Options       []FieldOption      `json:"options,omitempty"`
-	BelongsTo     *BelongsToSpec     `json:"belongs_to,omitempty"`
+	Name          string              `json:"name"`
+	Label         string              `json:"label"`
+	Type          FieldType           `json:"type"`
+	Required      bool                `json:"required,omitempty"`
+	ReadOnly      bool                `json:"read_only,omitempty"`
+	Sortable      bool                `json:"sortable,omitempty"`
+	Searchable    bool                `json:"searchable,omitempty"`
+	Filterable    bool                `json:"filterable,omitempty"`
+	HiddenOnIndex bool                `json:"hidden_on_index,omitempty"`
+	HiddenOnForm  bool                `json:"hidden_on_form,omitempty"`
+	Placeholder   string              `json:"placeholder,omitempty"`
+	HelpText      string              `json:"help_text,omitempty"`
+	Default       any                 `json:"default,omitempty"`
+	Options       []FieldOption       `json:"options,omitempty"`
+	BelongsTo     *BelongsToSpec      `json:"belongs_to,omitempty"`
 	Validator     func(val any) error `json:"-"`
 }
 
@@ -294,11 +313,11 @@ const (
 
 // ActionSpec declares an audited, permission-checked operation on one or more Resource records.
 type ActionSpec struct {
-	Name               string                                                                               `json:"name"`
-	Label              string                                                                               `json:"label"`
-	Scope              ActionScope                                                                          `json:"scope"`
-	ConfirmDestructive bool                                                                                 `json:"confirm_destructive,omitempty"`
-	RequiredPermission string                                                                               `json:"required_permission,omitempty"`
+	Name               string                                                                                                     `json:"name"`
+	Label              string                                                                                                     `json:"label"`
+	Scope              ActionScope                                                                                                `json:"scope"`
+	ConfirmDestructive bool                                                                                                       `json:"confirm_destructive,omitempty"`
+	RequiredPermission string                                                                                                     `json:"required_permission,omitempty"`
 	Handler            func(ctx context.Context, p *Panel, principal *Principal, ids []string, input map[string]any) (any, error) `json:"-"`
 }
 
@@ -346,10 +365,10 @@ type WidgetData struct {
 
 // WidgetSpec registers a live KPI, sparkline, bar chart, or health card on the Admin Dashboard.
 type WidgetSpec struct {
-	ID                 string                                                        `json:"id"`
-	Title              string                                                        `json:"title"`
-	Order              int                                                           `json:"order"`
-	RequiredPermission string                                                        `json:"required_permission,omitempty"`
+	ID                 string                                                                        `json:"id"`
+	Title              string                                                                        `json:"title"`
+	Order              int                                                                           `json:"order"`
+	RequiredPermission string                                                                        `json:"required_permission,omitempty"`
 	Resolve            func(ctx context.Context, p *Panel, principal *Principal) (WidgetData, error) `json:"-"`
 }
 

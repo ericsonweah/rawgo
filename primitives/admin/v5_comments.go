@@ -38,22 +38,24 @@ type Comment struct {
 	RenderedHTML   string    `json:"rendered_html"`
 	Status         string    `json:"status"` // pending | approved | spam | trash
 	PreviousStatus string    `json:"previous_status,omitempty"`
+	Meta           Record    `json:"meta,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // CommentInput carries fields for public comment submission.
 type CommentInput struct {
-	ContentID     string `json:"content_id"`
-	ParentID      string `json:"parent_id,omitempty"`
-	AuthorID      string `json:"author_id,omitempty"`
-	AuthorName    string `json:"author_name"`
-	AuthorEmail   string `json:"author_email"`
-	AuthorURL     string `json:"author_url,omitempty"`
-	Body          string `json:"body"`
-	HoneypotValue string `json:"_hp_comment_url,omitempty"`
-	AuthorIP      string `json:"-"`
-	UserAgent     string `json:"-"`
+	ContentID     string         `json:"content_id"`
+	ParentID      string         `json:"parent_id,omitempty"`
+	AuthorID      string         `json:"author_id,omitempty"`
+	AuthorName    string         `json:"author_name"`
+	AuthorEmail   string         `json:"author_email"`
+	AuthorURL     string         `json:"author_url,omitempty"`
+	Body          string         `json:"body"`
+	Meta          map[string]any `json:"meta,omitempty"`
+	HoneypotValue string         `json:"_hp_comment_url,omitempty"`
+	AuthorIP      string         `json:"-"`
+	UserAgent     string         `json:"-"`
 }
 
 // CommentStatusCounts summarizes WordPress-style comment moderation tab counts.
@@ -166,6 +168,18 @@ func (p *Panel) SubmitComment(ctx context.Context, tenantID string, in CommentIn
 	if item.CommentStatus == "" && disc != nil && fmt.Sprint(disc["default_comment_status"]) == "closed" {
 		return Comment{}, fmt.Errorf("%w: comments are closed by default", ErrForbidden)
 	}
+	if disc != nil && boolFromAny(disc["close_comments_for_old_posts"], false) {
+		daysOld := intFromSetting(disc["close_comments_days_old"], 14)
+		if daysOld > 0 {
+			refTime := item.CreatedAt
+			if item.PublishedAt != nil && !item.PublishedAt.IsZero() {
+				refTime = *item.PublishedAt
+			}
+			if !refTime.IsZero() && time.Since(refTime) > time.Duration(daysOld)*24*time.Hour {
+				return Comment{}, fmt.Errorf("%w: comments are closed on posts older than %d days", ErrForbidden, daysOld)
+			}
+		}
+	}
 
 	requireReg := disc != nil && boolFromAny(disc["comment_registration"], false)
 	if requireReg && strings.TrimSpace(in.AuthorID) == "" {
@@ -231,54 +245,43 @@ func (p *Panel) SubmitComment(ctx context.Context, tenantID string, in CommentIn
 		authorName = "Anonymous"
 	}
 
-	// Evaluate moderation & anti-abuse pipeline:
-	// 1. Honeypot trap -> spam
-	// 2. Disallowed comment keys -> spam
-	// 3. Manual moderation setting / previously-approved check / link threshold / moderation keys -> pending
-	// 4. Otherwise -> approved
-	status := "approved"
-	haystack := strings.ToLower(strings.Join([]string{authorName, authorEmail, authorURL, in.AuthorIP, body}, "\n"))
+	// Evaluate WordPress Discussion moderation rules + Zero-Dependency Local Heuristic Spam Scorer
+	in.AuthorName = authorName
+	in.AuthorEmail = authorEmail
+	in.AuthorURL = authorURL
+	in.Body = body
+	modDecision := p.EvaluateCommentModeration(effTenant, in)
+	status := modDecision.Status
 
-	if strings.TrimSpace(in.HoneypotValue) != "" {
-		status = "spam"
-	} else if disc != nil {
-		disallowed := splitModerationKeywords(fmt.Sprint(disc["disallowed_keys"]))
-		modKeys := splitModerationKeywords(fmt.Sprint(disc["moderation_keys"]))
-		maxLinks := 2
-		if ml, err := strconv.Atoi(fmt.Sprint(disc["comment_max_links"])); err == nil && ml >= 0 {
-			maxLinks = ml
-		}
-		linkCount := len(commentURLCountRe.FindAllString(body, -1))
-		if authorURL != "" {
-			linkCount++
-		}
-
-		if matchesAnyKeyword(haystack, disallowed) {
-			status = "spam"
-		} else if boolFromAny(disc["comment_moderation"], false) {
-			status = "pending"
-		} else if maxLinks > 0 && linkCount >= maxLinks {
-			status = "pending"
-		} else if matchesAnyKeyword(haystack, modKeys) {
-			status = "pending"
-		} else if boolFromAny(disc["comment_previously_approved"], false) {
-			hasPriorApproved := false
-			if authorEmail != "" {
-				p.cms.mu.RLock()
-				for _, existingCmt := range p.cms.Comments {
-					if existingCmt.Status == "approved" && strings.EqualFold(existingCmt.AuthorEmail, authorEmail) {
-						hasPriorApproved = true
-						break
-					}
-				}
-				p.cms.mu.RUnlock()
+	var validatedMeta Record
+	if len(in.Meta) > 0 {
+		groups := p.MatchFieldGroups(FieldGroupMatchContext{
+			TenantID:        effTenant,
+			IsComment:       true,
+			CommentPostType: item.Type,
+		})
+		if len(groups) > 0 {
+			subPr := &Principal{ID: firstNonEmpty(strings.TrimSpace(in.AuthorID), "commenter"), Roles: []string{"subscriber"}, TenantID: effTenant}
+			normM, mVerr := p.ValidateAndNormalizeFieldGroups(ctx, subPr, effTenant, groups, in.Meta, nil)
+			if mVerr != nil {
+				return Comment{}, mVerr
 			}
-			if !hasPriorApproved {
-				status = "pending"
-			}
+			validatedMeta = normM
+		} else {
+			validatedMeta = cloneRecord(Record(in.Meta))
 		}
 	}
 
+	if validatedMeta == nil {
+		validatedMeta = make(Record)
+	}
+	validatedMeta["_spam_score"] = modDecision.Score
+	validatedMeta["_moderation_rule"] = modDecision.MatchedRule
+	if len(modDecision.Reasons) > 0 {
+		validatedMeta["_spam_reasons"] = modDecision.Reasons
+	}
+
+	effectiveParentID := p.clampCommentParentForDiscussion(effTenant, item.ID, in.ParentID)
 	cmt := Comment{
 		ID:           newRandomID("cmt"),
 		ContentID:    item.ID,
@@ -286,7 +289,7 @@ func (p *Panel) SubmitComment(ctx context.Context, tenantID string, in CommentIn
 		ContentTitle: item.Title,
 		ContentSlug:  item.Slug,
 		TenantID:     effTenant,
-		ParentID:     strings.TrimSpace(in.ParentID),
+		ParentID:     effectiveParentID,
 		AuthorID:     strings.TrimSpace(in.AuthorID),
 		AuthorName:   authorName,
 		AuthorEmail:  authorEmail,
@@ -296,6 +299,7 @@ func (p *Panel) SubmitComment(ctx context.Context, tenantID string, in CommentIn
 		Body:         body,
 		RenderedHTML: renderSafeCommentBodyHTML(body),
 		Status:       status,
+		Meta:         validatedMeta,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
@@ -312,6 +316,7 @@ func (p *Panel) SubmitComment(ctx context.Context, tenantID string, in CommentIn
 	}
 	p.cms.mu.Unlock()
 
+	p.emitRealtimeCommentSubmitted(cmt)
 	if status != "spam" {
 		_, _ = p.DispatchWebhooks(ctx, effTenant, "comment.submitted", map[string]any{"comment": cmt})
 	}
@@ -585,7 +590,7 @@ func (p *Panel) BulkModerateComments(ctx context.Context, pr *Principal, ids []s
 		if id == "" {
 			continue
 		}
-		if act == "delete_permanently" {
+		if act == "delete_permanently" || act == "delete" {
 			if err := p.DeleteComment(ctx, pr, id, confirmed); err != nil {
 				return affected, err
 			}

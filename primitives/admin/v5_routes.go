@@ -64,6 +64,8 @@ func (p *Panel) buildV5LayoutContext(r *http.Request, pr *Principal, activeNav, 
 		PendingComments: pendingComments,
 		Resources:       visibleRes,
 		ContentDefs:     p.ContentTypes(),
+		Taxonomies:      p.Taxonomies(),
+		OptionsPages:    p.OptionsPages(tid),
 		UserPrefs:       p.GetScreenPreferences(pr),
 		CanEditPosts:    p.PrincipalHasCapability(pr, "edit_posts"),
 		CanEditPages:    p.PrincipalHasCapability(pr, "edit_pages"),
@@ -75,6 +77,24 @@ func (p *Panel) buildV5LayoutContext(r *http.Request, pr *Principal, activeNav, 
 		CanCreateUsers:  p.PrincipalHasCapability(pr, "create_users"),
 		CanManageOpts:   p.PrincipalHasCapability(pr, "manage_options"),
 		CanTools:        p.PrincipalHasCapability(pr, "view_site_health") || p.PrincipalHasCapability(pr, "export") || p.PrincipalHasCapability(pr, "import"),
+		CanPlugins:      p.PrincipalHasCapability(pr, "activate_plugins") || p.PrincipalHasCapability(pr, "manage_options"),
+		SessionEpoch:    principalSessionEpoch(p, pr),
+	}
+	_, plgCounts := p.ListPlugins(tid, "all", "")
+	lctx.PluginUpdatesCount = plgCounts.UpdatesAvailable
+	lctx.TotalUpdatesCount = p.GetUpdateCoreSummary(tid).TotalUpdates
+	lctx.PluginMenus = p.activePluginMenuEntries(tid)
+	lctx.PluginAdminNotices = p.activePluginAdminNotices(tid)
+	lctx.EnvSlug, lctx.EnvName, lctx.EnvStaging = p.v10LayoutEnv(r, pr)
+	lctx.EdgeCacheLabel = p.v10EdgeBadge()
+	adminSnap := p.ResolveAdminBackofficeSnapshot(tid)
+	lctx.WhiteLabel = adminSnap.WhiteLabel
+	lctx.AdminThemeVersion = adminSnap.VersionHash
+	lctx.BrandEmblemHTML = p.RenderBrandEmblemHTML(tid, 20)
+	lctx.MySitesToolbarHTML = p.renderMySitesToolbarMenuHTML(p.prefix, pr)
+	lctx.MaintenanceBarHTML = p.renderAdminBarMaintenanceItemHTML(r, p.prefix, tid)
+	if adminSnap.WhiteLabel.BrandTitle != "" {
+		lctx.BrandTitle = adminSnap.WhiteLabel.BrandTitle
 	}
 	if activeNav != "dashboard" {
 		lctx.Breadcrumbs = []uiBreadcrumb{
@@ -97,7 +117,7 @@ func writeHTMLOrForbidden(w http.ResponseWriter, r *http.Request, p *Panel, pr *
 	if errors.Is(err, ErrForbidden) {
 		lctx := p.buildV5LayoutContext(r, pr, "", "Permission Denied", csrfToken, "", err.Error())
 		writeHTML(w, http.StatusForbidden, renderShellHTML(lctx,
-			"<section class=\"rg-card\"><h1 class=\"rg-page-title\">403 — Permission Denied</h1><p class=\"rg-help\">Your current role does not grant permission to perform this administrative operation.</p></section>"))
+			`<div class="postbox"><div class="inside"><h1 class="wp-heading-inline">403 &#8212; Permission Denied</h1><p class="description">Your current role does not grant permission to perform this administrative operation.</p></div></div>`))
 		return
 	}
 	if errors.Is(err, ErrNotFound) {
@@ -173,13 +193,14 @@ func (p *Panel) serveAuthenticatedPreview(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	th := p.ActiveTheme()
+	th := p.ActiveThemeForTenant(tid)
 	if thParam := Slugify(r.URL.Query().Get("theme")); thParam != "" {
-		p.mu.RLock()
-		if cand, exists := p.themes[thParam]; exists {
-			th = cand
+		for _, cand := range p.ListInstalledThemes(tid) {
+			if cand.ID == thParam {
+				th = cand
+				break
+			}
 		}
-		p.mu.RUnlock()
 	}
 
 	allThemes := p.Themes()
@@ -203,11 +224,19 @@ func (p *Panel) serveDashboardV5HTML(w http.ResponseWriter, r *http.Request, pr 
 	audits, _ := p.audit.List(ctx, tid, 10, "")
 
 	var d dashboardV5Data
-	d.ActiveTheme = p.ActiveTheme()
+	d.SiteTitle, _ = p.resolveSiteIdentity(tid)
+	d.Timezone = p.GetGeneralSettings(tid).Timezone
+	d.ActiveTheme = p.ActiveThemeForTenant(tid)
 	d.CanEditPosts = p.PrincipalHasCapability(pr, "edit_posts")
 	d.CanModerateCmts = p.PrincipalHasCapability(pr, "moderate_comments")
-	viewPref := p.GetScreenViewPref(pr, "dashboard")
+	d.CanManageOptions = p.PrincipalHasCapability(pr, "manage_options")
+	if !p.cfg.DisableCMS {
+		d.DiscourageSearchEngines = p.GetReadingSettings(tid).DiscourageSearchEngines
+	}
+	fullPrefs := p.GetScreenPreferences(pr)
+	viewPref := fullPrefs.Screens["dashboard"]
 	d.HiddenWidgets = viewPref.HiddenWidgets
+	d.WelcomeDismissed = fullPrefs.WelcomePanelDismissed || slices.Contains(viewPref.HiddenWidgets, "welcome_panel")
 
 	if !p.cfg.DisableCMS {
 		postRes := p.QueryContent(pr, ContentListQuery{TenantID: tid, ContentType: "post", PerPage: 5})
@@ -253,10 +282,12 @@ func (p *Panel) serveDashboardV5HTML(w http.ResponseWriter, r *http.Request, pr 
 	lctx := p.buildV5LayoutContext(r, pr, "dashboard", "Dashboard", csrfToken, flash, flashErr)
 	lctx.ScreenKey = "dashboard"
 	lctx.ScreenWidgets = []FieldOption{
-		{Value: "at_a_glance", Label: "At a Glance"},
-		{Value: "quick_draft", Label: "Quick Draft"},
-		{Value: "activity", Label: "Activity & Comments"},
+		{Value: "welcome_panel", Label: "Welcome"},
 		{Value: "site_health", Label: "Site Health Status"},
+		{Value: "at_a_glance", Label: "At a Glance"},
+		{Value: "activity", Label: "Activity & Comments"},
+		{Value: "quick_draft", Label: "Quick Draft"},
+		{Value: "events_news", Label: "RawGo Events and News"},
 		{Value: "kpi_cards", Label: "KPI & Sparkline Cards"},
 		{Value: "recent_audit", Label: "Recent Audited Activity"},
 	}
@@ -316,22 +347,78 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 		}
 	}
 
-	isClassic := r.URL.Query().Get("classic") == "1"
+	classicParam := r.URL.Query().Get("classic")
+	editorParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("editor")))
+	isClassic := classicParam == "1" || editorParam == "classic" || (classicParam == "" && editorParam == "" && p.GetScreenPreferences(pr).DisableVisualEditor)
 	isFullscreen := !isClassic && r.URL.Query().Get("fullscreen") != "0"
 
-	buildEditorExtras := func(item ContentItem, isCreate bool, revs []ContentRevision, conflict *EditConflictError) cmsEditorV5Extras {
+	buildEditorExtras := func(item ContentItem, isCreate bool, revs []ContentRevision, conflict *EditConflictError, verr *ValidationError) cmsEditorV5Extras {
+		pageTpl := ""
+		if item.Fields != nil {
+			pageTpl = strOrEmpty(item.Fields["layout_template"])
+		}
+		effSt := string(item.Status)
+		if effSt == "" {
+			effSt = string(StatusDraft)
+		}
+		mctx := FieldGroupMatchContext{
+			TenantID:     tid,
+			PostType:     ct.Slug,
+			PostStatus:   effSt,
+			PageTemplate: pageTpl,
+			TermIDs:      item.TermIDs,
+			Principal:    pr,
+		}
+		formID := "rg-cms-editor-form"
+		if isClassic {
+			formID = ""
+		}
+		screenKey := "cms:" + ct.Slug
+		viewPref := p.GetScreenViewPref(pr, screenKey)
+		hiddenMB := make(map[string]bool, len(viewPref.HiddenMetaBoxes))
+		for _, h := range viewPref.HiddenMetaBoxes {
+			hiddenMB[Slugify(h)] = true
+		}
+		permBase, permSlug := p.ResolveContentPublicPermalinkSample(tid, ct, item)
+		var tplOpts []FieldOption
+		if ct.Hierarchical || ct.Slug == "page" {
+			tplOpts = append(tplOpts, FieldOption{Value: "", Label: "Default template"})
+			for _, bt := range p.ListThemeTemplates(tid, "") {
+				if bt.Slug != "" && bt.Slug != "index" && bt.Slug != "home" && bt.Slug != "archive" && bt.Slug != "404" && bt.Slug != "search" {
+					tplOpts = append(tplOpts, FieldOption{Value: bt.Slug, Label: firstNonEmpty(bt.Title, bt.Slug)})
+				}
+			}
+		}
+		objTarget := ObjectMetaTarget{Kind: "content", Subtype: ct.Slug, ObjectID: item.ID, TenantID: tid}
 		ext := cmsEditorV5Extras{
-			CustomBlockTypes: p.CustomBlockTypes(),
-			Locales:          p.Locales(),
-			DefaultLocale:    p.DefaultLocaleCode(),
-			Conflict:         conflict,
-			Authors:          listAuthorsForUI(),
-			CanPublish:       canPublish,
-			CanEditOthers:    canEditOthers,
-			AutosaveSec:      autosaveIntervalSec,
-			SiteBaseURL:      p.cfg.SiteURL,
-			ClassicMode:      isClassic,
-			FullscreenMode:   isFullscreen,
+			CustomBlockTypes:          p.CustomBlockTypes(),
+			Patterns:                  p.BlockPatterns(""),
+			Locales:                   p.Locales(),
+			DefaultLocale:             p.DefaultLocaleCode(),
+			Conflict:                  conflict,
+			Authors:                   listAuthorsForUI(),
+			CanPublish:                canPublish,
+			CanEditOthers:             canEditOthers,
+			AutosaveSec:               autosaveIntervalSec,
+			SiteBaseURL:               p.cfg.SiteURL,
+			ClassicMode:               isClassic,
+			FullscreenMode:            isFullscreen,
+			Taxonomies:                p.TaxonomiesForContentType(ct.Slug),
+			FieldGroups:               p.MatchFieldGroups(mctx),
+			AllContent:                p.ListContent(tid, "", "", ""),
+			Principal:                 pr,
+			HideOnScreen:              p.EffectiveHideOnScreen(screenKey, mctx),
+			HiddenMetaBoxes:           hiddenMB,
+			ReservedFieldKeys:         p.AllModeledContentFieldNames(tid, ct),
+			TemplateOptions:           tplOpts,
+			PermalinkBase:             permBase,
+			PermalinkSlug:             permSlug,
+			AfterTitleMetaBoxesHTML:   p.renderUniversalObjectMetaBoxesHTML(ctx, pr, screenKey, objTarget, item.Fields, verr, formID, string(MetaBoxAfterTitle)),
+			NormalMetaBoxesHTML:       p.renderUniversalObjectMetaBoxesHTML(ctx, pr, screenKey, objTarget, item.Fields, verr, formID, string(MetaBoxNormal)),
+			AdvancedMetaBoxesHTML:     p.renderUniversalObjectMetaBoxesHTML(ctx, pr, screenKey, objTarget, item.Fields, verr, formID, string(MetaBoxAdvanced)),
+			SideMetaBoxesHTML:         p.renderUniversalObjectMetaBoxesHTML(ctx, pr, screenKey, objTarget, item.Fields, verr, formID, string(MetaBoxSide)),
+			InspectorTabMetaBoxesHTML: p.renderUniversalObjectMetaBoxesHTML(ctx, pr, screenKey, objTarget, item.Fields, verr, formID, string(MetaBoxInspectorTab)),
+			ModalDrawerMetaBoxesHTML:  p.renderUniversalObjectMetaBoxesHTML(ctx, pr, screenKey, objTarget, item.Fields, verr, formID, string(MetaBoxModalDrawer)),
 		}
 		if ct.Hierarchical {
 			ext.ParentOptions = p.ListContent(tid, ct.Slug, "", "")
@@ -387,18 +474,29 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 			if sv.PerPage > 0 {
 				defaultPerPage = sv.PerPage
 			}
+			acfCols := p.ListTableACFFields(tid, ct.Slug, pr)
+			acfQuick := p.QuickOrBulkEditableACFFields(tid, ct.Slug, pr, false)
+			acfBulk := p.QuickOrBulkEditableACFFields(tid, ct.Slug, pr, true)
+			attachedTxs := p.TaxonomiesForContentType(ct.Slug)
+			fieldFilters := make(map[string]string)
+			for k, vals := range r.URL.Query() {
+				if strings.HasPrefix(k, "acf_") && len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
+					fieldFilters[strings.TrimPrefix(k, "acf_")] = strings.TrimSpace(vals[0])
+				}
+			}
 			q := ContentListQuery{
-				TenantID:    tid,
-				ContentType: ct.Slug,
-				Status:      r.URL.Query().Get("status"),
-				AuthorID:    r.URL.Query().Get("author"),
-				TermID:      r.URL.Query().Get("term"),
-				Month:       r.URL.Query().Get("month"),
-				Search:      r.URL.Query().Get("q"),
-				SortField:   r.URL.Query().Get("sort"),
-				SortDesc:    !strings.EqualFold(r.URL.Query().Get("dir"), "asc"),
-				Page:        parsePageInt(r.URL.Query().Get("page"), 1),
-				PerPage:     parsePageInt(r.URL.Query().Get("per_page"), defaultPerPage),
+				TenantID:     tid,
+				ContentType:  ct.Slug,
+				Status:       r.URL.Query().Get("status"),
+				AuthorID:     r.URL.Query().Get("author"),
+				TermID:       r.URL.Query().Get("term"),
+				Month:        r.URL.Query().Get("month"),
+				FieldFilters: fieldFilters,
+				Search:       r.URL.Query().Get("q"),
+				SortField:    r.URL.Query().Get("sort"),
+				SortDesc:     !strings.EqualFold(r.URL.Query().Get("dir"), "asc"),
+				Page:         parsePageInt(r.URL.Query().Get("page"), 1),
+				PerPage:      parsePageInt(r.URL.Query().Get("per_page"), defaultPerPage),
 			}
 			res := p.QueryContent(pr, q)
 			terms := p.listTerms(tid, "")
@@ -410,9 +508,12 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 			lctx.ScreenKey = screenKey
 			lctx.ScreenColumns = []FieldOption{
 				{Value: "author", Label: "Author"},
-				{Value: "terms", Label: "Categories & Tags"},
+				{Value: "terms", Label: "Categories & Taxonomies"},
 				{Value: "comments", Label: "Comments"},
 				{Value: "date", Label: "Date & Revision"},
+			}
+			for _, af := range acfCols {
+				lctx.ScreenColumns = append(lctx.ScreenColumns, FieldOption{Value: "acf:" + af.Name, Label: af.Label})
 			}
 			lctx.HelpTabs = []uiHelpTab{
 				{
@@ -421,12 +522,35 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 					BodyHTML: "<p class=\"rg-help\">Use status views (All, Mine, Published, Draft, Pending, Scheduled, Trash) to filter entries, <strong>Quick Edit</strong> for inline metadata updates without leaving the list, or select multiple rows and choose <strong>Edit</strong> under Bulk Actions for batch updates.</p>",
 				},
 			}
-			body := renderCMSListV5Body(p.prefix, ct, res, q, terms, authors, sv.HiddenColumns, p.PrincipalHasCapability(pr, reqListCap), canPublish, canDeleteOthers, csrfToken)
+			contentTitles := make(map[string]string)
+			for _, ci := range p.ListContent(tid, "", "", "") {
+				contentTitles[ci.ID] = ci.Title
+			}
+			curUID := ""
+			if pr != nil {
+				curUID = pr.ID
+			}
+			var parentOpts, tplOpts []FieldOption
+			if ct.Hierarchical {
+				parentOpts = p.HierarchicalParentOptions(tid, ct.Slug)
+				tplOpts = p.PageTemplateOptions(tid)
+			}
+			body := renderCMSListV5Body(p.prefix, ct, res, q, terms, authors, sv.HiddenColumns, p.PrincipalHasCapability(pr, reqListCap), canPublish, canDeleteOthers, csrfToken, cmsListV7Extras{
+				Taxonomies:      attachedTxs,
+				ACFColumns:      acfCols,
+				ACFQuickEdit:    acfQuick,
+				ACFBulkEdit:     acfBulk,
+				ParentOptions:   parentOpts,
+				TemplateOptions: tplOpts,
+				ContentTitles:   contentTitles,
+				ActiveLocks:     p.ActiveContentLocks(tid, ct.Slug),
+				CurrentUserID:   curUID,
+			})
 			writeHTML(w, http.StatusOK, renderShellHTML(lctx, body))
 			return
 		}
 		if r.Method == http.MethodPost {
-			in, parseErr := extractCMSFormInputV5(r, ct)
+			in, parseErr := p.extractCMSFormInputV7(r, pr, tid, ct)
 			if parseErr != nil {
 				ve := &ValidationError{}
 				ve.Add("blocks", parseErr.Error())
@@ -435,7 +559,7 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 				lctx := p.buildV5LayoutContext(r, pr, "cms:"+ct.Slug, "Add New "+sing, csrfToken, "", parseErr.Error())
 				lctx.IsBlockEditor = !isClassic
 				lctx.EditorFullscreen = isFullscreen
-				writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderCMSEditorV5Body(p.prefix, ct, ContentItem{Title: in.Title, Slug: in.Slug, Excerpt: in.Excerpt}, true, nil, terms, media, ve, csrfToken, buildEditorExtras(ContentItem{}, true, nil, nil))))
+				writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderCMSEditorV5Body(p.prefix, ct, ContentItem{Title: in.Title, Slug: in.Slug, Excerpt: in.Excerpt, Fields: in.Fields}, true, nil, terms, media, ve, csrfToken, buildEditorExtras(ContentItem{Fields: in.Fields}, true, nil, nil, ve))))
 				return
 			}
 			saved, err := p.SaveContent(ctx, pr, ct.Slug, "", in)
@@ -447,7 +571,8 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 					lctx := p.buildV5LayoutContext(r, pr, "cms:"+ct.Slug, "Add New "+sing, csrfToken, "", "Please fix the highlighted validation errors.")
 					lctx.IsBlockEditor = !isClassic
 					lctx.EditorFullscreen = isFullscreen
-					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderCMSEditorV5Body(p.prefix, ct, ContentItem{Title: in.Title, Slug: in.Slug, Excerpt: in.Excerpt, Blocks: in.Blocks}, true, nil, terms, media, verr, csrfToken, buildEditorExtras(ContentItem{}, true, nil, nil))))
+					draftItem := ContentItem{Title: in.Title, Slug: in.Slug, Excerpt: in.Excerpt, Blocks: in.Blocks, Fields: in.Fields, TermIDs: in.TermIDs}
+					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderCMSEditorV5Body(p.prefix, ct, draftItem, true, nil, terms, media, verr, csrfToken, buildEditorExtras(draftItem, true, nil, nil, verr))))
 					return
 				}
 				writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
@@ -466,9 +591,26 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 		}
 		terms := p.listTerms(tid, "")
 		media, _ := p.media.List(ctx, tid, "")
-		ext := buildEditorExtras(ContentItem{}, true, nil, nil)
+		seedItem := ContentItem{}
+		if ct.Slug == "post" {
+			seedItem.Fields = Record{"post_format": NormalizePostFormat(p.GetWritingSettings(tid).DefaultPostFormat)}
+		}
+		if ct.DefaultPatternSlug != "" {
+			for _, pat := range p.BlockPatterns("") {
+				if pat.Slug == ct.DefaultPatternSlug {
+					seedItem.Blocks = slices.Clone(pat.Blocks)
+					break
+				}
+			}
+		}
+		ext := buildEditorExtras(seedItem, true, nil, nil, nil)
 		ext.ActiveLocale = ext.DefaultLocale
 		lctx := p.buildV5LayoutContext(r, pr, "cms:"+ct.Slug, "Add New "+sing, csrfToken, flash, flashErr)
+		lctx.ScreenKey = "cms:" + ct.Slug
+		lctx.ScreenMetaBoxes = append(lctx.ScreenMetaBoxes, BuiltinEditorScreenMetaBoxes(ct, canEditOthers, true)...)
+		for _, mb := range p.ResolveScreenMetaBoxes(ctx, pr, lctx.ScreenKey, FieldGroupMatchContext{TenantID: tid, PostType: ct.Slug, Principal: pr}, ObjectMetaTarget{Kind: "content", Subtype: ct.Slug, TenantID: tid}, nil) {
+			lctx.ScreenMetaBoxes = append(lctx.ScreenMetaBoxes, FieldOption{Value: mb.ID, Label: mb.Title})
+		}
 		lctx.IsBlockEditor = !isClassic
 		lctx.EditorFullscreen = isFullscreen
 		lctx.Breadcrumbs = []uiBreadcrumb{
@@ -476,7 +618,7 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 			{Label: ct.Title, URL: cmsBase},
 			{Label: "Add New " + sing},
 		}
-		writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderCMSEditorV5Body(p.prefix, ct, ContentItem{}, true, nil, terms, media, nil, csrfToken, ext)))
+		writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderCMSEditorV5Body(p.prefix, ct, seedItem, true, nil, terms, media, nil, csrfToken, ext)))
 		return
 	}
 
@@ -501,14 +643,40 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 	// POST /admin/cms/{type}/bulk
 	if len(segs) == 2 && segs[1] == "bulk" && r.Method == http.MethodPost {
 		_ = r.ParseForm()
+		act := strings.TrimSpace(r.FormValue("action"))
+		if act == "" {
+			act = strings.TrimSpace(r.FormValue("action2"))
+		}
+		if act == "edit" {
+			act = "bulk_edit"
+		} else if act == "delete" {
+			act = "delete_permanently"
+		}
+		bulkFields := make(map[string]any)
+		for _, bf := range p.QuickOrBulkEditableACFFields(tid, ct.Slug, pr, true) {
+			if rawV := strings.TrimSpace(r.FormValue("bulk_acf_" + bf.Name)); rawV != "" && rawV != "__no_change__" {
+				bulkFields[bf.Name] = rawV
+			}
+		}
+		var bulkParentPtr *string
+		if _, hasP := r.Form["bulk_parent_id"]; hasP {
+			pv := r.FormValue("bulk_parent_id")
+			if pv != "__no_change__" {
+				bulkParentPtr = &pv
+			}
+		}
 		in := BulkEditInput{
-			Action:        r.FormValue("action"),
+			Action:        act,
 			IDs:           r.Form["ids"],
 			Status:        r.FormValue("bulk_status"),
 			AuthorID:      r.FormValue("bulk_author_id"),
 			CommentStatus: r.FormValue("bulk_comment_status"),
 			Sticky:        r.FormValue("bulk_sticky"),
+			ParentID:      bulkParentPtr,
+			PageTemplate:  r.FormValue("bulk_page_template"),
 			AddTermIDs:    r.Form["bulk_term_ids"],
+			TagNames:      r.FormValue("bulk_tag_names"),
+			Fields:        bulkFields,
 		}
 		confirmed := r.FormValue("confirm") == "true"
 		n, err := p.BulkContentAction(ctx, pr, ct.Slug, in, confirmed)
@@ -554,7 +722,12 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 			}
 			terms := p.listTerms(tid, "")
 			media, _ := p.media.List(ctx, tid, "")
-			ext := buildEditorExtras(item, false, revs, nil)
+			ext := buildEditorExtras(item, false, revs, nil, nil)
+			if lk, acquired := p.AcquireContentLock(tid, ct.Slug, id, pr, r.URL.Query().Get("take_over") == "1"); lk.ContentID != "" {
+				lkCopy := lk
+				ext.ActiveLock = &lkCopy
+				ext.LockHeldByOther = !acquired
+			}
 			activeLoc := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("locale")))
 			if activeLoc == "" {
 				activeLoc = ext.DefaultLocale
@@ -566,6 +739,11 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 			}
 
 			lctx := p.buildV5LayoutContext(r, pr, "cms:"+ct.Slug, displayItem.Title, csrfToken, flash, flashErr)
+			lctx.ScreenKey = "cms:" + ct.Slug
+			lctx.ScreenMetaBoxes = append(lctx.ScreenMetaBoxes, BuiltinEditorScreenMetaBoxes(ct, canEditOthers, false)...)
+			for _, mb := range p.ResolveScreenMetaBoxes(ctx, pr, lctx.ScreenKey, FieldGroupMatchContext{TenantID: tid, PostType: ct.Slug, PostStatus: string(displayItem.Status), TermIDs: displayItem.TermIDs, Principal: pr}, ObjectMetaTarget{Kind: "content", Subtype: ct.Slug, ObjectID: displayItem.ID, TenantID: tid}, displayItem.Fields) {
+				lctx.ScreenMetaBoxes = append(lctx.ScreenMetaBoxes, FieldOption{Value: mb.ID, Label: mb.Title})
+			}
 			lctx.IsBlockEditor = !isClassic
 			lctx.EditorFullscreen = isFullscreen
 			lctx.Breadcrumbs = []uiBreadcrumb{
@@ -585,7 +763,7 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 		}
 
 		if r.Method == http.MethodPost {
-			in, parseErr := extractCMSFormInputV5(r, ct)
+			in, parseErr := p.extractCMSFormInputV7(r, pr, tid, ct)
 			if parseErr != nil {
 				http.Redirect(w, r, fmt.Sprintf("%s/%s?err=%s", cmsBase, url.PathEscape(id), url.QueryEscape(parseErr.Error())), http.StatusSeeOther)
 				return
@@ -612,13 +790,16 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 					item, revs, _ := p.GetContent(tid, ct.Slug, id)
 					terms := p.listTerms(tid, "")
 					media, _ := p.media.List(ctx, tid, "")
-					ext := buildEditorExtras(item, false, revs, conflictErr)
+					ext := buildEditorExtras(item, false, revs, conflictErr, nil)
 					ext.ActiveLocale = defLoc
-					// Keep operator's submitted blocks/title visible in form so nothing is lost on screen either!
+					// Keep operator's submitted blocks/title/fields visible in form so nothing is lost on screen either!
 					item.Title = in.Title
 					item.Slug = in.Slug
 					item.Excerpt = in.Excerpt
 					item.Blocks = in.Blocks
+					if len(in.Fields) > 0 {
+						item.Fields = cloneRecord(in.Fields)
+					}
 					lctx := p.buildV5LayoutContext(r, pr, "cms:"+ct.Slug, item.Title, csrfToken, "", "")
 					lctx.IsBlockEditor = !isClassic
 					lctx.EditorFullscreen = isFullscreen
@@ -638,6 +819,21 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 	}
 
 	// Sub-actions on /admin/cms/{type}/{id}/...
+	if len(segs) == 3 && segs[2] == "take-over" && r.Method == http.MethodPost {
+		item, _, err := p.GetContent(tid, ct.Slug, id)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := p.checkContentAuthz(ctx, pr, "cms.save", ct, &item, "", ""); err != nil {
+			writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
+			return
+		}
+		p.AcquireContentLock(tid, ct.Slug, id, pr, true)
+		http.Redirect(w, r, fmt.Sprintf("%s/%s?flash=%s", cmsBase, url.PathEscape(id), url.QueryEscape("You now have editing control of this entry.")), http.StatusSeeOther)
+		return
+	}
+
 	if len(segs) == 3 && segs[2] == "collab" {
 		docKey := cType + ":" + id
 		if r.Method == http.MethodGet {
@@ -682,17 +878,44 @@ func (p *Panel) serveCMSHTMLV5(w http.ResponseWriter, r *http.Request, pr *Princ
 				ordPtr = &n
 			}
 		}
+		var parentPtr *string
+		if _, hasParent := r.Form["parent_id"]; hasParent {
+			pv := r.FormValue("parent_id")
+			parentPtr = &pv
+		}
+		_, hasPageTpl := r.Form["page_template"]
+		cmtStatus := r.FormValue("comment_status")
+		if r.FormValue("has_comment_box") == "1" && strings.TrimSpace(cmtStatus) == "" {
+			cmtStatus = "closed"
+		}
+		qeFields := make(map[string]any)
+		for _, qf := range p.QuickOrBulkEditableACFFields(tid, ct.Slug, pr, false) {
+			formKey := "qe_acf_" + qf.Name
+			if qf.Type == ACFTrueFalse {
+				qeFields[qf.Name] = r.FormValue(formKey) == "1" || r.FormValue(formKey) == "true" || r.FormValue(formKey) == "on"
+			} else if _, has := r.Form[formKey]; has {
+				qeFields[qf.Name] = r.FormValue(formKey)
+			}
+		}
 		_, err := p.QuickUpdateContent(ctx, pr, ct.Slug, id, QuickEditInput{
-			Title:         r.FormValue("title"),
-			Slug:          r.FormValue("slug"),
-			Status:        r.FormValue("status"),
-			Visibility:    r.FormValue("visibility"),
-			Sticky:        &sticky,
-			CommentStatus: r.FormValue("comment_status"),
-			AuthorID:      r.FormValue("author_id"),
-			MenuOrder:     ordPtr,
-			TermIDs:       r.Form["term_ids"],
-			ReplaceTerms:  r.FormValue("replace_terms") == "true",
+			Title:           r.FormValue("title"),
+			Slug:            r.FormValue("slug"),
+			Date:            r.FormValue("publish_date"),
+			Status:          r.FormValue("status"),
+			Visibility:      r.FormValue("visibility"),
+			Password:        r.FormValue("post_password"),
+			Sticky:          &sticky,
+			CommentStatus:   cmtStatus,
+			AuthorID:        r.FormValue("author_id"),
+			ParentID:        parentPtr,
+			MenuOrder:       ordPtr,
+			PageTemplate:    r.FormValue("page_template"),
+			HasPageTemplate: hasPageTpl,
+			TermIDs:         r.Form["term_ids"],
+			ReplaceTerms:    r.FormValue("replace_terms") == "true",
+			TagNames:        r.FormValue("tag_names"),
+			HasTagNames:     r.FormValue("has_tag_names") == "1",
+			Fields:          qeFields,
 		})
 		if err != nil {
 			if errors.Is(err, ErrForbidden) {
@@ -844,6 +1067,34 @@ func extractCMSFormInputV5(r *http.Request, ct ContentTypeSpec) (ContentInput, e
 		in.PublishAt = pubAt
 	}
 
+	if rawFmt := strings.TrimSpace(r.FormValue("post_format")); rawFmt != "" {
+		if in.Fields == nil {
+			in.Fields = make(map[string]any)
+		}
+		in.Fields["post_format"] = NormalizePostFormat(rawFmt)
+	}
+	if _, hasPing := r.Form["ping_status"]; hasPing {
+		vals := r.Form["ping_status"]
+		ps := strings.ToLower(strings.TrimSpace(vals[len(vals)-1]))
+		if ps == "open" || ps == "closed" {
+			if in.Fields == nil {
+				in.Fields = make(map[string]any)
+			}
+			in.Fields["ping_status"] = ps
+		}
+	}
+
+	// Merge any exclusive single-term radio taxonomy selections (`term_tax_<slug>`) into TermIDs.
+	for formK, formVals := range r.Form {
+		if strings.HasPrefix(formK, "term_tax_") {
+			for _, v := range formVals {
+				if c := strings.TrimSpace(v); c != "" && !slices.Contains(in.TermIDs, c) {
+					in.TermIDs = append(in.TermIDs, c)
+				}
+			}
+		}
+	}
+
 	intent := strings.ToLower(strings.TrimSpace(r.FormValue("_intent")))
 	formStatus := ContentStatus(strings.TrimSpace(r.FormValue("status")))
 	switch intent {
@@ -860,7 +1111,7 @@ func extractCMSFormInputV5(r *http.Request, ct ContentTypeSpec) (ContentInput, e
 			in.Status = StatusPublished
 		}
 	default:
-		if ValidContentStatus(formStatus) {
+		if ValidContentStatusForType(ct, formStatus) {
 			in.Status = formStatus
 		}
 	}
@@ -870,6 +1121,11 @@ func extractCMSFormInputV5(r *http.Request, ct ContentTypeSpec) (ContentInput, e
 func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Principal, segs []string, csrfToken, flash, flashErr string) bool {
 	ctx := r.Context()
 	tid := effectiveTenantID(pr, true)
+
+	// Canonical WordPress `revision.php`: GET /admin/revisions?revision={id}
+	if len(segs) == 1 && segs[0] == "revisions" && r.Method == http.MethodGet {
+		return p.serveCanonicalRevisionsScreenHTTP(w, r, pr, csrfToken, flash, flashErr)
+	}
 
 	// POST /admin/preferences (Screen Options & Sidebar fold)
 	if len(segs) == 1 && segs[0] == "preferences" && r.Method == http.MethodPost {
@@ -903,6 +1159,18 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 			foldedPtr = &bVal
 		}
 		_, err := p.SaveScreenPreferences(ctx, pr, screenKey, perPage, hiddenCols, hiddenWidgets, density, foldedPtr)
+		if err == nil {
+			if allMB := r.Form["all_metaboxes"]; len(allMB) > 0 {
+				visMB := r.Form["visible_metaboxes"]
+				hiddenMB := make([]string, 0)
+				for _, m := range allMB {
+					if !slices.Contains(visMB, m) {
+						hiddenMB = append(hiddenMB, m)
+					}
+				}
+				_, err = p.SaveScreenMetaBoxPrefs(ctx, pr, screenKey, hiddenMB, nil, nil)
+			}
+		}
 		ret := strings.TrimSpace(r.FormValue("return_to"))
 		if ret == "" || !strings.HasPrefix(ret, p.prefix) || strings.HasPrefix(ret, "//") {
 			ret = p.prefix
@@ -969,9 +1237,14 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 				}
 				p.cms.mu.RUnlock()
 			}
+			var cmtMetaHTML string
+			if editCmt != nil {
+				cmtTarget := ObjectMetaTarget{Kind: "comment", Subtype: editCmt.ContentType, ObjectID: editCmt.ID, TenantID: tid}
+				cmtMetaHTML = p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "comment", cmtTarget, p.GetObjectMeta(tid, cmtTarget), nil, "", "")
+			}
 			lctx := p.buildV5LayoutContext(r, pr, "comments", "Comments", csrfToken, flash, flashErr)
 			lctx.ScreenKey = "comments"
-			writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderCommentsV5Body(p.prefix, res, cq, editCmt, csrfToken)))
+			writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderCommentsV5Body(p.prefix, res, cq, editCmt, csrfToken, cmtMetaHTML)))
 			return true
 		}
 		if len(segs) == 2 && segs[1] == "bulk" && r.Method == http.MethodPost {
@@ -1008,19 +1281,31 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 			return true
 		}
 		if len(segs) == 3 && segs[2] == "reply" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			ret := strings.TrimSpace(r.FormValue("return_to"))
+			if ret == "" || !strings.HasPrefix(ret, p.prefix) || strings.HasPrefix(ret, "//") {
+				ret = base
+			}
 			_, err := p.CreateAdminCommentReply(ctx, pr, r.FormValue("content_id"), segs[1], r.FormValue("body"))
 			if err != nil {
-				http.Redirect(w, r, base+"?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				http.Redirect(w, r, appendQueryParam(ret, "err", err.Error()), http.StatusSeeOther)
 				return true
 			}
-			http.Redirect(w, r, base+"?flash="+url.QueryEscape("Approved comment and published reply."), http.StatusSeeOther)
+			http.Redirect(w, r, appendQueryParam(ret, "flash", "Approved comment and published reply."), http.StatusSeeOther)
 			return true
 		}
 		if len(segs) == 3 && segs[2] == "edit" && r.Method == http.MethodPost {
-			_, err := p.UpdateComment(ctx, pr, segs[1], r.FormValue("author_name"), r.FormValue("author_email"), r.FormValue("author_url"), r.FormValue("body"), r.FormValue("status"))
+			updatedCmt, err := p.UpdateComment(ctx, pr, segs[1], r.FormValue("author_name"), r.FormValue("author_email"), r.FormValue("author_url"), r.FormValue("body"), r.FormValue("status"))
 			if err != nil {
 				http.Redirect(w, r, base+"?edit="+url.QueryEscape(segs[1])+"&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 				return true
+			}
+			cmtTarget := ObjectMetaTarget{Kind: "comment", Subtype: updatedCmt.ContentType, ObjectID: updatedCmt.ID, TenantID: tid}
+			if metaVals := p.extractUniversalObjectMetaFromRequest(r, pr, cmtTarget); len(metaVals) > 0 {
+				if _, mErr := p.SaveObjectMeta(ctx, pr, cmtTarget, metaVals); mErr != nil {
+					http.Redirect(w, r, base+"?edit="+url.QueryEscape(segs[1])+"&err="+url.QueryEscape(mErr.Error()), http.StatusSeeOther)
+					return true
+				}
 			}
 			http.Redirect(w, r, base+"?flash="+url.QueryEscape("Comment updated."), http.StatusSeeOther)
 			return true
@@ -1043,12 +1328,20 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 		}
 		if r.Method == http.MethodGet {
 			acct := p.EnsurePrincipalUserAccount(pr)
+			profTarget := ObjectMetaTarget{Kind: "profile", ObjectID: acct.ID, TenantID: tid}
+			profMetaHTML := p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "profile", profTarget, p.GetObjectMeta(tid, profTarget), nil, "", "")
 			lctx := p.buildV5LayoutContext(r, pr, "profile", "Your Profile", csrfToken, flash, flashErr)
-			writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderProfileV5Body(p.prefix, acct, p.Locales(), nil, csrfToken)))
+			lctx.ScreenKey = "profile"
+			writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderProfileV5Body(p.prefix, acct, p.Locales(), nil, csrfToken, profMetaHTML)))
 			return true
 		}
 		if r.Method == http.MethodPost {
 			_ = r.ParseForm()
+			profID := ""
+			if pr != nil {
+				profID = pr.ID
+			}
+			profTarget := ObjectMetaTarget{Kind: "profile", ObjectID: profID, TenantID: tid}
 			in := ProfileInput{
 				DisplayName:     r.FormValue("display_name"),
 				Email:           r.FormValue("email"),
@@ -1057,6 +1350,7 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 				Locale:          r.FormValue("locale"),
 				CurrentPassword: r.FormValue("current_password"),
 				NewPassword:     r.FormValue("new_password"),
+				Meta:            p.extractUniversalObjectMetaFromRequest(r, pr, profTarget),
 			}
 			acct, err := p.UpdateOwnProfile(ctx, pr, in)
 			if err != nil {
@@ -1065,8 +1359,9 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 					cur := p.EnsurePrincipalUserAccount(pr)
 					cur.DisplayName = in.DisplayName
 					cur.Email = in.Email
+					profMetaHTML := p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "profile", profTarget, in.Meta, verr, "", "")
 					lctx := p.buildV5LayoutContext(r, pr, "profile", "Your Profile", csrfToken, "", "Please correct the highlighted errors.")
-					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderProfileV5Body(p.prefix, cur, p.Locales(), verr, csrfToken)))
+					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderProfileV5Body(p.prefix, cur, p.Locales(), verr, csrfToken, profMetaHTML)))
 					return true
 				}
 				writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
@@ -1136,7 +1431,7 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 				curUID = pr.ID
 			}
 			lctx := p.buildV5LayoutContext(r, pr, "users", "Users", csrfToken, flash, flashErr)
-			writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderUsersListV5Body(p.prefix, users, counts, p.ListRoles(tid), p.UserPostCounts(tid), roleFlt, search, curUID, p.PrincipalHasCapability(pr, "create_users"), p.PrincipalHasCapability(pr, "delete_users"), csrfToken)))
+			writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderUsersListV16Body(p.prefix, users, counts, p.ListRoles(tid), p.UserPostCounts(tid), roleFlt, search, curUID, p.PrincipalHasCapability(pr, "create_users"), p.PrincipalHasCapability(pr, "delete_users"), p.PrincipalHasCapability(pr, "promote_users"), csrfToken)))
 			return true
 		}
 		if len(segs) == 2 && segs[1] == "new" && r.Method == http.MethodGet {
@@ -1144,12 +1439,111 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 				writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
 				return true
 			}
+			uTarget := ObjectMetaTarget{Kind: "user", Subtype: "author", TenantID: tid}
+			uMetaHTML := p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "user", uTarget, p.GetObjectMeta(tid, uTarget), nil, "", "")
 			lctx := p.buildV5LayoutContext(r, pr, "users", "Add New User", csrfToken, flash, flashErr)
-			writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderUserFormV5Body(p.prefix, UserAccount{}, true, p.ListRoles(tid), p.Locales(), nil, csrfToken)))
+			lctx.ScreenKey = "user"
+			writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderUserFormV5Body(p.prefix, UserAccount{}, true, p.ListRoles(tid), p.Locales(), nil, csrfToken, uMetaHTML)))
 			return true
+		}
+		if len(segs) == 2 && segs[1] == "bulk" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			userIDs := r.Form["users"]
+			if r.FormValue("changeit") != "" || r.FormValue("changeit2") != "" {
+				newRole := strings.TrimSpace(r.FormValue("new_role"))
+				if r.FormValue("changeit2") != "" && strings.TrimSpace(r.FormValue("new_role2")) != "" {
+					newRole = strings.TrimSpace(r.FormValue("new_role2"))
+				} else if newRole == "" {
+					newRole = strings.TrimSpace(r.FormValue("new_role2"))
+				}
+				n, err := p.BulkChangeUserRole(ctx, pr, userIDs, newRole)
+				if err != nil {
+					if errors.Is(err, ErrForbidden) {
+						writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
+						return true
+					}
+					http.Redirect(w, r, base+"?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+					return true
+				}
+				http.Redirect(w, r, fmt.Sprintf("%s?flash=%s", base, url.QueryEscape(fmt.Sprintf("Changed roles for %d user(s).", n))), http.StatusSeeOther)
+				return true
+			}
+			act := strings.TrimSpace(r.FormValue("action"))
+			if act == "" {
+				act = strings.TrimSpace(r.FormValue("action2"))
+			}
+			if act == "delete" {
+				if len(userIDs) == 0 {
+					http.Redirect(w, r, base+"?err="+url.QueryEscape("Select at least one user to delete."), http.StatusSeeOther)
+					return true
+				}
+				http.Redirect(w, r, base+"/delete?users="+url.QueryEscape(strings.Join(userIDs, ",")), http.StatusSeeOther)
+				return true
+			}
+			http.Redirect(w, r, base+"?err="+url.QueryEscape("Select a bulk action or a new role."), http.StatusSeeOther)
+			return true
+		}
+		if len(segs) == 2 && segs[1] == "delete" {
+			if r.Method == http.MethodGet {
+				if err := p.checkCapability(ctx, pr, "users.delete", "users", "delete_users"); err != nil {
+					writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
+					return true
+				}
+				var rawIDs []string
+				for _, v := range r.URL.Query()["users"] {
+					for _, pID := range strings.Split(v, ",") {
+						if clean := strings.TrimSpace(pID); clean != "" {
+							rawIDs = append(rawIDs, clean)
+						}
+					}
+				}
+				curUID := ""
+				if pr != nil {
+					curUID = strings.TrimSpace(pr.ID)
+				}
+				var victims []UserAccount
+				skippedSelf := false
+				for _, uidItem := range rawIDs {
+					if curUID != "" && uidItem == curUID {
+						skippedSelf = true
+						continue
+					}
+					if u, gErr := p.GetUser(ctx, pr, uidItem); gErr == nil {
+						victims = append(victims, u)
+					}
+				}
+				allUsers, _, _ := p.ListUsers(ctx, pr, "", "")
+				ownedCnts := p.UserContentAndMediaCounts(tid)
+				lctx := p.buildV5LayoutContext(r, pr, "users", "Delete Users", csrfToken, flash, flashErr)
+				writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderUsersDeleteConfirmV16Body(p.prefix, victims, allUsers, ownedCnts, skippedSelf, csrfToken)))
+				return true
+			}
+			if r.Method == http.MethodPost {
+				_ = r.ParseForm()
+				resDel, err := p.DeleteUsersWithContentOption(ctx, pr, r.Form["users"], r.FormValue("delete_option"), r.FormValue("reassign_to"), r.FormValue("confirm") == "true")
+				if err != nil {
+					if errors.Is(err, ErrForbidden) {
+						writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
+						return true
+					}
+					http.Redirect(w, r, base+"?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+					return true
+				}
+				msg := fmt.Sprintf("Deleted %d user(s)", resDel.DeletedUsers)
+				if resDel.ReassignedContent > 0 || resDel.ReassignedMedia > 0 {
+					msg += fmt.Sprintf(" (%d content item(s) reassigned).", resDel.ReassignedContent)
+				} else if resDel.DeletedContent > 0 {
+					msg += fmt.Sprintf(" (%d content item(s) deleted).", resDel.DeletedContent)
+				} else {
+					msg += "."
+				}
+				http.Redirect(w, r, base+"?flash="+url.QueryEscape(msg), http.StatusSeeOther)
+				return true
+			}
 		}
 		if len(segs) == 1 && r.Method == http.MethodPost {
 			_ = r.ParseForm()
+			uTarget := ObjectMetaTarget{Kind: "user", Subtype: r.FormValue("role"), TenantID: tid}
 			in := UserInput{
 				Username:    r.FormValue("username"),
 				Email:       r.FormValue("email"),
@@ -1159,13 +1553,15 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 				Locale:      r.FormValue("locale"),
 				Roles:       []string{r.FormValue("role")},
 				Password:    r.FormValue("password"),
+				Meta:        p.extractUniversalObjectMetaFromRequest(r, pr, uTarget),
 			}
 			created, err := p.CreateUser(ctx, pr, in)
 			if err != nil {
 				var verr *ValidationError
 				if errors.As(err, &verr) {
+					uMetaHTML := p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "user", uTarget, in.Meta, verr, "", "")
 					lctx := p.buildV5LayoutContext(r, pr, "users", "Add New User", csrfToken, "", "Please fix the validation errors.")
-					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderUserFormV5Body(p.prefix, UserAccount{Username: in.Username, Email: in.Email, DisplayName: in.DisplayName, Roles: in.Roles}, true, p.ListRoles(tid), p.Locales(), verr, csrfToken)))
+					writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderUserFormV5Body(p.prefix, UserAccount{Username: in.Username, Email: in.Email, DisplayName: in.DisplayName, Roles: in.Roles, Meta: in.Meta}, true, p.ListRoles(tid), p.Locales(), verr, csrfToken, uMetaHTML)))
 					return true
 				}
 				writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
@@ -1182,12 +1578,22 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 					writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
 					return true
 				}
+				roleSub := "author"
+				if len(u.Roles) > 0 {
+					roleSub = u.Roles[0]
+				}
+				uTarget := ObjectMetaTarget{Kind: "user", Subtype: roleSub, ObjectID: u.ID, TenantID: tid}
+				uMetaHTML := p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "user", uTarget, p.GetObjectMeta(tid, uTarget), nil, "", "")
+				appPWs, _ := p.ListApplicationPasswordsForUser(ctx, pr, u.ID)
+				appPWHTML := p.renderUserApplicationPasswordsSectionHTML(u, appPWs, "", "", csrfToken)
 				lctx := p.buildV5LayoutContext(r, pr, "users", "Edit User — "+u.Username, csrfToken, flash, flashErr)
-				writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderUserFormV5Body(p.prefix, u, false, p.ListRoles(tid), p.Locales(), nil, csrfToken)))
+				lctx.ScreenKey = "user"
+				writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderUserFormV5Body(p.prefix, u, false, p.ListRoles(tid), p.Locales(), nil, csrfToken, uMetaHTML)+appPWHTML))
 				return true
 			}
 			if r.Method == http.MethodPost {
 				_ = r.ParseForm()
+				uTarget := ObjectMetaTarget{Kind: "user", Subtype: r.FormValue("role"), ObjectID: uid, TenantID: tid}
 				in := UserInput{
 					Email:       r.FormValue("email"),
 					DisplayName: r.FormValue("display_name"),
@@ -1197,14 +1603,16 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 					Status:      r.FormValue("status"),
 					Roles:       []string{r.FormValue("role")},
 					Password:    r.FormValue("password"),
+					Meta:        p.extractUniversalObjectMetaFromRequest(r, pr, uTarget),
 				}
 				updated, err := p.UpdateUser(ctx, pr, uid, in)
 				if err != nil {
 					var verr *ValidationError
 					if errors.As(err, &verr) {
 						u, _ := p.GetUser(ctx, pr, uid)
+						uMetaHTML := p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "user", uTarget, in.Meta, verr, "", "")
 						lctx := p.buildV5LayoutContext(r, pr, "users", "Edit User", csrfToken, "", "Please fix the validation errors.")
-						writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderUserFormV5Body(p.prefix, u, false, p.ListRoles(tid), p.Locales(), verr, csrfToken)))
+						writeHTML(w, http.StatusUnprocessableEntity, renderShellHTML(lctx, renderUserFormV5Body(p.prefix, u, false, p.ListRoles(tid), p.Locales(), verr, csrfToken, uMetaHTML)))
 						return true
 					}
 					writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
@@ -1222,6 +1630,50 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 			http.Redirect(w, r, fmt.Sprintf("%s/%s?flash=%s", base, url.PathEscape(segs[1]), url.QueryEscape("Revoked active sessions.")), http.StatusSeeOther)
 			return true
 		}
+		if len(segs) == 3 && segs[2] == "app-passwords" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			uid := segs[1]
+			switch r.FormValue("_intent") {
+			case "create":
+				secret, rec, err := p.MintApplicationPasswordForUser(ctx, pr, uid, r.FormValue("new_application_password_name"))
+				if err != nil {
+					http.Redirect(w, r, fmt.Sprintf("%s/%s?err=%s", base, url.PathEscape(uid), url.QueryEscape(err.Error())), http.StatusSeeOther)
+					return true
+				}
+				u, gErr := p.GetUser(ctx, pr, uid)
+				if gErr != nil {
+					http.Redirect(w, r, base, http.StatusSeeOther)
+					return true
+				}
+				roleSub := "author"
+				if len(u.Roles) > 0 {
+					roleSub = u.Roles[0]
+				}
+				uTarget := ObjectMetaTarget{Kind: "user", Subtype: roleSub, ObjectID: u.ID, TenantID: tid}
+				uMetaHTML := p.renderUniversalObjectMetaBoxesHTML(ctx, pr, "user", uTarget, p.GetObjectMeta(tid, uTarget), nil, "", "")
+				appPWs, _ := p.ListApplicationPasswordsForUser(ctx, pr, u.ID)
+				appPWHTML := p.renderUserApplicationPasswordsSectionHTML(u, appPWs, secret, rec.Name, csrfToken)
+				lctx := p.buildV5LayoutContext(r, pr, "users", "Edit User — "+u.Username, csrfToken, "Created application password.", "")
+				lctx.ScreenKey = "user"
+				writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderUserFormV5Body(p.prefix, u, false, p.ListRoles(tid), p.Locales(), nil, csrfToken, uMetaHTML)+appPWHTML))
+				return true
+			case "revoke":
+				if err := p.RevokeApplicationPasswordForUser(ctx, pr, uid, r.FormValue("uuid")); err != nil {
+					http.Redirect(w, r, fmt.Sprintf("%s/%s?err=%s", base, url.PathEscape(uid), url.QueryEscape(err.Error())), http.StatusSeeOther)
+					return true
+				}
+				http.Redirect(w, r, fmt.Sprintf("%s/%s?flash=%s", base, url.PathEscape(uid), url.QueryEscape("Revoked application password.")), http.StatusSeeOther)
+				return true
+			case "revoke_all":
+				n, err := p.RevokeAllApplicationPasswordsForUser(ctx, pr, uid)
+				if err != nil {
+					http.Redirect(w, r, fmt.Sprintf("%s/%s?err=%s", base, url.PathEscape(uid), url.QueryEscape(err.Error())), http.StatusSeeOther)
+					return true
+				}
+				http.Redirect(w, r, fmt.Sprintf("%s/%s?flash=%s", base, url.PathEscape(uid), url.QueryEscape(fmt.Sprintf("Revoked %d application password(s).", n))), http.StatusSeeOther)
+				return true
+			}
+		}
 		if len(segs) == 3 && segs[2] == "delete" {
 			uid := segs[1]
 			if r.Method == http.MethodGet {
@@ -1235,13 +1687,16 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 					return true
 				}
 				others, _, _ := p.ListUsers(ctx, pr, "", "")
-				postCnt := p.UserPostCounts(tid)[uid]
-				lctx := p.buildV5LayoutContext(r, pr, "users", "Delete User", csrfToken, flash, flashErr)
-				writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderUserDeleteConfirmV5Body(p.prefix, victim, others, postCnt, csrfToken)))
+				ownedCnts := p.UserContentAndMediaCounts(tid)
+				lctx := p.buildV5LayoutContext(r, pr, "users", "Delete Users", csrfToken, flash, flashErr)
+				writeHTML(w, http.StatusOK, renderShellHTML(lctx, renderUsersDeleteConfirmV16Body(p.prefix, []UserAccount{victim}, others, ownedCnts, false, csrfToken)))
 				return true
 			}
 			if r.Method == http.MethodPost {
-				reassigned, err := p.DeleteUser(ctx, pr, uid, r.FormValue("reassign_to"), r.FormValue("confirm") == "true")
+				_ = r.ParseForm()
+				delOpt := r.FormValue("delete_option")
+				reassignTo := r.FormValue("reassign_to")
+				resDel, err := p.DeleteUsersWithContentOption(ctx, pr, []string{uid}, delOpt, reassignTo, r.FormValue("confirm") == "true")
 				if err != nil {
 					if errors.Is(err, ErrForbidden) {
 						writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
@@ -1250,7 +1705,11 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 					http.Redirect(w, r, base+"?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 					return true
 				}
-				http.Redirect(w, r, fmt.Sprintf("%s?flash=%s", base, url.QueryEscape(fmt.Sprintf("User deleted (%d item(s) reassigned).", reassigned))), http.StatusSeeOther)
+				msg := fmt.Sprintf("User deleted (%d item(s) reassigned).", resDel.ReassignedContent)
+				if delOpt == "delete" && resDel.ReassignedContent == 0 {
+					msg = fmt.Sprintf("User deleted (%d content item(s) deleted).", resDel.DeletedContent)
+				}
+				http.Redirect(w, r, fmt.Sprintf("%s?flash=%s", base, url.QueryEscape(msg)), http.StatusSeeOther)
 				return true
 			}
 		}
@@ -1272,6 +1731,9 @@ func (p *Panel) serveV5HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *Pr
 		p.cms.mu.RUnlock()
 
 		switch sub {
+		case "cron":
+			return p.serveWPCronToolsScreenHTTP(w, r, pr, csrfToken, flash, flashErr)
+
 		case "import":
 			if err := p.checkCapability(ctx, pr, "tools.import", "tools", "import"); err != nil {
 				writeHTMLOrForbidden(w, r, p, pr, csrfToken, err)
@@ -1667,9 +2129,12 @@ func (p *Panel) serveV5APIRoutes(w http.ResponseWriter, r *http.Request, pr *Pri
 		case "export":
 			if r.Method == http.MethodGet {
 				flt := PortableExportFilter{
-					ContentType: r.URL.Query().Get("content_type"),
-					Status:      r.URL.Query().Get("status"),
-					AuthorID:    r.URL.Query().Get("author_id"),
+					ContentType:  r.URL.Query().Get("content_type"),
+					Status:       r.URL.Query().Get("status"),
+					AuthorID:     r.URL.Query().Get("author_id"),
+					CategorySlug: r.URL.Query().Get("category_slug"),
+					StartDate:    r.URL.Query().Get("start_date"),
+					EndDate:      r.URL.Query().Get("end_date"),
 				}
 				if strings.EqualFold(r.URL.Query().Get("format"), "wxr") {
 					raw, err := p.ExportWXR12XML(ctx, pr, flt)
@@ -1703,9 +2168,10 @@ func (p *Panel) serveV5APIRoutes(w http.ResponseWriter, r *http.Request, pr *Pri
 					return true
 				}
 				opts := ImportOptions{
-					DryRun:            r.URL.Query().Get("dry_run") == "true",
-					OverwriteExisting: r.URL.Query().Get("overwrite") == "true",
-					DefaultAuthorID:   r.URL.Query().Get("default_author_id"),
+					DryRun:               r.URL.Query().Get("dry_run") == "true",
+					OverwriteExisting:    r.URL.Query().Get("overwrite") == "true",
+					DefaultAuthorID:      r.URL.Query().Get("default_author_id"),
+					CreateMissingAuthors: r.URL.Query().Get("create_missing_authors") == "true",
 				}
 				fmtParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
 				trimmed := bytes.TrimSpace(raw)
@@ -1996,7 +2462,7 @@ func (p *Panel) serveV5MediaAPIRoutes(w http.ResponseWriter, r *http.Request, pr
 	if len(segs) == 1 && segs[0] != "uploads" && segs[0] != "bulk-delete" {
 		id := segs[0]
 		if r.Method == http.MethodGet {
-			item, _, err := p.media.Get(ctx, tid, id)
+			item, err := p.GetMediaItem(ctx, tid, id)
 			if err != nil {
 				writeDomainError(w, err)
 				return true

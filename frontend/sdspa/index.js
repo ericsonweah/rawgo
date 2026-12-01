@@ -766,6 +766,12 @@ export class SdspaRuntime {
     if (incomingLayout && this.document.documentElement?.setAttribute) {
       this.document.documentElement.setAttribute('data-sdspa-layout', incomingLayout);
     }
+    for (const attr of ['data-theme', 'data-color-scheme', 'class']) {
+      const nextVal = incomingDoc.documentElement?.getAttribute?.(attr);
+      if (nextVal !== null && nextVal !== undefined && this.document.documentElement?.setAttribute) {
+        this.document.documentElement.setAttribute(attr, nextVal);
+      }
+    }
 
     const nextTitle = incomingDoc.title || headerTitle || this.document.title || '';
     if (nextTitle) {
@@ -773,6 +779,32 @@ export class SdspaRuntime {
     }
 
     if (incomingDoc.head && this.document.head && typeof incomingDoc.head.querySelectorAll === 'function') {
+      // Sync theme stylesheet links (zero-FOUC swap on route-pinned or active theme transitions)
+      const incomingThemeLinks = Array.from(
+        incomingDoc.head.querySelectorAll('link[rel="stylesheet"][data-raw-theme-css], link[rel="stylesheet"][href*="theme.css"]') || []
+      );
+      if (incomingThemeLinks.length > 0 && typeof this.document.createElement === 'function') {
+        const curThemeLinks = Array.from(
+          this.document.head.querySelectorAll('link[rel="stylesheet"][data-raw-theme-css], link[rel="stylesheet"][href*="theme.css"]') || []
+        );
+        for (const incLink of incomingThemeLinks) {
+          const nextHref = incLink.getAttribute('href');
+          if (!nextHref) continue;
+          const exactMatch = curThemeLinks.find((l) => l.getAttribute('href') === nextHref);
+          if (!exactMatch) {
+            const replacement = curThemeLinks[0];
+            if (replacement) {
+              replacement.setAttribute('href', nextHref);
+            } else {
+              const created = this.document.createElement('link');
+              created.setAttribute('rel', 'stylesheet');
+              created.setAttribute('href', nextHref);
+              created.setAttribute('data-raw-theme-css', '1');
+              this.document.head.appendChild(created);
+            }
+          }
+        }
+      }
       const metas = Array.from(incomingDoc.head.querySelectorAll('meta[name],meta[property]') || []);
       for (const incMeta of metas) {
         const name = incMeta.getAttribute('name');
@@ -891,12 +923,35 @@ export class SdspaRuntime {
       this._runPageCleanups();
     }
 
+    const priorLayout = this.getActiveLayout();
+    const nextLayout = String(
+      meta.layout
+      || incomingDoc.documentElement?.getAttribute?.('data-sdspa-layout')
+      || incomingDoc.documentElement?.getAttribute?.('data-raw-spa-layout')
+      || incomingDoc.body?.getAttribute?.('data-sdspa-layout')
+      || ''
+    ).trim();
+    const layoutChanged = Boolean(priorLayout && nextLayout && priorLayout !== nextLayout);
+
     this._syncHeadMetadata(incomingDoc, meta.title);
+    if (nextLayout && this.document?.documentElement?.setAttribute) {
+      this.document.documentElement.setAttribute('data-sdspa-layout', nextLayout);
+    }
     this._applyOOBUpdates(incomingDoc.body || incomingDoc);
 
     let primaryScope = null;
 
-    if (meta.retarget) {
+    if (layoutChanged && incomingDoc.body && this.document?.body) {
+      this._stashKeepAliveViews(this.document.body);
+      this._teardownReplacedSubtree(this.document.body);
+      this._replaceOutletContent(this.document.body, incomingDoc.body, 'innerHTML');
+      for (const attr of ['class', 'data-theme', 'data-sdspa-layout']) {
+        const bv = incomingDoc.body.getAttribute?.(attr);
+        if (bv !== null && bv !== undefined) this.document.body.setAttribute?.(attr, bv);
+      }
+      this._restoreKeepAliveViews(this.document.body);
+      primaryScope = this.document.body;
+    } else if (meta.retarget) {
       let targetEl = null;
       if (meta.retarget.startsWith('#') || meta.retarget.startsWith('[') || meta.retarget.startsWith('.')) {
         try { targetEl = this.document.querySelector(meta.retarget); } catch {}
@@ -1294,6 +1349,7 @@ export class SdspaRuntime {
       const resolved = this._parseSameOriginUrl(hdrUrl || resp.url || safeUrl.href) || safeUrl;
       const finalUrl = `${resolved.pathname}${resolved.search}${safeUrl.hash || ''}`;
       const title = resp.headers?.get?.('X-RawGo-SPA-Title') || '';
+      const layoutHdr = String(resp.headers?.get?.('X-RawGo-SPA-Layout') || '').trim();
       const partial = resp.headers?.get?.('X-RawGo-SPA-Partial') === '1';
 
       if (
@@ -1308,6 +1364,7 @@ export class SdspaRuntime {
             html,
             finalUrl: `${resolved.pathname}${resolved.search}`,
             title,
+            layout: layoutHdr,
             status: resp.status,
             partial,
             bytes: html.length * 2,

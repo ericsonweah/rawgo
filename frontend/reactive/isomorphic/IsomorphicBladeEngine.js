@@ -73,7 +73,61 @@ const CSS_AT_RULES = new Set([
   'font-face',
   'charset',
   'property',
+  'scope',
+  'starting-style',
+  'view-transition',
+  'page',
+  'counter-style',
+  'font-palette-values',
 ]);
+
+export function stripThemeStyleBlocks(src) {
+  const s = String(src ?? '');
+  if (!s.includes('@themeStyle') && !s.includes('data-theme-style')) return s;
+  return s.replace(/<style\b[^>]*(?:@themeStyle|data-theme-style)[^>]*>[\s\S]*?<\/style>/gi, '');
+}
+
+function isInsideURLAttributeStartJS(written) {
+  if (!written || written.length < 6) return false;
+  const ltIdx = written.lastIndexOf('<');
+  if (ltIdx < 0 || written.indexOf('>', ltIdx) !== -1) return false;
+  let pos = written.length - 1;
+  if (written[pos] === '"' || written[pos] === "'") pos--;
+  while (pos >= ltIdx && (written[pos] === ' ' || written[pos] === '\t' || written[pos] === '\n' || written[pos] === '\r')) pos--;
+  if (pos < ltIdx || written[pos] !== '=') return false;
+  pos--;
+  while (pos >= ltIdx && (written[pos] === ' ' || written[pos] === '\t' || written[pos] === '\n' || written[pos] === '\r')) pos--;
+  const nameEnd = pos + 1;
+  while (pos >= ltIdx && /[a-zA-Z0-9:_-]/.test(written[pos])) pos--;
+  if (pos < ltIdx || !/[\s"']/.test(written[pos])) return false;
+  const attrName = written.slice(pos + 1, nameEnd).toLowerCase();
+  return (
+    attrName === 'href' ||
+    attrName === 'src' ||
+    attrName === 'action' ||
+    attrName === 'formaction' ||
+    attrName === 'xlink:href' ||
+    attrName === 'poster'
+  );
+}
+
+function sanitizeBladeAttrURLJS(raw) {
+  const str = String(raw ?? '');
+  const norm = str.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+  if (norm.startsWith('javascript:') || norm.startsWith('vbscript:')) return '#';
+  if (norm.startsWith('data:')) {
+    if (
+      norm.startsWith('data:image/png;base64,') ||
+      norm.startsWith('data:image/jpeg;base64,') ||
+      norm.startsWith('data:image/gif;base64,') ||
+      norm.startsWith('data:image/webp;base64,')
+    ) {
+      return str;
+    }
+    return '#';
+  }
+  return str;
+}
 
 const BOOLEAN_HTML_ATTRS = new Set([
   'allowfullscreen',
@@ -133,17 +187,10 @@ export class SafeHTML {
 }
 
 const SAFE_ATTR_NAME_RE = /^[a-zA-Z_:][a-zA-Z0-9:._-]*$/;
+const BLADE_HTML_ESCAPE_RE = /[&<>"']/;
 
-export function bladeEscapeHtml(val) {
-  if (val === null || val === undefined) return '';
-  if (val instanceof SafeHTML || typeof val?.toHTML === 'function') {
-    return val.toHTML();
-  }
-  if (val instanceof AttributesBag) {
-    return val.toString();
-  }
-  const portable = formatPortableValue(val);
-  const str = portable.handled ? portable.formatted : String(val);
+function escapeHtmlStringFast(str) {
+  if (!BLADE_HTML_ESCAPE_RE.test(str)) return str;
   return str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -152,8 +199,32 @@ export function bladeEscapeHtml(val) {
     .replace(/'/g, '&#39;');
 }
 
+export function bladeEscapeHtml(val) {
+  if (val === null || val === undefined) return '';
+  const t = typeof val;
+  if (t === 'string') return escapeHtmlStringFast(val);
+  if (t === 'number') return String(val);
+  if (t === 'bigint') return val.toString(10);
+  if (t === 'boolean') return val ? 'true' : 'false';
+  if (val instanceof PortableMoney) return escapeHtmlStringFast(val.format());
+  if (val instanceof SafeHTML || typeof val?.toHTML === 'function') {
+    return val.toHTML();
+  }
+  if (val instanceof AttributesBag) {
+    return val.toString();
+  }
+  const portable = formatPortableValue(val);
+  const str = portable.handled ? portable.formatted : String(val);
+  return escapeHtmlStringFast(str);
+}
+
 export function bladeRawString(val) {
   if (val === null || val === undefined) return '';
+  const t = typeof val;
+  if (t === 'string') return val;
+  if (t === 'number') return String(val);
+  if (t === 'bigint') return val.toString(10);
+  if (val instanceof PortableMoney) return val.format();
   if (val instanceof SafeHTML || typeof val?.toHTML === 'function') {
     return val.toHTML();
   }
@@ -434,8 +505,10 @@ export class SlotsBag {
   }
 }
 
+const EMPTY_SLOTS_BAG = new SlotsBag({});
+
 export function validateLogicalViewName(name) {
-  const trimmed = String(name ?? '').trim();
+  let trimmed = String(name ?? '').trim();
   if (!trimmed) {
     throw new BladeDiagnosticError({
       code: DIAG_PATH_TRAVERSAL,
@@ -445,9 +518,25 @@ export function validateLogicalViewName(name) {
       message: 'logical view name must not be empty',
     });
   }
+  const nsIdx = trimmed.indexOf('::');
+  if (nsIdx > 0) {
+    const ns = trimmed.slice(0, nsIdx);
+    const rest = trimmed.slice(nsIdx + 2);
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(ns) || !rest || rest.includes('::')) {
+      throw new BladeDiagnosticError({
+        code: DIAG_PATH_TRAVERSAL,
+        view: String(name ?? ''),
+        line: 1,
+        column: 1,
+        message: `invalid view namespace in identifier "${name}"`,
+      });
+    }
+    trimmed = rest;
+  }
   if (
     trimmed.includes('\0') ||
     trimmed.includes('\\') ||
+    trimmed.includes(':') ||
     trimmed.startsWith('/') ||
     trimmed.startsWith('.') ||
     trimmed.includes('..') ||
@@ -464,13 +553,23 @@ export function validateLogicalViewName(name) {
 }
 
 export function normalizeLogicalViewName(name) {
-  return String(name ?? '')
-    .trim()
-    .replace(/\.blade\.html$/, '')
-    .replace(/\.blade\.tmpl$/, '')
-    .replace(/\.html$/, '')
-    .replace(/\.tmpl$/, '')
-    .replace(/\./g, '/');
+  const raw = String(name ?? '').trim();
+  const nsIdx = raw.indexOf('::');
+  const nsPrefix = nsIdx > 0 ? raw.slice(0, nsIdx).toLowerCase() + '::' : '';
+  const body = nsIdx > 0 ? raw.slice(nsIdx + 2) : raw;
+  return (
+    nsPrefix +
+    body
+      .replace(/\.blade\.html$/i, '')
+      .replace(/\.blade\.tmpl$/i, '')
+      .replace(/\.blade\.markdown$/i, '')
+      .replace(/\.blade\.md$/i, '')
+      .replace(/\.html$/i, '')
+      .replace(/\.tmpl$/i, '')
+      .replace(/\.markdown$/i, '')
+      .replace(/\.md$/i, '')
+      .replace(/\./g, '/')
+  );
 }
 
 function computeLineCol(src, offset) {
@@ -666,44 +765,136 @@ export function splitTopLevelCSV(s) {
   return out;
 }
 
+const VALIDATION_CLOSING_MAP = {
+  endif: 'if',
+  endunless: 'unless',
+  endisset: 'isset',
+  endempty: 'empty',
+  endswitch: 'switch',
+  endforeach: 'foreach',
+  endforelse: 'forelse',
+  endfor: 'for',
+  endwhile: 'while',
+  endsection: 'section',
+  show: 'section',
+  endhasSection: 'hasSection',
+  endsectionMissing: 'sectionMissing',
+  endauth: 'auth',
+  endguest: 'guest',
+  enderror: 'error',
+  endpush: 'push',
+  endPushOnce: 'pushOnce',
+  endpushonce: 'pushOnce',
+  endprepend: 'prepend',
+  endonce: 'once',
+  endverbatim: 'verbatim',
+  endphp: 'php',
+  enddocscode: 'docscode',
+  endmarkdown: 'markdown',
+  endisland: 'island',
+  endfragment: 'fragment',
+  endpersist: 'persist',
+  endmacro: 'macro',
+  endcomponent: 'component',
+  endslot: 'slot',
+  endhasslot: 'hasslot',
+  endunlessslot: 'unlessslot',
+  endhasanyslot: 'hasanyslot',
+};
+
+const VALIDATION_OPENING_SET = new Set([
+  'if',
+  'unless',
+  'isset',
+  'switch',
+  'foreach',
+  'forelse',
+  'for',
+  'while',
+  'hasSection',
+  'sectionMissing',
+  'auth',
+  'guest',
+  'error',
+  'push',
+  'pushOnce',
+  'prepend',
+  'once',
+  'verbatim',
+  'docscode',
+  'fragment',
+  'persist',
+  'macro',
+  'component',
+  'slot',
+  'hasslot',
+  'slotexists',
+  'unlessslot',
+  'hasanyslot',
+]);
+
+function isAsciiIdentCharCode(c) {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95;
+}
+
 export function validateBladeTemplate(logicalView, src, target = 'browser') {
   const viewId = String(logicalView || 'inline').trim() || 'inline';
-  const input = maskMarkdownRegionsPreservingLines(String(src ?? ''));
+  const input = maskMarkdownRegionsPreservingLines(stripThemeStyleBlocks(String(src ?? '')));
+  const isBrowserTarget = String(target).toLowerCase() === 'browser';
 
   let i = 0;
-  while (i < input.length) {
-    if (input.startsWith('@verbatim', i)) {
-      const endIdx = input.indexOf('@endverbatim', i + 9);
-      if (endIdx === -1) {
-        const { line, column } = computeLineCol(input, i);
-        throw new BladeDiagnosticError({
-          code: DIAG_UNCLOSED_DIRECTIVE,
-          view: viewId,
-          line,
-          column,
-          directive: 'verbatim',
-          message: 'unclosed @verbatim block (missing @endverbatim)',
-        });
-      }
-      i = endIdx + '@endverbatim'.length;
+  const n = input.length;
+  while (i < n) {
+    const ch = input.charCodeAt(i);
+    if (ch !== 64 && ch !== 123) {
+      i++;
       continue;
     }
-    if (input.startsWith('@docscode', i)) {
-      const endIdx = input.indexOf('@enddocscode', i + 9);
-      if (endIdx === -1) {
-        const { line, column } = computeLineCol(input, i);
-        throw new BladeDiagnosticError({
-          code: DIAG_UNCLOSED_DIRECTIVE,
-          view: viewId,
-          line,
-          column,
-          directive: 'docscode',
-          message: 'unclosed @docscode block (missing @enddocscode)',
-        });
+    if (ch === 64) {
+      if (input.startsWith('@verbatim', i)) {
+        const endIdx = input.indexOf('@endverbatim', i + 9);
+        if (endIdx === -1) {
+          const { line, column } = computeLineCol(input, i);
+          throw new BladeDiagnosticError({
+            code: DIAG_UNCLOSED_DIRECTIVE,
+            view: viewId,
+            line,
+            column,
+            directive: 'verbatim',
+            message: 'unclosed @verbatim block (missing @endverbatim)',
+          });
+        }
+        i = endIdx + 12;
+        continue;
       }
-      i = endIdx + '@enddocscode'.length;
+      if (input.startsWith('@docscode', i)) {
+        const endIdx = input.indexOf('@enddocscode', i + 9);
+        if (endIdx === -1) {
+          const { line, column } = computeLineCol(input, i);
+          throw new BladeDiagnosticError({
+            code: DIAG_UNCLOSED_DIRECTIVE,
+            view: viewId,
+            line,
+            column,
+            directive: 'docscode',
+            message: 'unclosed @docscode block (missing @enddocscode)',
+          });
+        }
+        i = endIdx + 12;
+        continue;
+      }
+      if (input.startsWith('@{{', i)) {
+        i += 3;
+        continue;
+      }
+      if (input.charCodeAt(i + 1) === 64) {
+        i += 2;
+        continue;
+      }
+      i++;
       continue;
     }
+    // ch === 123 ('{')
     if (input.startsWith('{{--', i)) {
       const endIdx = input.indexOf('--}}', i + 4);
       if (endIdx === -1) {
@@ -717,10 +908,6 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
         });
       }
       i = endIdx + 4;
-      continue;
-    }
-    if (input.startsWith('@{{', i) || input.startsWith('@@', i)) {
-      i += 2;
       continue;
     }
     if (input.startsWith('{!!', i)) {
@@ -740,7 +927,7 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
       i = endIdx + 3;
       continue;
     }
-    if (input.startsWith('{{', i)) {
+    if (input.charCodeAt(i + 1) === 123) {
       const endIdx = findClosingDelimiterOutsideQuotes(input, i + 2, '}}');
       if (endIdx === -1) {
         const { line, column } = computeLineCol(input, i);
@@ -760,126 +947,66 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
     i++;
   }
 
-  const CLOSING_MAP = {
-    endif: 'if',
-    endunless: 'unless',
-    endisset: 'isset',
-    endempty: 'empty',
-    endswitch: 'switch',
-    endforeach: 'foreach',
-    endforelse: 'forelse',
-    endfor: 'for',
-    endwhile: 'while',
-    endsection: 'section',
-    show: 'section',
-    endhasSection: 'hasSection',
-    endsectionMissing: 'sectionMissing',
-    endauth: 'auth',
-    endguest: 'guest',
-    enderror: 'error',
-    endpush: 'push',
-    endPushOnce: 'pushOnce',
-    endpushonce: 'pushOnce',
-    endprepend: 'prepend',
-    endonce: 'once',
-    endverbatim: 'verbatim',
-    endphp: 'php',
-    enddocscode: 'docscode',
-    endmarkdown: 'markdown',
-    endisland: 'island',
-    endfragment: 'fragment',
-    endpersist: 'persist',
-    endmacro: 'macro',
-    endcomponent: 'component',
-    endslot: 'slot',
-    endhasslot: 'hasslot',
-    endunlessslot: 'unlessslot',
-    endhasanyslot: 'hasanyslot',
-  };
-
-  const OPENING_SET = new Set([
-    'if',
-    'unless',
-    'isset',
-    'switch',
-    'foreach',
-    'forelse',
-    'for',
-    'while',
-    'hasSection',
-    'sectionMissing',
-    'auth',
-    'guest',
-    'error',
-    'push',
-    'pushOnce',
-    'prepend',
-    'once',
-    'verbatim',
-    'docscode',
-    'fragment',
-    'persist',
-    'macro',
-    'component',
-    'slot',
-    'hasslot',
-    'slotexists',
-    'unlessslot',
-    'hasanyslot',
-  ]);
-
   const stack = [];
   let cursor = 0;
-  while (cursor < input.length) {
-    if (input.startsWith('{{--', cursor)) {
-      const end = input.indexOf('--}}', cursor + 4);
-      if (end === -1) break;
-      cursor = end + 4;
+  while (cursor < n) {
+    const c0 = input.charCodeAt(cursor);
+    if (c0 !== 64 && c0 !== 123) {
+      cursor++;
       continue;
     }
+    if (c0 === 123) {
+      if (input.startsWith('{{--', cursor)) {
+        const end = input.indexOf('--}}', cursor + 4);
+        if (end === -1) break;
+        cursor = end + 4;
+        continue;
+      }
+      cursor++;
+      continue;
+    }
+    // c0 === 64 ('@')
     if (input.startsWith('@verbatim', cursor)) {
       const end = input.indexOf('@endverbatim', cursor + 9);
       if (end === -1) break;
-      cursor = end + '@endverbatim'.length;
+      cursor = end + 12;
       continue;
     }
     if (input.startsWith('@docscode', cursor)) {
       const end = input.indexOf('@enddocscode', cursor + 9);
       if (end === -1) break;
-      cursor = end + '@enddocscode'.length;
+      cursor = end + 12;
       continue;
     }
-    if (input.startsWith('@@', cursor) || input.startsWith('@{{', cursor)) {
+    if (input.charCodeAt(cursor + 1) === 64 || input.startsWith('@{{', cursor)) {
       cursor += 2;
       continue;
     }
-    if (input[cursor] !== '@') {
-      cursor++;
-      continue;
-    }
-    if (cursor > 0 && /[A-Za-z0-9_.-]/.test(input[cursor - 1])) {
-      let domIdx = cursor + 1;
-      while (domIdx < input.length && /[A-Za-z0-9_]/.test(input[domIdx])) domIdx++;
-      if (
-        domIdx > cursor + 1 &&
-        domIdx + 1 < input.length &&
-        input[domIdx] === '.' &&
-        /[A-Za-z0-9_]/.test(input[domIdx + 1]) &&
-        !input.startsWith('.fallback', domIdx)
-      ) {
-        cursor++;
-        continue;
+    if (cursor > 0) {
+      const prev = input.charCodeAt(cursor - 1);
+      if (isAsciiIdentCharCode(prev) || prev === 46 || prev === 45) {
+        let domIdx = cursor + 1;
+        while (domIdx < n && isAsciiIdentCharCode(input.charCodeAt(domIdx))) domIdx++;
+        if (
+          domIdx > cursor + 1 &&
+          domIdx + 1 < n &&
+          input.charCodeAt(domIdx) === 46 &&
+          isAsciiIdentCharCode(input.charCodeAt(domIdx + 1)) &&
+          !input.startsWith('.fallback', domIdx)
+        ) {
+          cursor++;
+          continue;
+        }
       }
     }
     const dirOffset = cursor;
-    const { line, column } = computeLineCol(input, dirOffset);
     cursor++;
     const nameStart = cursor;
-    while (cursor < input.length && /[A-Za-z0-9_]/.test(input[cursor])) cursor++;
+    while (cursor < n && isAsciiIdentCharCode(input.charCodeAt(cursor))) cursor++;
     const name = input.slice(nameStart, cursor);
     if (!name) continue;
     if (
-      cursor < input.length &&
+      cursor < n &&
       (input[cursor] === '=' || (input[cursor] === '.' && !input.startsWith('.fallback', cursor)))
     ) {
       continue;
@@ -887,12 +1014,13 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
     if (CSS_AT_RULES.has(name.toLowerCase())) continue;
 
     let ws = cursor;
-    while (ws < input.length && (input[ws] === ' ' || input[ws] === '\t')) ws++;
+    while (ws < n && (input[ws] === ' ' || input[ws] === '\t')) ws++;
     let hasArgs = false;
     let args = '';
-    if (ws < input.length && input[ws] === '(') {
+    if (ws < n && input[ws] === '(') {
       const { inner, endPos } = readBalancedParensChecked(input, ws);
       if (endPos === -1) {
+        const { line, column } = computeLineCol(input, dirOffset);
         throw new BladeDiagnosticError({
           code: DIAG_MALFORMED_EXPRESSION,
           view: viewId,
@@ -907,7 +1035,8 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
       cursor = endPos;
     }
 
-    if (String(target).toLowerCase() === 'browser' && SERVER_ONLY_DIRECTIVES.has(name)) {
+    if (isBrowserTarget && SERVER_ONLY_DIRECTIVES.has(name)) {
+      const { line, column } = computeLineCol(input, dirOffset);
       throw new BladeDiagnosticError({
         code: DIAG_SERVER_ONLY_DIRECTIVE,
         view: viewId,
@@ -925,6 +1054,7 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
     if (name === 'php' && !hasArgs) {
       const end = input.indexOf('@endphp', cursor);
       if (end === -1) {
+        const { line, column } = computeLineCol(input, dirOffset);
         throw new BladeDiagnosticError({
           code: DIAG_UNCLOSED_DIRECTIVE,
           view: viewId,
@@ -934,28 +1064,28 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
           message: 'unclosed @php block (missing @endphp)',
         });
       }
-      cursor = end + '@endphp'.length;
+      cursor = end + 7;
       continue;
     }
 
     if (name === 'island') {
       if (input.startsWith('.fallback', cursor)) {
-        let fbWs = cursor + '.fallback'.length;
-        while (fbWs < input.length && (input[fbWs] === ' ' || input[fbWs] === '\t')) fbWs++;
-        if (fbWs < input.length && input[fbWs] === '(') {
+        let fbWs = cursor + 9;
+        while (fbWs < n && (input[fbWs] === ' ' || input[fbWs] === '\t')) fbWs++;
+        if (fbWs < n && input[fbWs] === '(') {
           const { endPos } = readBalancedParensChecked(input, fbWs);
           if (endPos !== -1) cursor = endPos;
         }
         continue;
       }
-      stack.push({ name: 'island', line, column });
+      stack.push({ name: 'island', offset: dirOffset });
       continue;
     }
 
     if (name === 'section') {
       const parts = splitTopLevelCSV(args);
       if (parts.length < 2) {
-        stack.push({ name: 'section', line, column });
+        stack.push({ name: 'section', offset: dirOffset });
       }
       continue;
     }
@@ -965,7 +1095,7 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
         continue;
       }
       if (hasArgs) {
-        stack.push({ name: 'empty', line, column });
+        stack.push({ name: 'empty', offset: dirOffset });
       }
       continue;
     }
@@ -974,19 +1104,20 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
       const endMd = findMarkdownEndDirective(input, cursor);
       const nextMd = input.indexOf('@markdown', cursor);
       if (!hasArgs || (endMd !== -1 && (nextMd === -1 || endMd < nextMd))) {
-        stack.push({ name: 'markdown', line, column });
+        stack.push({ name: 'markdown', offset: dirOffset });
       }
       continue;
     }
 
-    if (OPENING_SET.has(name)) {
-      stack.push({ name: name === 'slotexists' ? 'hasslot' : name, line, column });
+    if (VALIDATION_OPENING_SET.has(name)) {
+      stack.push({ name: name === 'slotexists' ? 'hasslot' : name, offset: dirOffset });
       continue;
     }
 
-    if (Object.prototype.hasOwnProperty.call(CLOSING_MAP, name)) {
-      const expectedOpen = CLOSING_MAP[name];
+    if (Object.prototype.hasOwnProperty.call(VALIDATION_CLOSING_MAP, name)) {
+      const expectedOpen = VALIDATION_CLOSING_MAP[name];
       if (stack.length === 0) {
+        const { line, column } = computeLineCol(input, dirOffset);
         throw new BladeDiagnosticError({
           code: DIAG_UNEXPECTED_CLOSING_DIRECTIVE,
           view: viewId,
@@ -1002,13 +1133,15 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
       const isHasSectionEndif =
         expNorm === 'if' && (topNorm === 'hassection' || topNorm === 'sectionmissing');
       if (topNorm !== expNorm && !isHasSectionEndif) {
+        const { line, column } = computeLineCol(input, dirOffset);
+        const topLoc = computeLineCol(input, top.offset);
         throw new BladeDiagnosticError({
           code: DIAG_UNEXPECTED_CLOSING_DIRECTIVE,
           view: viewId,
           line,
           column,
           directive: name,
-          message: `closing directive @${name} does not match open @${top.name} at line ${top.line}:${top.column}`,
+          message: `closing directive @${name} does not match open @${top.name} at line ${topLoc.line}:${topLoc.column}`,
         });
       }
       stack.pop();
@@ -1017,11 +1150,12 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
 
   if (stack.length > 0) {
     const unclosed = stack[stack.length - 1];
+    const { line, column } = computeLineCol(input, unclosed.offset);
     throw new BladeDiagnosticError({
       code: DIAG_UNCLOSED_DIRECTIVE,
       view: viewId,
-      line: unclosed.line,
-      column: unclosed.column,
+      line,
+      column,
       directive: unclosed.name,
       message: `unclosed block directive @${unclosed.name}`,
     });
@@ -1315,19 +1449,20 @@ export function tokenizeBlade(inputStr, viewName = 'inline') {
 
     const start = cursor;
     while (cursor < input.length) {
-      if (
-        input.startsWith('{{--', cursor) ||
-        input.startsWith('@@', cursor) ||
-        input.startsWith('@{{', cursor) ||
-        input.startsWith('{!!', cursor) ||
-        input.startsWith('{{', cursor) ||
-        input.startsWith('<x-', cursor) ||
-        input.startsWith('<x:', cursor) ||
-        input.startsWith('</x-', cursor) ||
-        input.startsWith('</x:', cursor) ||
-        input[cursor] === '@'
-      ) {
-        break;
+      const c = input.charCodeAt(cursor);
+      if (c === 64) break; // '@'
+      if (c === 123) {
+        const c1 = input.charCodeAt(cursor + 1);
+        if (c1 === 123 || (c1 === 33 && input.charCodeAt(cursor + 2) === 33)) break;
+      } else if (c === 60) {
+        const c1 = input.charCodeAt(cursor + 1);
+        if (c1 === 120) {
+          const c2 = input.charCodeAt(cursor + 2);
+          if (c2 === 45 || c2 === 58) break;
+        } else if (c1 === 47 && input.charCodeAt(cursor + 2) === 120) {
+          const c3 = input.charCodeAt(cursor + 3);
+          if (c3 === 45 || c3 === 58) break;
+        }
       }
       cursor++;
     }
@@ -1375,6 +1510,93 @@ const BLOCK_CLOSERS = {
   hasanyslot: ['endhasanyslot'],
 };
 
+function hasUpperAscii(s) {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 65 && c <= 90) return true;
+  }
+  return false;
+}
+
+function stripLeadingDollar(s) {
+  if (typeof s !== 'string') s = String(s ?? '');
+  const t = s.trim();
+  return t.charCodeAt(0) === 36 ? t.slice(1) : t;
+}
+
+function isIdentByteForeach(code) {
+  return (
+    code === 36 ||
+    code === 95 ||
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
+}
+
+function findTopLevelForeachAs(raw) {
+  const n = raw.length;
+  let quote = '';
+  let p = 0;
+  let b = 0;
+  let c = 0;
+  for (let i = 0; i < n; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < n) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') p++;
+    else if (ch === ')' && p > 0) p--;
+    else if (ch === '[') b++;
+    else if (ch === ']' && b > 0) b--;
+    else if (ch === '{') c++;
+    else if (ch === '}' && c > 0) c--;
+    else if (p === 0 && b === 0 && c === 0 && i + 2 <= n) {
+      const c0 = raw.charCodeAt(i) | 32;
+      const c1 = raw.charCodeAt(i + 1) | 32;
+      if (c0 === 97 && c1 === 115) {
+        const prevOk = i > 0 && !isIdentByteForeach(raw.charCodeAt(i - 1)) && raw.charCodeAt(i - 1) !== 46;
+        const nextOk = i + 2 < n && !isIdentByteForeach(raw.charCodeAt(i + 2));
+        if (prevOk && nextOk) {
+          return i;
+        }
+      }
+    }
+  }
+  return -1;
+}
+
+function parseForeachSpec(rawArgs) {
+  const raw = String(rawArgs ?? '').trim();
+  const asIdx = findTopLevelForeachAs(raw);
+  if (asIdx === -1) return null;
+  const listRaw = raw.slice(0, asIdx).trim();
+  const rhs = raw.slice(asIdx + 2).trim();
+  let keyVar = '';
+  let valVar = rhs;
+  const arrowIdx = findTopLevelToken(rhs, '=>');
+  if (arrowIdx !== -1) {
+    keyVar = stripLeadingDollar(rhs.slice(0, arrowIdx));
+    valVar = stripLeadingDollar(rhs.slice(arrowIdx + 2));
+  } else {
+    valVar = stripLeadingDollar(valVar);
+  }
+  return {
+    listExpr: compileBladeExpr(listRaw),
+    keyVar,
+    valVar,
+  };
+}
+
 export function parseBladeTokens(tokens) {
   const root = { type: 'root', children: [] };
   const stack = [{ node: root, mode: 'children', closers: null }];
@@ -1393,18 +1615,47 @@ export function parseBladeTokens(tokens) {
     }
   };
 
+  const compileProps = (props) => {
+    if (!props || props.length === 0) return props;
+    for (let i = 0; i < props.length; i++) {
+      const p = props[i];
+      if (p.dynamic && !p._expr) {
+        p._expr = compileBladeExpr(p.value);
+      }
+    }
+    return props;
+  };
+
   for (let tokIdx = 0; tokIdx < tokens.length; tokIdx++) {
     const tok = tokens[tokIdx];
-    if (tok.type === 'text' || tok.type === 'interp' || tok.type === 'raw_interp') {
-      appendToCurrent({ type: tok.type, value: tok.value });
+    if (tok.type === 'text') {
+      appendToCurrent({ type: 'text', value: tok.value });
+      continue;
+    }
+    if (tok.type === 'interp' || tok.type === 'raw_interp') {
+      appendToCurrent({ type: tok.type, value: tok.value, _expr: compileBladeExpr(tok.value) });
       continue;
     }
     if (tok.type === 'component_self') {
-      appendToCurrent({ type: 'component', name: tok.name, props: tok.props, children: [] });
+      const cleanComp = String(tok.name ?? '').trim().replace(/^x[-:]/, '');
+      appendToCurrent({
+        type: 'component',
+        name: tok.name,
+        _cleanComp: cleanComp,
+        props: compileProps(tok.props),
+        children: [],
+      });
       continue;
     }
     if (tok.type === 'component_open') {
-      const compNode = { type: 'component', name: tok.name, props: tok.props, children: [] };
+      const cleanComp = String(tok.name ?? '').trim().replace(/^x[-:]/, '');
+      const compNode = {
+        type: 'component',
+        name: tok.name,
+        _cleanComp: cleanComp,
+        props: compileProps(tok.props),
+        children: [],
+      };
       appendToCurrent(compNode);
       stack.push({ node: compNode, mode: 'children', closers: ['</x-' + tok.name] });
       continue;
@@ -1444,7 +1695,7 @@ export function parseBladeTokens(tokens) {
       if (name === 'elseif') {
         const top = currentFrame();
         if (top && top.node.name === 'if') {
-          const br = { type: 'elseif', args, children: [] };
+          const br = { type: 'elseif', args, _expr: compileBladeExpr(args), children: [] };
           top.node.branches = top.node.branches || [];
           top.node.branches.push(br);
           top.mode = 'branch';
@@ -1485,7 +1736,7 @@ export function parseBladeTokens(tokens) {
       if (name === 'case' || name === 'default') {
         const top = currentFrame();
         if (top && top.node.name === 'switch') {
-          const br = { type: name, args, children: [] };
+          const br = { type: name, args, _expr: name === 'case' ? compileBladeExpr(args) : null, children: [] };
           top.node.branches = top.node.branches || [];
           top.node.branches.push(br);
           top.mode = 'branch';
@@ -1533,6 +1784,11 @@ export function parseBladeTokens(tokens) {
           children: [],
           branches: [],
           emptyChildren: [],
+          _expr:
+            name === 'if' || name === 'unless' || name === 'isset' || name === 'empty' || name === 'switch' || name === 'while'
+              ? compileBladeExpr(args)
+              : null,
+          _foreach: name === 'foreach' || name === 'forelse' ? parseForeachSpec(args) : null,
         };
         appendToCurrent(dirNode);
         stack.push({ node: dirNode, mode: 'children', closers: BLOCK_CLOSERS[name] });
@@ -1546,91 +1802,140 @@ export function parseBladeTokens(tokens) {
   return root;
 }
 
+const SCOPE_MISS_RESULT = Object.freeze({ value: null, found: false });
+
 class BladeScope {
   constructor(parent = null, data = null) {
     this.parent = parent;
     this.vars = Object.create(null);
+    this._hasUpper = false;
     if (data !== null && data !== undefined) {
       this.vars.__root__ = data;
       if (typeof data === 'object' && !Array.isArray(data)) {
-        for (const [k, v] of Object.entries(data)) {
+        for (const k in data) {
+          if (!Object.prototype.hasOwnProperty.call(data, k)) continue;
+          const v = data[k];
           this.vars[k] = v;
+          if (k.charCodeAt(0) === 36) {
+            const stripped = k.slice(1);
+            this.vars[stripped] = v;
+            if (!this._hasUpper && hasUpperAscii(stripped)) this._hasUpper = true;
+          } else if (!this._hasUpper && hasUpperAscii(k)) {
+            this._hasUpper = true;
+          }
         }
       }
     }
   }
 
   get(key) {
-    const clean = String(key ?? '').trim().replace(/^\$/, '');
-    if (
-      Object.prototype.hasOwnProperty.call(this.vars, clean) &&
-      this.vars[clean] !== undefined
-    ) {
-      return { value: this.vars[clean], found: true };
-    }
-    if (
-      Object.prototype.hasOwnProperty.call(this.vars, '$' + clean) &&
-      this.vars['$' + clean] !== undefined
-    ) {
-      return { value: this.vars['$' + clean], found: true };
-    }
-    for (const [k, v] of Object.entries(this.vars)) {
-      if (k !== '__root__' && k.toLowerCase() === clean.toLowerCase() && v !== undefined) {
+    return this.getClean(stripLeadingDollar(key));
+  }
+
+  getClean(clean) {
+    if (!clean) return SCOPE_MISS_RESULT;
+    const keyHasUpper = hasUpperAscii(clean);
+    let lowerClean = '';
+    for (let s = this; s !== null; s = s.parent) {
+      const v = s.vars[clean];
+      if (v !== undefined) {
         return { value: v, found: true };
       }
-    }
-    if (this.vars.__root__ && typeof this.vars.__root__ === 'object' && this.vars.__root__.Data) {
-      const sub = bladeLookupProp(this.vars.__root__.Data, clean);
-      if (sub !== undefined && sub !== null) {
-        return { value: sub, found: true };
+      if (s._hasUpper || keyHasUpper) {
+        if (!lowerClean) lowerClean = clean.toLowerCase();
+        for (const k in s.vars) {
+          if (k !== '__root__' && k.toLowerCase() === lowerClean) {
+            const sv = s.vars[k];
+            if (sv !== undefined) return { value: sv, found: true };
+          }
+        }
+      }
+      const rootObj = s.vars.__root__;
+      if (rootObj && typeof rootObj === 'object' && rootObj.Data) {
+        const sub = bladeLookupPropClean(rootObj.Data, clean);
+        if (sub !== undefined && sub !== null) {
+          return { value: sub, found: true };
+        }
       }
     }
-    if (this.parent) return this.parent.get(clean);
-    return { value: null, found: false };
+    return SCOPE_MISS_RESULT;
+  }
+
+  getValOrUndefined(clean) {
+    const keyHasUpper = hasUpperAscii(clean);
+    let lowerClean = '';
+    for (let s = this; s !== null; s = s.parent) {
+      const v = s.vars[clean];
+      if (v !== undefined) return v;
+      if (s._hasUpper || keyHasUpper) {
+        if (!lowerClean) lowerClean = clean.toLowerCase();
+        for (const k in s.vars) {
+          if (k !== '__root__' && k.toLowerCase() === lowerClean) {
+            const sv = s.vars[k];
+            if (sv !== undefined) return sv;
+          }
+        }
+      }
+      const rootObj = s.vars.__root__;
+      if (rootObj && typeof rootObj === 'object' && rootObj.Data) {
+        const sub = bladeLookupPropClean(rootObj.Data, clean);
+        if (sub !== undefined && sub !== null) return sub;
+      }
+    }
+    return undefined;
   }
 
   setLocal(key, val) {
-    const clean = String(key ?? '').trim().replace(/^\$/, '');
+    this.setLocalClean(stripLeadingDollar(key), val);
+  }
+
+  setLocalClean(clean, val) {
+    if (!clean) return;
     this.vars[clean] = val;
-    this.vars['$' + clean] = val;
+    if (!this._hasUpper && hasUpperAscii(clean)) {
+      this._hasUpper = true;
+    }
+    if (this._trackLoopExtra && clean !== 'loop' && clean !== this._loopK1 && clean !== this._loopK2) {
+      this._hasLoopExtra = true;
+    }
   }
 
   assign(key, val) {
-    const clean = String(key ?? '').trim().replace(/^\$/, '');
+    const clean = stripLeadingDollar(key);
     for (let s = this; s; s = s.parent) {
-      if (Object.prototype.hasOwnProperty.call(s.vars, clean)) {
+      if (clean in s.vars) {
         s.vars[clean] = val;
-        s.vars['$' + clean] = val;
         return;
       }
     }
-    this.setLocal(clean, val);
+    this.setLocalClean(clean, val);
   }
 }
 
 const FORBIDDEN_PROPS = new Set(['__proto__', 'prototype', 'constructor']);
 
 function bladeLookupProp(target, prop) {
-  if (target === null || target === undefined) return null;
-  const cleanProp = String(prop ?? '').trim().replace(/^\$/, '');
-  if (!cleanProp || FORBIDDEN_PROPS.has(cleanProp)) {
-    if (FORBIDDEN_PROPS.has(cleanProp)) {
-      throw new Error(`Forbidden property access: ${cleanProp}`);
-    }
-    return null;
-  }
-  if (target instanceof AttributesBag) {
-    return target.get(cleanProp);
-  }
-  if (target instanceof SlotsBag) {
-    return target.get(cleanProp);
+  return bladeLookupPropClean(target, stripLeadingDollar(prop));
+}
+
+function bladeLookupPropClean(target, cleanProp) {
+  if (target === null || target === undefined || !cleanProp) return null;
+  if (cleanProp === '__proto__' || cleanProp === 'prototype' || cleanProp === 'constructor') {
+    throw new Error(`Forbidden property access: ${cleanProp}`);
   }
   if (typeof target === 'object') {
-    if (Object.prototype.hasOwnProperty.call(target, cleanProp)) {
-      return target[cleanProp];
+    const direct = target[cleanProp];
+    if (direct !== undefined && Object.prototype.hasOwnProperty.call(target, cleanProp)) {
+      return direct;
     }
-    for (const k of Object.keys(target)) {
-      if (k.toLowerCase() === cleanProp.toLowerCase()) {
+    if (target instanceof PortableMoney) {
+      if (cleanProp in target && typeof direct !== 'function') return direct;
+    } else if (target instanceof AttributesBag || target instanceof SlotsBag) {
+      return target.get(cleanProp);
+    }
+    const lowerProp = cleanProp.toLowerCase();
+    for (const k in target) {
+      if (Object.prototype.hasOwnProperty.call(target, k) && k.toLowerCase() === lowerProp) {
         return target[k];
       }
     }
@@ -2067,6 +2372,212 @@ function parseChainSteps(s) {
   return steps;
 }
 
+const CMP_OPS = ['===', '!==', '==', '!=', '<=', '>=', '<', '>'];
+const INT_LITERAL_RE = /^-?\d+$/;
+const FLOAT_LITERAL_RE = /^-?\d+\.\d+$/;
+
+function compileBladeExpr(raw) {
+  let s = typeof raw === 'string' ? raw.trim() : String(raw ?? '').trim();
+  if (!s) return { op: 'lit', v: null };
+  while (isWrappedInOuterParens(s)) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return { op: 'lit', v: null };
+
+  // Fast path for scalar literals and simple $var / $a.b paths without operators
+  if (s === 'true' || s === 'TRUE') return { op: 'lit', v: true };
+  if (s === 'false' || s === 'FALSE') return { op: 'lit', v: false };
+  if (s === 'null' || s === 'NULL' || s === 'nil' || s === 'undefined') return { op: 'lit', v: null };
+  if (s === '.' || s === '$') return { op: 'root' };
+  if (INT_LITERAL_RE.test(s)) {
+    const num = Number(s);
+    return { op: 'lit', v: Number.isSafeInteger(num) ? num : BigInt(s) };
+  }
+  if (FLOAT_LITERAL_RE.test(s)) {
+    return { op: 'lit', v: Number(s) };
+  }
+  const c0 = s.charCodeAt(0);
+  if (
+    (c0 === 36 || (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 === 95) &&
+    !/[?|&=<>+\-*/%!'"`()[\]{},\s:]/.test(s)
+  ) {
+    const clean = c0 === 36 ? s.slice(1) : s;
+    if (clean === '.' || clean === '') return { op: 'root' };
+    if (clean.indexOf('.') === -1) {
+      return { op: 'var', name: clean };
+    }
+    const parts = clean.split('.').filter(Boolean);
+    if (parts.length === 1) return { op: 'var', name: parts[0] };
+    if (parts.length === 2) return { op: 'prop1', head: parts[0], p1: parts[1] };
+    if (parts.length === 3) return { op: 'prop2', head: parts[0], p1: parts[1], p2: parts[2] };
+  }
+
+  // 1. Ternary ? :
+  const { qIdx, cIdx } = findTopLevelTernary(s);
+  if (qIdx !== -1 && cIdx !== -1) {
+    return {
+      op: 'ternary',
+      c: compileBladeExpr(s.slice(0, qIdx)),
+      t: compileBladeExpr(s.slice(qIdx + 1, cIdx)),
+      f: compileBladeExpr(s.slice(cIdx + 1)),
+    };
+  }
+
+  // 2. Nullish coalescing ??
+  const qqIdx = findTopLevelToken(s, '??');
+  if (qqIdx !== -1) {
+    return {
+      op: 'nullish',
+      l: compileBladeExpr(s.slice(0, qqIdx)),
+      r: compileBladeExpr(s.slice(qqIdx + 2)),
+    };
+  }
+
+  // 3. Logical OR: || or ' or '
+  for (const tok of ['||', ' or ']) {
+    const idx = findTopLevelToken(s, tok);
+    if (idx !== -1) {
+      return {
+        op: 'or',
+        l: compileBladeExpr(s.slice(0, idx)),
+        r: compileBladeExpr(s.slice(idx + tok.length)),
+      };
+    }
+  }
+
+  // 4. Logical AND: && or ' and '
+  for (const tok of ['&&', ' and ']) {
+    const idx = findTopLevelToken(s, tok);
+    if (idx !== -1) {
+      return {
+        op: 'and',
+        l: compileBladeExpr(s.slice(0, idx)),
+        r: compileBladeExpr(s.slice(idx + tok.length)),
+      };
+    }
+  }
+
+  // 5. Bitwise OR |
+  const pipeIdx = findTopLevelToken(s, '|');
+  if (pipeIdx !== -1) {
+    return {
+      op: 'bitor',
+      l: compileBladeExpr(s.slice(0, pipeIdx)),
+      r: compileBladeExpr(s.slice(pipeIdx + 1)),
+    };
+  }
+
+  // 6. Equality & relational
+  const { idx: cmpIdx, op: cmpOp } = findTopLevelAny(s, CMP_OPS);
+  if (cmpIdx !== -1) {
+    return {
+      op: 'cmp',
+      cmp: cmpOp,
+      l: compileBladeExpr(s.slice(0, cmpIdx)),
+      r: compileBladeExpr(s.slice(cmpIdx + cmpOp.length)),
+    };
+  }
+
+  // 7. Additive +, -
+  const addIdx = findTopLevelAdditive(s);
+  if (addIdx !== -1) {
+    return {
+      op: 'add',
+      sub: s[addIdx],
+      l: compileBladeExpr(s.slice(0, addIdx)),
+      r: compileBladeExpr(s.slice(addIdx + 1)),
+    };
+  }
+
+  // 8. Multiplicative *, /, %
+  const mulIdx = findTopLevelMultiplicative(s);
+  if (mulIdx !== -1) {
+    return {
+      op: 'mul',
+      sub: s[mulIdx],
+      l: compileBladeExpr(s.slice(0, mulIdx)),
+      r: compileBladeExpr(s.slice(mulIdx + 1)),
+    };
+  }
+
+  // 9. Unary !, not, -
+  if (s.charCodeAt(0) === 33) {
+    return { op: 'not', a: compileBladeExpr(s.slice(1)) };
+  }
+  if (s.startsWith('not ')) {
+    return { op: 'not', a: compileBladeExpr(s.slice(4)) };
+  }
+  if (s.charCodeAt(0) === 45 && s.length > 1 && (s.charCodeAt(1) < 48 || s.charCodeAt(1) > 57)) {
+    return { op: 'neg', a: compileBladeExpr(s.slice(1)) };
+  }
+
+  // 10. Literals
+  if (isSingleStringLiteral(s)) {
+    return { op: 'lit', v: unescapeBladeString(s.slice(1, -1)) };
+  }
+  if (s === 'true' || s === 'TRUE') return { op: 'lit', v: true };
+  if (s === 'false' || s === 'FALSE') return { op: 'lit', v: false };
+  if (s === 'null' || s === 'NULL' || s === 'nil' || s === 'undefined') return { op: 'lit', v: null };
+  if (s === '.' || s === '$') return { op: 'root' };
+  if (INT_LITERAL_RE.test(s)) {
+    const num = Number(s);
+    return { op: 'lit', v: Number.isSafeInteger(num) ? num : BigInt(s) };
+  }
+  if (FLOAT_LITERAL_RE.test(s)) {
+    return { op: 'lit', v: Number(s) };
+  }
+  if (s.startsWith('[') && s.endsWith(']')) {
+    return { op: 'arr', inner: s.slice(1, -1), bracket: true };
+  }
+  if (s.startsWith('{') && s.endsWith('}')) {
+    return { op: 'arr', inner: s.slice(1, -1), bracket: false };
+  }
+
+  // 11. Path / function / method chain
+  let norm = normalizeMemberOperatorsOutsideQuotes(s);
+  norm = norm.replace(/^\$\./, '').replace(/^\./, '');
+  const steps = parseChainSteps(norm);
+  if (steps.length === 0) return { op: 'lit', v: null };
+  if (steps.length === 1 && steps[0].kind === 'prop') {
+    return { op: 'var', name: steps[0].name };
+  }
+  if (steps.length === 2 && steps[0].kind === 'prop' && steps[1].kind === 'prop') {
+    return { op: 'prop1', head: steps[0].name, p1: steps[1].name };
+  }
+  if (
+    steps.length === 3 &&
+    steps[0].kind === 'prop' &&
+    steps[1].kind === 'prop' &&
+    steps[2].kind === 'prop'
+  ) {
+    return { op: 'prop2', head: steps[0].name, p1: steps[1].name, p2: steps[2].name };
+  }
+  for (let i = 0; i < steps.length; i++) {
+    if (steps[i].kind === 'index') {
+      steps[i]._expr = compileBladeExpr(steps[i].args);
+    }
+  }
+  return { op: 'steps', steps };
+}
+
+function containsRawGoEnvelope(val) {
+  if (val === null || val === undefined || typeof val !== 'object') return false;
+  if (val instanceof PortableMoney) return false;
+  if (Array.isArray(val)) {
+    for (let i = 0; i < val.length; i++) {
+      if (containsRawGoEnvelope(val[i])) return true;
+    }
+    return false;
+  }
+  if (typeof val.$rawgo_type === 'string') return true;
+  for (const k in val) {
+    if (Object.prototype.hasOwnProperty.call(val, k) && containsRawGoEnvelope(val[k])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export class IsomorphicBladeEngine {
   constructor(options = {}) {
     this.options = { ...options };
@@ -2077,6 +2588,14 @@ export class IsomorphicBladeEngine {
     this.directives = new Map();
     this.funcs = new Map();
     this.assetPrefix = options.assetPrefix || '/assets';
+    this._viewCache = new Map();
+    this._astCache = new Map();
+    this._mdBodyCache = new Map();
+    this._validatedSet = new Set();
+    this._exprCache = new Map();
+    this._loadedArtifactRev = '';
+    this._loadedArtifactTemplate = '';
+    this._loadedArtifactLayout = '';
 
     if (options.layouts && typeof options.layouts === 'object') {
       for (const [k, v] of Object.entries(options.layouts)) this.registerLayout(k, v);
@@ -2092,17 +2611,54 @@ export class IsomorphicBladeEngine {
     }
   }
 
+  _invalidateViewCache() {
+    if (this._viewCache.size > 0) this._viewCache.clear();
+    this._loadedArtifactRev = '';
+    this._loadedArtifactTemplate = '';
+    this._loadedArtifactLayout = '';
+  }
+
+  _getCompiledAST(src, viewName = 'inline') {
+    const cleanSrc = stripThemeStyleBlocks(src);
+    let ast = this._astCache.get(cleanSrc);
+    if (ast !== undefined) return ast;
+    const tokens = tokenizeBlade(cleanSrc, viewName);
+    ast = parseBladeTokens(tokens);
+    if (this._astCache.size >= 512) {
+      const firstKey = this._astCache.keys().next().value;
+      this._astCache.delete(firstKey);
+    }
+    this._astCache.set(cleanSrc, ast);
+    return ast;
+  }
+
+  _getCompiledExpr(raw) {
+    let expr = this._exprCache.get(raw);
+    if (expr !== undefined) return expr;
+    expr = compileBladeExpr(raw);
+    if (this._exprCache.size >= 2048) {
+      const firstKey = this._exprCache.keys().next().value;
+      this._exprCache.delete(firstKey);
+    }
+    this._exprCache.set(raw, expr);
+    return expr;
+  }
+
   registerLayout(name, source) {
     const norm = normalizeLogicalViewName(name);
-    this.layouts.set(name, String(source ?? ''));
-    this.layouts.set(norm, String(source ?? ''));
+    const src = String(source ?? '');
+    this.layouts.set(name, src);
+    this.layouts.set(norm, src);
+    this._invalidateViewCache();
     return this;
   }
 
   registerPartial(name, source) {
     const norm = normalizeLogicalViewName(name);
-    this.partials.set(name, String(source ?? ''));
-    this.partials.set(norm, String(source ?? ''));
+    const src = String(source ?? '');
+    this.partials.set(name, src);
+    this.partials.set(norm, src);
+    this._invalidateViewCache();
     return this;
   }
 
@@ -2115,13 +2671,16 @@ export class IsomorphicBladeEngine {
     this.components.set(slash, src);
     this.components.set('components/' + slash, src);
     this.components.set('components.' + slash.replace(/\//g, '.'), src);
+    this._invalidateViewCache();
     return this;
   }
 
   registerPage(name, source) {
     const norm = normalizeLogicalViewName(name);
-    this.pages.set(name, String(source ?? ''));
-    this.pages.set(norm, String(source ?? ''));
+    const src = String(source ?? '');
+    this.pages.set(name, src);
+    this.pages.set(norm, src);
+    this._invalidateViewCache();
     return this;
   }
 
@@ -2142,22 +2701,44 @@ export class IsomorphicBladeEngine {
 
   loadArtifact(artifact) {
     if (!artifact || typeof artifact !== 'object') return this;
+    const revKey = artifact.revision ? `${artifact.view || ''}:${artifact.revision}` : '';
+    const tplStr = artifact.template || '';
+    const layoutStr = artifact.layoutTemplate || '';
+    if (
+      revKey &&
+      this._loadedArtifactRev === revKey &&
+      this._loadedArtifactTemplate === tplStr &&
+      this._loadedArtifactLayout === layoutStr &&
+      !artifact.partials &&
+      !artifact.components
+    ) {
+      return this;
+    }
     if (artifact.layout && artifact.layoutTemplate) {
       this.registerLayout(artifact.layout, artifact.layoutTemplate);
     }
     if (artifact.partials && typeof artifact.partials === 'object') {
-      for (const [k, v] of Object.entries(artifact.partials)) {
-        this.registerPartial(k, v);
+      for (const k in artifact.partials) {
+        if (Object.prototype.hasOwnProperty.call(artifact.partials, k)) {
+          this.registerPartial(k, artifact.partials[k]);
+        }
       }
     }
     if (artifact.components && typeof artifact.components === 'object') {
-      for (const [k, v] of Object.entries(artifact.components)) {
-        this.registerComponent(k, v);
+      for (const k in artifact.components) {
+        if (Object.prototype.hasOwnProperty.call(artifact.components, k)) {
+          this.registerComponent(k, artifact.components[k]);
+        }
       }
     }
     if (artifact.view && artifact.template) {
       this.registerPage(artifact.view, artifact.template);
       this.registerPartial(artifact.view, artifact.template);
+    }
+    if (revKey) {
+      this._loadedArtifactRev = revKey;
+      this._loadedArtifactTemplate = tplStr;
+      this._loadedArtifactLayout = layoutStr;
     }
     return this;
   }
@@ -2189,17 +2770,65 @@ export class IsomorphicBladeEngine {
   }
 
   lookupView(name) {
+    if (typeof name === 'string') {
+      const cached = this._viewCache.get(name);
+      if (cached !== undefined) return cached;
+    }
     validateLogicalViewName(name);
     const clean = String(name ?? '').trim();
+    const cachedClean = this._viewCache.get(clean);
+    if (cachedClean !== undefined) return cachedClean;
+
     const norm = normalizeLogicalViewName(clean);
-    const compTrim = norm.replace(/^x-/, '').replace(/^components\//, '');
-    for (const cand of [clean, norm, compTrim, 'components/' + compTrim, 'partials/' + norm, 'layouts/' + norm]) {
-      if (this.components.has(cand)) return this.components.get(cand);
-      if (this.partials.has(cand)) return this.partials.get(cand);
-      if (this.layouts.has(cand)) return this.layouts.get(cand);
-      if (this.pages.has(cand)) return this.pages.get(cand);
+    const bareNorm = norm.includes('::') ? norm.slice(norm.indexOf('::') + 2) : norm;
+    const nsPrefix = norm.includes('::') ? norm.slice(0, norm.indexOf('::') + 2) : '';
+    const compTrim = bareNorm.replace(/^x[-:]/, '').replace(/^components\//, '');
+    const candidates = [
+      clean,
+      norm,
+      nsPrefix + 'components/' + compTrim,
+      nsPrefix + 'partials/' + bareNorm,
+      nsPrefix + 'parts/' + bareNorm,
+      nsPrefix + 'templates/' + bareNorm,
+      nsPrefix + 'layouts/' + bareNorm,
+      nsPrefix + bareNorm + '/layout',
+      nsPrefix + bareNorm + '/index',
+      bareNorm,
+      compTrim,
+      'components/' + compTrim,
+      'partials/' + bareNorm,
+      'parts/' + bareNorm,
+      'templates/' + bareNorm,
+      'layouts/' + bareNorm,
+      bareNorm + '/layout',
+      bareNorm + '/index',
+    ];
+    let found = null;
+    for (const cand of candidates) {
+      if (this.components.has(cand)) {
+        found = this.components.get(cand);
+        break;
+      }
+      if (this.partials.has(cand)) {
+        found = this.partials.get(cand);
+        break;
+      }
+      if (this.layouts.has(cand)) {
+        found = this.layouts.get(cand);
+        break;
+      }
+      if (this.pages.has(cand)) {
+        found = this.pages.get(cand);
+        break;
+      }
     }
-    return null;
+    if (found !== null && this._viewCache.size < 512) {
+      this._viewCache.set(clean, found);
+      if (typeof name === 'string' && name !== clean) {
+        this._viewCache.set(name, found);
+      }
+    }
+    return found;
   }
 
   render(viewName, data = {}, options = {}) {
@@ -2207,7 +2836,6 @@ export class IsomorphicBladeEngine {
   }
 
   renderView(viewName, data = {}, options = {}) {
-    validateLogicalViewName(viewName);
     const src = this.lookupView(viewName);
     if (src === null) {
       throw new BladeDiagnosticError({
@@ -2218,14 +2846,26 @@ export class IsomorphicBladeEngine {
         message: `view "${viewName}" not found`,
       });
     }
-    return this.renderString(src, data, { ...options, viewName });
+    if (!options.viewName) {
+      const nextOpts = { ...options, viewName };
+      return this.renderString(src, data, nextOpts);
+    }
+    return this.renderString(src, data, options);
   }
 
   renderString(src, data = {}, options = {}) {
     const viewName = options.viewName || options.logicalView || 'inline';
     const target = options.target || 'browser';
     if (options.validate !== false) {
-      validateBladeTemplate(viewName, src, target);
+      const valKey = `${target}\u0000${viewName}\u0000${src}`;
+      if (!this._validatedSet.has(valKey)) {
+        validateBladeTemplate(viewName, src, target);
+        if (this._validatedSet.size >= 512) {
+          const oldestVal = this._validatedSet.values().next().value;
+          this._validatedSet.delete(oldestVal);
+        }
+        this._validatedSet.add(valKey);
+      }
     }
     const env = this._createRenderEnv(data, options);
     return env.renderRoot(src, options.fragment || '');
@@ -2238,67 +2878,136 @@ export class IsomorphicBladeEngine {
   _createRenderEnv(data, options = {}) {
     const engine = this;
     const escapeByDefault = options.escapeInterpolation !== false;
+    const rootData = options._stateRevived || !containsRawGoEnvelope(data) ? data : revivePortableState(data);
     const env = {
       engine,
       extendsLayout: '',
-      sections: Object.create(null),
-      stacks: Object.create(null),
-      pushOnceKeys: new Set(),
-      onceSet: new Set(),
-      macros: Object.create(null),
-      fragments: Object.create(null),
+      sections: null,
+      stacks: null,
+      pushOnceKeys: null,
+      onceSet: null,
+      macros: null,
+      fragments: null,
       markdownEscMap: null,
       markdownEscSeq: 0,
-      rootScope: new BladeScope(null, revivePortableState(data)),
+      rootScope: new BladeScope(null, rootData),
+
+      _ensureSections() {
+        return this.sections || (this.sections = Object.create(null));
+      },
+      _ensureStacks() {
+        return this.stacks || (this.stacks = Object.create(null));
+      },
+      _ensurePushOnce() {
+        return this.pushOnceKeys || (this.pushOnceKeys = new Set());
+      },
+      _ensureOnceSet() {
+        return this.onceSet || (this.onceSet = new Set());
+      },
+      _ensureMacros() {
+        return this.macros || (this.macros = Object.create(null));
+      },
+      _ensureFragments() {
+        return this.fragments || (this.fragments = Object.create(null));
+      },
 
       renderRoot(src, fragment = '') {
-        const tokens = tokenizeBlade(src, options.viewName || 'inline');
-        const ast = parseBladeTokens(tokens);
+        const ast = engine._getCompiledAST(src, options.viewName || 'inline');
         const bodyOut = this.evalNodes(ast.children, this.rootScope);
 
         if (fragment) {
-          if (Object.prototype.hasOwnProperty.call(this.fragments, fragment)) {
+          if (this.fragments && Object.prototype.hasOwnProperty.call(this.fragments, fragment)) {
             return this.fragments[fragment];
           }
-          if (Object.prototype.hasOwnProperty.call(this.sections, fragment)) {
+          if (this.sections && Object.prototype.hasOwnProperty.call(this.sections, fragment)) {
             return this.sections[fragment];
           }
         }
 
         if (this.extendsLayout) {
-          const layoutSrc = engine.lookupView(this.extendsLayout);
-          if (layoutSrc !== null) {
-            if (options.validate !== false) {
-              validateBladeTemplate(this.extendsLayout, layoutSrc, options.target || 'browser');
+          let nextLayoutName = this.extendsLayout;
+          let lastOut = bodyOut;
+          if (!this.sections || !this.sections.content) {
+            if (bodyOut.trim() !== '') {
+              this._ensureSections().content = bodyOut;
             }
-            const layoutScope = new BladeScope(this.rootScope, null);
-            const childSections = { ...this.sections };
-            if (!childSections.content && bodyOut.trim() !== '') {
-              childSections.content = bodyOut;
-            }
-            layoutScope.setLocal('__child_sections__', childSections);
-            const lTokens = tokenizeBlade(layoutSrc, this.extendsLayout);
-            const lAst = parseBladeTokens(lTokens);
-            return this.evalNodes(lAst.children, layoutScope);
           }
+          const seenLayouts = new Set([normalizeLogicalViewName(nextLayoutName)]);
+          for (let depth = 0; depth < 16; depth++) {
+            const layoutSrc = engine.lookupView(nextLayoutName);
+            if (layoutSrc === null) {
+              return lastOut;
+            }
+            if (options.validate !== false) {
+              const target = options.target || 'browser';
+              const valKey = `${target}\u0000${nextLayoutName}\u0000${layoutSrc}`;
+              if (!engine._validatedSet.has(valKey)) {
+                validateBladeTemplate(nextLayoutName, layoutSrc, target);
+                engine._validatedSet.add(valKey);
+              }
+            }
+            const childSections = this.sections ? { ...this.sections } : {};
+            this.extendsLayout = '';
+            this.sections = Object.create(null);
+            const layoutScope = new BladeScope(this.rootScope, null);
+            layoutScope.setLocalClean('__child_sections__', childSections);
+            const lAst = engine._getCompiledAST(layoutSrc, nextLayoutName);
+            lastOut = this.evalNodes(lAst.children, layoutScope);
+
+            const merged = Object.create(null);
+            if (this.sections) {
+              for (const k of Object.keys(this.sections)) merged[k] = this.sections[k];
+            }
+            for (const k of Object.keys(childSections)) {
+              const descVal = childSections[k];
+              if (this.sections && Object.prototype.hasOwnProperty.call(this.sections, k)) {
+                const parentVal = this.sections[k];
+                if (String(descVal).includes(PARENT_TOKEN)) {
+                  merged[k] = String(descVal).replaceAll(PARENT_TOKEN, parentVal);
+                } else if (descVal !== '') {
+                  merged[k] = descVal;
+                }
+              } else {
+                merged[k] = descVal;
+              }
+            }
+            this.sections = merged;
+
+            if (!this.extendsLayout) {
+              return lastOut;
+            }
+            nextLayoutName = this.extendsLayout;
+            const normNext = normalizeLogicalViewName(nextLayoutName);
+            if (seenLayouts.has(normNext)) {
+              throw new Error(`Blade: cyclic @extends inheritance detected at "${nextLayoutName}"`);
+            }
+            seenLayouts.add(normNext);
+          }
+          throw new Error('Blade: @extends chain exceeded maximum depth of 16');
         }
         return bodyOut;
       },
 
       evalNodes(nodes, scope) {
+        if (!nodes || nodes.length === 0) return '';
         let out = '';
-        for (const n of nodes || []) {
-          out += this.evalNode(n, scope);
+        for (let i = 0; i < nodes.length; i++) {
+          out += this.evalNode(nodes[i], scope, out);
         }
         return out;
       },
 
-      evalNode(node, scope) {
+      evalNode(node, scope, prevOut = '') {
         if (!node) return '';
-        if (node.type === 'text') return node.value;
-        if (node.type === 'interp') {
-          const val = this.evalExpr(node.value, scope);
-          const out = escapeByDefault ? bladeEscapeHtml(val) : bladeRawString(val);
+        const t = node.type;
+        if (t === 'text') return node.value;
+        if (t === 'interp') {
+          const val = node._expr ? this.evalCompiled(node._expr, scope) : this.evalExpr(node.value, scope);
+          let safeVal = val;
+          if (escapeByDefault && !(val instanceof SafeHTML) && isInsideURLAttributeStartJS(prevOut)) {
+            safeVal = sanitizeBladeAttrURLJS(bladeRawString(val));
+          }
+          const out = escapeByDefault ? bladeEscapeHtml(safeVal) : bladeRawString(val);
           if (this.markdownEscMap) {
             const tok = `\u0000BLADE_ESC_${this.markdownEscSeq++}\u0000`;
             this.markdownEscMap[tok] = out;
@@ -2306,14 +3015,14 @@ export class IsomorphicBladeEngine {
           }
           return out;
         }
-        if (node.type === 'raw_interp') {
-          const val = this.evalExpr(node.value, scope);
+        if (t === 'raw_interp') {
+          const val = node._expr ? this.evalCompiled(node._expr, scope) : this.evalExpr(node.value, scope);
           return bladeRawString(val);
         }
-        if (node.type === 'component') {
+        if (t === 'component') {
           return this.evalComponentNode(node, scope);
         }
-        if (node.type === 'directive') {
+        if (t === 'directive') {
           return this.evalDirective(node, scope);
         }
         return '';
@@ -2321,66 +3030,99 @@ export class IsomorphicBladeEngine {
 
       evalComponentNode(node, scope) {
         const props = Object.create(null);
-        for (const p of node.props || []) {
-          if (p.dynamic) {
-            props[p.name] = this.evalExpr(p.value, scope);
-          } else {
-            props[p.name] = p.value;
+        const nodeProps = node.props;
+        if (nodeProps) {
+          for (let i = 0; i < nodeProps.length; i++) {
+            const p = nodeProps[i];
+            props[p.name] = p.dynamic
+              ? p._expr
+                ? this.evalCompiled(p._expr, scope)
+                : this.evalExpr(p.value, scope)
+              : p.value;
           }
         }
-        const slots = Object.create(null);
-        const defaultChildren = [];
-        for (const child of node.children || []) {
-          if (child.type === 'component' && (child.name === 'slot' || child.name.startsWith('slot:'))) {
-            let slotName = 'slot';
-            if (child.name.startsWith('slot:')) {
-              slotName = child.name.slice('slot:'.length);
-            } else {
-              for (const sp of child.props || []) {
-                if (sp.name === 'name') {
-                  slotName = sp.dynamic ? String(this.evalExpr(sp.value, scope) ?? 'slot') : sp.value;
+        const children = node.children || [];
+        let hasNamedSlots = false;
+        for (let i = 0; i < children.length; i++) {
+          const ch = children[i];
+          if (
+            (ch.type === 'component' && (ch.name === 'slot' || ch.name.startsWith('slot:'))) ||
+            (ch.type === 'directive' && ch.name === 'slot')
+          ) {
+            hasNamedSlots = true;
+            break;
+          }
+        }
+        let slots = null;
+        let defaultChildren = children;
+        if (hasNamedSlots) {
+          slots = Object.create(null);
+          defaultChildren = [];
+          for (let i = 0; i < children.length; i++) {
+            const child = children[i];
+            if (child.type === 'component' && (child.name === 'slot' || child.name.startsWith('slot:'))) {
+              let slotName = 'slot';
+              if (child.name.startsWith('slot:')) {
+                slotName = child.name.slice(5);
+              } else {
+                for (const sp of child.props || []) {
+                  if (sp.name === 'name') {
+                    slotName = sp.dynamic ? String(this.evalExpr(sp.value, scope) ?? 'slot') : sp.value;
+                  }
                 }
               }
+              slots[slotName] = this.evalNodes(child.children, scope).trim();
+            } else if (child.type === 'directive' && child.name === 'slot') {
+              const parts = splitTopLevelCSV(child.args);
+              const slotName = parts.length > 0 ? String(this.evalExpr(parts[0], scope) ?? 'slot') : 'slot';
+              slots[slotName] = this.evalNodes(child.children, scope).trim();
+            } else {
+              defaultChildren.push(child);
             }
-            slots[slotName] = this.evalNodes(child.children, scope).trim();
-          } else if (child.type === 'directive' && child.name === 'slot') {
-            const parts = splitTopLevelCSV(child.args);
-            const slotName = parts.length > 0 ? String(this.evalExpr(parts[0], scope) ?? 'slot') : 'slot';
-            slots[slotName] = this.evalNodes(child.children, scope).trim();
-          } else {
-            defaultChildren.push(child);
           }
         }
         const rawDefOut = this.evalNodes(defaultChildren, scope);
-        const cleanComp = String(node.name ?? '').trim().replace(/^x[-:]/, '');
+        const cleanComp = node._cleanComp || String(node.name ?? '').trim().replace(/^x[-:]/, '');
         const defOut = cleanComp === 'markdown' ? rawDefOut : rawDefOut.trim();
-        return this.renderComponent(node.name, props, slots, defOut, scope);
+        return this.renderComponent(node.name, cleanComp, props, slots, defOut, scope);
       },
 
       renderBladeMarkdownBody(rawBody, { trusted = false, plain = false } = {}, scope) {
-        const dedented = dedentMarkdownBlock(rawBody);
-        if (!dedented.trim()) return '';
-        const { masked, guards } = protectMarkdownCodeForBlade(dedented);
-        const tokens = tokenizeBlade(masked, 'markdown');
-        const ast = parseBladeTokens(tokens);
+        let cachedMd = engine._mdBodyCache.get(rawBody);
+        if (!cachedMd) {
+          const dedented = dedentMarkdownBlock(rawBody);
+          if (!dedented.trim()) {
+            cachedMd = { empty: true, ast: null, guards: null };
+          } else {
+            const { masked, guards } = protectMarkdownCodeForBlade(dedented);
+            const tokens = tokenizeBlade(masked, 'markdown');
+            cachedMd = { empty: false, ast: parseBladeTokens(tokens), guards };
+          }
+          if (engine._mdBodyCache.size >= 256) {
+            const oldestMd = engine._mdBodyCache.keys().next().value;
+            engine._mdBodyCache.delete(oldestMd);
+          }
+          engine._mdBodyCache.set(rawBody, cachedMd);
+        }
+        if (cachedMd.empty) return '';
         const prevMap = this.markdownEscMap;
         const escMap = Object.create(null);
         this.markdownEscMap = escMap;
         let evaluated = '';
         try {
-          evaluated = this.evalNodes(ast.children, scope);
+          evaluated = this.evalNodes(cachedMd.ast.children, scope);
         } finally {
           this.markdownEscMap = prevMap;
         }
-        const restored = restoreMarkdownCodeGuards(evaluated, guards);
+        const restored = restoreMarkdownCodeGuards(evaluated, cachedMd.guards);
         if (plain) {
           return bladeEscapeHtml(renderMarkdownText(restored));
         }
         return renderMarkdownHtml(restored, { trusted, preEscaped: escMap });
       },
 
-      renderComponent(compName, props, slots, defaultSlot, parentScope) {
-        const cleanComp = String(compName ?? '').trim().replace(/^x[-:]/, '');
+      renderComponent(compName, cleanCompHint, props, slots, defaultSlot, parentScope) {
+        const cleanComp = cleanCompHint || String(compName ?? '').trim().replace(/^x[-:]/, '');
         if (cleanComp === 'markdown' && !engine.components.has('markdown') && !engine.components.has('components/markdown')) {
           const parseMdBool = (v) => {
             if (v === null || v === undefined) return false;
@@ -2401,29 +3143,32 @@ export class IsomorphicBladeEngine {
         const src = engine.lookupView(compName);
         if (src === null) return defaultSlot;
         const compScope = new BladeScope(parentScope, null);
-        const attrBag = new AttributesBag(props);
-        const slotsBag = new SlotsBag(slots);
-        compScope.setLocal('attributes', attrBag);
-        compScope.setLocal('$attributes', attrBag);
-        compScope.setLocal('slots', slotsBag);
-        compScope.setLocal('$slots', slotsBag);
-        compScope.setLocal('slot', new SafeHTML(defaultSlot));
-        compScope.setLocal('$slot', new SafeHTML(defaultSlot));
-        for (const [sName, sHtml] of Object.entries(slots)) {
-          compScope.setLocal(sName, new SafeHTML(sHtml));
-          compScope.setLocal('$' + sName, new SafeHTML(sHtml));
+        const needsAttrBag = src.indexOf('attributes') !== -1 || src.indexOf('@props') !== -1;
+        if (needsAttrBag) {
+          compScope.setLocalClean('attributes', new AttributesBag(props));
         }
-        for (const [k, v] of Object.entries(props)) {
-          compScope.setLocal(k, v);
-          compScope.setLocal('$' + k, v);
-          const camel = k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-          if (camel !== k) {
-            compScope.setLocal(camel, v);
-            compScope.setLocal('$' + camel, v);
+        const slotsBag = slots ? new SlotsBag(slots) : EMPTY_SLOTS_BAG;
+        const defaultSlotHtml = new SafeHTML(defaultSlot);
+        compScope.setLocalClean('slots', slotsBag);
+        compScope.setLocalClean('slot', defaultSlotHtml);
+        if (slots) {
+          for (const sName in slots) {
+            if (Object.prototype.hasOwnProperty.call(slots, sName)) {
+              compScope.setLocal(sName, new SafeHTML(slots[sName]));
+            }
           }
         }
-        const tokens = tokenizeBlade(src, compName);
-        const ast = parseBladeTokens(tokens);
+        for (const k in props) {
+          if (Object.prototype.hasOwnProperty.call(props, k)) {
+            const v = props[k];
+            compScope.setLocal(k, v);
+            if (k.indexOf('-') !== -1) {
+              const camel = k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+              if (camel !== k) compScope.setLocalClean(camel, v);
+            }
+          }
+        }
+        const ast = engine._getCompiledAST(src, compName);
         return this.evalNodes(ast.children, compScope);
       },
 
@@ -2431,12 +3176,12 @@ export class IsomorphicBladeEngine {
         const { name, args } = node;
         switch (name) {
           case 'if': {
-            if (bladeIsTruthy(this.evalExpr(args, scope))) {
+            if (bladeIsTruthy(node._expr ? this.evalCompiled(node._expr, scope) : this.evalExpr(args, scope))) {
               return this.evalNodes(node.children, scope);
             }
             for (const br of node.branches || []) {
               if (br.type === 'elseif') {
-                if (bladeIsTruthy(this.evalExpr(br.args, scope))) {
+                if (bladeIsTruthy(br._expr ? this.evalCompiled(br._expr, scope) : this.evalExpr(br.args, scope))) {
                   return this.evalNodes(br.children, scope);
                 }
               } else if (br.type === 'else') {
@@ -2446,20 +3191,20 @@ export class IsomorphicBladeEngine {
             return '';
           }
           case 'unless': {
-            if (!bladeIsTruthy(this.evalExpr(args, scope))) {
+            if (!bladeIsTruthy(node._expr ? this.evalCompiled(node._expr, scope) : this.evalExpr(args, scope))) {
               return this.evalNodes(node.children, scope);
             }
             return this.evalNodes(node.emptyChildren, scope);
           }
           case 'isset': {
-            const v = this.evalExpr(args, scope);
+            const v = node._expr ? this.evalCompiled(node._expr, scope) : this.evalExpr(args, scope);
             if (v !== null && v !== undefined) {
               return this.evalNodes(node.children, scope);
             }
             return this.evalNodes(node.emptyChildren, scope);
           }
           case 'empty': {
-            const v = this.evalExpr(args, scope);
+            const v = node._expr ? this.evalCompiled(node._expr, scope) : this.evalExpr(args, scope);
             if (bladeIsEmpty(v)) {
               return this.evalNodes(node.children, scope);
             }
@@ -2478,7 +3223,7 @@ export class IsomorphicBladeEngine {
             return this.evalNodes(node.emptyChildren, scope);
           }
           case 'switch': {
-            const swVal = this.evalExpr(args, scope);
+            const swVal = node._expr ? this.evalCompiled(node._expr, scope) : this.evalExpr(args, scope);
             let matched = false;
             let defBranch = null;
             let out = '';
@@ -2487,7 +3232,7 @@ export class IsomorphicBladeEngine {
                 defBranch = br;
                 continue;
               }
-              const cVal = this.evalExpr(br.args, scope);
+              const cVal = br._expr ? this.evalCompiled(br._expr, scope) : this.evalExpr(br.args, scope);
               if (matched || bladeLooseEqual(swVal, cVal)) {
                 matched = true;
                 out += this.evalNodes(br.children, scope);
@@ -2517,7 +3262,7 @@ export class IsomorphicBladeEngine {
             if (parts.length >= 2) {
               const secName = String(this.evalExpr(parts[0], scope) ?? '');
               const secVal = this.evalExpr(parts[1], scope);
-              this.sections[secName] = escapeByDefault ? bladeEscapeHtml(secVal) : bladeRawString(secVal);
+              this._ensureSections()[secName] = escapeByDefault ? bladeEscapeHtml(secVal) : bladeRawString(secVal);
             }
             return '';
           }
@@ -2528,7 +3273,7 @@ export class IsomorphicBladeEngine {
             if (node.showSection) {
               return this.resolveSectionOrYield(secName, content, scope);
             }
-            this.sections[secName] = content;
+            this._ensureSections()[secName] = content;
             return '';
           }
           case 'parent':
@@ -2542,11 +3287,11 @@ export class IsomorphicBladeEngine {
               const dv = this.evalExpr(parts[1], scope);
               defVal = escapeByDefault ? bladeEscapeHtml(dv) : bladeRawString(dv);
             }
-            const { value: cs, found } = scope.get('__child_sections__');
-            if (found && cs && typeof cs === 'object' && cs[secName]) {
+            const cs = scope.getValOrUndefined('__child_sections__');
+            if (cs && typeof cs === 'object' && cs[secName]) {
               return String(cs[secName]).replaceAll(PARENT_TOKEN, defVal);
             }
-            if (this.sections[secName]) {
+            if (this.sections && this.sections[secName]) {
               return String(this.sections[secName]).replaceAll(PARENT_TOKEN, defVal);
             }
             return defVal;
@@ -2636,9 +3381,10 @@ export class IsomorphicBladeEngine {
             const parts = splitTopLevelCSV(args);
             const stackName = parts.length > 0 ? String(this.evalExpr(parts[0], scope) ?? '') : 'default';
             const content = this.evalNodes(node.children, scope);
-            this.stacks[stackName] = this.stacks[stackName] || [];
-            if (name === 'prepend') this.stacks[stackName].unshift(content);
-            else this.stacks[stackName].push(content);
+            const stacks = this._ensureStacks();
+            const list = stacks[stackName] || (stacks[stackName] = []);
+            if (name === 'prepend') list.unshift(content);
+            else list.push(content);
             return '';
           }
           case 'pushOnce': {
@@ -2646,18 +3392,20 @@ export class IsomorphicBladeEngine {
             const stackName = parts.length > 0 ? String(this.evalExpr(parts[0], scope) ?? '') : 'default';
             const subKey = parts.length >= 2 ? String(this.evalExpr(parts[1], scope) ?? '') : stackName;
             const fullKey = `${stackName}:${subKey}`;
-            if (!this.pushOnceKeys.has(fullKey)) {
-              this.pushOnceKeys.add(fullKey);
+            const pushOnce = this._ensurePushOnce();
+            if (!pushOnce.has(fullKey)) {
+              pushOnce.add(fullKey);
               const content = this.evalNodes(node.children, scope);
-              this.stacks[stackName] = this.stacks[stackName] || [];
-              this.stacks[stackName].push(content);
+              const stacks = this._ensureStacks();
+              const list = stacks[stackName] || (stacks[stackName] = []);
+              list.push(content);
             }
             return '';
           }
           case 'stack': {
             const parts = splitTopLevelCSV(args);
             const stackName = parts.length > 0 ? String(this.evalExpr(parts[0], scope) ?? '') : 'default';
-            const items = this.stacks[stackName];
+            const items = this.stacks ? this.stacks[stackName] : null;
             if (!items || items.length === 0) {
               if (parts.length >= 2) {
                 return bladeRawString(this.evalExpr(parts[1], scope));
@@ -2683,7 +3431,8 @@ export class IsomorphicBladeEngine {
             const field = parts.length > 0 ? String(this.evalExpr(parts[0], scope) ?? '') : '';
             const msg = this.fieldError(field, scope);
             if (msg !== null) {
-              const errScope = new BladeScope(scope, { message: msg, $message: msg });
+              const errScope = new BladeScope(scope, null);
+              errScope.setLocalClean('message', msg);
               return this.evalNodes(node.children, errScope);
             }
             return this.evalNodes(node.emptyChildren, scope);
@@ -2713,13 +3462,13 @@ export class IsomorphicBladeEngine {
             return `<pre>${bladeSafeJson(this.evalExpr(args, scope))}</pre>`;
           case 'props': {
             const pairs = this.parsePropsPairs(args);
-            const { value: ab } = scope.get('$attributes');
+            const ab = scope.getValOrUndefined('attributes');
             const attrBag = ab instanceof AttributesBag ? ab : null;
             for (const p of pairs) {
               const key = p.staticKey ? p.keyExpr : String(this.evalExpr(p.keyExpr, scope) ?? '');
               const defVal = this.evalExpr(p.valExpr, scope);
-              const { value: existing, found } = scope.get(key);
-              if (!found || existing === null || existing === undefined) {
+              const existing = scope.getValOrUndefined(stripLeadingDollar(key));
+              if (existing === null || existing === undefined) {
                 scope.setLocal(key, defVal);
               }
               if (attrBag) attrBag.forget(key);
@@ -2735,7 +3484,7 @@ export class IsomorphicBladeEngine {
               const mp = this.evalExpr(parts[1], scope);
               if (mp && typeof mp === 'object') props = mp;
             }
-            const slots = {};
+            const slots = Object.create(null);
             const defaultChildren = [];
             for (const child of node.children || []) {
               if (child.type === 'directive' && child.name === 'slot') {
@@ -2747,12 +3496,12 @@ export class IsomorphicBladeEngine {
               }
             }
             const defOut = this.evalNodes(defaultChildren, scope).trim();
-            return this.renderComponent(compName, props, slots, defOut, scope);
+            return this.renderComponent(compName, null, props, slots, defOut, scope);
           }
           case 'hasslot':
           case 'slotexists': {
             const slotName = String(this.evalExpr(args, scope) ?? '');
-            const { value: sb } = scope.get('$slots');
+            const sb = scope.getValOrUndefined('slots');
             if (sb instanceof SlotsBag && sb.has(slotName)) {
               return this.evalNodes(node.children, scope);
             }
@@ -2760,14 +3509,14 @@ export class IsomorphicBladeEngine {
           }
           case 'unlessslot': {
             const slotName = String(this.evalExpr(args, scope) ?? '');
-            const { value: sb } = scope.get('$slots');
+            const sb = scope.getValOrUndefined('slots');
             if (!(sb instanceof SlotsBag && sb.has(slotName))) {
               return this.evalNodes(node.children, scope);
             }
             return '';
           }
           case 'hasanyslot': {
-            const { value: sb } = scope.get('$slots');
+            const sb = scope.getValOrUndefined('slots');
             if (sb instanceof SlotsBag && sb.any()) {
               return this.evalNodes(node.children, scope);
             }
@@ -2777,7 +3526,7 @@ export class IsomorphicBladeEngine {
             const parts = splitTopLevelCSV(args);
             if (parts.length < 2) return '';
             const slotName = String(this.evalExpr(parts[0], scope) ?? '');
-            const { value: sb } = scope.get('$slots');
+            const sb = scope.getValOrUndefined('slots');
             if (!(sb instanceof SlotsBag && sb.has(slotName))) {
               return bladeRawString(this.evalExpr(parts[1], scope));
             }
@@ -2786,8 +3535,9 @@ export class IsomorphicBladeEngine {
           case 'once': {
             const content = this.evalNodes(node.children, scope);
             const key = args.trim() ? String(this.evalExpr(args, scope) ?? content) : content;
-            if (!this.onceSet.has(key)) {
-              this.onceSet.add(key);
+            const onceSet = this._ensureOnceSet();
+            if (!onceSet.has(key)) {
+              onceSet.add(key);
               return content;
             }
             return '';
@@ -2800,7 +3550,7 @@ export class IsomorphicBladeEngine {
               .slice(1)
               .map((p) => p.replace(/^['"$\s]+|['"$\s]+$/g, ''))
               .filter(Boolean);
-            this.macros[mName] = { params, children: node.children };
+            this._ensureMacros()[mName] = { params, children: node.children };
             return '';
           }
           case 'call':
@@ -2844,7 +3594,7 @@ export class IsomorphicBladeEngine {
             const parts = splitTopLevelCSV(args);
             const fragName = parts.length > 0 ? String(this.evalExpr(parts[0], scope) ?? '') : '';
             const content = this.evalNodes(node.children, scope);
-            if (fragName) this.fragments[fragName] = content;
+            if (fragName) this._ensureFragments()[fragName] = content;
             return content;
           }
           case 'persist': {
@@ -2897,6 +3647,23 @@ export class IsomorphicBladeEngine {
           }
           case 'prefetch':
             return 'raw:prefetch';
+          case 'php':
+          case 'do': {
+            let code = '';
+            if (node.hasArgs && args.trim()) {
+              code = args;
+            } else if (node.children && node.children.length > 0) {
+              code = node.children.map((c) => c.value || '').join('');
+            }
+            if (code) {
+              const stmts = code.split(';');
+              for (let i = 0; i < stmts.length; i++) {
+                const st = stmts[i].trim();
+                if (st) this.evalStatement(st, scope);
+              }
+            }
+            return '';
+          }
           default: {
             if (engine.directives.has(name)) {
               const fn = engine.directives.get(name);
@@ -2908,51 +3675,67 @@ export class IsomorphicBladeEngine {
       },
 
       evalForeach(node, scope, isForelse) {
-        const raw = String(node.args ?? '').trim();
-        const asMatch = /\bas\b/i.exec(raw);
-        if (!asMatch) return '';
-        const listExpr = raw.slice(0, asMatch.index).trim();
-        const rhs = raw.slice(asMatch.index + asMatch[0].length).trim();
-        const entries = bladeToEntries(this.evalExpr(listExpr, scope));
-        if (entries.length === 0) {
+        const spec = node._foreach || parseForeachSpec(node.args);
+        if (!spec) return '';
+        const listVal = this.evalCompiled(spec.listExpr, scope);
+        const isArr = Array.isArray(listVal);
+        const entries = isArr ? null : bladeToEntries(listVal);
+        const total = isArr ? listVal.length : entries.length;
+        if (total === 0) {
           return isForelse ? this.evalNodes(node.emptyChildren, scope) : '';
         }
-        let keyVar = '';
-        let valVar = rhs;
-        const arrowIdx = rhs.indexOf('=>');
-        if (arrowIdx !== -1) {
-          keyVar = rhs.slice(0, arrowIdx).trim().replace(/^\$/, '');
-          valVar = rhs.slice(arrowIdx + 2).trim().replace(/^\$/, '');
-        } else {
-          valVar = valVar.replace(/^\$/, '');
-        }
-        const { value: parentLoop } = scope.get('loop');
+        const { keyVar, valVar } = spec;
+        const parentLoop = scope.getValOrUndefined('loop');
         let depth = 1;
         if (parentLoop && typeof parentLoop === 'object' && typeof parentLoop.depth === 'number') {
           depth = parentLoop.depth + 1;
         }
-        const total = entries.length;
+        const loopScope = new BladeScope(scope, null);
+        loopScope._trackLoopExtra = true;
+        loopScope._loopK1 = keyVar;
+        loopScope._loopK2 = valVar;
+        loopScope._hasLoopExtra = false;
+        const loopMeta = {
+          index: 0,
+          iteration: 1,
+          remaining: total - 1,
+          count: total,
+          first: true,
+          last: total === 1,
+          even: false,
+          odd: true,
+          depth,
+          parent: parentLoop || null,
+        };
+        loopScope.setLocalClean('loop', loopMeta);
         let out = '';
         for (let idx = 0; idx < total; idx++) {
-          const entry = entries[idx];
-          const loopScope = new BladeScope(scope, null);
-          if (keyVar) loopScope.setLocal(keyVar, entry.key);
-          if (valVar) loopScope.setLocal(valVar, entry.val);
-          const loopMeta = {
-            index: idx,
-            iteration: idx + 1,
-            remaining: total - idx - 1,
-            count: total,
-            first: idx === 0,
-            last: idx === total - 1,
-            even: (idx + 1) % 2 === 0,
-            odd: (idx + 1) % 2 === 1,
-            depth,
-            parent: parentLoop || null,
-          };
-          loopScope.setLocal('loop', loopMeta);
-          const { text, action } = this.evalLoopBody(node.children, loopScope);
-          out += text;
+          if (idx > 0 && loopScope._hasLoopExtra) {
+            for (const k in loopScope.vars) {
+              if (k !== 'loop' && k !== keyVar && k !== valVar) {
+                delete loopScope.vars[k];
+              }
+            }
+            loopScope._hasLoopExtra = false;
+          }
+          if (isArr) {
+            if (keyVar) loopScope.setLocalClean(keyVar, idx);
+            if (valVar) loopScope.setLocalClean(valVar, listVal[idx]);
+          } else {
+            const entry = entries[idx];
+            if (keyVar) loopScope.setLocalClean(keyVar, entry.key);
+            if (valVar) loopScope.setLocalClean(valVar, entry.val);
+          }
+          loopMeta.index = idx;
+          loopMeta.iteration = idx + 1;
+          loopMeta.remaining = total - idx - 1;
+          loopMeta.first = idx === 0;
+          loopMeta.last = idx === total - 1;
+          loopMeta.even = (idx & 1) === 1;
+          loopMeta.odd = (idx & 1) === 0;
+          out += this.evalLoopBody(node.children, loopScope);
+          const action = this._loopAction;
+          this._loopAction = '';
           if (action === 'break') break;
         }
         return out;
@@ -2963,11 +3746,13 @@ export class IsomorphicBladeEngine {
         if (parts.length !== 3) return '';
         const forScope = new BladeScope(scope, null);
         this.evalStatement(parts[0], forScope);
+        const condExpr = engine._getCompiledExpr(parts[1]);
         let out = '';
         for (let steps = 0; steps < 10000; steps++) {
-          if (!bladeIsTruthy(this.evalExpr(parts[1], forScope))) break;
-          const { text, action } = this.evalLoopBody(node.children, forScope);
-          out += text;
+          if (!bladeIsTruthy(this.evalCompiled(condExpr, forScope))) break;
+          out += this.evalLoopBody(node.children, forScope);
+          const action = this._loopAction;
+          this._loopAction = '';
           if (action === 'break') break;
           this.evalStatement(parts[2], forScope);
         }
@@ -2975,28 +3760,35 @@ export class IsomorphicBladeEngine {
       },
 
       evalWhile(node, scope) {
+        const condExpr = node._expr || engine._getCompiledExpr(node.args);
         let out = '';
         for (let steps = 0; steps < 10000; steps++) {
-          if (!bladeIsTruthy(this.evalExpr(node.args, scope))) break;
-          const { text, action } = this.evalLoopBody(node.children, scope);
-          out += text;
+          if (!bladeIsTruthy(this.evalCompiled(condExpr, scope))) break;
+          out += this.evalLoopBody(node.children, scope);
+          const action = this._loopAction;
+          this._loopAction = '';
           if (action === 'break') break;
         }
         return out;
       },
 
       evalLoopBody(nodes, scope) {
+        this._loopAction = '';
+        if (!nodes || nodes.length === 0) return '';
         let text = '';
-        for (const n of nodes || []) {
+        for (let i = 0; i < nodes.length; i++) {
+          const n = nodes[i];
           if (n.type === 'directive' && (n.name === 'continue' || n.name === 'break')) {
             if (n.hasArgs && n.args.trim()) {
               if (!bladeIsTruthy(this.evalExpr(n.args, scope))) continue;
             }
-            return { text, action: n.name };
+            this._loopAction = n.name;
+            return text;
           }
           text += this.evalNode(n, scope);
         }
-        return { text, action: 'none' };
+        this._loopAction = '';
+        return text;
       },
 
       branchHasBreak(nodes) {
@@ -3004,8 +3796,8 @@ export class IsomorphicBladeEngine {
       },
 
       resolveSectionOrYield(secName, parentContent, scope) {
-        const { value: cs, found } = scope.get('__child_sections__');
-        if (found && cs && typeof cs === 'object' && cs[secName]) {
+        const cs = scope.getValOrUndefined('__child_sections__');
+        if (cs && typeof cs === 'object' && cs[secName]) {
           const childContent = String(cs[secName]);
           return childContent.replaceAll(PARENT_TOKEN, parentContent);
         }
@@ -3013,11 +3805,11 @@ export class IsomorphicBladeEngine {
       },
 
       hasSection(secName, scope) {
-        const { value: cs, found } = scope.get('__child_sections__');
-        if (found && cs && typeof cs === 'object' && String(cs[secName] ?? '').trim() !== '') {
+        const cs = scope.getValOrUndefined('__child_sections__');
+        if (cs && typeof cs === 'object' && String(cs[secName] ?? '').trim() !== '') {
           return true;
         }
-        return String(this.sections[secName] ?? '').trim() !== '';
+        return Boolean(this.sections && String(this.sections[secName] ?? '').trim() !== '');
       },
 
       includeView(viewName, extra, parentScope, ignoreMissing = false) {
@@ -3033,8 +3825,7 @@ export class IsomorphicBladeEngine {
           });
         }
         const childScope = new BladeScope(parentScope, extra);
-        const tokens = tokenizeBlade(src, viewName);
-        const ast = parseBladeTokens(tokens);
+        const ast = engine._getCompiledAST(src, viewName);
         return this.evalNodes(ast.children, childScope);
       },
 
@@ -3085,12 +3876,12 @@ export class IsomorphicBladeEngine {
           name = String(this.evalExpr(parts[0], scope) ?? '').replace(/^\$/, '');
           argExprs = parts.slice(1);
         }
-        const macro = this.macros[name];
+        const macro = this.macros ? this.macros[name] : null;
         if (!macro) return '';
         const mScope = new BladeScope(scope, null);
         for (let i = 0; i < macro.params.length; i++) {
           const val = i < argExprs.length ? this.evalExpr(argExprs[i], scope) : null;
-          mScope.setLocal(macro.params[i], val);
+          mScope.setLocalClean(macro.params[i], val);
         }
         return this.evalNodes(macro.children, mScope);
       },
@@ -3209,168 +4000,161 @@ export class IsomorphicBladeEngine {
       },
 
       evalExpr(raw, scope) {
-        let s = String(raw ?? '').trim();
-        if (!s) return null;
-        while (isWrappedInOuterParens(s)) {
-          s = s.slice(1, -1).trim();
+        if (!raw) return null;
+        if (typeof raw === 'string') {
+          return this.evalCompiled(engine._getCompiledExpr(raw), scope);
         }
+        return this.evalCompiled(compileBladeExpr(String(raw)), scope);
+      },
 
-        // 1. Ternary ? :
-        const { qIdx, cIdx } = findTopLevelTernary(s);
-        if (qIdx !== -1 && cIdx !== -1) {
-          const cond = this.evalExpr(s.slice(0, qIdx), scope);
-          if (bladeIsTruthy(cond)) {
-            return this.evalExpr(s.slice(qIdx + 1, cIdx), scope);
+      resolveHead(cleanName, scope) {
+        if (!cleanName) return null;
+        if (cleanName === '__proto__' || cleanName === 'prototype' || cleanName === 'constructor') {
+          throw new Error(`Forbidden property access: ${cleanName}`);
+        }
+        const keyHasUpper = hasUpperAscii(cleanName);
+        let lowerClean = '';
+        for (let s = scope; s !== null; s = s.parent) {
+          const v = s.vars[cleanName];
+          if (v !== undefined) return v;
+          if (s._hasUpper || keyHasUpper) {
+            if (!lowerClean) lowerClean = cleanName.toLowerCase();
+            for (const k in s.vars) {
+              if (k !== '__root__' && k.toLowerCase() === lowerClean) {
+                const sv = s.vars[k];
+                if (sv !== undefined) return sv;
+              }
+            }
           }
-          return this.evalExpr(s.slice(cIdx + 1), scope);
-        }
-
-        // 2. Nullish coalescing ??
-        const qqIdx = findTopLevelToken(s, '??');
-        if (qqIdx !== -1) {
-          const lhs = this.evalExpr(s.slice(0, qqIdx), scope);
-          if (lhs !== null && lhs !== undefined && lhs !== '') return lhs;
-          return this.evalExpr(s.slice(qqIdx + 2), scope);
-        }
-
-        // 3. Logical OR: || or ' or '
-        for (const op of ['||', ' or ']) {
-          const idx = findTopLevelToken(s, op);
-          if (idx !== -1) {
-            const lhs = this.evalExpr(s.slice(0, idx), scope);
-            if (bladeIsTruthy(lhs)) return true;
-            return bladeIsTruthy(this.evalExpr(s.slice(idx + op.length), scope));
-          }
-        }
-
-        // 4. Logical AND: && or ' and '
-        for (const op of ['&&', ' and ']) {
-          const idx = findTopLevelToken(s, op);
-          if (idx !== -1) {
-            const lhs = this.evalExpr(s.slice(0, idx), scope);
-            if (!bladeIsTruthy(lhs)) return false;
-            return bladeIsTruthy(this.evalExpr(s.slice(idx + op.length), scope));
+          const rootObj = s.vars.__root__;
+          if (rootObj && typeof rootObj === 'object' && rootObj.Data) {
+            const sub = bladeLookupPropClean(rootObj.Data, cleanName);
+            if (sub !== undefined && sub !== null) return sub;
           }
         }
-
-        // 5. Bitwise OR |
-        const pipeIdx = findTopLevelToken(s, '|');
-        if (pipeIdx !== -1) {
-          const lhs = bladeToNumber(this.evalExpr(s.slice(0, pipeIdx), scope));
-          const rhs = bladeToNumber(this.evalExpr(s.slice(pipeIdx + 1), scope));
-          return Math.trunc(lhs) | Math.trunc(rhs);
-        }
-
-        // 6. Equality & relational
-        const { idx: cmpIdx, op: cmpOp } = findTopLevelAny(s, ['===', '!==', '==', '!=', '<=', '>=', '<', '>']);
-        if (cmpIdx !== -1) {
-          const lhs = this.evalExpr(s.slice(0, cmpIdx), scope);
-          const rhs = this.evalExpr(s.slice(cmpIdx + cmpOp.length), scope);
-          switch (cmpOp) {
-            case '===':
-            case '==':
-              return bladeLooseEqual(lhs, rhs);
-            case '!==':
-            case '!=':
-              return !bladeLooseEqual(lhs, rhs);
-            case '<':
-              return bladeCompare(lhs, rhs) < 0;
-            case '<=':
-              return bladeCompare(lhs, rhs) <= 0;
-            case '>':
-              return bladeCompare(lhs, rhs) > 0;
-            case '>=':
-              return bladeCompare(lhs, rhs) >= 0;
+        for (let s = scope; s !== null; s = s.parent) {
+          const rootVal = s.vars.__root__;
+          if (rootVal !== undefined) {
+            if (rootVal !== null) return bladeLookupPropClean(rootVal, cleanName);
+            return null;
           }
         }
+        return null;
+      },
 
-        // 7. Additive +, -
-        const addIdx = findTopLevelAdditive(s);
-        if (addIdx !== -1) {
-          const op = s[addIdx];
-          const lhs = this.evalExpr(s.slice(0, addIdx), scope);
-          const rhs = this.evalExpr(s.slice(addIdx + 1), scope);
-          if (op === '+') {
-            if (typeof lhs === 'string' || typeof rhs === 'string') {
-              return bladeRawString(lhs) + bladeRawString(rhs);
+      evalCompiled(expr, scope) {
+        if (!expr) return null;
+        switch (expr.op) {
+          case 'lit':
+            return expr.v;
+          case 'var':
+            return this.resolveHead(expr.name, scope);
+          case 'prop1': {
+            const h = this.resolveHead(expr.head, scope);
+            return h === null || h === undefined ? null : bladeLookupPropClean(h, expr.p1);
+          }
+          case 'prop2': {
+            const h = this.resolveHead(expr.head, scope);
+            if (h === null || h === undefined) return null;
+            const p1 = bladeLookupPropClean(h, expr.p1);
+            return p1 === null || p1 === undefined ? null : bladeLookupPropClean(p1, expr.p2);
+          }
+          case 'root': {
+            for (let s = scope; s !== null; s = s.parent) {
+              if (s.vars.__root__ !== undefined) return s.vars.__root__;
+            }
+            return null;
+          }
+          case 'ternary':
+            return bladeIsTruthy(this.evalCompiled(expr.c, scope))
+              ? this.evalCompiled(expr.t, scope)
+              : this.evalCompiled(expr.f, scope);
+          case 'nullish': {
+            const lhs = this.evalCompiled(expr.l, scope);
+            if (lhs !== null && lhs !== undefined && lhs !== '') return lhs;
+            return this.evalCompiled(expr.r, scope);
+          }
+          case 'or':
+            return bladeIsTruthy(this.evalCompiled(expr.l, scope)) || bladeIsTruthy(this.evalCompiled(expr.r, scope));
+          case 'and':
+            return bladeIsTruthy(this.evalCompiled(expr.l, scope)) && bladeIsTruthy(this.evalCompiled(expr.r, scope));
+          case 'bitor': {
+            const lhs = bladeToNumber(this.evalCompiled(expr.l, scope));
+            const rhs = bladeToNumber(this.evalCompiled(expr.r, scope));
+            return Math.trunc(lhs) | Math.trunc(rhs);
+          }
+          case 'cmp': {
+            const lhs = this.evalCompiled(expr.l, scope);
+            const rhs = this.evalCompiled(expr.r, scope);
+            switch (expr.cmp) {
+              case '===':
+              case '==':
+                return bladeLooseEqual(lhs, rhs);
+              case '!==':
+              case '!=':
+                return !bladeLooseEqual(lhs, rhs);
+              case '<':
+                return bladeCompare(lhs, rhs) < 0;
+              case '<=':
+                return bladeCompare(lhs, rhs) <= 0;
+              case '>':
+                return bladeCompare(lhs, rhs) > 0;
+              case '>=':
+                return bladeCompare(lhs, rhs) >= 0;
+            }
+            return false;
+          }
+          case 'add': {
+            const lhs = this.evalCompiled(expr.l, scope);
+            const rhs = this.evalCompiled(expr.r, scope);
+            if (expr.sub === '+') {
+              if (typeof lhs === 'string' || typeof rhs === 'string') {
+                return bladeRawString(lhs) + bladeRawString(rhs);
+              }
+              const biL = tryExtractBigInt(lhs);
+              const biR = tryExtractBigInt(rhs);
+              if (biL !== null && biR !== null && (typeof lhs === 'bigint' || typeof rhs === 'bigint')) {
+                return biL + biR;
+              }
+              return bladeToNumber(lhs) + bladeToNumber(rhs);
             }
             const biL = tryExtractBigInt(lhs);
             const biR = tryExtractBigInt(rhs);
             if (biL !== null && biR !== null && (typeof lhs === 'bigint' || typeof rhs === 'bigint')) {
-              return biL + biR;
+              return biL - biR;
             }
-            return bladeToNumber(lhs) + bladeToNumber(rhs);
+            return bladeToNumber(lhs) - bladeToNumber(rhs);
           }
-          const biL = tryExtractBigInt(lhs);
-          const biR = tryExtractBigInt(rhs);
-          if (biL !== null && biR !== null && (typeof lhs === 'bigint' || typeof rhs === 'bigint')) {
-            return biL - biR;
+          case 'mul': {
+            const lhs = this.evalCompiled(expr.l, scope);
+            const rhs = this.evalCompiled(expr.r, scope);
+            const biL = tryExtractBigInt(lhs);
+            const biR = tryExtractBigInt(rhs);
+            if (biL !== null && biR !== null && (typeof lhs === 'bigint' || typeof rhs === 'bigint')) {
+              if (expr.sub === '*') return biL * biR;
+              if (expr.sub === '/') return biR === 0n ? 0n : biL / biR;
+              if (expr.sub === '%') return biR === 0n ? 0n : biL % biR;
+            }
+            const lf = bladeToNumber(lhs);
+            const rf = bladeToNumber(rhs);
+            if (expr.sub === '*') return lf * rf;
+            if (expr.sub === '/') return rf === 0 ? 0 : lf / rf;
+            if (expr.sub === '%') return Math.trunc(rf) === 0 ? 0 : Math.trunc(lf) % Math.trunc(rf);
+            return 0;
           }
-          return bladeToNumber(lhs) - bladeToNumber(rhs);
-        }
-
-        // 8. Multiplicative *, /, %
-        const mulIdx = findTopLevelMultiplicative(s);
-        if (mulIdx !== -1) {
-          const op = s[mulIdx];
-          const lhs = this.evalExpr(s.slice(0, mulIdx), scope);
-          const rhs = this.evalExpr(s.slice(mulIdx + 1), scope);
-          const biL = tryExtractBigInt(lhs);
-          const biR = tryExtractBigInt(rhs);
-          if (biL !== null && biR !== null && (typeof lhs === 'bigint' || typeof rhs === 'bigint')) {
-            if (op === '*') return biL * biR;
-            if (op === '/') return biR === 0n ? 0n : biL / biR;
-            if (op === '%') return biR === 0n ? 0n : biL % biR;
+          case 'not':
+            return !bladeIsTruthy(this.evalCompiled(expr.a, scope));
+          case 'neg': {
+            const innerVal = this.evalCompiled(expr.a, scope);
+            if (typeof innerVal === 'bigint') return -innerVal;
+            return -bladeToNumber(innerVal);
           }
-          const lf = bladeToNumber(lhs);
-          const rf = bladeToNumber(rhs);
-          if (op === '*') return lf * rf;
-          if (op === '/') return rf === 0 ? 0 : lf / rf;
-          if (op === '%') return Math.trunc(rf) === 0 ? 0 : Math.trunc(lf) % Math.trunc(rf);
+          case 'arr':
+            return this.evalArrayOrMapLiteral(expr.inner, scope, expr.bracket);
+          case 'steps':
+            return this.evalSteps(expr.steps, scope);
         }
-
-        // 9. Unary !, not, -
-        if (s.startsWith('!')) {
-          return !bladeIsTruthy(this.evalExpr(s.slice(1), scope));
-        }
-        if (s.startsWith('not ')) {
-          return !bladeIsTruthy(this.evalExpr(s.slice(4), scope));
-        }
-        if (s.startsWith('-') && s.length > 1 && !/[0-9]/.test(s[1])) {
-          const innerVal = this.evalExpr(s.slice(1), scope);
-          if (typeof innerVal === 'bigint') return -innerVal;
-          return -bladeToNumber(innerVal);
-        }
-
-        // 10. Literals
-        if (isSingleStringLiteral(s)) {
-          return unescapeBladeString(s.slice(1, -1));
-        }
-        if (s === 'true' || s === 'TRUE') return true;
-        if (s === 'false' || s === 'FALSE') return false;
-        if (s === 'null' || s === 'NULL' || s === 'nil' || s === 'undefined') return null;
-        if (s === '.' || s === '$') {
-          return scope.get('__root__').value;
-        }
-        if (/^-?\d+$/.test(s)) {
-          const num = Number(s);
-          if (!Number.isSafeInteger(num)) {
-            return BigInt(s);
-          }
-          return num;
-        }
-        if (/^-?\d+\.\d+$/.test(s)) {
-          return Number(s);
-        }
-        if (s.startsWith('[') && s.endsWith(']')) {
-          return this.evalArrayOrMapLiteral(s.slice(1, -1), scope, true);
-        }
-        if (s.startsWith('{') && s.endsWith('}')) {
-          return this.evalArrayOrMapLiteral(s.slice(1, -1), scope, false);
-        }
-
-        // 11. Path / function / method evaluation
-        return this.evalPathOrCall(s, scope);
+        return null;
       },
 
       evalArrayOrMapLiteral(inner, scope, isBracket) {
@@ -3414,12 +4198,8 @@ export class IsomorphicBladeEngine {
         return out;
       },
 
-      evalPathOrCall(expr, scope) {
-        let norm = normalizeMemberOperatorsOutsideQuotes(expr);
-        norm = norm.replace(/^\$\./, '').replace(/^\./, '');
-        const steps = parseChainSteps(norm);
-        if (steps.length === 0) return null;
-
+      evalSteps(steps, scope) {
+        if (!steps || steps.length === 0) return null;
         if (steps.length >= 2 && steps[0].kind === 'prop' && steps[1].kind === 'call') {
           let cur = this.evalBuiltinOrCustomFunc(steps[0].name, steps[1].args, scope);
           for (let i = 2; i < steps.length; i++) {
@@ -3428,13 +4208,7 @@ export class IsomorphicBladeEngine {
           return cur;
         }
 
-        let { value: cur, found } = scope.get(steps[0].name);
-        if (!found) {
-          const { value: rootVal } = scope.get('__root__');
-          if (rootVal !== null && rootVal !== undefined) {
-            cur = bladeLookupProp(rootVal, steps[0].name);
-          }
-        }
+        let cur = this.resolveHead(steps[0].name, scope);
 
         for (let i = 1; i < steps.length; i++) {
           if (cur === null || cur === undefined) return null;
@@ -3450,8 +4224,11 @@ export class IsomorphicBladeEngine {
 
       applyStep(cur, step, scope) {
         if (cur === null || cur === undefined) return null;
-        if (step.kind === 'prop') return bladeLookupProp(cur, step.name);
-        if (step.kind === 'index') return bladeLookupIndex(cur, this.evalExpr(step.args, scope));
+        if (step.kind === 'prop') return bladeLookupPropClean(cur, step.name);
+        if (step.kind === 'index') {
+          const idxVal = step._expr ? this.evalCompiled(step._expr, scope) : this.evalExpr(step.args, scope);
+          return bladeLookupIndex(cur, idxVal);
+        }
         if (step.kind === 'call' && typeof cur === 'function') {
           const args = splitTopLevelCSV(step.args).map((a) => this.evalExpr(a, scope));
           return cur(...args);
@@ -3555,8 +4332,11 @@ export class IsomorphicBladeEngine {
           }
           case 'count':
           case 'len':
-          case 'length':
-            return bladeToEntries(evalArg(0)).length;
+          case 'length': {
+            const v0 = evalArg(0);
+            if (Array.isArray(v0)) return v0.length;
+            return bladeToEntries(v0).length;
+          }
           case 'empty':
           case 'isEmpty':
             return bladeIsEmpty(evalArg(0));
@@ -3579,8 +4359,10 @@ export class IsomorphicBladeEngine {
             return String(evalArg(0) ?? '').trim();
           case 'join':
           case 'implode': {
-            const entries = bladeToEntries(evalArg(0));
+            const v0 = evalArg(0);
             const sep = argExprs.length >= 2 ? String(evalArg(1) ?? '') : '';
+            if (Array.isArray(v0)) return v0.map((x) => String(x ?? '')).join(sep);
+            const entries = bladeToEntries(v0);
             return entries.map((e) => String(e.val ?? '')).join(sep);
           }
           case 'json':
@@ -3610,12 +4392,12 @@ export class IsomorphicBladeEngine {
           }
         }
 
-        const cleanName = name.replace(/^\$/, '');
-        if (this.macros[cleanName]) {
+        const cleanName = stripLeadingDollar(name);
+        if (this.macros && this.macros[cleanName]) {
           const macro = this.macros[cleanName];
           const mScope = new BladeScope(scope, null);
           for (let i = 0; i < macro.params.length; i++) {
-            mScope.setLocal(macro.params[i], i < argExprs.length ? evalArg(i) : null);
+            mScope.setLocalClean(macro.params[i], i < argExprs.length ? evalArg(i) : null);
           }
           return new SafeHTML(this.evalNodes(macro.children, mScope));
         }
@@ -3700,7 +4482,9 @@ function findTagClosingBracket(s, start) {
 }
 
 function unescapeHtmlEntities(str) {
-  return String(str ?? '')
+  const s = typeof str === 'string' ? str : String(str ?? '');
+  if (s.indexOf('&') === -1) return s;
+  return s
     .replace(/&#34;/g, '"')
     .replace(/&quot;/g, '"')
     .replace(/&#0?39;/g, "'")
@@ -3711,7 +4495,17 @@ function unescapeHtmlEntities(str) {
 }
 
 function normalizeEntities(str) {
-  return bladeEscapeHtml(unescapeHtmlEntities(str));
+  const s = typeof str === 'string' ? str : String(str ?? '');
+  if (
+    s.indexOf('&') === -1 &&
+    s.indexOf('<') === -1 &&
+    s.indexOf('>') === -1 &&
+    s.indexOf('"') === -1 &&
+    s.indexOf("'") === -1
+  ) {
+    return s;
+  }
+  return bladeEscapeHtml(unescapeHtmlEntities(s));
 }
 
 function normalizeHTMLTag(rawTag) {
@@ -3840,38 +4634,80 @@ export function normalizeViewHtml(inputStr) {
 
 const ACTIVE_HYDRATIONS = new WeakMap();
 
+const DOC_MORPH_TEMPLATES = new WeakMap();
+
 function morphNodeInPlace(existingParent, targetHtml, doc) {
   if (!existingParent || !doc) return;
-  const template = doc.createElement('template');
+  let template = DOC_MORPH_TEMPLATES.get(doc);
+  if (!template) {
+    template = doc.createElement('template');
+    DOC_MORPH_TEMPLATES.set(doc, template);
+  }
   template.innerHTML = targetHtml;
-  const nextRoot = template.content;
-  patchChildNodes(existingParent, nextRoot, doc);
+  patchChildNodes(existingParent, template.content, doc);
 }
 
-function isCollapsibleWhitespaceTextNode(node, parent) {
-  if (!node || node.nodeType !== 3) return false;
-  if ((node.textContent || '').trim() !== '') return false;
-  const pTag = parent?.tagName ? parent.tagName.toLowerCase() : '';
-  if (PREFORMATTED_TAGS.has(pTag)) return false;
-  return true;
+function isNonEmptyText(s) {
+  if (!s) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c !== 32 && c !== 10 && c !== 13 && c !== 9) return true;
+  }
+  return false;
+}
+
+function isCollapsibleWhitespaceTextNode(node, parentIsPre) {
+  if (parentIsPre || !node || node.nodeType !== 3) return false;
+  return !isNonEmptyText(node.textContent);
 }
 
 function patchChildNodes(liveParent, nextParent, doc) {
-  const liveHasElements = Array.from(liveParent.childNodes || []).some((n) => n.nodeType === 1);
-  const nextHasElements = Array.from(nextParent.childNodes || []).some((n) => n.nodeType === 1);
-  const stripWs = liveHasElements || nextHasElements;
+  const liveRaw = liveParent.childNodes;
+  const nextRaw = nextParent.childNodes;
+  const liveRawLen = liveRaw ? liveRaw.length : 0;
+  const nextRawLen = nextRaw ? nextRaw.length : 0;
+  if (liveRawLen === 0 && nextRawLen === 0) return;
 
-  const liveChildren = Array.from(liveParent.childNodes || []).filter(
-    (n) => n.nodeType !== 8 && !(stripWs && isCollapsibleWhitespaceTextNode(n, liveParent))
-  );
-  const nextChildren = Array.from(nextParent.childNodes || []).filter(
-    (n) => n.nodeType !== 8 && !(stripWs && isCollapsibleWhitespaceTextNode(n, nextParent))
-  );
+  let stripWs = false;
+  for (let i = 0; i < liveRawLen; i++) {
+    if (liveRaw[i].nodeType === 1) {
+      stripWs = true;
+      break;
+    }
+  }
+  if (!stripWs) {
+    for (let i = 0; i < nextRawLen; i++) {
+      if (nextRaw[i].nodeType === 1) {
+        stripWs = true;
+        break;
+      }
+    }
+  }
 
-  const max = Math.max(liveChildren.length, nextChildren.length);
+  const liveParentPre = stripWs && liveParent.tagName ? PREFORMATTED_TAGS.has(liveParent.tagName.toLowerCase()) : false;
+  const nextParentPre = stripWs && nextParent.tagName ? PREFORMATTED_TAGS.has(nextParent.tagName.toLowerCase()) : false;
+
+  const liveChildren = [];
+  for (let i = 0; i < liveRawLen; i++) {
+    const n = liveRaw[i];
+    if (n.nodeType !== 8 && !(stripWs && isCollapsibleWhitespaceTextNode(n, liveParentPre))) {
+      liveChildren.push(n);
+    }
+  }
+  const nextChildren = [];
+  for (let i = 0; i < nextRawLen; i++) {
+    const n = nextRaw[i];
+    if (n.nodeType !== 8 && !(stripWs && isCollapsibleWhitespaceTextNode(n, nextParentPre))) {
+      nextChildren.push(n);
+    }
+  }
+
+  const liveLen = liveChildren.length;
+  const nextLen = nextChildren.length;
+  const max = liveLen > nextLen ? liveLen : nextLen;
   for (let i = 0; i < max; i++) {
-    const liveNode = liveChildren[i];
-    const nextNode = nextChildren[i];
+    const liveNode = i < liveLen ? liveChildren[i] : null;
+    const nextNode = i < nextLen ? nextChildren[i] : null;
     if (!nextNode) {
       if (liveNode && liveNode.parentNode === liveParent) {
         liveParent.removeChild(liveNode);
@@ -3879,7 +4715,7 @@ function patchChildNodes(liveParent, nextParent, doc) {
       continue;
     }
     if (!liveNode) {
-      liveParent.appendChild(nextNode.cloneNode(true));
+      liveParent.appendChild(nextNode);
       continue;
     }
     patchSingleNode(liveParent, liveNode, nextNode, doc);
@@ -3888,33 +4724,49 @@ function patchChildNodes(liveParent, nextParent, doc) {
 
 function patchSingleNode(parent, liveNode, nextNode, doc) {
   if (liveNode.nodeType !== nextNode.nodeType) {
-    parent.replaceChild(nextNode.cloneNode(true), liveNode);
+    parent.replaceChild(nextNode, liveNode);
     return;
   }
   if (liveNode.nodeType === 3) {
-    if (liveNode.textContent !== nextNode.textContent) {
-      liveNode.textContent = nextNode.textContent;
+    const nt = nextNode.textContent;
+    if (liveNode.textContent !== nt) {
+      liveNode.textContent = nt;
     }
     return;
   }
   if (liveNode.nodeType === 1) {
     if (liveNode.tagName !== nextNode.tagName) {
-      parent.replaceChild(nextNode.cloneNode(true), liveNode);
+      parent.replaceChild(nextNode, liveNode);
       return;
     }
-    // Sync attributes without replacing element identity
-    const liveAttrs = Array.from(liveNode.attributes || []);
-    const nextAttrs = Array.from(nextNode.attributes || []);
-    const nextMap = new Map(nextAttrs.map((a) => [a.name, a.value]));
-
-    for (const a of liveAttrs) {
-      if (!nextMap.has(a.name)) {
-        liveNode.removeAttribute(a.name);
+    // Sync attributes without replacing element identity or allocating Maps
+    const liveAttrs = liveNode.attributes;
+    const nextAttrs = nextNode.attributes;
+    const hasNextAttrFn = typeof nextNode.hasAttribute === 'function';
+    if (hasNextAttrFn) {
+      if (liveAttrs) {
+        for (let i = liveAttrs.length - 1; i >= 0; i--) {
+          const name = liveAttrs[i].name;
+          if (!nextNode.hasAttribute(name)) {
+            liveNode.removeAttribute(name);
+          }
+        }
       }
-    }
-    for (const [k, v] of nextMap.entries()) {
-      if (liveNode.getAttribute(k) !== v) {
-        liveNode.setAttribute(k, v);
+      if (nextAttrs) {
+        for (let i = 0; i < nextAttrs.length; i++) {
+          const a = nextAttrs[i];
+          if (liveNode.getAttribute(a.name) !== a.value) {
+            liveNode.setAttribute(a.name, a.value);
+          }
+        }
+      }
+    } else {
+      const nextMap = new Map(Array.from(nextAttrs || []).map((a) => [a.name, a.value]));
+      for (const a of Array.from(liveAttrs || [])) {
+        if (!nextMap.has(a.name)) liveNode.removeAttribute(a.name);
+      }
+      for (const [k, v] of nextMap.entries()) {
+        if (liveNode.getAttribute(k) !== v) liveNode.setAttribute(k, v);
       }
     }
 
@@ -3922,11 +4774,19 @@ function patchSingleNode(parent, liveNode, nextNode, doc) {
     const isFocused = doc.activeElement === liveNode;
     const tag = liveNode.tagName.toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-      if (!isFocused && nextMap.has('value') && liveNode.value !== nextMap.get('value')) {
-        liveNode.value = nextMap.get('value');
+      const hasValueAttr = hasNextAttrFn
+        ? nextNode.hasAttribute('value')
+        : nextNode.getAttribute?.('value') !== null && nextNode.getAttribute?.('value') !== undefined;
+      if (!isFocused && hasValueAttr) {
+        const nextVal = nextNode.getAttribute('value');
+        if (liveNode.value !== nextVal) {
+          liveNode.value = nextVal;
+        }
       }
       if (tag === 'input' && (liveNode.type === 'checkbox' || liveNode.type === 'radio')) {
-        liveNode.checked = nextMap.has('checked');
+        liveNode.checked = hasNextAttrFn
+          ? nextNode.hasAttribute('checked')
+          : nextNode.getAttribute?.('checked') !== null && nextNode.getAttribute?.('checked') !== undefined;
       }
       if (tag === 'textarea' && !isFocused) {
         const nextText = nextNode.textContent || '';
@@ -4013,16 +4873,21 @@ export function hydrateIsomorphicView(options = {}) {
   }
 
   const signals = Object.create(null);
+  const signalKeys = [];
   const keysRevision = signal(0);
-  for (const [k, v] of Object.entries(mergedInitialState)) {
-    signals[k] = signal(v);
+  for (const k in mergedInitialState) {
+    if (Object.prototype.hasOwnProperty.call(mergedInitialState, k)) {
+      signals[k] = signal(mergedInitialState[k]);
+      signalKeys.push(k);
+    }
   }
 
   const getSnapshot = () => {
     keysRevision.value;
     const snap = Object.create(null);
-    for (const [k, sig] of Object.entries(signals)) {
-      snap[k] = sig.value;
+    for (let i = 0; i < signalKeys.length; i++) {
+      const k = signalKeys[i];
+      snap[k] = signals[k].value;
     }
     return snap;
   };
@@ -4039,6 +4904,7 @@ export function hydrateIsomorphicView(options = {}) {
       if (typeof prop !== 'string') return false;
       if (!Object.prototype.hasOwnProperty.call(signals, prop)) {
         signals[prop] = signal(val);
+        signalKeys.push(prop);
         keysRevision.value += 1;
       } else {
         signals[prop].value = val;
@@ -4050,12 +4916,17 @@ export function hydrateIsomorphicView(options = {}) {
   const setState = (patch = {}) => {
     batch(() => {
       let addedKey = false;
-      for (const [k, v] of Object.entries(patch || {})) {
-        if (!Object.prototype.hasOwnProperty.call(signals, k)) {
-          signals[k] = signal(v);
-          addedKey = true;
-        } else {
-          signals[k].value = v;
+      if (patch) {
+        for (const k in patch) {
+          if (!Object.prototype.hasOwnProperty.call(patch, k)) continue;
+          const v = patch[k];
+          if (!Object.prototype.hasOwnProperty.call(signals, k)) {
+            signals[k] = signal(v);
+            signalKeys.push(k);
+            addedKey = true;
+          } else {
+            signals[k].value = v;
+          }
         }
       }
       if (addedKey) {
@@ -4075,20 +4946,24 @@ export function hydrateIsomorphicView(options = {}) {
     const renderedHtml = engine.renderString(tplSource, currentData, {
       viewName: viewId,
       target: 'browser',
+      validate: initialHydrationPass,
     });
 
     if (initialHydrationPass) {
       initialHydrationPass = false;
-      const existingNorm = normalizeViewHtml(root.innerHTML || '');
-      const targetNorm = normalizeViewHtml(renderedHtml);
-      if (existingNorm !== targetNorm) {
-        if (typeof onMismatchRecovery === 'function') {
-          onMismatchRecovery({ existingNorm, targetNorm, view: viewId });
-        }
-        if (doc) {
-          morphNodeInPlace(root, renderedHtml, doc);
-        } else {
-          root.innerHTML = renderedHtml;
+      const rawExisting = root.innerHTML || '';
+      if (rawExisting !== renderedHtml) {
+        const existingNorm = normalizeViewHtml(rawExisting);
+        const targetNorm = normalizeViewHtml(renderedHtml);
+        if (existingNorm !== targetNorm) {
+          if (typeof onMismatchRecovery === 'function') {
+            onMismatchRecovery({ existingNorm, targetNorm, view: viewId });
+          }
+          if (doc) {
+            morphNodeInPlace(root, renderedHtml, doc);
+          } else {
+            root.innerHTML = renderedHtml;
+          }
         }
       }
       // Attach r-* / @click / :bind directives once on the preserved DOM

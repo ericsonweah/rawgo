@@ -4,9 +4,10 @@ import (
 	"fmt"
 	"html"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 )
 
@@ -46,11 +47,11 @@ type MarkdownListItem struct {
 // MarkdownBlock represents a block-level node in a MarkdownDocument.
 type MarkdownBlock struct {
 	Type       MarkdownBlockType
-	Level      int      // 1..6 for headings
-	Lang       string   // info language for fenced code blocks
-	Text       string   // raw text for code blocks or raw HTML blocks
-	Ordered    bool     // true for <ol>, false for <ul>
-	Start      int      // starting number for <ol>
+	Level      int    // 1..6 for headings
+	Lang       string // info language for fenced code blocks
+	Text       string // raw text for code blocks or raw HTML blocks
+	Ordered    bool   // true for <ol>, false for <ul>
+	Start      int    // starting number for <ol>
 	Items      []MarkdownListItem
 	Children   []MarkdownBlock    // nested blocks inside blockquote
 	Inlines    []MarkdownInline   // heading or paragraph inline nodes
@@ -90,21 +91,158 @@ type MarkdownDocument struct {
 	Blocks []MarkdownBlock
 }
 
+const (
+	maxMDRenderCacheEntries = 512
+	maxMDRenderCacheSrcLen  = 4096
+	maxMDRenderCacheValLen  = 4096
+	maxMDRenderCacheKeyLen  = 128
+	maxMDRenderCachePrefLen = 256
+)
+
+type mdRenderCacheKey struct {
+	src     string
+	prefix  string
+	k0, v0  string
+	k1, v1  string
+	k2, v2  string
+	k3, v3  string
+	escLen  uint8
+	trusted bool
+}
+
+var (
+	mdRenderCachePtr  atomic.Pointer[map[mdRenderCacheKey]string]
+	mdRenderCacheMu   sync.Mutex
+	mdRenderCacheRing [maxMDRenderCacheEntries]mdRenderCacheKey
+	mdRenderCacheHand int
+)
+
+func buildMDRenderCacheKey(src string, opts MarkdownOptions) (mdRenderCacheKey, bool) {
+	escCount := len(opts.bladeEscaped)
+	if len(src) > maxMDRenderCacheSrcLen || len(opts.HeadingIDPrefix) > maxMDRenderCachePrefLen || escCount > 4 {
+		return mdRenderCacheKey{}, false
+	}
+	key := mdRenderCacheKey{
+		src:     src,
+		prefix:  opts.HeadingIDPrefix,
+		escLen:  uint8(escCount),
+		trusted: opts.Trusted,
+	}
+	if escCount == 0 {
+		return key, true
+	}
+	if escCount == 1 {
+		for k, v := range opts.bladeEscaped {
+			if len(k) > maxMDRenderCacheKeyLen || len(v) > maxMDRenderCacheValLen {
+				return mdRenderCacheKey{}, false
+			}
+			key.k0, key.v0 = k, v
+		}
+		return key, true
+	}
+	var kv [4]struct{ k, v string }
+	totalValBytes := 0
+	idx := 0
+	for k, v := range opts.bladeEscaped {
+		if len(k) > maxMDRenderCacheKeyLen || len(v) > maxMDRenderCacheValLen {
+			return mdRenderCacheKey{}, false
+		}
+		totalValBytes += len(v)
+		if totalValBytes > maxMDRenderCacheValLen {
+			return mdRenderCacheKey{}, false
+		}
+		kv[idx].k = k
+		kv[idx].v = v
+		idx++
+	}
+	for i := 1; i < idx; i++ {
+		cur := kv[i]
+		j := i - 1
+		for j >= 0 && kv[j].k > cur.k {
+			kv[j+1] = kv[j]
+			j--
+		}
+		kv[j+1] = cur
+	}
+	key.k0, key.v0 = kv[0].k, kv[0].v
+	key.k1, key.v1 = kv[1].k, kv[1].v
+	if idx > 2 {
+		key.k2, key.v2 = kv[2].k, kv[2].v
+		if idx > 3 {
+			key.k3, key.v3 = kv[3].k, kv[3].v
+		}
+	}
+	return key, true
+}
+
 // RenderMarkdownHTML parses CommonMark source and renders safe, deterministic HTML.
 func RenderMarkdownHTML(src string, opts MarkdownOptions) (string, error) {
+	cacheKey, cacheable := buildMDRenderCacheKey(src, opts)
+	if cacheable {
+		if m := mdRenderCachePtr.Load(); m != nil {
+			if cached, ok := (*m)[cacheKey]; ok {
+				return cached, nil
+			}
+		}
+	}
 	doc := parseMarkdownWithPlaceholders(src, opts.bladeEscaped)
 	var sb strings.Builder
-	slugCounts := make(map[string]int)
-	renderBlocksHTML(&sb, doc.Blocks, opts, slugCounts)
-	return strings.TrimSpace(sb.String()), nil
+	sb.Grow(len(src) + len(src)/4 + 32)
+	var slugCounts map[string]int
+	renderBlocksHTML(&sb, doc.Blocks, opts, &slugCounts)
+	rendered := strings.TrimSpace(sb.String())
+	if cacheable {
+		mdRenderCacheMu.Lock()
+		cur := mdRenderCachePtr.Load()
+		curLen := 0
+		if cur == nil {
+			mdRenderCacheHand = 0
+		} else {
+			if existing, ok := (*cur)[cacheKey]; ok {
+				mdRenderCacheMu.Unlock()
+				return existing, nil
+			}
+			curLen = len(*cur)
+		}
+		hasEvict := curLen >= maxMDRenderCacheEntries
+		var evictKey mdRenderCacheKey
+		if hasEvict {
+			evictKey = mdRenderCacheRing[mdRenderCacheHand]
+		}
+		nextCap := curLen + 8
+		if nextCap > maxMDRenderCacheEntries {
+			nextCap = maxMDRenderCacheEntries
+		}
+		nextMap := make(map[mdRenderCacheKey]string, nextCap)
+		if cur != nil {
+			for k, v := range *cur {
+				if hasEvict && k == evictKey {
+					continue
+				}
+				nextMap[k] = v
+			}
+		}
+		for len(nextMap) >= maxMDRenderCacheEntries {
+			for k := range nextMap {
+				delete(nextMap, k)
+				break
+			}
+		}
+		nextMap[cacheKey] = rendered
+		mdRenderCacheRing[mdRenderCacheHand] = cacheKey
+		mdRenderCacheHand = (mdRenderCacheHand + 1) % maxMDRenderCacheEntries
+		mdRenderCachePtr.Store(&nextMap)
+		mdRenderCacheMu.Unlock()
+	}
+	return rendered, nil
 }
 
 // RenderMarkdownInline parses CommonMark inline formatting and renders safe inline HTML without outer <p> tags.
 func RenderMarkdownInline(src string, opts MarkdownOptions) (string, error) {
-	normalized := strings.ReplaceAll(src, "\r\n", "\n")
-	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	normalized := normalizeMarkdownLineEndings(src)
 	inlines := parseMarkdownInlines(strings.TrimSpace(normalized), opts.bladeEscaped)
 	var sb strings.Builder
+	sb.Grow(len(src) + 16)
 	renderInlinesHTML(&sb, inlines, opts)
 	return strings.TrimSpace(sb.String()), nil
 }
@@ -113,6 +251,7 @@ func RenderMarkdownInline(src string, opts MarkdownOptions) (string, error) {
 func RenderMarkdownText(src string) string {
 	doc := ParseMarkdown(src)
 	var sb strings.Builder
+	sb.Grow(len(src))
 	renderBlocksText(&sb, doc.Blocks)
 	return strings.TrimSpace(sb.String())
 }
@@ -122,9 +261,16 @@ func ParseMarkdown(src string) *MarkdownDocument {
 	return parseMarkdownWithPlaceholders(src, nil)
 }
 
-func parseMarkdownWithPlaceholders(src string, bladeEsc map[string]string) *MarkdownDocument {
+func normalizeMarkdownLineEndings(src string) string {
+	if strings.IndexByte(src, '\r') == -1 {
+		return src
+	}
 	normalized := strings.ReplaceAll(src, "\r\n", "\n")
-	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	return strings.ReplaceAll(normalized, "\r", "\n")
+}
+
+func parseMarkdownWithPlaceholders(src string, bladeEsc map[string]string) *MarkdownDocument {
+	normalized := normalizeMarkdownLineEndings(src)
 	lines := strings.Split(normalized, "\n")
 	blocks := parseMarkdownBlocks(lines, bladeEsc)
 	return &MarkdownDocument{Blocks: blocks}
@@ -442,8 +588,6 @@ func matchTableDelimiterRow(line string, expectedCols int) ([]string, bool) {
 	return aligns, true
 }
 
-var htmlBlockTagOpenRe = regexp.MustCompile(`^<(/?)([a-zA-Z][a-zA-Z0-9-]*)(?:\s|>|/>|$)`)
-
 var markdownHTMLBlockTags = map[string]bool{
 	"address": true, "article": true, "aside": true, "base": true, "blockquote": true,
 	"details": true, "dialog": true, "div": true, "dl": true, "dt": true, "dd": true,
@@ -461,14 +605,52 @@ func isHTMLBlockStart(line string) bool {
 		return false
 	}
 	rest := line[off:]
+	if len(rest) < 2 || rest[0] != '<' {
+		return false
+	}
 	if strings.HasPrefix(rest, "<!--") {
 		return true
 	}
-	m := htmlBlockTagOpenRe.FindStringSubmatch(rest)
-	if len(m) < 3 {
+	p := 1
+	if rest[p] == '/' {
+		p++
+	}
+	if p >= len(rest) {
 		return false
 	}
-	return markdownHTMLBlockTags[strings.ToLower(m[2])]
+	c0 := rest[p]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z')) {
+		return false
+	}
+	nameStart := p
+	p++
+	for p < len(rest) {
+		c := rest[p]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' {
+			p++
+			continue
+		}
+		break
+	}
+	if p < len(rest) {
+		c := rest[p]
+		if c != ' ' && c != '\t' && c != '>' && !(c == '/' && p+1 < len(rest) && rest[p+1] == '>') {
+			return false
+		}
+	}
+	rawTag := rest[nameStart:p]
+	var lowerBuf [16]byte
+	if len(rawTag) <= len(lowerBuf) {
+		for i := 0; i < len(rawTag); i++ {
+			b := rawTag[i]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			lowerBuf[i] = b
+		}
+		return markdownHTMLBlockTags[string(lowerBuf[:len(rawTag)])]
+	}
+	return markdownHTMLBlockTags[strings.ToLower(rawTag)]
 }
 
 func parseMarkdownBlocks(lines []string, bladeEsc map[string]string) []MarkdownBlock {
@@ -497,8 +679,8 @@ func parseMarkdownBlocks(lines []string, bladeEsc map[string]string) []MarkdownB
 			}
 			blocks = append(blocks, MarkdownBlock{
 				Type: MDBlockCodeFence,
-				Lang: fLang,
-				Text: strings.Join(codeLines, "\n"),
+				Lang: resolveBladeEscSentinels(fLang, bladeEsc),
+				Text: resolveBladeEscSentinels(strings.Join(codeLines, "\n"), bladeEsc),
 			})
 			continue
 		}
@@ -523,7 +705,7 @@ func parseMarkdownBlocks(lines []string, bladeEsc map[string]string) []MarkdownB
 			}
 			blocks = append(blocks, MarkdownBlock{
 				Type: MDBlockCodeFence,
-				Text: strings.Join(codeLines, "\n"),
+				Text: resolveBladeEscSentinels(strings.Join(codeLines, "\n"), bladeEsc),
 			})
 			continue
 		}
@@ -805,13 +987,103 @@ func resolveBladeEscSentinels(s string, bladeEsc map[string]string) string {
 	if len(bladeEsc) == 0 || !strings.Contains(s, bladeEscSentinelPrefix) {
 		return s
 	}
-	out := s
-	for tok, escaped := range bladeEsc {
-		if strings.Contains(out, tok) {
-			out = strings.ReplaceAll(out, tok, html.UnescapeString(escaped))
+	var sb strings.Builder
+	sb.Grow(len(s))
+	pos := 0
+	for pos < len(s) {
+		idx := strings.Index(s[pos:], bladeEscSentinelPrefix)
+		if idx == -1 {
+			sb.WriteString(s[pos:])
+			break
 		}
+		tokStart := pos + idx
+		end := strings.IndexByte(s[tokStart+len(bladeEscSentinelPrefix):], '\x00')
+		if end == -1 {
+			sb.WriteString(s[pos:])
+			break
+		}
+		tokEnd := tokStart + len(bladeEscSentinelPrefix) + end + 1
+		tok := s[tokStart:tokEnd]
+		if escaped, ok := bladeEsc[tok]; ok {
+			if tokStart > pos {
+				sb.WriteString(s[pos:tokStart])
+			}
+			sb.WriteString(html.UnescapeString(escaped))
+			pos = tokEnd
+			continue
+		}
+		sb.WriteString(s[pos : tokStart+len(bladeEscSentinelPrefix)])
+		pos = tokStart + len(bladeEscSentinelPrefix)
 	}
-	return out
+	return sb.String()
+}
+
+func replacePreEscapedSentinels(s string, bladeEsc map[string]string) string {
+	if len(bladeEsc) == 0 || !strings.Contains(s, bladeEscSentinelPrefix) {
+		return s
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	pos := 0
+	for pos < len(s) {
+		idx := strings.Index(s[pos:], bladeEscSentinelPrefix)
+		if idx == -1 {
+			sb.WriteString(s[pos:])
+			break
+		}
+		tokStart := pos + idx
+		end := strings.IndexByte(s[tokStart+len(bladeEscSentinelPrefix):], '\x00')
+		if end == -1 {
+			sb.WriteString(s[pos:])
+			break
+		}
+		tokEnd := tokStart + len(bladeEscSentinelPrefix) + end + 1
+		tok := s[tokStart:tokEnd]
+		if escaped, ok := bladeEsc[tok]; ok {
+			if tokStart > pos {
+				sb.WriteString(s[pos:tokStart])
+			}
+			sb.WriteString(escaped)
+			pos = tokEnd
+			continue
+		}
+		sb.WriteString(s[pos : tokStart+len(bladeEscSentinelPrefix)])
+		pos = tokStart + len(bladeEscSentinelPrefix)
+	}
+	return sb.String()
+}
+
+func writeMarkdownHTMLEscapedWithSentinels(sb *strings.Builder, s string, bladeEsc map[string]string) {
+	if len(bladeEsc) == 0 || !strings.Contains(s, bladeEscSentinelPrefix) {
+		writeMarkdownHTMLEscaped(sb, s)
+		return
+	}
+	pos := 0
+	for pos < len(s) {
+		idx := strings.Index(s[pos:], bladeEscSentinelPrefix)
+		if idx == -1 {
+			writeMarkdownHTMLEscaped(sb, s[pos:])
+			break
+		}
+		tokStart := pos + idx
+		end := strings.IndexByte(s[tokStart+len(bladeEscSentinelPrefix):], '\x00')
+		if end == -1 {
+			writeMarkdownHTMLEscaped(sb, s[pos:])
+			break
+		}
+		tokEnd := tokStart + len(bladeEscSentinelPrefix) + end + 1
+		tok := s[tokStart:tokEnd]
+		if escaped, ok := bladeEsc[tok]; ok {
+			if tokStart > pos {
+				writeMarkdownHTMLEscaped(sb, s[pos:tokStart])
+			}
+			sb.WriteString(escaped)
+			pos = tokEnd
+			continue
+		}
+		writeMarkdownHTMLEscaped(sb, s[pos:tokStart+len(bladeEscSentinelPrefix)])
+		pos = tokStart + len(bladeEscSentinelPrefix)
+	}
 }
 
 func parseMarkdownInlines(src string, bladeEsc map[string]string) []MarkdownInline {
@@ -887,11 +1159,7 @@ func parseMarkdownInlines(src string, bladeEsc map[string]string) []MarkdownInli
 					codeContent = codeContent[1 : len(codeContent)-1]
 				}
 				// Restore any pre-escaped Blade sentinel if ever present
-				if bladeEsc != nil && strings.Contains(codeContent, bladeEscSentinelPrefix) {
-					for tok, escVal := range bladeEsc {
-						codeContent = strings.ReplaceAll(codeContent, tok, html.UnescapeString(escVal))
-					}
-				}
+				codeContent = resolveBladeEscSentinels(codeContent, bladeEsc)
 				out = append(out, MarkdownInline{Type: MDInlineCode, Text: codeContent})
 				i = closePos + ticks
 				continue
@@ -1342,12 +1610,57 @@ func parseInlineHTMLTag(s string, start int) (rawTag string, nextPos int, ok boo
 
 // --- URL & Trusted HTML Security Policy ---
 
+func isCleanPrintableASCIIURL(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c >= 0x7f || c == '&' || c == '%' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasPrefixFoldASCII(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // SanitizeMarkdownURL enforces RawGo's strict Markdown URL allowlist, decoding HTML character entities,
 // percent-encoded schemes, and stripping control/whitespace obfuscation (e.g. "java&#x09;script:alert(1)").
 // Allowed schemes: http://, https://, mailto: (links only), tel: (links only), /relative (not //), #anchor.
 func SanitizeMarkdownURL(rawURL string, isImage bool) (string, bool) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
+		return "", false
+	}
+
+	if isCleanPrintableASCIIURL(trimmed) {
+		if trimmed[0] == '#' {
+			return trimmed, true
+		}
+		if trimmed[0] == '/' {
+			if len(trimmed) >= 2 && (trimmed[1] == '/' || trimmed[1] == '\\') {
+				return "", false
+			}
+			return trimmed, true
+		}
+		if hasPrefixFoldASCII(trimmed, "https://") || hasPrefixFoldASCII(trimmed, "http://") {
+			return trimmed, true
+		}
+		if !isImage && (hasPrefixFoldASCII(trimmed, "mailto:") || hasPrefixFoldASCII(trimmed, "tel:")) {
+			return trimmed, true
+		}
 		return "", false
 	}
 
@@ -1621,7 +1934,7 @@ func sanitizeSingleTrustedTag(rawTag string) (sanitized string, skipContainer st
 		}
 
 		// Block all event handlers (onclick, onerror, onload, ...), srcdoc, and invalid names
-		if strings.HasPrefix(aName, "on") || aName == "srcdoc" || !safeAttrNameRe.MatchString(aName) {
+		if strings.HasPrefix(aName, "on") || aName == "srcdoc" || !isValidSafeAttrName(aName) {
 			continue
 		}
 		if urlBearingHTMLAttrs[aName] {
@@ -1680,31 +1993,89 @@ func isSafeHTMLTagIdent(s string) bool {
 
 // --- HTML & Plain-Text Renderers ---
 
-func slugifyHeadingID(text string, prefix string, seen map[string]int) string {
+func writeMarkdownHTMLEscaped(sb *strings.Builder, s string) {
+	last := 0
+	for i := 0; i < len(s); i++ {
+		var repl string
+		switch s[i] {
+		case '&':
+			repl = "&amp;"
+		case '\'':
+			repl = "&#39;"
+		case '<':
+			repl = "&lt;"
+		case '>':
+			repl = "&gt;"
+		case '"':
+			repl = "&#34;"
+		default:
+			continue
+		}
+		if last < i {
+			sb.WriteString(s[last:i])
+		}
+		sb.WriteString(repl)
+		last = i + 1
+	}
+	if last == 0 {
+		sb.WriteString(s)
+	} else if last < len(s) {
+		sb.WriteString(s[last:])
+	}
+}
+
+func slugifyHeadingID(text string, prefix string, seenPtr *map[string]int) string {
 	var sb strings.Builder
+	sb.Grow(len(prefix) + len(text))
+	sb.WriteString(prefix)
+	baseStart := sb.Len()
 	prevHyphen := false
-	for _, r := range strings.ToLower(strings.TrimSpace(text)) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			sb.WriteRune(r)
+	trimmed := strings.TrimSpace(text)
+	for _, r := range trimmed {
+		if r < 0x80 {
+			if r >= 'A' && r <= 'Z' {
+				r += 'a' - 'A'
+			}
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				sb.WriteByte(byte(r))
+				prevHyphen = false
+			} else if !prevHyphen && sb.Len() > baseStart {
+				sb.WriteByte('-')
+				prevHyphen = true
+			}
+			continue
+		}
+		lr := unicode.ToLower(r)
+		if unicode.IsLetter(lr) || unicode.IsDigit(lr) {
+			sb.WriteRune(lr)
 			prevHyphen = false
-		} else if !prevHyphen && sb.Len() > 0 {
+		} else if !prevHyphen && sb.Len() > baseStart {
 			sb.WriteByte('-')
 			prevHyphen = true
 		}
 	}
-	slug := strings.Trim(sb.String(), "-")
-	if slug == "" {
-		slug = "section"
+	raw := sb.String()
+	end := len(raw)
+	for end > baseStart && raw[end-1] == '-' {
+		end--
 	}
-	slug = prefix + slug
+	slug := raw[:end]
+	if len(slug) == baseStart {
+		slug = prefix + "section"
+	}
+	if *seenPtr == nil {
+		*seenPtr = make(map[string]int, 4)
+	}
+	seen := *seenPtr
 	seen[slug]++
 	if seen[slug] > 1 {
-		return fmt.Sprintf("%s-%d", slug, seen[slug])
+		var numBuf [16]byte
+		return slug + "-" + string(strconv.AppendInt(numBuf[:0], int64(seen[slug]), 10))
 	}
 	return slug
 }
 
-func renderBlocksHTML(sb *strings.Builder, blocks []MarkdownBlock, opts MarkdownOptions, slugCounts map[string]int) {
+func renderBlocksHTML(sb *strings.Builder, blocks []MarkdownBlock, opts MarkdownOptions, slugCounts *map[string]int) {
 	for idx, b := range blocks {
 		if idx > 0 {
 			sb.WriteByte('\n')
@@ -1714,9 +2085,16 @@ func renderBlocksHTML(sb *strings.Builder, blocks []MarkdownBlock, opts Markdown
 			var plainBuf strings.Builder
 			renderInlinesText(&plainBuf, b.Inlines)
 			id := slugifyHeadingID(plainBuf.String(), opts.HeadingIDPrefix, slugCounts)
-			sb.WriteString(fmt.Sprintf(`<h%d id="%s">`, b.Level, html.EscapeString(id)))
+			lvlByte := byte('0' + b.Level)
+			sb.WriteString("<h")
+			sb.WriteByte(lvlByte)
+			sb.WriteString(` id="`)
+			writeMarkdownHTMLEscaped(sb, id)
+			sb.WriteString(`">`)
 			renderInlinesHTML(sb, b.Inlines, opts)
-			sb.WriteString(fmt.Sprintf(`</h%d>`, b.Level))
+			sb.WriteString("</h")
+			sb.WriteByte(lvlByte)
+			sb.WriteByte('>')
 
 		case MDBlockParagraph:
 			sb.WriteString("<p>")
@@ -1725,11 +2103,13 @@ func renderBlocksHTML(sb *strings.Builder, blocks []MarkdownBlock, opts Markdown
 
 		case MDBlockCodeFence:
 			if b.Lang != "" {
-				sb.WriteString(fmt.Sprintf(`<pre><code class="language-%s">`, html.EscapeString(b.Lang)))
+				sb.WriteString(`<pre><code class="language-`)
+				writeMarkdownHTMLEscaped(sb, b.Lang)
+				sb.WriteString(`">`)
 			} else {
 				sb.WriteString("<pre><code>")
 			}
-			sb.WriteString(html.EscapeString(b.Text))
+			writeMarkdownHTMLEscaped(sb, b.Text)
 			sb.WriteString("</code></pre>")
 
 		case MDBlockThematicHR:
@@ -1741,15 +2121,18 @@ func renderBlocksHTML(sb *strings.Builder, blocks []MarkdownBlock, opts Markdown
 			sb.WriteString("\n</blockquote>")
 
 		case MDBlockList:
-			tag := "ul"
-			openAttr := ""
 			if b.Ordered {
-				tag = "ol"
+				sb.WriteString("<ol")
 				if b.Start != 1 && b.Start > 0 {
-					openAttr = fmt.Sprintf(` start="%d"`, b.Start)
+					var numBuf [16]byte
+					sb.WriteString(` start="`)
+					sb.Write(strconv.AppendInt(numBuf[:0], int64(b.Start), 10))
+					sb.WriteByte('"')
 				}
+				sb.WriteString(">\n")
+			} else {
+				sb.WriteString("<ul>\n")
 			}
-			sb.WriteString("<" + tag + openAttr + ">\n")
 			for itemIdx, item := range b.Items {
 				if itemIdx > 0 {
 					sb.WriteByte('\n')
@@ -1774,16 +2157,22 @@ func renderBlocksHTML(sb *strings.Builder, blocks []MarkdownBlock, opts Markdown
 				}
 				sb.WriteString("</li>")
 			}
-			sb.WriteString("\n</" + tag + ">")
+			if b.Ordered {
+				sb.WriteString("\n</ol>")
+			} else {
+				sb.WriteString("\n</ul>")
+			}
 
 		case MDBlockTable:
 			sb.WriteString("<table>\n<thead>\n<tr>\n")
 			for cIdx, cell := range b.Header {
-				alignAttr := ""
+				sb.WriteString("<th")
 				if cIdx < len(b.Alignments) && b.Alignments[cIdx] != "" {
-					alignAttr = fmt.Sprintf(` align="%s"`, b.Alignments[cIdx])
+					sb.WriteString(` align="`)
+					sb.WriteString(b.Alignments[cIdx])
+					sb.WriteByte('"')
 				}
-				sb.WriteString("<th" + alignAttr + ">")
+				sb.WriteByte('>')
 				renderInlinesHTML(sb, cell, opts)
 				sb.WriteString("</th>\n")
 			}
@@ -1793,11 +2182,13 @@ func renderBlocksHTML(sb *strings.Builder, blocks []MarkdownBlock, opts Markdown
 				for _, row := range b.Rows {
 					sb.WriteString("<tr>\n")
 					for cIdx, cell := range row {
-						alignAttr := ""
+						sb.WriteString("<td")
 						if cIdx < len(b.Alignments) && b.Alignments[cIdx] != "" {
-							alignAttr = fmt.Sprintf(` align="%s"`, b.Alignments[cIdx])
+							sb.WriteString(` align="`)
+							sb.WriteString(b.Alignments[cIdx])
+							sb.WriteByte('"')
 						}
-						sb.WriteString("<td" + alignAttr + ">")
+						sb.WriteByte('>')
 						renderInlinesHTML(sb, cell, opts)
 						sb.WriteString("</td>\n")
 					}
@@ -1809,10 +2200,10 @@ func renderBlocksHTML(sb *strings.Builder, blocks []MarkdownBlock, opts Markdown
 
 		case MDBlockRawHTML:
 			if opts.Trusted {
-				sb.WriteString(sanitizeTrustedHTMLFragment(b.Text))
+				sb.WriteString(sanitizeTrustedHTMLFragment(replacePreEscapedSentinels(b.Text, opts.bladeEscaped)))
 			} else {
 				sb.WriteString("<p>")
-				sb.WriteString(html.EscapeString(b.Text))
+				writeMarkdownHTMLEscapedWithSentinels(sb, b.Text, opts.bladeEscaped)
 				sb.WriteString("</p>")
 			}
 		}
@@ -1823,12 +2214,12 @@ func renderInlinesHTML(sb *strings.Builder, inlines []MarkdownInline, opts Markd
 	for _, inl := range inlines {
 		switch inl.Type {
 		case MDInlineText:
-			sb.WriteString(html.EscapeString(inl.Text))
+			writeMarkdownHTMLEscaped(sb, inl.Text)
 		case MDInlinePreEscapedVal:
 			sb.WriteString(inl.Text)
 		case MDInlineCode:
 			sb.WriteString("<code>")
-			sb.WriteString(html.EscapeString(inl.Text))
+			writeMarkdownHTMLEscaped(sb, inl.Text)
 			sb.WriteString("</code>")
 		case MDInlineLineBreak:
 			sb.WriteString("<br>")
@@ -1849,16 +2240,15 @@ func renderInlinesHTML(sb *strings.Builder, inlines []MarkdownInline, opts Markd
 		case MDInlineLink:
 			safeURL, ok := SanitizeMarkdownURL(inl.URL, false)
 			if !ok {
-				// Blocked URL: render inner text safely without an <a> href
 				renderInlinesHTML(sb, inl.Children, opts)
 				continue
 			}
 			sb.WriteString(`<a href="`)
-			sb.WriteString(html.EscapeString(safeURL))
+			writeMarkdownHTMLEscaped(sb, safeURL)
 			sb.WriteByte('"')
 			if inl.Title != "" {
 				sb.WriteString(` title="`)
-				sb.WriteString(html.EscapeString(inl.Title))
+				writeMarkdownHTMLEscaped(sb, inl.Title)
 				sb.WriteByte('"')
 			}
 			sb.WriteByte('>')
@@ -1868,32 +2258,36 @@ func renderInlinesHTML(sb *strings.Builder, inlines []MarkdownInline, opts Markd
 			safeURL, ok := SanitizeMarkdownURL(inl.URL, true)
 			if !ok {
 				if inl.Text != "" {
-					sb.WriteString(html.EscapeString(inl.Text))
+					writeMarkdownHTMLEscaped(sb, inl.Text)
 				}
 				continue
 			}
 			sb.WriteString(`<img src="`)
-			sb.WriteString(html.EscapeString(safeURL))
+			writeMarkdownHTMLEscaped(sb, safeURL)
 			sb.WriteString(`" alt="`)
-			sb.WriteString(html.EscapeString(inl.Text))
+			writeMarkdownHTMLEscaped(sb, inl.Text)
 			sb.WriteByte('"')
 			if inl.Title != "" {
 				sb.WriteString(` title="`)
-				sb.WriteString(html.EscapeString(inl.Title))
+				writeMarkdownHTMLEscaped(sb, inl.Title)
 				sb.WriteByte('"')
 			}
 			sb.WriteByte('>')
 		case MDInlineRawHTML:
 			if opts.Trusted {
-				sb.WriteString(sanitizeTrustedHTMLFragment(inl.Text))
+				sb.WriteString(sanitizeTrustedHTMLFragment(replacePreEscapedSentinels(inl.Text, opts.bladeEscaped)))
 			} else {
-				sb.WriteString(html.EscapeString(inl.Text))
+				writeMarkdownHTMLEscapedWithSentinels(sb, inl.Text, opts.bladeEscaped)
 			}
 		}
 	}
 }
 
 func renderBlocksText(sb *strings.Builder, blocks []MarkdownBlock) {
+	renderBlocksTextWithEsc(sb, blocks, nil)
+}
+
+func renderBlocksTextWithEsc(sb *strings.Builder, blocks []MarkdownBlock, bladeEsc map[string]string) {
 	for idx, b := range blocks {
 		if idx > 0 && sb.Len() > 0 {
 			sb.WriteString("\n\n")
@@ -1904,7 +2298,7 @@ func renderBlocksText(sb *strings.Builder, blocks []MarkdownBlock) {
 		case MDBlockCodeFence:
 			sb.WriteString(b.Text)
 		case MDBlockBlockquote:
-			renderBlocksText(sb, b.Children)
+			renderBlocksTextWithEsc(sb, b.Children, bladeEsc)
 		case MDBlockList:
 			for itemIdx, item := range b.Items {
 				if itemIdx > 0 {
@@ -1924,7 +2318,7 @@ func renderBlocksText(sb *strings.Builder, blocks []MarkdownBlock) {
 				renderInlinesText(sb, item.Inlines)
 				if len(item.Blocks) > 0 {
 					sb.WriteByte('\n')
-					renderBlocksText(sb, item.Blocks)
+					renderBlocksTextWithEsc(sb, item.Blocks, bladeEsc)
 				}
 			}
 		case MDBlockTable:
@@ -1944,8 +2338,12 @@ func renderBlocksText(sb *strings.Builder, blocks []MarkdownBlock) {
 				}
 			}
 		case MDBlockRawHTML:
-			// Strip HTML tags in plain-text output
-			sb.WriteString(stripHTMLTagsPlain(b.Text))
+			// Strip HTML tags in plain-text output while preserving pre-escaped Blade values as literal text.
+			if len(bladeEsc) > 0 && strings.Contains(b.Text, bladeEscSentinelPrefix) {
+				sb.WriteString(html.UnescapeString(stripHTMLTagsPlain(replacePreEscapedSentinels(b.Text, bladeEsc))))
+			} else {
+				sb.WriteString(stripHTMLTagsPlain(b.Text))
+			}
 		}
 	}
 }

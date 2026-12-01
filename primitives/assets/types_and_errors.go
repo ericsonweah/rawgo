@@ -303,6 +303,9 @@ type ServerConfig struct {
 	Mode OperatingMode
 	// Sources provides the ordered list of asset sources. At least one Source is required.
 	Sources []*Source
+	// PinnedSources lists dynamic/virtual sources (such as DynamicSource) that remain prepended
+	// across ActivateSnapshot swaps so runtime theme/virtual assets are never detached.
+	PinnedSources []*Source
 	// CollisionPolicy governs duplicate logical assets across multiple sources (default CollisionReject).
 	CollisionPolicy CollisionPolicy
 	// Manifest provides the active release manifest. Required when RequireManifest is true.
@@ -315,6 +318,9 @@ type ServerConfig struct {
 	AllowLogicalURLs bool
 	// AllowUnlistedAssets allows serving files present in Sources even when a Manifest is loaded.
 	AllowUnlistedAssets bool
+	// AllowedUnlistedPrefixes permits specific logical path prefixes (such as "_themes/" or "theme.css")
+	// to resolve from Sources in ModeProduction even when RequireManifest is true and AllowUnlistedAssets is false.
+	AllowedUnlistedPrefixes []string
 	// ImmutableCacheControl overrides the default "public, max-age=31536000, immutable" for fingerprinted URLs.
 	ImmutableCacheControl string
 	// MutableCacheControl overrides the default "public, max-age=300, must-revalidate" for logical/mutable URLs.

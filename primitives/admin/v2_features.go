@@ -11,12 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -129,15 +131,31 @@ func SanitizeCustomBlockHTML(raw string) string {
 	return out.String()
 }
 
-// ThemeSpec defines a visual presentation theme for CMS previews and public rendering.
+// ThemeSpec defines a visual presentation theme for CMS previews, Full-Site Editing, Customizer, and public rendering.
 type ThemeSpec struct {
-	ID          string            `json:"id"`
-	Title       string            `json:"title"`
-	Description string            `json:"description,omitempty"`
-	PaletteTone string            `json:"palette_tone"` // light | dark | warm
-	FontStack   string            `json:"font_stack,omitempty"`
-	Templates   []string          `json:"templates,omitempty"`
-	Meta        map[string]string `json:"meta,omitempty"`
+	ID               string            `json:"id"`
+	Title            string            `json:"title"`
+	Description      string            `json:"description,omitempty"`
+	Version          string            `json:"version,omitempty"`
+	Author           string            `json:"author,omitempty"`
+	AuthorURI        string            `json:"author_uri,omitempty"`
+	ThemeURI         string            `json:"theme_uri,omitempty"`
+	PaletteTone      string            `json:"palette_tone"` // light | dark | warm
+	FontStack        string            `json:"font_stack,omitempty"`
+	Templates        []string          `json:"templates,omitempty"`
+	Tags             []string          `json:"tags,omitempty"`
+	RequiresWP       string            `json:"requires_wp,omitempty"`
+	RequiresGo       string            `json:"requires_go,omitempty"`
+	BlockTheme       bool              `json:"block_theme,omitempty"`
+	ChildOf          string            `json:"child_of,omitempty"`
+	AutoUpdate       bool              `json:"auto_update,omitempty"`
+	HasUpdate        bool              `json:"has_update,omitempty"`
+	AvailableVersion string            `json:"available_version,omitempty"`
+	CustomUploaded   bool              `json:"custom_uploaded,omitempty"`
+	Files            map[string]string `json:"files,omitempty"`
+	BinaryAssets     map[string][]byte `json:"binary_assets,omitempty"`
+	Meta             map[string]string `json:"meta,omitempty"`
+	ThemeFS          fs.FS             `json:"-"`
 }
 
 // DefaultThemes returns the built-in WCAG-compliant publishing themes.
@@ -146,23 +164,49 @@ func DefaultThemes() []ThemeSpec {
 		{
 			ID:          "default-editorial",
 			Title:       "Default Clean Editorial",
-			Description: "Crisp high-contrast sans-serif technical & product publishing theme.",
+			Description: "Crisp high-contrast sans-serif technical & product publishing theme with full block template, widget area, and theme.json v3 support.",
+			Version:     "2.5.0",
+			Author:      "RawGo Core Team",
+			AuthorURI:   "https://rawgo.dev",
+			ThemeURI:    "https://rawgo.dev/themes/default-editorial",
 			PaletteTone: "light",
-			Templates:   []string{"default", "landing", "docs"},
+			BlockTheme:  true,
+			RequiresWP:  "6.7",
+			RequiresGo:  "1.23",
+			Templates:   []string{"default", "landing", "docs", "single", "page", "archive", "search", "404"},
+			Tags:        []string{"block-patterns", "full-site-editing", "accessibility-ready", "custom-colors", "custom-menu", "editor-style"},
 		},
 		{
 			ID:          "midnight-ops",
 			Title:       "Midnight Sovereign Ops",
-			Description: "Deep slate dark-mode engineering & status observatory theme.",
+			Description: "Deep slate dark-mode engineering & status observatory theme designed for low-glare reading and telemetry dispatches.",
+			Version:     "2.4.0",
+			Author:      "RawGo Core Team",
+			AuthorURI:   "https://rawgo.dev",
+			ThemeURI:    "https://rawgo.dev/themes/midnight-ops",
 			PaletteTone: "dark",
-			Templates:   []string{"default", "landing", "docs"},
+			BlockTheme:  true,
+			RequiresWP:  "6.7",
+			RequiresGo:  "1.23",
+			Templates:   []string{"default", "landing", "docs", "single", "page", "archive", "404"},
+			Tags:        []string{"block-patterns", "full-site-editing", "dark-mode", "custom-colors", "two-columns"},
 		},
 		{
 			ID:          "warm-paper",
 			Title:       "Warm Archival Paper",
-			Description: "Long-form essay and research monograph reading experience.",
+			Description: "Long-form essay and research monograph reading experience with classic serif typography and sidebar widget support.",
+			Version:     "2.3.1",
+			Author:      "RawGo Editorial Desk",
+			AuthorURI:   "https://rawgo.dev",
+			ThemeURI:    "https://rawgo.dev/themes/warm-paper",
 			PaletteTone: "warm",
-			Templates:   []string{"default", "essay"},
+			BlockTheme:  true,
+			RequiresWP:  "6.7",
+			RequiresGo:  "1.23",
+			HasUpdate:        true,
+			AvailableVersion: "2.4.0",
+			Templates:   []string{"default", "essay", "single", "page", "archive", "404"},
+			Tags:        []string{"blog", "one-column", "accessibility-ready", "custom-logo", "featured-images", "threaded-comments"},
 		},
 	}
 }
@@ -242,12 +286,12 @@ type CollabOperation struct {
 
 // CollabSessionSnapshot summarizes the converged state of a collaborative CMS editing room.
 type CollabSessionSnapshot struct {
-	DocumentKey   string            `json:"document_key"`
-	ReplicaText   map[string]string `json:"replica_text,omitempty"` // blockID -> converged plain text
-	BlockOrder    []string          `json:"block_order,omitempty"`
-	Peers         []CollabPeer      `json:"peers"`
-	Operations    []CollabOperation `json:"operations"`
-	LatestSeq     uint64            `json:"latest_seq"`
+	DocumentKey string            `json:"document_key"`
+	ReplicaText map[string]string `json:"replica_text,omitempty"` // blockID -> converged plain text
+	BlockOrder  []string          `json:"block_order,omitempty"`
+	Peers       []CollabPeer      `json:"peers"`
+	Operations  []CollabOperation `json:"operations"`
+	LatestSeq   uint64            `json:"latest_seq"`
 }
 
 // CollabEngine coordinates real-time multi-author editing sessions (defaulting to in-memory
@@ -411,6 +455,13 @@ type CMSBackend interface {
 	PersistCMSState(ctx context.Context, src *CMSState) error
 }
 
+// StorageObjectBackend is an optional CMSBackend extension allowing O(1) persistence of individual
+// V9 StorageObjectRecord mutations (e.g., during chunked backup writes) without re-persisting all
+// CMS content/revisions or re-syncing V11 SQL projection tables.
+type StorageObjectBackend interface {
+	PersistStorageObject(ctx context.Context, idxKey string, rec *StorageObjectRecord) error
+}
+
 // ClusterReplicator enables multi-node linearizable consensus replication (e.g., via primitives/raft)
 // without coupling primitives/admin to any sibling primitive.
 type ClusterReplicator interface {
@@ -420,8 +471,17 @@ type ClusterReplicator interface {
 
 // SQLCMSBackend stores structured CMS content, revisions, terms, menus, and settings in relational SQL tables.
 type SQLCMSBackend struct {
-	db      *sql.DB
-	dialect SQLDialect
+	db                     *sql.DB
+	dialect                SQLDialect
+	v11ProjectionSyncCount atomic.Int64
+}
+
+// V11ProjectionSyncCount returns the number of full V11 SQL content/term/edge projection re-syncs executed.
+func (b *SQLCMSBackend) V11ProjectionSyncCount() int64 {
+	if b == nil {
+		return 0
+	}
+	return b.v11ProjectionSyncCount.Load()
 }
 
 // NewSQLCMSBackend initializes relational CMS tables on db (`?` for SQLite/MySQL, `$1` for PostgreSQL).
@@ -463,6 +523,9 @@ func NewSQLCMSBackend(ctx context.Context, db *sql.DB, dialect SQLDialect) (*SQL
 		if _, err := db.ExecContext(ctx, ddl); err != nil {
 			return nil, err
 		}
+	}
+	if err := b.ensureV11SQLTables(ctx); err != nil {
+		return nil, err
 	}
 	return b, nil
 }
@@ -608,6 +671,115 @@ func (b *SQLCMSBackend) LoadCMSState(ctx context.Context, dst *CMSState) error {
 				}
 				dst.UserPrefs[key] = up
 			}
+		case "global_styles":
+			var gs ThemeGlobalStyles
+			if json.Unmarshal([]byte(raw), &gs) == nil {
+				if dst.GlobalStyles == nil {
+					dst.GlobalStyles = make(map[string]ThemeGlobalStyles)
+				}
+				dst.GlobalStyles[key] = gs
+			}
+		case "dynamic_content_types":
+			var dct ContentTypeSpec
+			if json.Unmarshal([]byte(raw), &dct) == nil {
+				if dst.DynamicContentTypes == nil {
+					dst.DynamicContentTypes = make(map[string]ContentTypeSpec)
+				}
+				dst.DynamicContentTypes[key] = dct
+			}
+		case "dynamic_taxonomies":
+			var dtx TaxonomySpec
+			if json.Unmarshal([]byte(raw), &dtx) == nil {
+				if dst.DynamicTaxonomies == nil {
+					dst.DynamicTaxonomies = make(map[string]TaxonomySpec)
+				}
+				dst.DynamicTaxonomies[key] = dtx
+			}
+		case "field_groups":
+			var fg FieldGroupSpec
+			if json.Unmarshal([]byte(raw), &fg) == nil {
+				if dst.FieldGroups == nil {
+					dst.FieldGroups = make(map[string]FieldGroupSpec)
+				}
+				dst.FieldGroups[key] = fg
+			}
+		case "field_group_revisions":
+			var fgr []FieldGroupRevision
+			if json.Unmarshal([]byte(raw), &fgr) == nil {
+				if dst.FieldGroupRevisions == nil {
+					dst.FieldGroupRevisions = make(map[string][]FieldGroupRevision)
+				}
+				dst.FieldGroupRevisions[key] = fgr
+			}
+		case "options_pages":
+			var op OptionsPageSpec
+			if json.Unmarshal([]byte(raw), &op) == nil {
+				if dst.OptionsPages == nil {
+					dst.OptionsPages = make(map[string]OptionsPageSpec)
+				}
+				dst.OptionsPages[key] = op
+			}
+		case "options_values":
+			var ov Record
+			if json.Unmarshal([]byte(raw), &ov) == nil {
+				if dst.OptionsValues == nil {
+					dst.OptionsValues = make(map[string]Record)
+				}
+				dst.OptionsValues[key] = ov
+			}
+		case "relationship_edges":
+			var re RelationshipEdgeRecord
+			if json.Unmarshal([]byte(raw), &re) == nil {
+				if dst.RelationshipEdges == nil {
+					dst.RelationshipEdges = make(map[string]RelationshipEdgeRecord)
+				}
+				dst.RelationshipEdges[key] = re
+			}
+		case "public_forms":
+			var pf PublicSubmissionFormSpec
+			if json.Unmarshal([]byte(raw), &pf) == nil {
+				if dst.PublicForms == nil {
+					dst.PublicForms = make(map[string]PublicSubmissionFormSpec)
+				}
+				dst.PublicForms[key] = pf
+			}
+		case "object_meta":
+			var om Record
+			if json.Unmarshal([]byte(raw), &om) == nil {
+				if dst.ObjectMeta == nil {
+					dst.ObjectMeta = make(map[string]Record)
+				}
+				dst.ObjectMeta[key] = om
+			}
+		case "storage_objects":
+			var so StorageObjectRecord
+			if json.Unmarshal([]byte(raw), &so) == nil {
+				if dst.StorageObjects == nil {
+					dst.StorageObjects = make(map[string]StorageObjectRecord)
+				}
+				dst.StorageObjects[key] = so
+			}
+		case "appearance_themes", "appearance_customizer", "appearance_widgets", "appearance_menu_locations", "appearance_patterns", "appearance_templates", "plugins_state":
+			dst.loadV13SQLBucketLocked(bucket, key, raw)
+		case "appearance_revisions":
+			dst.ensureV16MapsLocked()
+			var revs []ThemeRevisionRecord
+			if json.Unmarshal([]byte(raw), &revs) == nil {
+				dst.AppearanceRevisions[key] = revs
+			}
+		case "admin_white_label":
+			dst.ensureV16MapsLocked()
+			var wl AdminWhiteLabelConfig
+			if json.Unmarshal([]byte(raw), &wl) == nil {
+				dst.AdminWhiteLabel[key] = wl
+			}
+		case "app_passwords", "privacy_requests", "update_core_status":
+			dst.loadV14SQLBucketLocked(bucket, key, raw)
+		default:
+			if strings.HasPrefix(bucket, "booking_") {
+				dst.ensureV12MapsLocked()
+				_ = v10SetEntity(dst, bucket+"/"+key, []byte(raw))
+			}
 		}
 	}
 	return kvRows.Err()
@@ -723,6 +895,129 @@ func (b *SQLCMSBackend) PersistCMSState(ctx context.Context, src *CMSState) erro
 	for k, up := range src.UserPrefs {
 		raw, _ := json.Marshal(up)
 		if _, err := tx.ExecContext(ctx, insKV, "user_prefs", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, gs := range src.GlobalStyles {
+		raw, _ := json.Marshal(gs)
+		if _, err := tx.ExecContext(ctx, insKV, "global_styles", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, dct := range src.DynamicContentTypes {
+		raw, _ := json.Marshal(dct)
+		if _, err := tx.ExecContext(ctx, insKV, "dynamic_content_types", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, dtx := range src.DynamicTaxonomies {
+		raw, _ := json.Marshal(dtx)
+		if _, err := tx.ExecContext(ctx, insKV, "dynamic_taxonomies", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, fg := range src.FieldGroups {
+		raw, _ := json.Marshal(fg)
+		if _, err := tx.ExecContext(ctx, insKV, "field_groups", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, fgr := range src.FieldGroupRevisions {
+		raw, _ := json.Marshal(fgr)
+		if _, err := tx.ExecContext(ctx, insKV, "field_group_revisions", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, op := range src.OptionsPages {
+		raw, _ := json.Marshal(op)
+		if _, err := tx.ExecContext(ctx, insKV, "options_pages", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, ov := range src.OptionsValues {
+		raw, _ := json.Marshal(ov)
+		if _, err := tx.ExecContext(ctx, insKV, "options_values", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, re := range src.RelationshipEdges {
+		raw, _ := json.Marshal(re)
+		if _, err := tx.ExecContext(ctx, insKV, "relationship_edges", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, pf := range src.PublicForms {
+		raw, _ := json.Marshal(pf)
+		if _, err := tx.ExecContext(ctx, insKV, "public_forms", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, om := range src.ObjectMeta {
+		raw, _ := json.Marshal(om)
+		if _, err := tx.ExecContext(ctx, insKV, "object_meta", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, so := range src.StorageObjects {
+		raw, _ := json.Marshal(so)
+		if _, err := tx.ExecContext(ctx, insKV, "storage_objects", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	if bookingBuckets, bErr := v10BookingLeavesUnlocked(src); bErr == nil {
+		for bucketName, items := range bookingBuckets {
+			for itemKey, raw := range items {
+				if _, err := tx.ExecContext(ctx, insKV, bucketName, itemKey, string(raw)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := persistV13SQLBucketsTx(ctx, tx, insKV, src); err != nil {
+		return err
+	}
+	for k, revs := range src.AppearanceRevisions {
+		raw, _ := json.Marshal(revs)
+		if _, err := tx.ExecContext(ctx, insKV, "appearance_revisions", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	for k, wl := range src.AdminWhiteLabel {
+		raw, _ := json.Marshal(wl)
+		if _, err := tx.ExecContext(ctx, insKV, "admin_white_label", k, string(raw)); err != nil {
+			return err
+		}
+	}
+	if err := persistV14SQLBucketsTx(ctx, tx, insKV, src); err != nil {
+		return err
+	}
+	if err := b.syncV11SQLProjectionsTx(ctx, tx, src); err != nil {
+		return err
+	}
+	b.v11ProjectionSyncCount.Add(1)
+	return tx.Commit()
+}
+
+// PersistStorageObject updates or deletes a single V9 StorageObjects index row in admin_cms_kv
+// without touching admin_cms_content, admin_cms_revisions, or re-syncing V11 SQL projection tables.
+func (b *SQLCMSBackend) PersistStorageObject(ctx context.Context, idxKey string, rec *StorageObjectRecord) error {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	delStmt := fmt.Sprintf("DELETE FROM admin_cms_kv WHERE bucket = %s AND item_key = %s", b.bind(1), b.bind(2))
+	if _, err := tx.ExecContext(ctx, delStmt, "storage_objects", idxKey); err != nil {
+		return err
+	}
+	if rec != nil {
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			return err
+		}
+		insStmt := fmt.Sprintf("INSERT INTO admin_cms_kv (bucket, item_key, payload_json) VALUES (%s, %s, %s)", b.bind(1), b.bind(2), b.bind(3))
+		if _, err := tx.ExecContext(ctx, insStmt, "storage_objects", idxKey, string(raw)); err != nil {
 			return err
 		}
 	}

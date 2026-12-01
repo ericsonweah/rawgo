@@ -12,25 +12,37 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// ScreenViewPref holds per-screen list table or dashboard customization for an individual operator.
+// ScreenViewPref holds per-screen list table, meta box, or dashboard customization for an individual operator.
 type ScreenViewPref struct {
-	PerPage       int      `json:"per_page,omitempty"`
-	HiddenColumns []string `json:"hidden_columns,omitempty"`
-	HiddenWidgets []string `json:"hidden_widgets,omitempty"`
+	PerPage            int      `json:"per_page,omitempty"`
+	ViewMode           string   `json:"view_mode,omitempty"` // grid | list
+	HiddenColumns      []string `json:"hidden_columns,omitempty"`
+	HiddenWidgets      []string `json:"hidden_widgets,omitempty"`
+	HiddenMetaBoxes    []string `json:"hidden_meta_boxes,omitempty"`
+	CollapsedMetaBoxes []string `json:"collapsed_meta_boxes,omitempty"`
+	MetaBoxOrder       []string `json:"meta_box_order,omitempty"`
 }
 
-// ScreenPreference persists per-user Admin Shell preferences (Screen Options, list density, folded sidebar).
+// ScreenPreference persists per-user Admin Shell preferences (Screen Options, list density, folded sidebar, and WordPress Personal Options).
 type ScreenPreference struct {
-	UserID        string                    `json:"user_id"`
-	TenantID      string                    `json:"tenant_id,omitempty"`
-	SidebarFolded bool                      `json:"sidebar_folded,omitempty"`
-	ListDensity   string                    `json:"list_density,omitempty"` // comfortable | compact
-	Screens       map[string]ScreenViewPref `json:"screens,omitempty"`
-	UpdatedAt     time.Time                 `json:"updated_at"`
+	UserID                    string                    `json:"user_id"`
+	TenantID                  string                    `json:"tenant_id,omitempty"`
+	SidebarFolded             bool                      `json:"sidebar_folded,omitempty"`
+	ListDensity               string                    `json:"list_density,omitempty"` // comfortable | compact
+	AdminColorScheme          string                    `json:"admin_color_scheme,omitempty"`
+	AdminThemeMode            string                    `json:"admin_theme_mode,omitempty"` // light | dark | system | high-contrast
+	DisableVisualEditor       bool                      `json:"disable_visual_editor,omitempty"`
+	DisableSyntaxHighlighting bool                      `json:"disable_syntax_highlighting,omitempty"`
+	CommentKeyboardShortcuts  bool                      `json:"comment_keyboard_shortcuts,omitempty"`
+	ShowToolbarOnSite         *bool                     `json:"show_toolbar_on_site,omitempty"`
+	WelcomePanelDismissed     bool                      `json:"welcome_panel_dismissed,omitempty"`
+	Screens                   map[string]ScreenViewPref `json:"screens,omitempty"`
+	UpdatedAt                 time.Time                 `json:"updated_at"`
 }
 
 func userPrefStorageKey(tenantID, userID string) string {
@@ -68,9 +80,13 @@ func (p *Panel) GetScreenPreferences(pr *Principal) ScreenPreference {
 	clonedScreens := make(map[string]ScreenViewPref, len(pref.Screens))
 	for k, v := range pref.Screens {
 		clonedScreens[k] = ScreenViewPref{
-			PerPage:       v.PerPage,
-			HiddenColumns: slices.Clone(v.HiddenColumns),
-			HiddenWidgets: slices.Clone(v.HiddenWidgets),
+			PerPage:            v.PerPage,
+			ViewMode:           v.ViewMode,
+			HiddenColumns:      slices.Clone(v.HiddenColumns),
+			HiddenWidgets:      slices.Clone(v.HiddenWidgets),
+			HiddenMetaBoxes:    slices.Clone(v.HiddenMetaBoxes),
+			CollapsedMetaBoxes: slices.Clone(v.CollapsedMetaBoxes),
+			MetaBoxOrder:       slices.Clone(v.MetaBoxOrder),
 		}
 	}
 	pref.Screens = clonedScreens
@@ -147,6 +163,9 @@ func (p *Panel) SaveScreenPreferences(ctx context.Context, pr *Principal, screen
 				}
 			}
 			sv.HiddenWidgets = wids
+			if sk == "dashboard" {
+				pref.WelcomePanelDismissed = slices.Contains(wids, "welcome_panel")
+			}
 		}
 		pref.Screens[sk] = sv
 	}
@@ -169,11 +188,15 @@ func (p *Panel) registerDefaultSettingsGroups(brand string) {
 	_ = p.RegisterSettingsGroup(SettingsGroup{
 		Slug:        "general",
 		Title:       "General",
-		Description: "Site title, tagline, administrator email, default new-user role, timezone, and date/time formatting.",
+		Description: "Site title, tagline, site icon, addresses, administrator email, membership, language, timezone, and date/time formatting.",
 		Fields: []FieldSpec{
 			{Name: "site_title", Label: "Site Title", Type: FieldText, Required: true, Default: brand},
 			{Name: "tagline", Label: "Tagline", Type: FieldText, Default: "Powered by RawGo Zero-Dependency Full-Stack"},
+			{Name: "site_icon_media_id", Label: "Site Icon Media ID", Type: FieldText, Default: ""},
+			{Name: "site_url", Label: "RawGo Address (URL)", Type: FieldText, Default: ""},
+			{Name: "home_url", Label: "Site Address (URL)", Type: FieldText, Default: ""},
 			{Name: "admin_email", Label: "Administration Email Address", Type: FieldEmail, Default: "ops@example.org", HelpText: "Used for administrative notices and moderation alerts."},
+			{Name: "users_can_register", Label: "Membership (Anyone can register)", Type: FieldBoolean, Default: false},
 			{Name: "default_role", Label: "New User Default Role", Type: FieldSelect, Default: "subscriber", Options: []FieldOption{
 				{Value: "subscriber", Label: "Subscriber"},
 				{Value: "contributor", Label: "Contributor"},
@@ -181,25 +204,20 @@ func (p *Panel) registerDefaultSettingsGroups(brand string) {
 				{Value: "editor", Label: "Editor"},
 				{Value: "administrator", Label: "Administrator"},
 			}},
-			{Name: "timezone", Label: "Timezone", Type: FieldSelect, Default: "UTC", Options: []FieldOption{
-				{Value: "UTC", Label: "UTC"},
-				{Value: "America/New_York", Label: "America/New_York"},
-				{Value: "America/Chicago", Label: "America/Chicago"},
-				{Value: "America/Denver", Label: "America/Denver"},
-				{Value: "America/Los_Angeles", Label: "America/Los_Angeles"},
-				{Value: "Europe/London", Label: "Europe/London"},
-				{Value: "Europe/Berlin", Label: "Europe/Berlin"},
-				{Value: "Asia/Tokyo", Label: "Asia/Tokyo"},
+			{Name: "site_language", Label: "Site Language", Type: FieldSelect, Default: "en_US", Options: []FieldOption{
+				{Value: "en_US", Label: "English (United States)"},
+				{Value: "en_GB", Label: "English (UK)"},
+				{Value: "es_ES", Label: "Español"},
+				{Value: "fr_FR", Label: "Français"},
+				{Value: "de_DE", Label: "Deutsch"},
+				{Value: "pt_BR", Label: "Português do Brasil"},
+				{Value: "ja", Label: "日本語"},
+				{Value: "zh_CN", Label: "简体中文"},
 			}},
-			{Name: "date_format", Label: "Date Format", Type: FieldSelect, Default: "2006-01-02", Options: []FieldOption{
-				{Value: "2006-01-02", Label: "YYYY-MM-DD (2026-11-16)"},
-				{Value: "Jan 2, 2006", Label: "Nov 16, 2026"},
-				{Value: "02/01/2006", Label: "DD/MM/YYYY (16/11/2026)"},
-			}},
-			{Name: "time_format", Label: "Time Format", Type: FieldSelect, Default: "15:04", Options: []FieldOption{
-				{Value: "15:04", Label: "24-hour (17:05)"},
-				{Value: "3:04 PM", Label: "12-hour (5:05 PM)"},
-			}},
+			{Name: "timezone", Label: "Timezone", Type: FieldText, Default: "UTC"},
+			{Name: "date_format", Label: "Date Format", Type: FieldText, Default: "2006-01-02"},
+			{Name: "time_format", Label: "Time Format", Type: FieldText, Default: "15:04"},
+			{Name: "start_of_week", Label: "Week Starts On", Type: FieldNumber, Default: 1.0},
 			{Name: "maintenance_mode", Label: "Maintenance Mode", Type: FieldBoolean, Default: false},
 		},
 	})
@@ -211,29 +229,53 @@ func (p *Panel) registerDefaultSettingsGroups(brand string) {
 	_ = p.RegisterSettingsGroup(SettingsGroup{
 		Slug:        "writing",
 		Title:       "Writing",
-		Description: "Default editorial category, initial draft workflow state, and editor autosave cadence.",
+		Description: "Default editorial category, post format, default editor, post-via-email, and update ping services.",
 		Fields: []FieldSpec{
-			{Name: "default_post_category", Label: "Default Post Category Slug", Type: FieldSlug, Default: "uncategorized"},
+			{Name: "default_post_category", Label: "Default Post Category", Type: FieldText, Default: "uncategorized"},
+			{Name: "default_post_format", Label: "Default Post Format", Type: FieldSelect, Default: "standard", Options: []FieldOption{
+				{Value: "standard", Label: "Standard"},
+				{Value: "aside", Label: "Aside"},
+				{Value: "chat", Label: "Chat"},
+				{Value: "gallery", Label: "Gallery"},
+				{Value: "link", Label: "Link"},
+				{Value: "image", Label: "Image"},
+				{Value: "quote", Label: "Quote"},
+				{Value: "status", Label: "Status"},
+				{Value: "video", Label: "Video"},
+				{Value: "audio", Label: "Audio"},
+			}},
+			{Name: "default_editor", Label: "Default Editor for All Users", Type: FieldSelect, Default: "block", Options: []FieldOption{
+				{Value: "block", Label: "Block editor"},
+				{Value: "classic", Label: "Classic editor"},
+			}},
+			{Name: "allow_editor_switch", Label: "Allow Users to Switch Editors", Type: FieldBoolean, Default: true},
 			{Name: "default_post_status", Label: "Default Compose Status", Type: FieldSelect, Default: "draft", Options: []FieldOption{
 				{Value: "draft", Label: "Draft"},
 				{Value: "in_review", Label: "Pending Review"},
 			}},
 			{Name: "autosave_interval_seconds", Label: "Autosave Interval (seconds)", Type: FieldNumber, Default: 30.0},
+			{Name: "mailserver_url", Label: "Mail Server", Type: FieldText, Default: "mail.example.com"},
+			{Name: "mailserver_port", Label: "Mail Server Port", Type: FieldNumber, Default: 110.0},
+			{Name: "mailserver_login", Label: "Mail Login Name", Type: FieldText, Default: "login@example.com"},
+			{Name: "default_email_category", Label: "Default Mail Category", Type: FieldText, Default: "uncategorized"},
+			{Name: "ping_sites", Label: "Update Services", Type: FieldTextarea, Default: "http://rpc.pingomatic.com/"},
 		},
 	})
 
 	_ = p.RegisterSettingsGroup(SettingsGroup{
 		Slug:        "reading",
 		Title:       "Reading",
-		Description: "Front page display behavior, syndication feed item counts, and search engine indexing policy.",
+		Description: "Front page display behavior, posts page assignment, syndication feed item counts, and search engine indexing policy.",
 		Fields: []FieldSpec{
 			{Name: "show_on_front", Label: "Your Homepage Displays", Type: FieldSelect, Default: "posts", Options: []FieldOption{
 				{Value: "posts", Label: "Your latest posts"},
 				{Value: "page", Label: "A static page"},
 			}},
-			{Name: "page_on_front", Label: "Static Homepage Slug", Type: FieldText, Default: "", HelpText: "Slug of published Page when 'A static page' is selected."},
+			{Name: "page_on_front", Label: "Homepage", Type: FieldText, Default: "", HelpText: "Published Page slug or ID when 'A static page' is selected."},
+			{Name: "page_for_posts", Label: "Posts Page", Type: FieldText, Default: "", HelpText: "Published Page slug or ID to host your blog posts index."},
 			{Name: "posts_per_page", Label: "Blog Pages Show at Most", Type: FieldNumber, Default: 10.0},
 			{Name: "posts_per_rss", Label: "Syndication Feeds Show the Most Recent", Type: FieldNumber, Default: 20.0},
+			{Name: "rss_use_excerpt", Label: "Include Excerpt Only in Feeds", Type: FieldBoolean, Default: false},
 			{Name: "discourage_search_engines", Label: "Discourage Search Engines from Indexing This Site", Type: FieldBoolean, Default: false},
 		},
 	})
@@ -241,32 +283,79 @@ func (p *Panel) registerDefaultSettingsGroups(brand string) {
 	_ = p.RegisterSettingsGroup(SettingsGroup{
 		Slug:        "discussion",
 		Title:       "Discussion",
-		Description: "Reader comments, moderation requirements, link spam thresholds, and disallowed keyword filters.",
+		Description: "Default post settings, threaded comments, moderation rules, link spam thresholds, disallowed keys, and avatars.",
 		Fields: []FieldSpec{
+			{Name: "default_pingback_flag", Label: "Attempt to notify any blogs linked to from the post", Type: FieldBoolean, Default: true},
+			{Name: "default_ping_status", Label: "Allow link notifications from other blogs (pingbacks and trackbacks)", Type: FieldSelect, Default: "open", Options: []FieldOption{
+				{Value: "open", Label: "Open"},
+				{Value: "closed", Label: "Closed"},
+			}},
 			{Name: "default_comment_status", Label: "Default Article Comment Status", Type: FieldSelect, Default: "open", Options: []FieldOption{
 				{Value: "open", Label: "Allow people to submit comments on new posts"},
 				{Value: "closed", Label: "Close comments on new posts by default"},
 			}},
 			{Name: "require_name_email", Label: "Comment author must fill out name and email", Type: FieldBoolean, Default: true},
 			{Name: "comment_registration", Label: "Users must be registered and logged in to comment", Type: FieldBoolean, Default: false},
+			{Name: "close_comments_for_old_posts", Label: "Automatically close comments on posts older than N days", Type: FieldBoolean, Default: false},
+			{Name: "close_comments_days_old", Label: "Days before comments automatically close", Type: FieldNumber, Default: 14.0},
+			{Name: "show_comments_cookies_opt_in", Label: "Show comments cookies opt-in checkbox", Type: FieldBoolean, Default: true},
+			{Name: "thread_comments", Label: "Enable threaded (nested) comments", Type: FieldBoolean, Default: true},
+			{Name: "thread_comments_depth", Label: "Threaded comment levels deep", Type: FieldNumber, Default: 5.0},
+			{Name: "page_comments", Label: "Break comments into pages", Type: FieldBoolean, Default: false},
+			{Name: "comments_per_page", Label: "Top-level comments per page", Type: FieldNumber, Default: 50.0},
+			{Name: "default_comments_page", Label: "Comments page displayed by default", Type: FieldSelect, Default: "newest", Options: []FieldOption{
+				{Value: "newest", Label: "Last page"},
+				{Value: "oldest", Label: "First page"},
+			}},
+			{Name: "comment_order", Label: "Comment display order", Type: FieldSelect, Default: "asc", Options: []FieldOption{
+				{Value: "asc", Label: "Older comments at the top"},
+				{Value: "desc", Label: "Newer comments at the top"},
+			}},
+			{Name: "comments_notify", Label: "Email me whenever anyone posts a comment", Type: FieldBoolean, Default: true},
+			{Name: "moderation_notify", Label: "Email me whenever a comment is held for moderation", Type: FieldBoolean, Default: true},
 			{Name: "comment_moderation", Label: "Comment must be manually approved", Type: FieldBoolean, Default: false},
 			{Name: "comment_previously_approved", Label: "Comment author must have a previously approved comment", Type: FieldBoolean, Default: false},
 			{Name: "comment_max_links", Label: "Hold a comment in the queue if it contains this many or more links", Type: FieldNumber, Default: 2.0},
 			{Name: "comment_rate_limit_per_min", Label: "Maximum public comments per IP per minute", Type: FieldNumber, Default: 20.0},
 			{Name: "moderation_keys", Label: "Comment Moderation Keywords (one per line)", Type: FieldTextarea, Default: "", HelpText: "Matching comments are held in the Pending queue."},
-			{Name: "disallowed_keys", Label: "Disallowed Comment Keys (one per line)", Type: FieldTextarea, Default: "", HelpText: "Matching comments are quarantined directly as Spam."},
+			{Name: "disallowed_keys", Label: "Disallowed Comment Keys (one per line)", Type: FieldTextarea, Default: "", HelpText: "Matching comments are quarantined as Spam or moved to Trash."},
+			{Name: "disallowed_action", Label: "Disallowed Keys Action", Type: FieldSelect, Default: "spam", Options: []FieldOption{
+				{Value: "spam", Label: "Mark as Spam"},
+				{Value: "trash", Label: "Move to Trash"},
+			}},
+			{Name: "enable_heuristic_spam_scorer", Label: "Enable Local Heuristic Spam Scorer", Type: FieldBoolean, Default: true},
+			{Name: "spam_auto_quarantine_score", Label: "Heuristic Auto-Quarantine Score Threshold", Type: FieldNumber, Default: 70.0},
+			{Name: "show_avatars", Label: "Show Avatars", Type: FieldBoolean, Default: true},
+			{Name: "avatar_rating", Label: "Maximum Rating", Type: FieldSelect, Default: "G", Options: []FieldOption{
+				{Value: "G", Label: "G — Suitable for all audiences"},
+				{Value: "PG", Label: "PG — Possibly offensive, usually for audiences 13 and above"},
+				{Value: "R", Label: "R — Intended for adult audiences above 17"},
+				{Value: "X", Label: "X — Even more mature than above"},
+			}},
+			{Name: "avatar_default", Label: "Default Avatar", Type: FieldSelect, Default: "mystery", Options: []FieldOption{
+				{Value: "mystery", Label: "Mystery Person"},
+				{Value: "blank", Label: "Blank"},
+				{Value: "identicon", Label: "Identicon (Generated)"},
+				{Value: "wavatar", Label: "Wavatar (Generated)"},
+				{Value: "monsterid", Label: "MonsterID (Generated)"},
+				{Value: "retro", Label: "Retro (Generated)"},
+			}},
 		},
 	})
 
 	_ = p.RegisterSettingsGroup(SettingsGroup{
 		Slug:        "media",
 		Title:       "Media",
-		Description: "Responsive derivative dimensions and accessibility checks for uploaded images.",
+		Description: "Responsive derivative dimensions, folder organization, and accessibility checks for uploaded images.",
 		Fields: []FieldSpec{
 			{Name: "thumbnail_size_w", Label: "Thumbnail Width (px)", Type: FieldNumber, Default: 150.0},
 			{Name: "thumbnail_size_h", Label: "Thumbnail Height (px)", Type: FieldNumber, Default: 150.0},
+			{Name: "thumbnail_crop", Label: "Crop thumbnail to exact dimensions", Type: FieldBoolean, Default: true},
 			{Name: "medium_size_w", Label: "Medium Max Width (px)", Type: FieldNumber, Default: 300.0},
+			{Name: "medium_size_h", Label: "Medium Max Height (px)", Type: FieldNumber, Default: 300.0},
 			{Name: "large_size_w", Label: "Large Max Width (px)", Type: FieldNumber, Default: 1024.0},
+			{Name: "large_size_h", Label: "Large Max Height (px)", Type: FieldNumber, Default: 1024.0},
+			{Name: "uploads_use_yearmonth_folders", Label: "Organize my uploads into month- and year-based folders", Type: FieldBoolean, Default: true},
 			{Name: "require_alt_text_warning", Label: "Flag images missing Alt Text in Site Health & Media Library", Type: FieldBoolean, Default: true},
 		},
 	})
@@ -321,9 +410,12 @@ func (p *Panel) SettingsGroupsOrdered() []SettingsGroup {
 
 // PortableExportFilter scopes which CMS entities are included in a JSON or WXR export.
 type PortableExportFilter struct {
-	ContentType string `json:"content_type,omitempty"` // Empty exports all types
-	Status      string `json:"status,omitempty"`
-	AuthorID    string `json:"author_id,omitempty"`
+	ContentType  string `json:"content_type,omitempty"` // Empty exports all types
+	Status       string `json:"status,omitempty"`
+	AuthorID     string `json:"author_id,omitempty"`
+	CategorySlug string `json:"category_slug,omitempty"`
+	StartDate    string `json:"start_date,omitempty"` // YYYY-MM or YYYY-MM-DD (inclusive)
+	EndDate      string `json:"end_date,omitempty"`   // YYYY-MM or YYYY-MM-DD (inclusive)
 }
 
 // PortableSiteBundle is RawGo Admin's lossless, schema-versioned JSON export/import archive.
@@ -340,11 +432,13 @@ type PortableSiteBundle struct {
 	Settings      map[string]Record `json:"settings,omitempty"`
 }
 
-// ImportOptions configures DryRun validation, conflict handling, and author fallback during JSON or WXR import.
+// ImportOptions configures DryRun validation, conflict handling, and author mapping during JSON or WXR import.
 type ImportOptions struct {
-	DryRun            bool   `json:"dry_run,omitempty"`
-	OverwriteExisting bool   `json:"overwrite_existing,omitempty"`
-	DefaultAuthorID   string `json:"default_author_id,omitempty"`
+	DryRun               bool              `json:"dry_run,omitempty"`
+	OverwriteExisting    bool              `json:"overwrite_existing,omitempty"`
+	DefaultAuthorID      string            `json:"default_author_id,omitempty"`
+	AuthorMap            map[string]string `json:"author_map,omitempty"` // source login/ID -> local user ID or username
+	CreateMissingAuthors bool              `json:"create_missing_authors,omitempty"`
 }
 
 // ImportReport summarizes validated or committed records from ImportPortableJSON or ImportWXR12XML.
@@ -356,7 +450,54 @@ type ImportReport struct {
 	TermsImported    int      `json:"terms_imported"`
 	CommentsImported int      `json:"comments_imported"`
 	MenusImported    int      `json:"menus_imported"`
+	AuthorsImported  int      `json:"authors_imported"`
 	Warnings         []string `json:"warnings,omitempty"`
+}
+
+func parseExportBoundaryMonth(raw string, endOfPeriod bool) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		if endOfPeriod {
+			return t.UTC().Add(24*time.Hour - time.Nanosecond), true
+		}
+		return t.UTC(), true
+	}
+	if t, err := time.Parse("2006-01", s); err == nil {
+		if endOfPeriod {
+			return t.UTC().AddDate(0, 1, 0).Add(-time.Nanosecond), true
+		}
+		return t.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+func matchesExportCategoryAndDateFilter(it ContentItem, termByID map[string]Term, flt PortableExportFilter) bool {
+	if catSlug := Slugify(flt.CategorySlug); catSlug != "" {
+		hasCat := false
+		for _, tidRef := range it.TermIDs {
+			if tm, ok := termByID[tidRef]; ok && Slugify(tm.Slug) == catSlug {
+				hasCat = true
+				break
+			}
+		}
+		if !hasCat {
+			return false
+		}
+	}
+	ref := it.CreatedAt.UTC()
+	if it.PublishedAt != nil && !it.PublishedAt.IsZero() {
+		ref = it.PublishedAt.UTC()
+	}
+	if startT, ok := parseExportBoundaryMonth(flt.StartDate, false); ok && !ref.IsZero() && ref.Before(startT) {
+		return false
+	}
+	if endT, ok := parseExportBoundaryMonth(flt.EndDate, true); ok && !ref.IsZero() && ref.After(endT) {
+		return false
+	}
+	return true
 }
 
 // ExportPortableJSON serializes tenant-scoped CMS content, taxonomies, comments, menus, and settings into a PortableSiteBundle.
@@ -367,6 +508,12 @@ func (p *Panel) ExportPortableJSON(ctx context.Context, pr *Principal, flt Porta
 	tid := effectiveTenantID(pr, true)
 	siteTitle, _ := p.resolveSiteIdentity(tid)
 
+	allTerms := p.listTerms(tid, "")
+	exportTermByID := make(map[string]Term, len(allTerms))
+	for _, tm := range allTerms {
+		exportTermByID[tm.ID] = tm
+	}
+
 	var items []ContentItem
 	includedIDs := make(map[string]bool)
 	for _, it := range p.ListContent(tid, Slugify(flt.ContentType), strings.TrimSpace(flt.Status), "") {
@@ -374,6 +521,9 @@ func (p *Panel) ExportPortableJSON(ctx context.Context, pr *Principal, flt Porta
 			continue
 		}
 		if flt.AuthorID != "" && it.AuthorID != flt.AuthorID {
+			continue
+		}
+		if !matchesExportCategoryAndDateFilter(it, exportTermByID, flt) {
 			continue
 		}
 		items = append(items, it)
@@ -447,6 +597,7 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 
 	var stagedTerms []Term
 	for _, tm := range bundle.Terms {
+		origTermID := tm.ID
 		tax := Slugify(tm.Taxonomy)
 		slug := Slugify(tm.Slug)
 		if slug == "" {
@@ -457,10 +608,19 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 			continue
 		}
 		if existingID, exists := termSlugMap[tax+":"+slug]; exists {
-			termSlugMap[tm.ID] = existingID
+			if origTermID != "" {
+				termSlugMap[origTermID] = existingID
+			}
+			if opts.OverwriteExisting && (len(tm.Meta) > 0 || tm.ParentID != "") {
+				tm.ID = existingID
+				tm.Taxonomy = tax
+				tm.Slug = slug
+				tm.TenantID = tid
+				stagedTerms = append(stagedTerms, tm)
+			}
 			continue
 		}
-		newID := tm.ID
+		newID := origTermID
 		if newID == "" {
 			newID = newRandomID("trm")
 		}
@@ -471,10 +631,20 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 		if tm.CreatedAt.IsZero() {
 			tm.CreatedAt = time.Now().UTC()
 		}
-		termSlugMap[tm.ID] = newID
+		if origTermID != "" {
+			termSlugMap[origTermID] = newID
+		}
+		termSlugMap[newID] = newID
 		termSlugMap[tax+":"+slug] = newID
 		stagedTerms = append(stagedTerms, tm)
 		rep.TermsImported++
+	}
+	for i := range stagedTerms {
+		if pid := strings.TrimSpace(stagedTerms[i].ParentID); pid != "" {
+			if mappedP, ok := termSlugMap[pid]; ok {
+				stagedTerms[i].ParentID = mappedP
+			}
+		}
 	}
 
 	var stagedItems []ContentItem
@@ -489,6 +659,7 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 	p.cms.mu.RUnlock()
 
 	for _, it := range bundle.Content {
+		origCID := it.ID
 		cType := Slugify(it.Type)
 		if cType == "" {
 			cType = "post"
@@ -513,7 +684,9 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 			continue
 		}
 		if existingID, dup := existingSlugs[cType+":"+slug]; dup && !opts.OverwriteExisting {
-			contentIDMap[it.ID] = existingID
+			if origCID != "" {
+				contentIDMap[origCID] = existingID
+			}
 			rep.ContentSkipped++
 			continue
 		}
@@ -530,10 +703,10 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 			continue
 		}
 
-		newID := it.ID
+		newID := origCID
 		if existingID, dup := existingSlugs[cType+":"+slug]; dup && opts.OverwriteExisting {
 			newID = existingID
-		} else if newID == "" {
+		} else if newID == "" || strings.HasPrefix(newID, "wxr_item_") {
 			newID = newRandomID("cnt")
 		}
 		var mappedTerms []string
@@ -550,6 +723,13 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 		if it.AuthorID == "" {
 			it.AuthorID = defAuthor
 		}
+		if it.AuthorName == "" {
+			p.cms.mu.RLock()
+			if u, hasU := p.cms.Users[it.AuthorID]; hasU {
+				it.AuthorName = firstNonEmpty(u.DisplayName, u.Username)
+			}
+			p.cms.mu.RUnlock()
+		}
 		now := time.Now().UTC()
 		if it.CreatedAt.IsZero() {
 			it.CreatedAt = now
@@ -565,14 +745,26 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 		if it.CurrentRevision < 1 {
 			it.CurrentRevision = 1
 		}
-		contentIDMap[it.ID] = newID
+		if origCID != "" {
+			contentIDMap[origCID] = newID
+		}
+		contentIDMap[newID] = newID
 		existingSlugs[cType+":"+slug] = newID
 		stagedItems = append(stagedItems, it)
 		rep.ContentImported++
 	}
+	for i := range stagedItems {
+		if pid := strings.TrimSpace(stagedItems[i].ParentID); pid != "" {
+			if mappedP, ok := contentIDMap[pid]; ok {
+				stagedItems[i].ParentID = mappedP
+			}
+		}
+	}
 
 	var stagedComments []Comment
+	commentIDMap := make(map[string]string)
 	for _, cmt := range bundle.Comments {
+		origCmtID := cmt.ID
 		targetCID := contentIDMap[cmt.ContentID]
 		if targetCID == "" {
 			targetCID = cmt.ContentID
@@ -580,9 +772,13 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 		if strings.TrimSpace(cmt.Body) == "" || targetCID == "" {
 			continue
 		}
-		if cmt.ID == "" {
+		if cmt.ID == "" || strings.HasPrefix(cmt.ID, "wxr_cmt_") {
 			cmt.ID = newRandomID("cmt")
 		}
+		if origCmtID != "" {
+			commentIDMap[origCmtID] = cmt.ID
+		}
+		commentIDMap[cmt.ID] = cmt.ID
 		cmt.ContentID = targetCID
 		cmt.TenantID = tid
 		cmt.RenderedHTML = renderSafeCommentBodyHTML(cmt.Body)
@@ -596,8 +792,35 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 		stagedComments = append(stagedComments, cmt)
 		rep.CommentsImported++
 	}
+	for i := range stagedComments {
+		if pid := strings.TrimSpace(stagedComments[i].ParentID); pid != "" {
+			if mappedP, ok := commentIDMap[pid]; ok {
+				stagedComments[i].ParentID = mappedP
+			}
+		}
+	}
 
-	rep.MenusImported = len(bundle.Menus)
+	var remapMenuItems func(items []MenuItem) []MenuItem
+	remapMenuItems = func(items []MenuItem) []MenuItem {
+		out := slices.Clone(items)
+		for i := range out {
+			if cid := strings.TrimSpace(out[i].ContentID); cid != "" {
+				if mappedC, ok := contentIDMap[cid]; ok {
+					out[i].ContentID = mappedC
+				}
+			}
+			if len(out[i].Children) > 0 {
+				out[i].Children = remapMenuItems(out[i].Children)
+			}
+		}
+		return out
+	}
+	stagedMenus := slices.Clone(bundle.Menus)
+	for i := range stagedMenus {
+		stagedMenus[i].Items = remapMenuItems(stagedMenus[i].Items)
+	}
+
+	rep.MenusImported = len(stagedMenus)
 	if opts.DryRun {
 		return rep, nil
 	}
@@ -619,7 +842,7 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 			Fields:     cloneRecord(it.Fields),
 			TermIDs:    slices.Clone(it.TermIDs),
 			AuthorID:   it.AuthorID,
-			ChangeNote: "Imported via Portable JSON",
+			ChangeNote: "Imported via Portable Bundle",
 			CreatedAt:  it.UpdatedAt,
 		})
 	}
@@ -629,12 +852,25 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 	for _, cmt := range stagedComments {
 		p.cms.Comments[cmt.ID] = cmt
 	}
-	for _, mn := range bundle.Menus {
+	if p.cms.Menus == nil {
+		p.cms.Menus = make(map[string]NavigationMenu)
+	}
+	for _, mn := range stagedMenus {
 		if validateMenuDepthAndURLs(mn.Items, 1, make(map[string]bool)) == nil {
 			mn.TenantID = tid
-			k := mn.Location
+			baseKey := firstNonEmpty(mn.Location, mn.Slug)
+			if baseKey == "" {
+				baseKey = Slugify(mn.Title)
+			}
+			if mn.Location == "" {
+				mn.Location = baseKey
+			}
+			if mn.Slug == "" {
+				mn.Slug = Slugify(baseKey)
+			}
+			k := baseKey
 			if tid != "" {
-				k = tid + ":" + mn.Location
+				k = tid + ":" + baseKey
 			}
 			p.cms.Menus[k] = mn
 		}
@@ -675,13 +911,47 @@ func (p *Panel) ExportWXR12XML(ctx context.Context, pr *Principal, flt PortableE
 	fmt.Fprintf(&b, "  <wp:base_site_url>%s</wp:base_site_url>\n", xmlEscape(base))
 	fmt.Fprintf(&b, "  <wp:base_blog_url>%s</wp:base_blog_url>\n", xmlEscape(base))
 
+	// Export <wp:author> records for tenant users so author display names, emails, and logins round-trip.
+	var tenantUsers []UserAccount
+	authorLoginByID := make(map[string]string)
+	p.cms.mu.RLock()
+	for _, u := range p.cms.Users {
+		if tid == "" || u.TenantID == "" || u.TenantID == tid {
+			tenantUsers = append(tenantUsers, u)
+			if u.Username != "" {
+				authorLoginByID[u.ID] = u.Username
+			}
+		}
+	}
+	p.cms.mu.RUnlock()
+	sort.Slice(tenantUsers, func(i, j int) bool { return tenantUsers[i].Username < tenantUsers[j].Username })
+	for idx, u := range tenantUsers {
+		login := firstNonEmpty(u.Username, u.ID)
+		disp := firstNonEmpty(u.DisplayName, login)
+		b.WriteString("  <wp:author>\n")
+		fmt.Fprintf(&b, "    <wp:author_id>%d</wp:author_id>\n", idx+1)
+		fmt.Fprintf(&b, "    <wp:author_login>%s</wp:author_login>\n", wrapXMLCDATA(login))
+		fmt.Fprintf(&b, "    <wp:author_email>%s</wp:author_email>\n", wrapXMLCDATA(u.Email))
+		fmt.Fprintf(&b, "    <wp:author_display_name>%s</wp:author_display_name>\n", wrapXMLCDATA(disp))
+		fmt.Fprintf(&b, "    <wp:author_first_name>%s</wp:author_first_name>\n", wrapXMLCDATA(u.FirstName))
+		fmt.Fprintf(&b, "    <wp:author_last_name>%s</wp:author_last_name>\n", wrapXMLCDATA(u.LastName))
+		b.WriteString("  </wp:author>\n")
+	}
+
+	// Sort terms so parent terms appear before child terms in <channel>.
+	sort.SliceStable(terms, func(i, j int) bool {
+		if (terms[i].ParentID == "") != (terms[j].ParentID == "") {
+			return terms[i].ParentID == ""
+		}
+		return terms[i].Slug < terms[j].Slug
+	})
 	for _, tm := range terms {
+		parentNicename := ""
+		if tm.ParentID != "" {
+			parentNicename = termByID[tm.ParentID].Slug
+		}
 		switch tm.Taxonomy {
 		case "category":
-			parentNicename := ""
-			if tm.ParentID != "" {
-				parentNicename = termByID[tm.ParentID].Slug
-			}
 			b.WriteString("  <wp:category>\n")
 			fmt.Fprintf(&b, "    <wp:category_nicename>%s</wp:category_nicename>\n", xmlEscape(tm.Slug))
 			fmt.Fprintf(&b, "    <wp:category_parent>%s</wp:category_parent>\n", xmlEscape(parentNicename))
@@ -689,6 +959,7 @@ func (p *Panel) ExportWXR12XML(ctx context.Context, pr *Principal, flt PortableE
 			if tm.Description != "" {
 				fmt.Fprintf(&b, "    <wp:category_description>%s</wp:category_description>\n", xmlEscape(tm.Description))
 			}
+			writeWXRTermMetaXML(&b, "    ", tm.Meta)
 			b.WriteString("  </wp:category>\n")
 		case "tag":
 			b.WriteString("  <wp:tag>\n")
@@ -697,11 +968,63 @@ func (p *Panel) ExportWXR12XML(ctx context.Context, pr *Principal, flt PortableE
 			if tm.Description != "" {
 				fmt.Fprintf(&b, "    <wp:tag_description>%s</wp:tag_description>\n", xmlEscape(tm.Description))
 			}
+			writeWXRTermMetaXML(&b, "    ", tm.Meta)
 			b.WriteString("  </wp:tag>\n")
+		default:
+			b.WriteString("  <wp:term>\n")
+			fmt.Fprintf(&b, "    <wp:term_taxonomy>%s</wp:term_taxonomy>\n", xmlEscape(tm.Taxonomy))
+			fmt.Fprintf(&b, "    <wp:term_slug>%s</wp:term_slug>\n", xmlEscape(tm.Slug))
+			fmt.Fprintf(&b, "    <wp:term_parent>%s</wp:term_parent>\n", xmlEscape(parentNicename))
+			fmt.Fprintf(&b, "    <wp:term_name>%s</wp:term_name>\n", xmlEscape(tm.Name))
+			if tm.Description != "" {
+				fmt.Fprintf(&b, "    <wp:term_description>%s</wp:term_description>\n", xmlEscape(tm.Description))
+			}
+			writeWXRTermMetaXML(&b, "    ", tm.Meta)
+			b.WriteString("  </wp:term>\n")
 		}
 	}
 
-	items := p.ListContent(tid, Slugify(flt.ContentType), strings.TrimSpace(flt.Status), "")
+	includeMenus := strings.TrimSpace(flt.ContentType) == "" || Slugify(flt.ContentType) == "nav-menu-item"
+	var menus []NavigationMenu
+	if includeMenus {
+		menus = p.listMenus(tid)
+		for _, mn := range menus {
+			mSlug := firstNonEmpty(Slugify(mn.Slug), Slugify(mn.Location))
+			if mSlug == "" {
+				mSlug = Slugify(mn.Title)
+			}
+			if mSlug == "" {
+				continue
+			}
+			mTitle := firstNonEmpty(mn.Title, mSlug)
+			b.WriteString("  <wp:term>\n")
+			b.WriteString("    <wp:term_taxonomy>nav_menu</wp:term_taxonomy>\n")
+			fmt.Fprintf(&b, "    <wp:term_slug>%s</wp:term_slug>\n", xmlEscape(mSlug))
+			fmt.Fprintf(&b, "    <wp:term_name>%s</wp:term_name>\n", xmlEscape(mTitle))
+			writeWXRTermMetaXML(&b, "    ", Record{
+				"_rawgo_menu_location":  firstNonEmpty(mn.Location, mSlug),
+				"_rawgo_menu_locations": mn.Locations,
+				"_rawgo_auto_add_pages": mn.AutoAddPages,
+			})
+			b.WriteString("  </wp:term>\n")
+		}
+	}
+
+	rawItems := p.ListContent(tid, Slugify(flt.ContentType), strings.TrimSpace(flt.Status), "")
+	var items []ContentItem
+	for _, it := range rawItems {
+		if it.Status == StatusTrash && flt.Status != string(StatusTrash) {
+			continue
+		}
+		if flt.AuthorID != "" && it.AuthorID != flt.AuthorID {
+			continue
+		}
+		if !matchesExportCategoryAndDateFilter(it, termByID, flt) {
+			continue
+		}
+		items = append(items, it)
+	}
+
 	p.cms.mu.RLock()
 	commentsByCID := make(map[string][]Comment)
 	for _, cmt := range p.cms.Comments {
@@ -711,13 +1034,15 @@ func (p *Panel) ExportWXR12XML(ctx context.Context, pr *Principal, flt PortableE
 	}
 	p.cms.mu.RUnlock()
 
+	postIDByRawID := make(map[string]int, len(items))
+	nextPostID := 1
 	for _, it := range items {
-		if it.Status == StatusTrash && flt.Status != string(StatusTrash) {
-			continue
-		}
-		if flt.AuthorID != "" && it.AuthorID != flt.AuthorID {
-			continue
-		}
+		postIDByRawID[it.ID] = nextPostID
+		nextPostID++
+	}
+	nextCommentID := 1
+
+	for _, it := range items {
 		wpStatus := mapRawGoStatusToWP(it.Status, it.Visibility)
 		postDate := it.CreatedAt.UTC()
 		if it.PublishedAt != nil {
@@ -730,18 +1055,25 @@ func (p *Panel) ExportWXR12XML(ctx context.Context, pr *Principal, flt PortableE
 		if it.Sticky {
 			isSticky = 1
 		}
+		creator := it.AuthorID
+		if login, ok := authorLoginByID[it.AuthorID]; ok && login != "" {
+			creator = login
+		}
+		parentNum := postIDByRawID[it.ParentID]
 
 		b.WriteString("  <item>\n")
 		fmt.Fprintf(&b, "    <title>%s</title>\n", xmlEscape(it.Title))
 		fmt.Fprintf(&b, "    <link>%s</link>\n", xmlEscape(contentCanonicalURL(base, it)))
 		fmt.Fprintf(&b, "    <pubDate>%s</pubDate>\n", postDate.Format(time.RFC1123Z))
-		fmt.Fprintf(&b, "    <dc:creator>%s</dc:creator>\n", wrapXMLCDATA(it.AuthorID))
+		fmt.Fprintf(&b, "    <dc:creator>%s</dc:creator>\n", wrapXMLCDATA(creator))
 		fmt.Fprintf(&b, "    <content:encoded>%s</content:encoded>\n", wrapXMLCDATA(it.RenderedHTML))
 		fmt.Fprintf(&b, "    <excerpt:encoded>%s</excerpt:encoded>\n", wrapXMLCDATA(it.Excerpt))
+		fmt.Fprintf(&b, "    <wp:post_id>%d</wp:post_id>\n", postIDByRawID[it.ID])
 		fmt.Fprintf(&b, "    <wp:post_date_gmt>%s</wp:post_date_gmt>\n", postDate.Format("2006-01-02 15:04:05"))
 		fmt.Fprintf(&b, "    <wp:comment_status>%s</wp:comment_status>\n", xmlEscape(cmtStatus))
 		fmt.Fprintf(&b, "    <wp:post_name>%s</wp:post_name>\n", xmlEscape(it.Slug))
 		fmt.Fprintf(&b, "    <wp:status>%s</wp:status>\n", xmlEscape(wpStatus))
+		fmt.Fprintf(&b, "    <wp:post_parent>%d</wp:post_parent>\n", parentNum)
 		fmt.Fprintf(&b, "    <wp:menu_order>%d</wp:menu_order>\n", it.MenuOrder)
 		fmt.Fprintf(&b, "    <wp:post_type>%s</wp:post_type>\n", xmlEscape(it.Type))
 		fmt.Fprintf(&b, "    <wp:is_sticky>%d</wp:is_sticky>\n", isSticky)
@@ -756,7 +1088,21 @@ func (p *Panel) ExportWXR12XML(ctx context.Context, pr *Principal, flt PortableE
 					xmlEscape(domain), xmlEscape(tm.Slug), xmlEscape(tm.Name))
 			}
 		}
-		for _, cmt := range commentsByCID[it.ID] {
+		writeWXRPostMetaXML(&b, "    ", it.Fields)
+
+		postCmts := slices.Clone(commentsByCID[it.ID])
+		sort.Slice(postCmts, func(i, j int) bool {
+			if postCmts[i].CreatedAt.Equal(postCmts[j].CreatedAt) {
+				return postCmts[i].ID < postCmts[j].ID
+			}
+			return postCmts[i].CreatedAt.Before(postCmts[j].CreatedAt)
+		})
+		cmtNumByRawID := make(map[string]int, len(postCmts))
+		for _, cmt := range postCmts {
+			cmtNumByRawID[cmt.ID] = nextCommentID
+			nextCommentID++
+		}
+		for _, cmt := range postCmts {
 			wpAppr := "1"
 			if cmt.Status == "pending" {
 				wpAppr = "0"
@@ -764,19 +1110,85 @@ func (p *Panel) ExportWXR12XML(ctx context.Context, pr *Principal, flt PortableE
 				wpAppr = "trash"
 			}
 			b.WriteString("    <wp:comment>\n")
+			fmt.Fprintf(&b, "      <wp:comment_id>%d</wp:comment_id>\n", cmtNumByRawID[cmt.ID])
 			fmt.Fprintf(&b, "      <wp:comment_author>%s</wp:comment_author>\n", xmlEscape(cmt.AuthorName))
 			fmt.Fprintf(&b, "      <wp:comment_author_email>%s</wp:comment_author_email>\n", xmlEscape(cmt.AuthorEmail))
 			fmt.Fprintf(&b, "      <wp:comment_author_url>%s</wp:comment_author_url>\n", xmlEscape(cmt.AuthorURL))
 			fmt.Fprintf(&b, "      <wp:comment_date_gmt>%s</wp:comment_date_gmt>\n", cmt.CreatedAt.UTC().Format("2006-01-02 15:04:05"))
 			fmt.Fprintf(&b, "      <wp:comment_content>%s</wp:comment_content>\n", wrapXMLCDATA(cmt.Body))
 			fmt.Fprintf(&b, "      <wp:comment_approved>%s</wp:comment_approved>\n", wpAppr)
+			fmt.Fprintf(&b, "      <wp:comment_parent>%d</wp:comment_parent>\n", cmtNumByRawID[cmt.ParentID])
+			writeWXRMetaTagXML(&b, "      ", "wp:commentmeta", cmt.Meta)
 			b.WriteString("    </wp:comment>\n")
 		}
 		b.WriteString("  </item>\n")
 	}
 
+	// Export Navigation Menu Items (<wp:post_type>nav_menu_item</wp:post_type>) with parent hierarchy & object references.
+	if includeMenus {
+		orderSeq := 1
+		var writeMenuItems func(mn NavigationMenu, mSlug, mTitle string, list []MenuItem, parentPostID int)
+		writeMenuItems = func(mn NavigationMenu, mSlug, mTitle string, list []MenuItem, parentPostID int) {
+			for _, mi := range list {
+				curMenuPostID := nextPostID
+				nextPostID++
+				curOrder := orderSeq
+				orderSeq++
+
+				wpItemType := "custom"
+				wpObj := firstNonEmpty(mi.ObjectSlug, mi.Type)
+				wpObjID := mi.ContentID
+				if mi.ContentID != "" {
+					wpItemType = "post_type"
+					if numID := postIDByRawID[mi.ContentID]; numID > 0 {
+						wpObjID = strconv.Itoa(numID)
+					}
+					if wpObj == "" || wpObj == "custom" {
+						wpObj = "page"
+					}
+				} else if mi.Type == "taxonomy" {
+					wpItemType = "taxonomy"
+				}
+
+				b.WriteString("  <item>\n")
+				fmt.Fprintf(&b, "    <title>%s</title>\n", xmlEscape(mi.Label))
+				fmt.Fprintf(&b, "    <wp:post_id>%d</wp:post_id>\n", curMenuPostID)
+				b.WriteString("    <wp:status>publish</wp:status>\n")
+				fmt.Fprintf(&b, "    <wp:menu_order>%d</wp:menu_order>\n", curOrder)
+				b.WriteString("    <wp:post_type>nav_menu_item</wp:post_type>\n")
+				fmt.Fprintf(&b, "    <category domain=\"nav_menu\" nicename=%q>%s</category>\n", xmlEscape(mSlug), xmlEscape(mTitle))
+				writeWXRPostMetaXML(&b, "    ", Record{
+					"_menu_item_type":             wpItemType,
+					"_menu_item_menu_item_parent": strconv.Itoa(parentPostID),
+					"_menu_item_object_id":        wpObjID,
+					"_menu_item_object":           wpObj,
+					"_menu_item_target":           mi.Target,
+					"_menu_item_classes":          mi.CSSClasses,
+					"_menu_item_xfn":              mi.XFN,
+					"_menu_item_url":              mi.URL,
+					"_rawgo_menu_type":            mi.Type,
+				})
+				b.WriteString("  </item>\n")
+
+				if len(mi.Children) > 0 {
+					writeMenuItems(mn, mSlug, mTitle, mi.Children, curMenuPostID)
+				}
+			}
+		}
+		for _, mn := range menus {
+			mSlug := firstNonEmpty(Slugify(mn.Slug), Slugify(mn.Location))
+			if mSlug == "" {
+				mSlug = Slugify(mn.Title)
+			}
+			if mSlug == "" {
+				continue
+			}
+			writeMenuItems(mn, mSlug, firstNonEmpty(mn.Title, mSlug), mn.Items, 0)
+		}
+	}
+
 	b.WriteString("</channel>\n</rss>\n")
-	_ = p.recordAudit(ctx, pr, "tools.exported.wxr", "tools", "export.wxr.xml", fmt.Sprintf("Exported WordPress WXR 1.2 XML (%d items)", len(items)), nil)
+	_ = p.recordAudit(ctx, pr, "tools.exported.wxr", "tools", "export.wxr.xml", fmt.Sprintf("Exported WordPress WXR 1.2 XML (%d items, %d menus)", len(items), len(menus)), nil)
 	return []byte(b.String()), nil
 }
 
@@ -819,24 +1231,51 @@ type wxrRSS struct {
 	Channel wxrChannel `xml:"channel"`
 }
 
+type wxrAuthor struct {
+	ID          int    `xml:"http://wordpress.org/export/1.2/ author_id"`
+	Login       string `xml:"http://wordpress.org/export/1.2/ author_login"`
+	Email       string `xml:"http://wordpress.org/export/1.2/ author_email"`
+	DisplayName string `xml:"http://wordpress.org/export/1.2/ author_display_name"`
+	FirstName   string `xml:"http://wordpress.org/export/1.2/ author_first_name"`
+	LastName    string `xml:"http://wordpress.org/export/1.2/ author_last_name"`
+}
+
 type wxrChannel struct {
-	Title      string        `xml:"title"`
-	Categories []wxrCategory `xml:"http://wordpress.org/export/1.2/ category"`
-	Tags       []wxrTag      `xml:"http://wordpress.org/export/1.2/ tag"`
-	Items      []wxrItem     `xml:"item"`
+	Title       string        `xml:"title"`
+	Authors     []wxrAuthor   `xml:"http://wordpress.org/export/1.2/ author"`
+	Categories  []wxrCategory `xml:"http://wordpress.org/export/1.2/ category"`
+	Tags        []wxrTag      `xml:"http://wordpress.org/export/1.2/ tag"`
+	CustomTerms []wxrTerm     `xml:"http://wordpress.org/export/1.2/ term"`
+	Items       []wxrItem     `xml:"item"`
+}
+
+type wxrMetaPair struct {
+	Key   string `xml:"http://wordpress.org/export/1.2/ meta_key"`
+	Value string `xml:"http://wordpress.org/export/1.2/ meta_value"`
 }
 
 type wxrCategory struct {
-	Nicename    string `xml:"http://wordpress.org/export/1.2/ category_nicename"`
-	Parent      string `xml:"http://wordpress.org/export/1.2/ category_parent"`
-	Name        string `xml:"http://wordpress.org/export/1.2/ cat_name"`
-	Description string `xml:"http://wordpress.org/export/1.2/ category_description"`
+	Nicename    string        `xml:"http://wordpress.org/export/1.2/ category_nicename"`
+	Parent      string        `xml:"http://wordpress.org/export/1.2/ category_parent"`
+	Name        string        `xml:"http://wordpress.org/export/1.2/ cat_name"`
+	Description string        `xml:"http://wordpress.org/export/1.2/ category_description"`
+	TermMeta    []wxrMetaPair `xml:"http://wordpress.org/export/1.2/ termmeta"`
 }
 
 type wxrTag struct {
-	Slug        string `xml:"http://wordpress.org/export/1.2/ tag_slug"`
-	Name        string `xml:"http://wordpress.org/export/1.2/ tag_name"`
-	Description string `xml:"http://wordpress.org/export/1.2/ tag_description"`
+	Slug        string        `xml:"http://wordpress.org/export/1.2/ tag_slug"`
+	Name        string        `xml:"http://wordpress.org/export/1.2/ tag_name"`
+	Description string        `xml:"http://wordpress.org/export/1.2/ tag_description"`
+	TermMeta    []wxrMetaPair `xml:"http://wordpress.org/export/1.2/ termmeta"`
+}
+
+type wxrTerm struct {
+	Taxonomy    string        `xml:"http://wordpress.org/export/1.2/ term_taxonomy"`
+	Slug        string        `xml:"http://wordpress.org/export/1.2/ term_slug"`
+	Parent      string        `xml:"http://wordpress.org/export/1.2/ term_parent"`
+	Name        string        `xml:"http://wordpress.org/export/1.2/ term_name"`
+	Description string        `xml:"http://wordpress.org/export/1.2/ term_description"`
+	TermMeta    []wxrMetaPair `xml:"http://wordpress.org/export/1.2/ termmeta"`
 }
 
 type wxrItemTerm struct {
@@ -846,12 +1285,15 @@ type wxrItemTerm struct {
 }
 
 type wxrComment struct {
-	Author      string `xml:"http://wordpress.org/export/1.2/ comment_author"`
-	AuthorEmail string `xml:"http://wordpress.org/export/1.2/ comment_author_email"`
-	AuthorURL   string `xml:"http://wordpress.org/export/1.2/ comment_author_url"`
-	DateGMT     string `xml:"http://wordpress.org/export/1.2/ comment_date_gmt"`
-	Content     string `xml:"http://wordpress.org/export/1.2/ comment_content"`
-	Approved    string `xml:"http://wordpress.org/export/1.2/ comment_approved"`
+	ID          int           `xml:"http://wordpress.org/export/1.2/ comment_id"`
+	Parent      int           `xml:"http://wordpress.org/export/1.2/ comment_parent"`
+	Author      string        `xml:"http://wordpress.org/export/1.2/ comment_author"`
+	AuthorEmail string        `xml:"http://wordpress.org/export/1.2/ comment_author_email"`
+	AuthorURL   string        `xml:"http://wordpress.org/export/1.2/ comment_author_url"`
+	DateGMT     string        `xml:"http://wordpress.org/export/1.2/ comment_date_gmt"`
+	Content     string        `xml:"http://wordpress.org/export/1.2/ comment_content"`
+	Approved    string        `xml:"http://wordpress.org/export/1.2/ comment_approved"`
+	CommentMeta []wxrMetaPair `xml:"http://wordpress.org/export/1.2/ commentmeta"`
 }
 
 type wxrItem struct {
@@ -859,6 +1301,8 @@ type wxrItem struct {
 	Creator       string        `xml:"http://purl.org/dc/elements/1.1/ creator"`
 	Encoded       string        `xml:"http://purl.org/rss/1.0/modules/content/ encoded"`
 	Excerpt       string        `xml:"http://wordpress.org/export/1.2/excerpt/ encoded"`
+	PostID        int           `xml:"http://wordpress.org/export/1.2/ post_id"`
+	PostParent    int           `xml:"http://wordpress.org/export/1.2/ post_parent"`
 	PostDateGMT   string        `xml:"http://wordpress.org/export/1.2/ post_date_gmt"`
 	CommentStatus string        `xml:"http://wordpress.org/export/1.2/ comment_status"`
 	PostName      string        `xml:"http://wordpress.org/export/1.2/ post_name"`
@@ -867,6 +1311,7 @@ type wxrItem struct {
 	PostType      string        `xml:"http://wordpress.org/export/1.2/ post_type"`
 	IsSticky      int           `xml:"http://wordpress.org/export/1.2/ is_sticky"`
 	Terms         []wxrItemTerm `xml:"category"`
+	PostMeta      []wxrMetaPair `xml:"http://wordpress.org/export/1.2/ postmeta"`
 	Comments      []wxrComment  `xml:"http://wordpress.org/export/1.2/ comment"`
 }
 
@@ -926,7 +1371,8 @@ func wrapXMLCDATA(s string) string {
 }
 
 // ImportWXR12XML parses a WordPress WXR 1.2 XML export using Go's standard library encoding/xml,
-// sanitizing imported HTML into structured ContentBlocks and converting categories, tags, posts, pages, and comments.
+// sanitizing imported HTML into structured ContentBlocks and converting authors, hierarchical categories/tags/terms,
+// posts, pages, custom post types, custom fields, threaded comments, and navigation menus.
 func (p *Panel) ImportWXR12XML(ctx context.Context, pr *Principal, rawXML []byte, opts ImportOptions) (ImportReport, error) {
 	if err := p.checkCapability(ctx, pr, "tools.import", "tools", "import"); err != nil {
 		return ImportReport{}, err
@@ -940,19 +1386,139 @@ func (p *Panel) ImportWXR12XML(ctx context.Context, pr *Principal, rawXML []byte
 		return ImportReport{}, fmt.Errorf("admin: invalid WXR 1.2 XML: %w", err)
 	}
 
+	tid := effectiveTenantID(pr, true)
+	wxrAuthorsByLogin := make(map[string]wxrAuthor, len(doc.Channel.Authors))
+	for _, wa := range doc.Channel.Authors {
+		loginKey := Slugify(wa.Login)
+		if loginKey != "" {
+			wxrAuthorsByLogin[loginKey] = wa
+		}
+	}
+
+	// Build local user lookup + optional author mapping / auto-creation.
+	findLocalUser := func(keyOrEmail string) (UserAccount, bool) {
+		k := strings.TrimSpace(keyOrEmail)
+		if k == "" {
+			return UserAccount{}, false
+		}
+		ks := Slugify(k)
+		p.cms.mu.RLock()
+		defer p.cms.mu.RUnlock()
+		if u, ok := p.cms.Users[k]; ok && (tid == "" || u.TenantID == "" || u.TenantID == tid) {
+			return u, true
+		}
+		for _, u := range p.cms.Users {
+			if tid != "" && u.TenantID != "" && u.TenantID != tid {
+				continue
+			}
+			if strings.EqualFold(u.Username, k) || (ks != "" && Slugify(u.Username) == ks) || (strings.Contains(k, "@") && strings.EqualFold(u.Email, k)) {
+				return u, true
+			}
+		}
+		return UserAccount{}, false
+	}
+
+	authorsCreated := 0
+	createdLogins := make(map[string]UserAccount)
+	resolveAuthor := func(rawCreator string) (string, string) {
+		creator := strings.TrimSpace(rawCreator)
+		creatorSlug := Slugify(creator)
+		// 1. Explicit AuthorMap override (`source_login -> target_user_id_or_username`)
+		if len(opts.AuthorMap) > 0 {
+			mapped := strings.TrimSpace(opts.AuthorMap[creator])
+			if mapped == "" && creatorSlug != "" {
+				mapped = strings.TrimSpace(opts.AuthorMap[creatorSlug])
+			}
+			if mapped != "" {
+				if u, ok := findLocalUser(mapped); ok {
+					return u.ID, firstNonEmpty(u.DisplayName, u.Username)
+				}
+				return mapped, mapped
+			}
+		}
+		// 2. Match existing local user by ID, username, or <wp:author_email>
+		if u, ok := findLocalUser(creator); ok {
+			return u.ID, firstNonEmpty(u.DisplayName, u.Username)
+		}
+		if wa, hasWA := wxrAuthorsByLogin[creatorSlug]; hasWA && wa.Email != "" {
+			if u, ok := findLocalUser(wa.Email); ok {
+				return u.ID, firstNonEmpty(u.DisplayName, u.Username)
+			}
+		}
+		// 3. Create missing <wp:author> (when requested) as non-admin "author" role
+		if opts.CreateMissingAuthors && creatorSlug != "" {
+			if cu, already := createdLogins[creatorSlug]; already {
+				return cu.ID, firstNonEmpty(cu.DisplayName, cu.Username)
+			}
+			wa := wxrAuthorsByLogin[creatorSlug]
+			email := strings.TrimSpace(wa.Email)
+			if email == "" || !strings.Contains(email, "@") {
+				email = creatorSlug + "@imported.local"
+			}
+			disp := firstNonEmpty(strings.TrimSpace(wa.DisplayName), strings.TrimSpace(creator))
+			if opts.DryRun {
+				authorsCreated++
+				fake := UserAccount{ID: "dry_" + creatorSlug, Username: creatorSlug, DisplayName: disp}
+				createdLogins[creatorSlug] = fake
+				return fake.ID, disp
+			}
+			created, cErr := p.CreateUser(ctx, pr, UserInput{
+				Username:    creatorSlug,
+				Email:       email,
+				DisplayName: disp,
+				FirstName:   strings.TrimSpace(wa.FirstName),
+				LastName:    strings.TrimSpace(wa.LastName),
+				Password:    newRandomID("imp_pw_") + "!Aa9",
+				Roles:       []string{"author"},
+				Status:      "active",
+			})
+			if cErr == nil {
+				authorsCreated++
+				createdLogins[creatorSlug] = created
+				return created.ID, firstNonEmpty(created.DisplayName, created.Username)
+			}
+		}
+		// 4. DefaultAuthorID fallback (when explicitly configured)
+		if defID := strings.TrimSpace(opts.DefaultAuthorID); defID != "" {
+			if u, ok := findLocalUser(defID); ok {
+				return u.ID, firstNonEmpty(u.DisplayName, u.Username)
+			}
+			return defID, defID
+		}
+		if wa, hasWA := wxrAuthorsByLogin[creatorSlug]; hasWA && strings.TrimSpace(wa.DisplayName) != "" {
+			return creatorSlug, strings.TrimSpace(wa.DisplayName)
+		}
+		return creatorSlug, creator
+	}
+
 	var bundle PortableSiteBundle
+	type wxrNavMenuDef struct {
+		Slug         string
+		Title        string
+		Location     string
+		Locations    []string
+		AutoAddPages bool
+	}
+	navMenuDefs := make(map[string]wxrNavMenuDef)
+
 	for _, cat := range doc.Channel.Categories {
 		slug := Slugify(cat.Nicename)
 		if slug == "" {
 			slug = Slugify(cat.Name)
 		}
 		if slug != "" {
+			parentID := ""
+			if pSlug := Slugify(cat.Parent); pSlug != "" {
+				parentID = "category:" + pSlug
+			}
 			bundle.Terms = append(bundle.Terms, Term{
 				ID:          "category:" + slug,
 				Taxonomy:    "category",
+				ParentID:    parentID,
 				Name:        strings.TrimSpace(cat.Name),
 				Slug:        slug,
 				Description: strings.TrimSpace(cat.Description),
+				Meta:        decodeWXRMetaPairs(cat.TermMeta),
 			})
 		}
 	}
@@ -968,6 +1534,69 @@ func (p *Panel) ImportWXR12XML(ctx context.Context, pr *Principal, rawXML []byte
 				Name:        strings.TrimSpace(tg.Name),
 				Slug:        slug,
 				Description: strings.TrimSpace(tg.Description),
+				Meta:        decodeWXRMetaPairs(tg.TermMeta),
+			})
+		}
+	}
+	for _, ct := range doc.Channel.CustomTerms {
+		rawTax := strings.ToLower(strings.TrimSpace(ct.Taxonomy))
+		if rawTax == "nav_menu" || Slugify(rawTax) == "nav-menu" {
+			mSlug := Slugify(ct.Slug)
+			if mSlug == "" {
+				mSlug = Slugify(ct.Name)
+			}
+			if mSlug != "" {
+				tmMeta := decodeWXRMetaPairs(ct.TermMeta)
+				loc := mSlug
+				var locs []string
+				autoAdd := false
+				if tmMeta != nil {
+					if l := strings.TrimSpace(fmt.Sprint(tmMeta["_rawgo_menu_location"])); l != "" && tmMeta["_rawgo_menu_location"] != nil {
+						loc = l
+					}
+					if arr, ok := tmMeta["_rawgo_menu_locations"].([]any); ok {
+						for _, v := range arr {
+							if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
+								locs = append(locs, s)
+							}
+						}
+					}
+					autoAdd = boolFromAny(tmMeta["_rawgo_auto_add_pages"], false)
+				}
+				navMenuDefs[mSlug] = wxrNavMenuDef{
+					Slug:         mSlug,
+					Title:        firstNonEmpty(strings.TrimSpace(ct.Name), mSlug),
+					Location:     loc,
+					Locations:    locs,
+					AutoAddPages: autoAdd,
+				}
+			}
+			continue
+		}
+		tax := Slugify(ct.Taxonomy)
+		if tax == "post-tag" {
+			tax = "tag"
+		}
+		slug := Slugify(ct.Slug)
+		if slug == "" {
+			slug = Slugify(ct.Name)
+		}
+		if tax != "" && slug != "" {
+			if _, hasTx := p.taxonomies[tax]; !hasTx && tax != "category" && tax != "tag" {
+				_ = p.RegisterTaxonomy(TaxonomySpec{Slug: tax, Title: strings.ToUpper(tax[:1]) + tax[1:], SingularTitle: tax, Hierarchical: ct.Parent != ""})
+			}
+			parentID := ""
+			if pSlug := Slugify(ct.Parent); pSlug != "" {
+				parentID = tax + ":" + pSlug
+			}
+			bundle.Terms = append(bundle.Terms, Term{
+				ID:          tax + ":" + slug,
+				Taxonomy:    tax,
+				ParentID:    parentID,
+				Name:        strings.TrimSpace(ct.Name),
+				Slug:        slug,
+				Description: strings.TrimSpace(ct.Description),
+				Meta:        decodeWXRMetaPairs(ct.TermMeta),
 			})
 		}
 	}
@@ -977,24 +1606,167 @@ func (p *Panel) ImportWXR12XML(ctx context.Context, pr *Principal, rawXML []byte
 		seenTerms[tm.ID] = true
 	}
 
+	// Pre-assign temporary content IDs for all non-menu items so <wp:post_parent> and nav_menu_item object IDs resolve regardless of item order.
+	wxrPostIDToCID := make(map[int]string)
+	wxrPostIDToSlugType := make(map[int][2]string)
 	for idx, item := range doc.Channel.Items {
 		pType := Slugify(item.PostType)
 		if pType == "" {
 			pType = "post"
 		}
-		// Skip WordPress attachment/nav_menu_item pseudo-posts during content import
 		if pType == "attachment" || pType == "nav-menu-item" || pType == "revision" {
 			continue
 		}
+		slug := Slugify(item.PostName)
+		if slug == "" {
+			slug = Slugify(item.Title)
+		}
+		cid := fmt.Sprintf("wxr_item_%d_%s", idx+1, slug)
+		if item.PostID > 0 {
+			wxrPostIDToCID[item.PostID] = cid
+			wxrPostIDToSlugType[item.PostID] = [2]string{pType, slug}
+		}
+	}
+
+	type rawNavItemNode struct {
+		postID       int
+		parentPostID int
+		menuSlug     string
+		menuTitle    string
+		order        int
+		item         MenuItem
+	}
+	var rawNavNodes []rawNavItemNode
+
+	for idx, item := range doc.Channel.Items {
+		pType := Slugify(item.PostType)
+		if pType == "" {
+			pType = "post"
+		}
+		if pType == "attachment" || pType == "revision" {
+			continue
+		}
+		if pType == "nav-menu-item" {
+			meta := decodeWXRMetaPairs(item.PostMeta)
+			menuSlug, menuTitle := "", ""
+			for _, itm := range item.Terms {
+				if strings.ToLower(strings.TrimSpace(itm.Domain)) == "nav_menu" || Slugify(itm.Domain) == "nav-menu" {
+					menuSlug = firstNonEmpty(Slugify(itm.Nicename), Slugify(itm.Name))
+					menuTitle = strings.TrimSpace(itm.Name)
+					break
+				}
+			}
+			if menuSlug == "" {
+				continue
+			}
+			parentPostID := 0
+			objIDStr := ""
+			objSlug := ""
+			wpItemType := ""
+			rawType := ""
+			itemURL := ""
+			target := ""
+			classes := ""
+			xfn := ""
+			if meta != nil {
+				parentPostID, _ = strconv.Atoi(strings.TrimSpace(fmt.Sprint(meta["_menu_item_menu_item_parent"])))
+				if meta["_menu_item_object_id"] != nil {
+					objIDStr = strings.TrimSpace(fmt.Sprint(meta["_menu_item_object_id"]))
+				}
+				if meta["_menu_item_object"] != nil {
+					objSlug = strings.TrimSpace(fmt.Sprint(meta["_menu_item_object"]))
+				}
+				if meta["_menu_item_type"] != nil {
+					wpItemType = strings.TrimSpace(fmt.Sprint(meta["_menu_item_type"]))
+				}
+				if meta["_rawgo_menu_type"] != nil {
+					rawType = strings.TrimSpace(fmt.Sprint(meta["_rawgo_menu_type"]))
+				}
+				if meta["_menu_item_url"] != nil {
+					itemURL = strings.TrimSpace(fmt.Sprint(meta["_menu_item_url"]))
+				}
+				if meta["_menu_item_target"] != nil {
+					target = strings.TrimSpace(fmt.Sprint(meta["_menu_item_target"]))
+				}
+				if meta["_menu_item_classes"] != nil {
+					classes = strings.TrimSpace(fmt.Sprint(meta["_menu_item_classes"]))
+				}
+				if meta["_menu_item_xfn"] != nil {
+					xfn = strings.TrimSpace(fmt.Sprint(meta["_menu_item_xfn"]))
+				}
+			}
+			mappedCID := ""
+			if numObjID, err := strconv.Atoi(objIDStr); err == nil && numObjID > 0 {
+				if cid, ok := wxrPostIDToCID[numObjID]; ok {
+					mappedCID = cid
+					if itemURL == "" {
+						st := wxrPostIDToSlugType[numObjID]
+						if st[0] == "page" {
+							itemURL = "/pages/" + st[1]
+						} else {
+							itemURL = "/posts/" + st[1]
+						}
+					}
+				}
+			} else if objIDStr != "" && objIDStr != "0" {
+				mappedCID = objIDStr
+			}
+			if itemURL == "" || !IsSafeHrefOrSrc(itemURL) {
+				itemURL = "/"
+			}
+			mType := firstNonEmpty(rawType, objSlug)
+			if mType == "" {
+				if wpItemType == "taxonomy" {
+					mType = "taxonomy"
+				} else {
+					mType = "custom"
+				}
+			}
+			postID := item.PostID
+			if postID <= 0 {
+				postID = 100000 + idx + 1
+			}
+			rawNavNodes = append(rawNavNodes, rawNavItemNode{
+				postID:       postID,
+				parentPostID: parentPostID,
+				menuSlug:     menuSlug,
+				menuTitle:    menuTitle,
+				order:        item.MenuOrder,
+				item: MenuItem{
+					ID:         fmt.Sprintf("mi_%s_%d", menuSlug, postID),
+					Label:      firstNonEmpty(strings.TrimSpace(item.Title), "Menu Link"),
+					URL:        itemURL,
+					ContentID:  mappedCID,
+					Target:     target,
+					Type:       mType,
+					ObjectSlug: objSlug,
+					CSSClasses: classes,
+					XFN:        xfn,
+				},
+			})
+			continue
+		}
+
 		st, vis := mapWPStatusToRawGo(item.Status)
 		slug := Slugify(item.PostName)
 		if slug == "" {
 			slug = Slugify(item.Title)
 		}
 		cid := fmt.Sprintf("wxr_item_%d_%s", idx+1, slug)
+		if item.PostID > 0 && wxrPostIDToCID[item.PostID] != "" {
+			cid = wxrPostIDToCID[item.PostID]
+		}
+		parentCID := ""
+		if item.PostParent > 0 {
+			parentCID = wxrPostIDToCID[item.PostParent]
+		}
+
 		var itemTermIDs []string
 		for _, itm := range item.Terms {
 			dom := Slugify(itm.Domain)
+			if dom == "nav-menu" {
+				continue
+			}
 			if dom == "post-tag" || dom == "" {
 				dom = "tag"
 			}
@@ -1006,8 +1778,11 @@ func (p *Panel) ImportWXR12XML(ctx context.Context, pr *Principal, rawXML []byte
 				continue
 			}
 			tKey := dom + ":" + tslug
-			if !seenTerms[tKey] && (dom == "category" || dom == "tag") {
+			if !seenTerms[tKey] {
 				seenTerms[tKey] = true
+				if _, hasTx := p.taxonomies[dom]; !hasTx && dom != "category" && dom != "tag" {
+					_ = p.RegisterTaxonomy(TaxonomySpec{Slug: dom, Title: strings.ToUpper(dom[:1]) + dom[1:], SingularTitle: dom})
+				}
 				bundle.Terms = append(bundle.Terms, Term{
 					ID:       tKey,
 					Taxonomy: dom,
@@ -1031,26 +1806,39 @@ func (p *Panel) ImportWXR12XML(ctx context.Context, pr *Principal, rawXML []byte
 			pubAtPtr = &cp
 		}
 
+		authorID, authorDisplay := resolveAuthor(item.Creator)
+
 		bundle.Content = append(bundle.Content, ContentItem{
 			ID:            cid,
 			Type:          pType,
 			Title:         strings.TrimSpace(item.Title),
 			Slug:          slug,
 			Excerpt:       strings.TrimSpace(item.Excerpt),
+			ParentID:      parentCID,
 			Status:        st,
 			Visibility:    vis,
 			Sticky:        item.IsSticky == 1,
 			CommentStatus: normalizeCommentStatus(item.CommentStatus),
 			MenuOrder:     item.MenuOrder,
-			AuthorID:      Slugify(item.Creator),
+			AuthorID:      authorID,
+			AuthorName:    authorDisplay,
 			Blocks:        parseHTMLIntoSafeBlocks(item.Encoded),
+			Fields:        decodeWXRMetaPairs(item.PostMeta),
 			TermIDs:       itemTermIDs,
 			PublishAt:     pubAtPtr,
 			PublishedAt:   pubedAtPtr,
 			CreatedAt:     createdAt,
 		})
 
-		for _, wc := range item.Comments {
+		// Two-pass over <wp:comment> so <wp:comment_parent> resolves regardless of XML comment ordering.
+		cmtRawIDByWXRID := make(map[int]string, len(item.Comments))
+		for cIdx, wc := range item.Comments {
+			rawCmtID := fmt.Sprintf("wxr_cmt_%d_%d", idx+1, cIdx+1)
+			if wc.ID > 0 {
+				cmtRawIDByWXRID[wc.ID] = rawCmtID
+			}
+		}
+		for cIdx, wc := range item.Comments {
 			cStatus := "approved"
 			switch strings.TrimSpace(wc.Approved) {
 			case "0", "hold", "pending":
@@ -1064,7 +1852,14 @@ func (p *Panel) ImportWXR12XML(ctx context.Context, pr *Principal, rawXML []byte
 			if dt, err := time.Parse("2006-01-02 15:04:05", strings.TrimSpace(wc.DateGMT)); err == nil {
 				cDate = dt.UTC()
 			}
+			rawCmtID := fmt.Sprintf("wxr_cmt_%d_%d", idx+1, cIdx+1)
+			parentCmtID := ""
+			if wc.Parent > 0 {
+				parentCmtID = cmtRawIDByWXRID[wc.Parent]
+			}
 			bundle.Comments = append(bundle.Comments, Comment{
+				ID:          rawCmtID,
+				ParentID:    parentCmtID,
 				ContentID:   cid,
 				ContentType: pType,
 				AuthorName:  strings.TrimSpace(wc.Author),
@@ -1072,7 +1867,74 @@ func (p *Panel) ImportWXR12XML(ctx context.Context, pr *Principal, rawXML []byte
 				AuthorURL:   strings.TrimSpace(wc.AuthorURL),
 				Body:        strings.TrimSpace(wc.Content),
 				Status:      cStatus,
+				Meta:        decodeWXRMetaPairs(wc.CommentMeta),
 				CreatedAt:   cDate,
+			})
+		}
+	}
+
+	// Reconstruct NavigationMenus from nav_menu <wp:term> + nav_menu_item <item> records.
+	if len(navMenuDefs) > 0 || len(rawNavNodes) > 0 {
+		sort.SliceStable(rawNavNodes, func(i, j int) bool {
+			return rawNavNodes[i].order < rawNavNodes[j].order
+		})
+		byMenu := make(map[string][]rawNavItemNode)
+		for _, nd := range rawNavNodes {
+			byMenu[nd.menuSlug] = append(byMenu[nd.menuSlug], nd)
+			if _, exists := navMenuDefs[nd.menuSlug]; !exists {
+				navMenuDefs[nd.menuSlug] = wxrNavMenuDef{
+					Slug:     nd.menuSlug,
+					Title:    firstNonEmpty(nd.menuTitle, nd.menuSlug),
+					Location: nd.menuSlug,
+				}
+			}
+		}
+		menuSlugs := make([]string, 0, len(navMenuDefs))
+		for ms := range navMenuDefs {
+			menuSlugs = append(menuSlugs, ms)
+		}
+		slices.Sort(menuSlugs)
+		for _, ms := range menuSlugs {
+			def := navMenuDefs[ms]
+			nodes := byMenu[ms]
+			childrenByParent := make(map[int][]rawNavItemNode)
+			knownNodeIDs := make(map[int]bool, len(nodes))
+			for _, nd := range nodes {
+				knownNodeIDs[nd.postID] = true
+			}
+			for _, nd := range nodes {
+				par := nd.parentPostID
+				if par > 0 && !knownNodeIDs[par] {
+					par = 0
+				}
+				childrenByParent[par] = append(childrenByParent[par], nd)
+			}
+			var buildTree func(parentID, depth int) []MenuItem
+			buildTree = func(parentID, depth int) []MenuItem {
+				if depth > 5 {
+					return nil
+				}
+				kids := childrenByParent[parentID]
+				if len(kids) == 0 {
+					return nil
+				}
+				out := make([]MenuItem, 0, len(kids))
+				for _, k := range kids {
+					mi := k.item
+					mi.Depth = depth
+					mi.Children = buildTree(k.postID, depth+1)
+					out = append(out, mi)
+				}
+				return out
+			}
+			bundle.Menus = append(bundle.Menus, NavigationMenu{
+				Location:     firstNonEmpty(def.Location, def.Slug),
+				Slug:         def.Slug,
+				Title:        def.Title,
+				AutoAddPages: def.AutoAddPages,
+				Locations:    def.Locations,
+				Items:        buildTree(0, 0),
+				UpdatedAt:    time.Now().UTC(),
 			})
 		}
 	}
@@ -1083,6 +1945,7 @@ func (p *Panel) ImportWXR12XML(ctx context.Context, pr *Principal, rawXML []byte
 	}
 	rep, err := p.ImportPortableJSON(ctx, pr, jsonBytes, opts)
 	rep.Format = "wxr"
+	rep.AuthorsImported = authorsCreated
 	return rep, err
 }
 

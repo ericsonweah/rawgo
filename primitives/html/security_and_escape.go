@@ -44,14 +44,14 @@ var rawTextElements = map[string]bool{
 }
 
 var reservedCustomElementNames = map[string]bool{
-	"annotation-xml":  true,
-	"color-profile":   true,
-	"font-face":       true,
-	"font-face-src":   true,
-	"font-face-uri":   true,
+	"annotation-xml":   true,
+	"color-profile":    true,
+	"font-face":        true,
+	"font-face-src":    true,
+	"font-face-uri":    true,
 	"font-face-format": true,
-	"font-face-name":  true,
-	"missing-glyph":   true,
+	"font-face-name":   true,
+	"missing-glyph":    true,
 }
 
 var urlAttributes = map[string]bool{
@@ -73,34 +73,34 @@ var urlAttributes = map[string]bool{
 }
 
 var booleanAttributes = map[string]bool{
-	"allowfullscreen": true,
-	"async":           true,
-	"autofocus":       true,
-	"autoplay":        true,
-	"checked":         true,
-	"controls":        true,
-	"default":         true,
-	"defer":           true,
-	"disabled":        true,
-	"formnovalidate":  true,
-	"hidden":          true,
-	"inert":           true,
-	"ismap":           true,
-	"itemscope":       true,
-	"loop":            true,
-	"multiple":        true,
-	"muted":           true,
-	"nomodule":        true,
-	"novalidate":      true,
-	"open":            true,
-	"playsinline":     true,
-	"readonly":        true,
-	"required":        true,
-	"reversed":        true,
-	"selected":        true,
-	"shadowrootclonable":     true,
+	"allowfullscreen":          true,
+	"async":                    true,
+	"autofocus":                true,
+	"autoplay":                 true,
+	"checked":                  true,
+	"controls":                 true,
+	"default":                  true,
+	"defer":                    true,
+	"disabled":                 true,
+	"formnovalidate":           true,
+	"hidden":                   true,
+	"inert":                    true,
+	"ismap":                    true,
+	"itemscope":                true,
+	"loop":                     true,
+	"multiple":                 true,
+	"muted":                    true,
+	"nomodule":                 true,
+	"novalidate":               true,
+	"open":                     true,
+	"playsinline":              true,
+	"readonly":                 true,
+	"required":                 true,
+	"reversed":                 true,
+	"selected":                 true,
+	"shadowrootclonable":       true,
 	"shadowrootdelegatesfocus": true,
-	"shadowrootserializable": true,
+	"shadowrootserializable":   true,
 }
 
 // Allowed SVG elements and case-canonical mappings.
@@ -477,16 +477,126 @@ func ValidateTrustedScript(code string) error {
 	return nil
 }
 
-// ValidateTrustedStyle verifies that developer-supplied stylesheet content cannot break out of a <style> element.
+// ValidateTrustedStyle verifies that developer-supplied stylesheet content cannot break out of a <style> element
+// or bypass @import / expression / javascript: / external url() checks via CSS comments or hex backslash escapes.
 func ValidateTrustedStyle(css string) error {
 	if strings.IndexByte(css, 0) >= 0 {
 		return newRenderError(CodeStyleBreakout, ErrStyleBreakout, "", "style", "", "stylesheet contains NUL byte")
 	}
-	lower := strings.ToLower(css)
-	if strings.Contains(lower, "</style") || strings.Contains(lower, "<!--") || strings.Contains(lower, "expression(") || strings.Contains(lower, "javascript:") || strings.Contains(lower, "@import") {
+	rawLower := strings.ToLower(css)
+	if strings.Contains(rawLower, "</style") || strings.Contains(rawLower, "<!--") {
+		return newRenderError(CodeStyleBreakout, ErrStyleBreakout, "", "style", "", "stylesheet contains forbidden </style or <!-- sequence")
+	}
+	decoded := strings.ToLower(decodeCSSCommentsAndEscapes(css))
+	compact := stripASCIIWhitespace(decoded)
+	if strings.Contains(decoded, "</style") ||
+		strings.Contains(decoded, "<!--") ||
+		strings.Contains(compact, "expression(") ||
+		strings.Contains(compact, "javascript:") ||
+		strings.Contains(compact, "vbscript:") ||
+		strings.Contains(decoded, "@import") ||
+		strings.Contains(compact, "-moz-binding") ||
+		strings.Contains(compact, "behavior:") {
 		return newRenderError(CodeStyleBreakout, ErrStyleBreakout, "", "style", "", "stylesheet contains forbidden </style, <!--, @import, or expression sequence")
 	}
 	return nil
+}
+
+func stripASCIIWhitespace(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c == 0x7f {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// decodeCSSCommentsAndEscapes strips /* ... */ comments and decodes CSS Syntax Level 3
+// backslash escapes (1-6 hex digits + optional whitespace, or single escaped characters).
+func decodeCSSCommentsAndEscapes(css string) string {
+	var stripped strings.Builder
+	stripped.Grow(len(css))
+	for i := 0; i < len(css); {
+		if i+1 < len(css) && css[i] == '/' && css[i+1] == '*' {
+			end := strings.Index(css[i+2:], "*/")
+			if end < 0 {
+				break
+			}
+			i += 2 + end + 2
+			continue
+		}
+		stripped.WriteByte(css[i])
+		i++
+	}
+	src := stripped.String()
+	var out strings.Builder
+	out.Grow(len(src))
+	for i := 0; i < len(src); {
+		if src[i] != '\\' {
+			out.WriteByte(src[i])
+			i++
+			continue
+		}
+		i++
+		if i >= len(src) {
+			out.WriteRune('\uFFFD')
+			break
+		}
+		if src[i] == '\n' || src[i] == '\r' || src[i] == '\f' {
+			if src[i] == '\r' && i+1 < len(src) && src[i+1] == '\n' {
+				i += 2
+			} else {
+				i++
+			}
+			continue
+		}
+		hexCount := 0
+		var cp rune
+		for hexCount < 6 && i < len(src) {
+			d, ok := parseCSSHexNibble(src[i])
+			if !ok {
+				break
+			}
+			cp = (cp << 4) | d
+			i++
+			hexCount++
+		}
+		if hexCount > 0 {
+			if i < len(src) {
+				if src[i] == '\r' && i+1 < len(src) && src[i+1] == '\n' {
+					i += 2
+				} else if src[i] == ' ' || src[i] == '\t' || src[i] == '\n' || src[i] == '\r' || src[i] == '\f' {
+					i++
+				}
+			}
+			if cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+				cp = '\uFFFD'
+			}
+			out.WriteRune(cp)
+			continue
+		}
+		r, w := utf8.DecodeRuneInString(src[i:])
+		out.WriteRune(r)
+		i += w
+	}
+	return out.String()
+}
+
+func parseCSSHexNibble(b byte) (rune, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return rune(b - '0'), true
+	case b >= 'a' && b <= 'f':
+		return rune(b-'a') + 10, true
+	case b >= 'A' && b <= 'F':
+		return rune(b-'A') + 10, true
+	default:
+		return 0, false
+	}
 }
 
 // ValidateComment verifies that text conforms to the WHATWG HTML5 comment specification.

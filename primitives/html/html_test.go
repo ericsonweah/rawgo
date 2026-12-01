@@ -370,6 +370,18 @@ func TestSecurityTrustBoundariesAndSanitizer(t *testing.T) {
 	if _, err := html.RenderString(ctx, html.TrustedStyle("body { color: red; }</style><script>evil()", "")); !errors.Is(err, html.ErrStyleBreakout) {
 		t.Fatalf("expected ErrStyleBreakout on </style> inside TrustedStyle, got %v", err)
 	}
+	for _, obfCSS := range []string{
+		"@\\69mport 'https://evil.example/a.css';",
+		"@/*mid*/import 'https://evil.example/a.css';",
+		"body { width: exp\\72 ession(alert(1)); }",
+		"body { background: url(java\\73 cript:alert(1)); }",
+		"body { background: url(java\\000073cript:alert(1)); }",
+		"body { background: url(java\\script:alert(1)); }",
+	} {
+		if _, err := html.RenderString(ctx, html.TrustedStyle(obfCSS, "")); !errors.Is(err, html.ErrStyleBreakout) {
+			t.Fatalf("expected ErrStyleBreakout on obfuscated CSS %q, got %v", obfCSS, err)
+		}
+	}
 
 	// 7. Comment breakout protection
 	if _, err := html.RenderString(ctx, html.Comment("safe comment")); err != nil {

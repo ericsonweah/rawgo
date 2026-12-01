@@ -542,3 +542,31 @@ func TestStudioDefinitionsAndBlockOperations(t *testing.T) {
 		t.Fatalf("GET studio-doc mismatch: %+v", getOut.Document)
 	}
 }
+
+func TestEditorMarkdownTableStrictCSPAndRawTokenBridge(t *testing.T) {
+	md := "| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | c |\n"
+	htmlOut := RenderMarkdown(md)
+	if strings.Contains(htmlOut, "style=") {
+		t.Fatalf("expected zero inline style attributes for strict CSP, got:\n%s", htmlOut)
+	}
+	for _, wantClass := range []string{`class="rge-align-left"`, `class="rge-align-center"`, `class="rge-align-right"`} {
+		if !strings.Contains(htmlOut, wantClass) {
+			t.Fatalf("expected semantic alignment class %s in:\n%s", wantClass, htmlOut)
+		}
+	}
+	cssBytes, err := AssetsFS().ReadFile("assets/rawgo-editor.css")
+	if err != nil {
+		t.Fatalf("read rawgo-editor.css: %v", err)
+	}
+	cssText := string(cssBytes)
+	for _, want := range []string{"@layer components", "var(--raw-surface,", "var(--raw-text-muted,", "var(--raw-primary,", ".rge-align-center"} {
+		if !strings.Contains(cssText, want) {
+			t.Fatalf("expected rawgo-editor.css to contain %q", want)
+		}
+	}
+	for _, th := range DefaultRegistry().Themes() {
+		if th.Variables["--rge-tok-keyword"] == "" || th.Variables["--rge-tok-string"] == "" {
+			t.Fatalf("expected builtin editor theme %q to define --rge-tok-* variables, got %+v", th.ID, th.Variables)
+		}
+	}
+}

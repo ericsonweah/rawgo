@@ -1,7 +1,12 @@
 'use strict';
 
+const MD_HTML_ESCAPE_RE = /[&<>"']/;
+const MD_CTRL_SPACE_RE = /[\u0000-\u0020\u007f]/;
+
 function escapeHtml(str) {
-  return String(str ?? '')
+  const s = typeof str === 'string' ? str : String(str ?? '');
+  if (!MD_HTML_ESCAPE_RE.test(s)) return s;
+  return s
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -10,7 +15,9 @@ function escapeHtml(str) {
 }
 
 function unescapeHtmlEntities(str) {
-  return String(str ?? '')
+  const s = typeof str === 'string' ? str : String(str ?? '');
+  if (s.indexOf('&') === -1) return s;
+  return s
     .replace(/&#39;/g, "'")
     .replace(/&#x27;/gi, "'")
     .replace(/&quot;/g, '"')
@@ -20,17 +27,18 @@ function unescapeHtmlEntities(str) {
 }
 
 export function sanitizeMarkdownURL(rawUrl, isImage = false) {
-  const trimmed = String(rawUrl ?? '').trim();
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : String(rawUrl ?? '').trim();
   if (!trimmed) return { url: '', ok: false };
-  const stripped = trimmed.replace(/[\u0000-\u0020\u007f]/g, '');
+  const stripped = MD_CTRL_SPACE_RE.test(trimmed) ? trimmed.replace(/[\u0000-\u0020\u007f]/g, '') : trimmed;
   if (!stripped) return { url: '', ok: false };
   if (stripped.startsWith('//')) return { url: '', ok: false };
+  const c0 = stripped.charCodeAt(0);
   if (
-    stripped.startsWith('/') ||
-    stripped.startsWith('#') ||
+    c0 === 47 || // '/'
+    c0 === 35 || // '#'
+    c0 === 63 || // '?'
     stripped.startsWith('./') ||
-    stripped.startsWith('../') ||
-    stripped.startsWith('?')
+    stripped.startsWith('../')
   ) {
     return { url: trimmed, ok: true };
   }
@@ -232,8 +240,57 @@ function renderInlineMarkdown(s, opts = {}) {
       i += 3;
       continue;
     }
-    out += escapeHtml(s[i]);
+    const ch0 = s[i];
+    if (ch0 === '&') {
+      out += '&amp;';
+      i++;
+      continue;
+    }
+    if (ch0 === '<') {
+      out += '&lt;';
+      i++;
+      continue;
+    }
+    if (ch0 === '>') {
+      out += '&gt;';
+      i++;
+      continue;
+    }
+    if (ch0 === '"') {
+      out += '&quot;';
+      i++;
+      continue;
+    }
+    if (ch0 === "'") {
+      out += '&#39;';
+      i++;
+      continue;
+    }
+    const runStart = i;
     i++;
+    while (i < s.length) {
+      const c = s.charCodeAt(i);
+      if (
+        c === 0 ||  // \0
+        c === 92 || // \
+        c === 96 || // `
+        c === 33 || // !
+        c === 91 || // [
+        c === 42 || // *
+        c === 95 || // _
+        c === 126 || // ~
+        c === 38 || // &
+        c === 60 || // <
+        c === 62 || // >
+        c === 34 || // "
+        c === 39 || // '
+        (c === 32 && s.charCodeAt(i + 1) === 32 && s.charCodeAt(i + 2) === 10)
+      ) {
+        break;
+      }
+      i++;
+    }
+    out += s.slice(runStart, i);
   }
   return out;
 }
@@ -285,7 +342,8 @@ function isThematicBreak(line) {
 }
 
 export function renderMarkdownHtml(markdownSrc, opts = {}) {
-  const normalized = String(markdownSrc ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const rawStr = typeof markdownSrc === 'string' ? markdownSrc : String(markdownSrc ?? '');
+  const normalized = rawStr.indexOf('\r') === -1 ? rawStr : rawStr.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   if (!normalized.trim()) return '';
   const lines = normalized.split('\n');
   const slugCounts = opts.slugCounts || new Map();

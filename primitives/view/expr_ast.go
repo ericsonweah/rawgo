@@ -1542,19 +1542,13 @@ func (env *bladeRenderEnv) evalASTNode(node BladeExprNode, scope *bladeScope) (a
 }
 
 func (s *bladeScope) assignOrSet(k string, v any) {
-	bare := strings.TrimPrefix(strings.TrimSpace(k), "$")
+	bare := bareScopeKey(k)
 	if bare == "" {
 		return
 	}
 	for cur := s; cur != nil; cur = cur.parent {
 		if _, ok := cur.vars[bare]; ok {
 			cur.vars[bare] = v
-			cur.vars["$"+bare] = v
-			return
-		}
-		if _, ok := cur.vars["$"+bare]; ok {
-			cur.vars[bare] = v
-			cur.vars["$"+bare] = v
 			return
 		}
 	}
@@ -1872,12 +1866,13 @@ func formatPortableString(val any) string {
 	if val == nil {
 		return ""
 	}
+	if str, ok := val.(string); ok {
+		return str
+	}
 	if s, ok := FormatPortableValue(val); ok {
 		return s
 	}
 	switch v := val.(type) {
-	case string:
-		return v
 	case SafeHTML:
 		return string(v)
 	case template.HTML:

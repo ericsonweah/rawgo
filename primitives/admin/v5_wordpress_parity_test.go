@@ -63,10 +63,10 @@ func TestV5Scenario1EditorialDraftMediaPreviewPublishAndRevisionRestore(t *testi
 	dataDir := t.TempDir()
 
 	principals := map[string]*admin.Principal{
-		"admin":       {ID: "u_admin", Name: "Ada Admin", Roles: []string{"administrator"}, IsSuperAdmin: true},
-		"author":      {ID: "u_author", Name: "Alex Author", Roles: []string{"author"}},
+		"admin":         {ID: "u_admin", Name: "Ada Admin", Roles: []string{"administrator"}, IsSuperAdmin: true},
+		"author":        {ID: "u_author", Name: "Alex Author", Roles: []string{"author"}},
 		"other_contrib": {ID: "u_contrib2", Name: "Other Contrib", Roles: []string{"contributor"}},
-		"subscriber":  {ID: "u_sub", Name: "Sam Subscriber", Roles: []string{"subscriber"}},
+		"subscriber":    {ID: "u_sub", Name: "Sam Subscriber", Roles: []string{"subscriber"}},
 	}
 
 	panel, err := admin.New(admin.Config{

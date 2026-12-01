@@ -149,6 +149,9 @@ func (s *Source) Capabilities() SourceCapabilities {
 		IsOSDir:          s.osRoot != "",
 		SupportsFileSeek: s.osRoot != "",
 	}
+	if sf, ok := s.fsys.(interface{ SupportsFileSeek() bool }); ok && sf.SupportsFileSeek() {
+		caps.SupportsFileSeek = true
+	}
 	if _, ok := s.fsys.(fs.ReadDirFS); ok {
 		caps.SupportsReadDir = true
 	} else if f, err := s.fsys.Open("."); err == nil {

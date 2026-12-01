@@ -97,12 +97,12 @@ type ThemeSpec struct {
 
 // ToolbarItemSpec defines a toolbar control for Markdown or Rich-Text authoring.
 type ToolbarItemSpec struct {
-	ID      string   `json:"id"`
-	Label   string   `json:"label"`
-	Command string   `json:"command"`
-	Icon    string   `json:"icon,omitempty"`
-	Modes   []Mode   `json:"modes,omitempty"`
-	Group   string   `json:"group,omitempty"`
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Command string `json:"command"`
+	Icon    string `json:"icon,omitempty"`
+	Modes   []Mode `json:"modes,omitempty"`
+	Group   string `json:"group,omitempty"`
 }
 
 // ExtensionRegistry stores built-in and application-registered language definitions,
@@ -399,13 +399,19 @@ func builtinThemes() []ThemeSpec {
 			Label: "RawGo Adaptive (Light/Dark)",
 			Dark:  false,
 			Variables: map[string]string{
-				"--rge-bg":      "light-dark(#ffffff, #0f172a)",
-				"--rge-fg":      "light-dark(#0f172a, #f8fafc)",
-				"--rge-border":  "light-dark(#94a3b8, #475569)",
-				"--rge-accent":  "light-dark(#1d4ed8, #60a5fa)",
-				"--rge-keyword": "light-dark(#7c3aed, #c084fc)",
-				"--rge-string":  "light-dark(#047857, #34d399)",
-				"--rge-comment": "light-dark(#475569, #94a3b8)",
+				"--rge-bg":           "light-dark(#ffffff, #0f172a)",
+				"--rge-surface":      "light-dark(#f8fafc, #1e293b)",
+				"--rge-fg":           "light-dark(#0f172a, #f8fafc)",
+				"--rge-muted":        "light-dark(#475569, #cbd5e1)",
+				"--rge-border":       "light-dark(#94a3b8, #475569)",
+				"--rge-accent":       "light-dark(#1d4ed8, #60a5fa)",
+				"--rge-tok-keyword":  "light-dark(#6d28d9, #c4b5fd)",
+				"--rge-tok-type":     "light-dark(#0369a1, #7dd3fc)",
+				"--rge-tok-string":   "light-dark(#047857, #6ee7b7)",
+				"--rge-tok-number":   "light-dark(#b45309, #fcd34d)",
+				"--rge-tok-comment":  "light-dark(#475569, #94a3b8)",
+				"--rge-tok-function": "light-dark(#1d4ed8, #93c5fd)",
+				"--rge-tok-operator": "light-dark(#be123c, #fda4af)",
 			},
 		},
 		{
@@ -413,13 +419,19 @@ func builtinThemes() []ThemeSpec {
 			Label: "RawGo Midnight",
 			Dark:  true,
 			Variables: map[string]string{
-				"--rge-bg":      "#0b1120",
-				"--rge-fg":      "#e2e8f0",
-				"--rge-border":  "#334155",
-				"--rge-accent":  "#38bdf8",
-				"--rge-keyword": "#c084fc",
-				"--rge-string":  "#4ade80",
-				"--rge-comment": "#94a3b8",
+				"--rge-bg":           "#0b1120",
+				"--rge-surface":      "#111827",
+				"--rge-fg":           "#e2e8f0",
+				"--rge-muted":        "#94a3b8",
+				"--rge-border":       "#334155",
+				"--rge-accent":       "#38bdf8",
+				"--rge-tok-keyword":  "#c084fc",
+				"--rge-tok-type":     "#7dd3fc",
+				"--rge-tok-string":   "#4ade80",
+				"--rge-tok-number":   "#fcd34d",
+				"--rge-tok-comment":  "#94a3b8",
+				"--rge-tok-function": "#93c5fd",
+				"--rge-tok-operator": "#fda4af",
 			},
 		},
 	}

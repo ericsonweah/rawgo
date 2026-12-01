@@ -23,13 +23,20 @@ type MediaUsageRef struct {
 
 // MediaQuery specifies view mode, MIME group, month, search, and pagination for the Media Library.
 type MediaQuery struct {
-	TenantID   string `json:"tenant_id,omitempty"`
-	Mode       string `json:"mode,omitempty"` // grid (default) | list
-	MIMEFilter string `json:"mime,omitempty"` // ""/"all" | image | document | audio | video | unattached
-	Month      string `json:"month,omitempty"`
-	Search     string `json:"search,omitempty"`
-	Page       int    `json:"page"`
-	PerPage    int    `json:"per_page"`
+	TenantID     string `json:"tenant_id,omitempty"`
+	Mode         string `json:"mode,omitempty"`          // grid (default) | list
+	MIMEFilter   string `json:"mime,omitempty"`          // ""/"all" | image | document | audio | video | unattached | mine
+	AuthorFilter string `json:"author_filter,omitempty"` // optional uploader ID filter
+	SortField    string `json:"sort_field,omitempty"`    // date (default) | title | author
+	SortDesc     bool   `json:"sort_desc,omitempty"`
+	Month        string `json:"month,omitempty"`
+	Search       string `json:"search,omitempty"`
+	Page         int    `json:"page"`
+	PerPage      int    `json:"per_page"`
+	// V9 virtual folder & smart view filters. FolderID "_unfiled" selects media without a folder.
+	FolderID          string `json:"folder_id,omitempty"`
+	IncludeSubfolders bool   `json:"include_subfolders,omitempty"`
+	SmartFilter       string `json:"smart_filter,omitempty"` // unattached | offloaded | encrypted | large | deduplicated
 }
 
 // MediaListResult holds filtered MediaItems, reference counts, and pagination metadata.
@@ -97,6 +104,12 @@ func (p *Panel) FindMediaUsage(tenantID, mediaID string) []MediaUsageRef {
 	var refs []MediaUsageRef
 
 	p.cms.mu.RLock()
+	var explicitAttachedID string
+	if meta, hasMeta := p.cms.MediaMeta[id]; hasMeta && meta.CustomFields != nil {
+		if cid, ok := meta.CustomFields["attached_content_id"].(string); ok {
+			explicitAttachedID = strings.TrimSpace(cid)
+		}
+	}
 	for _, it := range p.cms.Content {
 		if it.Status == StatusTrash {
 			continue
@@ -105,7 +118,10 @@ func (p *Panel) FindMediaUsage(tenantID, mediaID string) []MediaUsageRef {
 			continue
 		}
 		addedKind := ""
-		if it.FeaturedMediaID == id {
+		if explicitAttachedID != "" && it.ID == explicitAttachedID {
+			addedKind = "attached"
+		}
+		if addedKind == "" && it.FeaturedMediaID == id {
 			addedKind = "featured_image"
 		}
 		if addedKind == "" {
@@ -151,6 +167,17 @@ func (p *Panel) QueryMedia(ctx context.Context, pr *Principal, q MediaQuery) (Me
 	if err != nil {
 		return MediaListResult{}, err
 	}
+	allItems = p.v9ApplyOverlays(allItems)
+	folderFlt := strings.TrimSpace(q.FolderID)
+	smartFlt := strings.ToLower(strings.TrimSpace(q.SmartFilter))
+	var folderSet map[string]bool
+	if folderFlt != "" && folderFlt != "_unfiled" {
+		if q.IncludeSubfolders {
+			folderSet = v9FolderDescendants(p.v9FolderMap(tid), folderFlt)
+		} else {
+			folderSet = map[string]bool{folderFlt: true}
+		}
+	}
 
 	usageCounts := make(map[string]int, len(allItems))
 	monthsSet := make(map[string]bool)
@@ -164,11 +191,20 @@ func (p *Panel) QueryMedia(ctx context.Context, pr *Principal, q MediaQuery) (Me
 	needle := strings.ToLower(strings.TrimSpace(q.Search))
 	mimeFlt := strings.ToLower(strings.TrimSpace(q.MIMEFilter))
 	monthFlt := strings.TrimSpace(q.Month)
+	trashMap := p.loadMediaTrashMap(tid)
 
 	var filtered []MediaItem
 	for _, m := range allItems {
+		_, isTrashed := trashMap[m.ID]
+		if mimeFlt == "trash" {
+			if !isTrashed {
+				continue
+			}
+		} else if isTrashed {
+			continue
+		}
 		switch mimeFlt {
-		case "", "all":
+		case "", "all", "trash":
 		case "image":
 			if !strings.HasPrefix(m.MIMEType, "image/") {
 				continue
@@ -189,12 +225,32 @@ func (p *Panel) QueryMedia(ctx context.Context, pr *Principal, q MediaQuery) (Me
 			if usageCounts[m.ID] > 0 {
 				continue
 			}
+		case "mine":
+			curUID := ""
+			if pr != nil {
+				curUID = strings.TrimSpace(pr.ID)
+			}
+			if curUID == "" || m.UploadedBy != curUID {
+				continue
+			}
 		default:
 			if m.MIMEType != mimeFlt {
 				continue
 			}
 		}
+		if af := strings.TrimSpace(q.AuthorFilter); af != "" && m.UploadedBy != af {
+			continue
+		}
 		if monthFlt != "" && m.CreatedAt.UTC().Format("2006-01") != monthFlt {
+			continue
+		}
+		if folderFlt == "_unfiled" && m.FolderID != "" {
+			continue
+		}
+		if folderSet != nil && !folderSet[m.FolderID] {
+			continue
+		}
+		if smartFlt != "" && !v9MatchesSmartFilter(smartFlt, m, usageCounts[m.ID]) {
 			continue
 		}
 		if needle != "" &&
@@ -202,7 +258,8 @@ func (p *Panel) QueryMedia(ctx context.Context, pr *Principal, q MediaQuery) (Me
 			!strings.Contains(strings.ToLower(m.Title), needle) &&
 			!strings.Contains(strings.ToLower(m.AltText), needle) &&
 			!strings.Contains(strings.ToLower(m.Caption), needle) &&
-			!strings.Contains(strings.ToLower(m.Description), needle) {
+			!strings.Contains(strings.ToLower(m.Description), needle) &&
+			!strings.Contains(strings.ToLower(strings.Join(m.Tags, " ")), needle) {
 			continue
 		}
 		filtered = append(filtered, m)
@@ -213,6 +270,32 @@ func (p *Panel) QueryMedia(ctx context.Context, pr *Principal, q MediaQuery) (Me
 		months = append(months, mo)
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(months)))
+
+	if sf := strings.ToLower(strings.TrimSpace(q.SortField)); sf != "" {
+		sort.SliceStable(filtered, func(i, j int) bool {
+			a, b := filtered[i], filtered[j]
+			var less bool
+			switch sf {
+			case "title", "file":
+				ta, tb := strings.ToLower(a.Title), strings.ToLower(b.Title)
+				if ta == "" {
+					ta = strings.ToLower(a.Filename)
+				}
+				if tb == "" {
+					tb = strings.ToLower(b.Filename)
+				}
+				less = ta < tb
+			case "author":
+				less = strings.ToLower(a.UploadedBy) < strings.ToLower(b.UploadedBy)
+			default:
+				less = a.CreatedAt.Before(b.CreatedAt)
+			}
+			if q.SortDesc {
+				return !less
+			}
+			return less
+		})
+	}
 
 	mode := "grid"
 	if strings.EqualFold(strings.TrimSpace(q.Mode), "list") {
@@ -339,6 +422,7 @@ func (p *Panel) SafeDeleteMedia(ctx context.Context, pr *Principal, id string, c
 	if err := p.media.Delete(ctx, tid, id); err != nil {
 		return refs, err
 	}
+	p.v9PurgeMediaArtifacts(ctx, id)
 	return refs, nil
 }
 
@@ -503,6 +587,11 @@ func (p *Panel) CompleteMediaUploadSession(ctx context.Context, pr *Principal, s
 			_ = p.media.Delete(ctx, meta.TenantID, item.ID)
 			return MediaItem{}, err
 		}
+	}
+	if err := p.v9AfterMediaUpload(ctx, &item, raw, v9UploadOptions{}); err != nil {
+		_ = p.media.Delete(ctx, meta.TenantID, item.ID)
+		p.v9PurgeMediaArtifacts(ctx, item.ID)
+		return MediaItem{}, err
 	}
 
 	if err := p.recordAudit(ctx, pr, "media.uploaded", "media", item.ID,

@@ -6,7 +6,7 @@
 
 - **Zero External Packages**: `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`, `bundleDependencies`, and `bundledDependencies` are all empty across both manifests (`frontend/package.json` and `frontend/reactive/package.json`). No `node_modules`, bundlers, transpilers, or third-party vendor files are present or required.
 - **First-Party Cross-Product Provenance**:
-  - `frontend/reactive/*`, `frontend/live/*`, `frontend/events/*`, `frontend/view/*`, `frontend/highlighter/*`, `frontend/ws-client/*`, `frontend/pwa/*`, `frontend/push/*`, `frontend/sdspa/*`, `frontend/editor/*`, `frontend/auth/*`, `frontend/crypto/*`, `frontend/security/*`, `frontend/storage/*`, `frontend/crdt/*`, `frontend/admin/*`, `frontend/ai/*`, `frontend/i18n/*`, and `frontend/feature/*` are first-party RawGo / RawNode browser modules maintained in this repository.
+  - `frontend/reactive/*`, `frontend/live/*`, `frontend/events/*`, `frontend/view/*`, `frontend/highlighter/*`, `frontend/ws-client/*`, `frontend/pwa/*`, `frontend/push/*`, `frontend/sdspa/*`, `frontend/editor/*`, `frontend/auth/*`, `frontend/crypto/*`, `frontend/security/*`, `frontend/storage/*`, `frontend/crdt/*`, `frontend/admin/*`, `frontend/booking/*`, `frontend/ai/*`, `frontend/i18n/*`, and `frontend/feature/*` are first-party RawGo / RawNode browser modules maintained in this repository.
   - `frontend/nexos/*` realizes the first-party `NexosJS` (`0.1.0-r1.49`, Apache-2.0, First Principle Lab, LLC) browser render contract, client recovery generation boundary, and resumable transitions alongside `primitives/nexosjs` (see [`../primitives/nexosjs/ORIGIN_AND_PROVENANCE.md`](../primitives/nexosjs/ORIGIN_AND_PROVENANCE.md)).
 
 ## 2. Dynamic & Computed `import()` Audit

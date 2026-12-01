@@ -24,6 +24,7 @@ type bladeMacro struct {
 
 type bladeRenderEnv struct {
 	engine         *Engine
+	opts           *RenderOptions
 	sections       map[string]string
 	stacks         map[string][]string
 	onceSet        map[string]bool
@@ -32,6 +33,37 @@ type bladeRenderEnv struct {
 	extendsName    string
 	markdownEscMap map[string]string
 	markdownEscSeq int
+	sawScriptOpen  bool
+}
+
+func (env *bladeRenderEnv) lookupBladeView(name string) (string, bool) {
+	if env == nil || env.engine == nil {
+		return "", false
+	}
+	return env.engine.lookupBladeViewWithOpts(name, env.opts)
+}
+
+func (env *bladeRenderEnv) cspNonce(scope *bladeScope) string {
+	if env != nil && env.opts != nil && strings.TrimSpace(env.opts.CSPNonce) != "" {
+		return strings.TrimSpace(env.opts.CSPNonce)
+	}
+	if scope != nil {
+		for _, key := range []string{"cspNonce", "CSPNonce", "nonce"} {
+			if v, ok := scope.get(key); ok && v != nil {
+				if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
+					return s
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func injectScriptNonce(rawHTML, nonce string) string {
+	if nonce == "" || !strings.HasPrefix(rawHTML, "<script") || strings.Contains(rawHTML, " nonce=") {
+		return rawHTML
+	}
+	return `<script nonce="` + bladeEscapeString(nonce) + `"` + rawHTML[len("<script"):]
 }
 
 type bladeScope struct {
@@ -40,8 +72,12 @@ type bladeScope struct {
 }
 
 func newBladeScope(parent *bladeScope, initial map[string]any) *bladeScope {
+	hint := len(initial)
+	if hint < 4 {
+		hint = 4
+	}
 	s := &bladeScope{
-		vars:   make(map[string]any),
+		vars:   make(map[string]any, hint),
 		parent: parent,
 	}
 	for k, v := range initial {
@@ -50,27 +86,49 @@ func newBladeScope(parent *bladeScope, initial map[string]any) *bladeScope {
 	return s
 }
 
+func newBladeScopeWithHint(parent *bladeScope, capHint int) *bladeScope {
+	return &bladeScope{
+		vars:   make(map[string]any, capHint),
+		parent: parent,
+	}
+}
+
+func bareScopeKey(k string) string {
+	n := len(k)
+	if n == 0 {
+		return ""
+	}
+	if k[0] > ' ' && k[n-1] > ' ' {
+		if k[0] == '$' {
+			return k[1:]
+		}
+		return k
+	}
+	return strings.TrimPrefix(strings.TrimSpace(k), "$")
+}
+
 func (s *bladeScope) setLocal(k string, v any) {
-	bare := strings.TrimPrefix(strings.TrimSpace(k), "$")
+	bare := bareScopeKey(k)
 	if bare == "" {
 		return
 	}
 	s.vars[bare] = v
-	s.vars["$"+bare] = v
 }
 
 func (s *bladeScope) get(k string) (any, bool) {
-	bare := strings.TrimPrefix(strings.TrimSpace(k), "$")
+	bare := bareScopeKey(k)
+	if bare == "" {
+		return nil, false
+	}
 	for cur := s; cur != nil; cur = cur.parent {
 		if v, ok := cur.vars[bare]; ok {
 			return v, true
 		}
-		if v, ok := cur.vars[k]; ok {
-			return v, true
-		}
-		// Case-insensitive fallback on scope keys
+	}
+	// Case-insensitive fallback on scope keys
+	for cur := s; cur != nil; cur = cur.parent {
 		for sk, sv := range cur.vars {
-			if strings.EqualFold(strings.TrimPrefix(sk, "$"), bare) {
+			if strings.EqualFold(sk, bare) {
 				return sv, true
 			}
 		}
@@ -78,18 +136,52 @@ func (s *bladeScope) get(k string) (any, bool) {
 	return nil, false
 }
 
+func lowerFirstKey(s string) string {
+	if len(s) == 0 {
+		return ""
+	}
+	c0 := s[0]
+	if c0 >= 'a' && c0 <= 'z' {
+		return s
+	}
+	if c0 >= 'A' && c0 <= 'Z' {
+		return string(c0+('a'-'A')) + s[1:]
+	}
+	return strings.ToLower(s[:1]) + s[1:]
+}
+
 // buildRootScope converts arbitrary Go data (such as PageData, structs, or maps)
 // into a Blade root scope where both Go PascalCase fields (Title, CSRFToken, Data)
 // and Blade/JS camelCase/snake_case variables ($title, title, $csrfToken, _csrf, old, errors) work.
 func buildRootScope(data any) *bladeScope {
-	scope := newBladeScope(nil, nil)
-	scope.setLocal("__root__", data)
 	if data == nil {
+		scope := newBladeScopeWithHint(nil, 2)
+		scope.vars["__root__"] = nil
 		return scope
 	}
+	if mp, ok := data.(map[string]any); ok {
+		scope := newBladeScopeWithHint(nil, len(mp)+1)
+		scope.vars["__root__"] = data
+		for k, v := range mp {
+			scope.setLocal(k, v)
+		}
+		return scope
+	}
+	if pdPtr, ok := data.(*PageData); ok && pdPtr != nil {
+		return buildRootScope(*pdPtr)
+	}
+
+	scope := newBladeScopeWithHint(nil, 14)
+	scope.vars["__root__"] = data
 
 	populateFromValue := func(val any) {
 		if val == nil {
+			return
+		}
+		if mp, ok := val.(map[string]any); ok {
+			for k, v := range mp {
+				scope.setLocal(k, v)
+			}
 			return
 		}
 		rv := reflect.ValueOf(val)
@@ -116,10 +208,11 @@ func buildRootScope(data any) *bladeScope {
 				}
 				fv := rv.Field(i).Interface()
 				scope.setLocal(sf.Name, fv)
-				lowerFirst := strings.ToLower(sf.Name[:1]) + sf.Name[1:]
-				scope.setLocal(lowerFirst, fv)
+				if lf := lowerFirstKey(sf.Name); lf != sf.Name {
+					scope.setLocal(lf, fv)
+				}
 				if jsonTag := sf.Tag.Get("json"); jsonTag != "" {
-					tagName := strings.Split(jsonTag, ",")[0]
+					tagName, _, _ := strings.Cut(jsonTag, ",")
 					if tagName != "" && tagName != "-" {
 						scope.setLocal(tagName, fv)
 					}
@@ -137,44 +230,56 @@ func buildRootScope(data any) *bladeScope {
 		scope.setLocal("errors", pd.Errors)
 		scope.setLocal("old", pd.Old)
 		if pd.Data != nil {
-			subScope := newBladeScope(nil, nil)
-			rv := reflect.ValueOf(pd.Data)
-			for rv.Kind() == reflect.Pointer {
-				if rv.IsNil() {
-					break
-				}
-				rv = rv.Elem()
-			}
-			if rv.IsValid() && rv.Kind() == reflect.Map {
-				iter := rv.MapRange()
-				for iter.Next() {
-					k := fmt.Sprint(iter.Key().Interface())
+			if mp, ok := pd.Data.(map[string]any); ok {
+				for k, v := range mp {
 					if _, exists := scope.get(k); !exists {
-						scope.setLocal(k, iter.Value().Interface())
+						scope.setLocal(k, v)
 					}
 				}
-			} else if rv.IsValid() && rv.Kind() == reflect.Struct {
-				rt := rv.Type()
-				for i := 0; i < rv.NumField(); i++ {
-					sf := rt.Field(i)
-					if !sf.IsExported() {
-						continue
+			} else {
+				rv := reflect.ValueOf(pd.Data)
+				for rv.Kind() == reflect.Pointer {
+					if rv.IsNil() {
+						break
 					}
-					fv := rv.Field(i).Interface()
-					if _, exists := scope.get(sf.Name); !exists {
-						scope.setLocal(sf.Name, fv)
-						lowerFirst := strings.ToLower(sf.Name[:1]) + sf.Name[1:]
-						scope.setLocal(lowerFirst, fv)
+					rv = rv.Elem()
+				}
+				if rv.IsValid() && rv.Kind() == reflect.Map {
+					iter := rv.MapRange()
+					for iter.Next() {
+						k := fmt.Sprint(iter.Key().Interface())
+						if _, exists := scope.get(k); !exists {
+							scope.setLocal(k, iter.Value().Interface())
+						}
 					}
-					_ = subScope
+				} else if rv.IsValid() && rv.Kind() == reflect.Struct {
+					rt := rv.Type()
+					for i := 0; i < rv.NumField(); i++ {
+						sf := rt.Field(i)
+						if !sf.IsExported() {
+							continue
+						}
+						fv := rv.Field(i).Interface()
+						if _, exists := scope.get(sf.Name); !exists {
+							scope.setLocal(sf.Name, fv)
+							if lf := lowerFirstKey(sf.Name); lf != sf.Name {
+								scope.setLocal(lf, fv)
+							}
+						}
+					}
 				}
 			}
 		}
-	} else if pdPtr, ok := data.(*PageData); ok && pdPtr != nil {
-		return buildRootScope(*pdPtr)
 	}
 
 	return scope
+}
+
+func (env *bladeRenderEnv) parseBlade(src string) *BladeNode {
+	if env != nil && env.engine != nil {
+		return env.engine.parseBladeCached(src)
+	}
+	return NewBladeParser(NewBladeLexer(src).Tokenize()).Parse()
 }
 
 // RenderBladeString compiles and renders a Blade template string with the given data context.
@@ -200,53 +305,34 @@ func (e *Engine) RenderBladeFragment(viewOrSource string, data any) (string, err
 	if registered, ok := e.lookupBladeView(strings.TrimSpace(viewOrSource)); ok {
 		src = registered
 	}
-	tokens := NewBladeLexer(src).Tokenize()
-	ast := NewBladeParser(tokens).Parse()
+	ast := e.parseBladeCached(src)
 	env := &bladeRenderEnv{
-		engine:    e,
-		sections:  make(map[string]string),
-		stacks:    make(map[string][]string),
-		onceSet:   make(map[string]bool),
-		macros:    make(map[string]bladeMacro),
-		fragments: make(map[string]string),
+		engine: e,
 	}
 	scope := buildRootScope(data)
 	var buf strings.Builder
 	if err := env.evalNodes(ast.Children, scope, &buf); err != nil {
 		return "", err
 	}
-	if env.extendsName != "" {
-		if layoutSrc, ok := e.lookupBladeView(env.extendsName); ok && layoutSrc != "" {
-			childSections := make(map[string]string, len(env.sections))
-			for k, v := range env.sections {
-				childSections[k] = v
-			}
-			layoutTokens := NewBladeLexer(layoutSrc).Tokenize()
-			layoutAST := NewBladeParser(layoutTokens).Parse()
-			env.extendsName = ""
-			var layoutBuf strings.Builder
-			scope.setLocal("__child_sections__", childSections)
-			if err := env.evalNodes(layoutAST.Children, scope, &layoutBuf); err != nil {
-				return "", err
-			}
-			return layoutBuf.String(), nil
-		}
-	}
-	return buf.String(), nil
+	return env.evalExtendsChain(buf.String(), false, scope)
 }
 
 func (e *Engine) renderBladeSource(templateSource, fragmentName string, data any) (string, error) {
-	tokens := NewBladeLexer(templateSource).Tokenize()
-	ast := NewBladeParser(tokens).Parse()
+	return e.renderBladeSourceWithOpts(templateSource, fragmentName, data, nil)
+}
+
+func (e *Engine) renderBladeSourceWithOpts(templateSource, fragmentName string, data any, opts *RenderOptions) (string, error) {
+	ast := e.parseBladeCached(templateSource)
 	env := &bladeRenderEnv{
-		engine:    e,
-		sections:  make(map[string]string),
-		stacks:    make(map[string][]string),
-		onceSet:   make(map[string]bool),
-		macros:    make(map[string]bladeMacro),
-		fragments: make(map[string]string),
+		engine: e,
+		opts:   opts,
 	}
 	scope := buildRootScope(data)
+	if opts != nil && strings.TrimSpace(opts.CSPNonce) != "" {
+		if _, exists := scope.get("cspNonce"); !exists {
+			scope.setLocal("cspNonce", strings.TrimSpace(opts.CSPNonce))
+		}
+	}
 	out, err := env.renderRoot(ast, scope)
 	if err != nil {
 		return "", err
@@ -258,7 +344,7 @@ func (e *Engine) renderBladeSource(templateSource, fragmentName string, data any
 		if secHTML, ok := env.sections[fragmentName]; ok {
 			return secHTML, nil
 		}
-		if _, ok := e.lookupBladeView(fragmentName); ok {
+		if _, ok := env.lookupBladeView(fragmentName); ok {
 			return env.includeView(fragmentName, nil, scope)
 		}
 	}
@@ -268,45 +354,108 @@ func (e *Engine) renderBladeSource(templateSource, fragmentName string, data any
 	return out, nil
 }
 
+const maxBladeExtendsDepth = 16
+
 func (env *bladeRenderEnv) renderRoot(ast *BladeNode, scope *bladeScope) (string, error) {
 	var buf strings.Builder
+	buf.Grow(512)
 	if err := env.evalNodes(ast.Children, scope, &buf); err != nil {
 		return "", err
 	}
-	pageHTML := buf.String()
+	return env.evalExtendsChain(buf.String(), true, scope)
+}
 
-	layoutName := env.extendsName
+func (env *bladeRenderEnv) evalExtendsChain(pageHTML string, applyDefaultLayout bool, scope *bladeScope) (string, error) {
+	layoutName := strings.TrimSpace(env.extendsName)
 	var layoutSrc string
 	if layoutName != "" {
 		var ok bool
-		layoutSrc, ok = env.engine.lookupBladeView(layoutName)
-		if !ok && env.engine.layout != "" {
+		layoutSrc, ok = env.lookupBladeView(layoutName)
+		if !ok && applyDefaultLayout && env.engine != nil && env.engine.layout != "" {
 			layoutSrc = env.engine.layout
 		}
-	} else if env.engine.layout != "" && isBladeTemplate(env.engine.layout) {
+	} else if applyDefaultLayout && env.engine != nil && env.engine.layout != "" && isBladeTemplate(env.engine.layout) {
 		layoutSrc = env.engine.layout
+		layoutName = "__default_layout__"
 		if _, hasContent := env.sections["content"]; !hasContent && strings.TrimSpace(pageHTML) != "" {
+			if env.sections == nil {
+				env.sections = make(map[string]string, 2)
+			}
 			env.sections["content"] = pageHTML
 		}
 	}
 
-	if layoutSrc != "" {
+	if layoutSrc == "" {
+		return pageHTML, nil
+	}
+
+	seen := make(map[string]bool, 4)
+	curKey := NormalizeLogicalViewName(layoutName)
+	seen[curKey] = true
+
+	var lastOut string
+	for depth := 0; depth < maxBladeExtendsDepth; depth++ {
 		childSections := make(map[string]string, len(env.sections))
 		for k, v := range env.sections {
 			childSections[k] = v
 		}
-		layoutTokens := NewBladeLexer(layoutSrc).Tokenize()
-		layoutAST := NewBladeParser(layoutTokens).Parse()
+		layoutAST := env.parseBlade(layoutSrc)
 		env.extendsName = ""
+		env.sections = make(map[string]string, 4)
+
 		var layoutBuf strings.Builder
+		layoutBuf.Grow(len(layoutSrc) + len(pageHTML) + 128)
 		scope.setLocal("__child_sections__", childSections)
 		if err := env.evalNodes(layoutAST.Children, scope, &layoutBuf); err != nil {
 			return "", err
 		}
-		return layoutBuf.String(), nil
+		lastOut = layoutBuf.String()
+
+		// Merge descendant sections with this layout's sections so multi-level @extends
+		// and @parent composition carry cleanly to ancestor layouts and fragment lookups.
+		merged := make(map[string]string, len(env.sections)+len(childSections))
+		for k, v := range env.sections {
+			merged[k] = v
+		}
+		for k, descVal := range childSections {
+			if parentVal, definedHere := env.sections[k]; definedHere {
+				if strings.Contains(descVal, bladeParentToken) {
+					merged[k] = strings.ReplaceAll(descVal, bladeParentToken, parentVal)
+				} else if descVal != "" {
+					merged[k] = descVal
+				}
+			} else {
+				merged[k] = descVal
+			}
+		}
+		env.sections = merged
+		if env.fragments == nil {
+			env.fragments = make(map[string]string, len(merged))
+		}
+		for k, v := range merged {
+			if _, exists := env.fragments[k]; !exists {
+				env.fragments[k] = v
+			}
+		}
+
+		nextName := strings.TrimSpace(env.extendsName)
+		if nextName == "" {
+			return lastOut, nil
+		}
+		nextKey := NormalizeLogicalViewName(nextName)
+		if seen[nextKey] {
+			return "", fmt.Errorf("view: cyclic @extends inheritance detected at %q", nextName)
+		}
+		seen[nextKey] = true
+
+		nextSrc, ok := env.lookupBladeView(nextName)
+		if !ok || nextSrc == "" {
+			return lastOut, nil
+		}
+		layoutSrc = nextSrc
 	}
 
-	return pageHTML, nil
+	return "", fmt.Errorf("view: @extends chain exceeded maximum depth of %d", maxBladeExtendsDepth)
 }
 
 func (env *bladeRenderEnv) evalNodes(nodes []*BladeNode, scope *bladeScope, buf *strings.Builder) error {
@@ -318,9 +467,88 @@ func (env *bladeRenderEnv) evalNodes(nodes []*BladeNode, scope *bladeScope, buf 
 	return nil
 }
 
+func writeBladeEscapedString(buf *strings.Builder, s string) {
+	last := 0
+	for i := 0; i < len(s); i++ {
+		var repl string
+		switch s[i] {
+		case 0:
+			repl = "\uFFFD"
+		case '"':
+			repl = "&#34;"
+		case '\'':
+			repl = "&#39;"
+		case '&':
+			repl = "&amp;"
+		case '<':
+			repl = "&lt;"
+		case '>':
+			repl = "&gt;"
+		default:
+			continue
+		}
+		if last < i {
+			buf.WriteString(s[last:i])
+		}
+		buf.WriteString(repl)
+		last = i + 1
+	}
+	if last == 0 {
+		buf.WriteString(s)
+	} else if last < len(s) {
+		buf.WriteString(s[last:])
+	}
+}
+
+func writeBladeEscapedValue(buf *strings.Builder, val any) {
+	if val == nil {
+		return
+	}
+	switch v := val.(type) {
+	case string:
+		writeBladeEscapedString(buf, v)
+	case int:
+		var b [24]byte
+		buf.Write(strconv.AppendInt(b[:0], int64(v), 10))
+	case int64:
+		var b [24]byte
+		buf.Write(strconv.AppendInt(b[:0], v, 10))
+	case uint64:
+		var b [24]byte
+		buf.Write(strconv.AppendUint(b[:0], v, 10))
+	case uint:
+		var b [24]byte
+		buf.Write(strconv.AppendUint(b[:0], uint64(v), 10))
+	case SafeHTML:
+		buf.WriteString(string(v))
+	case template.HTML:
+		buf.WriteString(string(v))
+	case template.HTMLAttr:
+		buf.WriteString(string(v))
+	case *AttributesBag:
+		buf.WriteString(v.String())
+	case PortableMoney:
+		cur := strings.TrimSpace(v.Currency)
+		if cur != "" {
+			writeBladeEscapedString(buf, cur)
+			buf.WriteByte(' ')
+		}
+		if v.AmountMinor != 0 && v.Scale >= 0 && v.Decimal != "" && v.Decimal[0] > ' ' && v.Decimal[len(v.Decimal)-1] > ' ' {
+			buf.WriteString(v.Decimal)
+		} else {
+			buf.WriteString(v.NormalizedDecimal())
+		}
+	default:
+		writeBladeEscapedString(buf, formatPortableString(val))
+	}
+}
+
 func (env *bladeRenderEnv) evalNode(node *BladeNode, scope *bladeScope, buf *strings.Builder) error {
 	switch node.Type {
 	case NodeText:
+		if node.hasScriptOpen {
+			env.sawScriptOpen = true
+		}
 		buf.WriteString(node.Value)
 		return nil
 
@@ -332,14 +560,18 @@ func (env *bladeRenderEnv) evalNode(node *BladeNode, scope *bladeScope, buf *str
 		if env.markdownEscMap != nil {
 			escaped := bladeEscapeString(val)
 			if escaped != "" {
-				tok := fmt.Sprintf("%s%d\x00", bladeEscSentinelPrefix, env.markdownEscSeq)
+				var tokBuf [32]byte
+				tb := append(tokBuf[:0], bladeEscSentinelPrefix...)
+				tb = strconv.AppendInt(tb, int64(env.markdownEscSeq), 10)
+				tb = append(tb, 0)
+				tok := string(tb)
 				env.markdownEscSeq++
 				env.markdownEscMap[tok] = escaped
 				buf.WriteString(tok)
 			}
 			return nil
 		}
-		if isInsideScriptBody(buf.String()) {
+		if env.sawScriptOpen && isInsideScriptBody(buf.String()) {
 			switch v := val.(type) {
 			case SafeHTML:
 				buf.WriteString(string(v))
@@ -350,7 +582,16 @@ func (env *bladeRenderEnv) evalNode(node *BladeNode, scope *bladeScope, buf *str
 			}
 			return nil
 		}
-		buf.WriteString(bladeEscapeString(val))
+		if isInsideURLAttributeStart(buf.String()) {
+			switch val.(type) {
+			case SafeHTML, template.HTML, template.HTMLAttr:
+				writeBladeEscapedValue(buf, val)
+			default:
+				writeBladeEscapedString(buf, sanitizeBladeAttrURL(formatPortableString(val)))
+			}
+			return nil
+		}
+		writeBladeEscapedValue(buf, val)
 		return nil
 
 	case NodeRawInterpolation:
@@ -358,7 +599,14 @@ func (env *bladeRenderEnv) evalNode(node *BladeNode, scope *bladeScope, buf *str
 		if err != nil {
 			return nil
 		}
-		buf.WriteString(bladeRawString(val))
+		rawStr := bladeRawString(val)
+		if env.markdownEscMap != nil && strings.Contains(rawStr, bladeEscSentinelPrefix) {
+			env.markdownEscSeq = advancePastLiteralEscSentinels(rawStr, env.markdownEscSeq)
+		}
+		if !env.sawScriptOpen && len(rawStr) >= 7 && lastIndexScriptTagOpen(rawStr, len(rawStr)) != -1 {
+			env.sawScriptOpen = true
+		}
+		buf.WriteString(rawStr)
 		return nil
 
 	case NodeComponent:
@@ -370,34 +618,70 @@ func (env *bladeRenderEnv) evalNode(node *BladeNode, scope *bladeScope, buf *str
 	return nil
 }
 
+func (env *bladeRenderEnv) evalPreParsedAttrs(parsed []bladeParsedAttr, rawAttrs string, scope *bladeScope) map[string]any {
+	if len(parsed) == 0 {
+		if rawAttrs == "" {
+			return nil
+		}
+		return env.parseComponentAttrs(rawAttrs, scope)
+	}
+	props := make(map[string]any, len(parsed))
+	for i := range parsed {
+		pa := &parsed[i]
+		if pa.isBool {
+			props[pa.key] = true
+		} else if pa.dynamic {
+			val, _ := env.evalExpr(pa.rawVal, scope)
+			props[pa.key] = val
+		} else {
+			props[pa.key] = pa.rawVal
+		}
+	}
+	return props
+}
+
 func (env *bladeRenderEnv) evalComponentNode(node *BladeNode, scope *bladeScope, buf *strings.Builder) error {
-	propsMap := env.parseComponentAttrs(node.Attrs, scope)
+	propsMap := env.evalPreParsedAttrs(node.parsedAttrs, node.Attrs, scope)
 
-	slots := make(map[string]string)
-	var defaultChildren []*BladeNode
-
+	hasNamedSlots := false
 	for _, child := range node.Children {
 		if child.Type == NodeComponent && (child.Name == "slot" || strings.HasPrefix(child.Name, "slot:")) {
-			slotName := "slot"
-			if strings.HasPrefix(child.Name, "slot:") {
-				slotName = strings.TrimPrefix(child.Name, "slot:")
-			} else {
-				childProps := env.parseComponentAttrs(child.Attrs, scope)
-				if n, ok := childProps["name"]; ok && fmt.Sprint(n) != "" {
-					slotName = fmt.Sprint(n)
+			hasNamedSlots = true
+			break
+		}
+	}
+
+	var slots map[string]string
+	defaultChildren := node.Children
+	if hasNamedSlots {
+		slots = make(map[string]string, 2)
+		defaultChildren = make([]*BladeNode, 0, len(node.Children))
+		for _, child := range node.Children {
+			if child.Type == NodeComponent && (child.Name == "slot" || strings.HasPrefix(child.Name, "slot:")) {
+				slotName := "slot"
+				if strings.HasPrefix(child.Name, "slot:") {
+					slotName = strings.TrimPrefix(child.Name, "slot:")
+				} else {
+					childProps := env.evalPreParsedAttrs(child.parsedAttrs, child.Attrs, scope)
+					if n, ok := childProps["name"]; ok && fmt.Sprint(n) != "" {
+						slotName = fmt.Sprint(n)
+					}
 				}
+				var slotBuf strings.Builder
+				if err := env.evalNodes(child.Children, scope, &slotBuf); err != nil {
+					return err
+				}
+				slots[slotName] = strings.TrimSpace(slotBuf.String())
+			} else {
+				defaultChildren = append(defaultChildren, child)
 			}
-			var slotBuf strings.Builder
-			if err := env.evalNodes(child.Children, scope, &slotBuf); err != nil {
-				return err
-			}
-			slots[slotName] = strings.TrimSpace(slotBuf.String())
-		} else {
-			defaultChildren = append(defaultChildren, child)
 		}
 	}
 
 	var defaultBuf strings.Builder
+	if len(defaultChildren) > 0 {
+		defaultBuf.Grow(256)
+	}
 	if err := env.evalNodes(defaultChildren, scope, &defaultBuf); err != nil {
 		return err
 	}
@@ -410,8 +694,51 @@ func (env *bladeRenderEnv) evalComponentNode(node *BladeNode, scope *bladeScope,
 	if err != nil {
 		return err
 	}
+	if !env.sawScriptOpen && len(rendered) >= 7 && lastIndexScriptTagOpen(rendered, len(rendered)) != -1 {
+		env.sawScriptOpen = true
+	}
 	buf.WriteString(rendered)
 	return nil
+}
+
+func asciiLowerByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+// lastIndexScriptTagOpen finds the last ASCII case-insensitive occurrence of "<script" in s[:limit].
+func lastIndexScriptTagOpen(s string, limit int) int {
+	for i := limit - 7; i >= 0; i-- {
+		if s[i] == '<' &&
+			asciiLowerByte(s[i+1]) == 's' &&
+			asciiLowerByte(s[i+2]) == 'c' &&
+			asciiLowerByte(s[i+3]) == 'r' &&
+			asciiLowerByte(s[i+4]) == 'i' &&
+			asciiLowerByte(s[i+5]) == 'p' &&
+			asciiLowerByte(s[i+6]) == 't' {
+			return i
+		}
+	}
+	return -1
+}
+
+// indexScriptTagClose finds the first ASCII case-insensitive occurrence of "</script" in s.
+func indexScriptTagClose(s string) int {
+	n := len(s) - 8
+	for i := 0; i <= n; i++ {
+		if s[i] == '<' && s[i+1] == '/' &&
+			asciiLowerByte(s[i+2]) == 's' &&
+			asciiLowerByte(s[i+3]) == 'c' &&
+			asciiLowerByte(s[i+4]) == 'r' &&
+			asciiLowerByte(s[i+5]) == 'i' &&
+			asciiLowerByte(s[i+6]) == 'p' &&
+			asciiLowerByte(s[i+7]) == 't' {
+			return i
+		}
+	}
+	return -1
 }
 
 // isInsideScriptBody reports whether written HTML ends inside an open <script ...> element body
@@ -420,16 +747,15 @@ func isInsideScriptBody(written string) bool {
 	if len(written) < 8 {
 		return false
 	}
-	lower := strings.ToLower(written)
-	searchPos := len(lower)
-	for searchPos > 0 {
-		idx := strings.LastIndex(lower[:searchPos], "<script")
+	searchPos := len(written)
+	for searchPos >= 7 {
+		idx := lastIndexScriptTagOpen(written, searchPos)
 		if idx == -1 {
 			return false
 		}
 		afterName := idx + len("<script")
-		if afterName < len(lower) {
-			ch := lower[afterName]
+		if afterName < len(written) {
+			ch := written[afterName]
 			if ch != '>' && ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' && ch != '/' {
 				searchPos = idx
 				continue
@@ -472,10 +798,10 @@ func isInsideScriptBody(written string) bool {
 			return false
 		}
 		// Check if closed by </script after gtIdx
-		closeIdx := strings.Index(lower[gtIdx+1:], "</script")
+		closeIdx := indexScriptTagClose(written[gtIdx+1:])
 		if closeIdx != -1 {
 			afterClose := gtIdx + 1 + closeIdx + len("</script")
-			if afterClose >= len(lower) || lower[afterClose] == '>' || lower[afterClose] == ' ' || lower[afterClose] == '\t' || lower[afterClose] == '\n' || lower[afterClose] == '\r' {
+			if afterClose >= len(written) || written[afterClose] == '>' || written[afterClose] == ' ' || written[afterClose] == '\t' || written[afterClose] == '\n' || written[afterClose] == '\r' {
 				return false
 			}
 		}
@@ -606,7 +932,7 @@ func (env *bladeRenderEnv) renderComponent(rawName string, props map[string]any,
 	if cleanName == "markdown" {
 		hasCustomMarkdownComp := false
 		if env.engine != nil {
-			if _, ok := env.engine.lookupBladeView("components/markdown"); ok {
+			if _, ok := env.lookupBladeView("components/markdown"); ok {
 				hasCustomMarkdownComp = true
 			}
 		}
@@ -625,39 +951,74 @@ func (env *bladeRenderEnv) renderComponent(rawName string, props map[string]any,
 			return env.renderBladeMarkdownBody(defaultSlot, trusted, plain, parentScope)
 		}
 	}
-	slashName := strings.ReplaceAll(strings.ReplaceAll(cleanName, ".", "/"), ":", "/")
+	if cleanName == "theme-layout" {
+		if _, ok := env.lookupBladeView("components/theme-layout"); !ok {
+			if themeLayoutSrc, hasTheme := env.lookupBladeView("layouts/theme"); hasTheme {
+				subEnv := &bladeRenderEnv{
+					engine:   env.engine,
+					opts:     env.opts,
+					sections: make(map[string]string, len(slots)+2),
+					stacks:   env.stacks,
+					onceSet:  env.onceSet,
+					macros:   env.macros,
+				}
+				subEnv.sections["content"] = defaultSlot
+				for k, v := range slots {
+					subEnv.sections[k] = v
+				}
+				subScope := newBladeScope(parentScope, props)
+				subEnv.extendsName = "layouts/theme"
+				_ = themeLayoutSrc
+				return subEnv.evalExtendsChain(defaultSlot, false, subScope)
+			}
+		}
+	}
+	nsPrefix := ""
+	targetComp := cleanName
+	if ns, rest, hasNS := splitViewNamespace(cleanName); hasNS {
+		nsPrefix = strings.ToLower(strings.TrimSpace(ns)) + "::"
+		targetComp = rest
+	}
+	slashName := targetComp
+	if strings.IndexByte(slashName, '.') != -1 || strings.IndexByte(slashName, ':') != -1 {
+		slashName = strings.ReplaceAll(strings.ReplaceAll(targetComp, ".", "/"), ":", "/")
+	}
 	bareName := strings.TrimPrefix(slashName, "components/")
 
 	var compSrc string
 	var found bool
-	candidates := []string{
-		"components/" + bareName,
-		"components." + strings.ReplaceAll(bareName, "/", "."),
-		bareName,
-		cleanName,
-	}
-	for _, cand := range candidates {
-		if src, ok := env.engine.lookupBladeView(cand); ok {
-			compSrc = src
-			found = true
-			break
+	if src, ok := env.lookupBladeView(nsPrefix + "components/" + bareName); ok {
+		compSrc, found = src, true
+	} else if src, ok := env.lookupBladeView(nsPrefix + "components." + strings.ReplaceAll(bareName, "/", ".")); ok {
+		compSrc, found = src, true
+	} else if src, ok := env.lookupBladeView(nsPrefix + bareName); ok {
+		compSrc, found = src, true
+	} else if bareName != cleanName {
+		if src, ok := env.lookupBladeView(cleanName); ok {
+			compSrc, found = src, true
 		}
 	}
 	if !found {
 		return "", nil
 	}
 
-	attrBag := NewAttributesBag(props)
+	needsAttrBag := strings.Contains(compSrc, "attributes") || strings.Contains(compSrc, "@props")
+	var attrBag *AttributesBag
+	if needsAttrBag {
+		attrBag = NewAttributesBag(props)
+	}
 	slotsBag := NewSlotsBag(slots)
 	slotHTML := SafeHTML(defaultSlot)
 
-	compScope := newBladeScope(parentScope, props)
-	compScope.setLocal("attributes", attrBag)
-	compScope.setLocal("$attributes", attrBag)
-	compScope.setLocal("slot", slotHTML)
-	compScope.setLocal("$slot", slotHTML)
-	compScope.setLocal("slots", slotsBag)
-	compScope.setLocal("$slots", slotsBag)
+	compScope := newBladeScopeWithHint(parentScope, len(props)+len(slots)*2+4)
+	for k, v := range props {
+		compScope.setLocal(k, v)
+	}
+	if needsAttrBag {
+		compScope.vars["attributes"] = attrBag
+	}
+	compScope.vars["slot"] = slotHTML
+	compScope.vars["slots"] = slotsBag
 
 	for k, v := range slots {
 		trimmed := strings.TrimSpace(v)
@@ -670,9 +1031,9 @@ func (env *bladeRenderEnv) renderComponent(rawName string, props map[string]any,
 		}
 	}
 
-	tokens := NewBladeLexer(compSrc).Tokenize()
-	ast := NewBladeParser(tokens).Parse()
+	ast := env.parseBlade(compSrc)
 	var buf strings.Builder
+	buf.Grow(len(compSrc) + len(defaultSlot) + 64)
 	if err := env.evalNodes(ast.Children, compScope, &buf); err != nil {
 		return "", err
 	}
@@ -705,6 +1066,12 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 			secContent = bladeEscapeString(inlineVal)
 		}
 
+		if env.sections == nil {
+			env.sections = make(map[string]string, 4)
+		}
+		if env.fragments == nil {
+			env.fragments = make(map[string]string, 4)
+		}
 		mode := strings.ToLower(node.Closer)
 		if mode == "append" {
 			env.sections[secName] = env.sections[secName] + secContent
@@ -777,6 +1144,9 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		if err := env.evalNodes(node.Children, scope, &pBuf); err != nil {
 			return err
 		}
+		if env.stacks == nil {
+			env.stacks = make(map[string][]string, 2)
+		}
 		env.stacks[stackName] = append(env.stacks[stackName], pBuf.String())
 		return nil
 
@@ -790,6 +1160,9 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		var pBuf strings.Builder
 		if err := env.evalNodes(node.Children, scope, &pBuf); err != nil {
 			return err
+		}
+		if env.stacks == nil {
+			env.stacks = make(map[string][]string, 2)
 		}
 		env.stacks[stackName] = append([]string{pBuf.String()}, env.stacks[stackName]...)
 		return nil
@@ -870,7 +1243,7 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		entries := bladeToEntries(listVal)
 		for _, entry := range entries {
 			vName := fmt.Sprint(entry.Val)
-			if _, ok := env.engine.lookupBladeView(vName); ok {
+			if _, ok := env.lookupBladeView(vName); ok {
 				out, _ := env.includeView(vName, extra, scope)
 				buf.WriteString(out)
 				break
@@ -1216,6 +1589,9 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 			key = fmt.Sprint(kv)
 		}
 		if !env.onceSet[key] {
+			if env.onceSet == nil {
+				env.onceSet = make(map[string]bool, 4)
+			}
 			env.onceSet[key] = true
 			buf.WriteString(content)
 		}
@@ -1233,6 +1609,9 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 			if clean != "" {
 				params = append(params, clean)
 			}
+		}
+		if env.macros == nil {
+			env.macros = make(map[string]bladeMacro, 2)
 		}
 		env.macros[name] = bladeMacro{
 			Params:   params,
@@ -1342,7 +1721,7 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 				prefix = s
 			}
 		}
-		buf.WriteString(string(ReactiveImportMap(prefix)))
+		buf.WriteString(injectScriptNonce(string(ReactiveImportMap(prefix)), env.cspNonce(scope)))
 		return nil
 
 	case "frontendImportMap":
@@ -1353,7 +1732,7 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 				prefix = s
 			}
 		}
-		buf.WriteString(string(FrontendImportMap(prefix)))
+		buf.WriteString(injectScriptNonce(string(FrontendImportMap(prefix)), env.cspNonce(scope)))
 		return nil
 
 	case "reactiveState":
@@ -1371,7 +1750,7 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		}
 		script, err := ReactiveStateScript(stateMap, sigMap, nil, "rawgo-v1")
 		if err == nil {
-			buf.WriteString(string(script))
+			buf.WriteString(injectScriptNonce(string(script), env.cspNonce(scope)))
 		}
 		return nil
 
@@ -1535,8 +1914,15 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		return nil
 
 	case "liveScripts", "rawgoLiveScripts":
-		if env.engine.assets != nil {
-			buf.WriteString(`<script type="module" src="` + env.engine.assets.Path("rawgo-reactive.js") + `" defer></script>`)
+		if env.engine != nil && env.engine.assets != nil {
+			tag := `<script type="module" src="` + env.engine.assets.Path("rawgo-reactive.js") + `" defer></script>`
+			buf.WriteString(injectScriptNonce(tag, env.cspNonce(scope)))
+		}
+		return nil
+
+	case "nonce", "cspNonce":
+		if n := env.cspNonce(scope); n != "" {
+			buf.WriteString(`nonce="` + bladeEscapeString(n) + `"`)
 		}
 		return nil
 
@@ -1576,6 +1962,9 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		}
 		content := fragBuf.String()
 		if fragName != "" {
+			if env.fragments == nil {
+				env.fragments = make(map[string]string, 4)
+			}
 			env.fragments[fragName] = content
 		}
 		buf.WriteString(content)
@@ -1655,6 +2044,18 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		return nil
 
 	default:
+		if env.opts != nil && len(env.opts.ExtraDirectives) > 0 {
+			if extraFn, ok := env.opts.ExtraDirectives[node.Name]; ok && extraFn != nil {
+				out, err := extraFn(node.Args, func(expr string) (any, error) {
+					return env.evalExpr(expr, scope)
+				})
+				if err != nil {
+					return err
+				}
+				buf.WriteString(out)
+				return nil
+			}
+		}
 		if customFn, ok := env.engine.lookupDirective(node.Name); ok {
 			out, err := customFn(node.Args, func(expr string) (any, error) {
 				return env.evalExpr(expr, scope)
@@ -1701,18 +2102,98 @@ func (env *bladeRenderEnv) hasSection(secName string, scope *bladeScope) bool {
 }
 
 func (env *bladeRenderEnv) includeView(viewName string, extra map[string]any, parentScope *bladeScope) (string, error) {
-	src, ok := env.engine.lookupBladeView(viewName)
+	src, ok := env.lookupBladeView(viewName)
 	if !ok {
 		return "", ErrTemplateNotFound
 	}
 	childScope := newBladeScope(parentScope, extra)
-	tokens := NewBladeLexer(src).Tokenize()
-	ast := NewBladeParser(tokens).Parse()
+	ast := env.parseBlade(src)
 	var buf strings.Builder
 	if err := env.evalNodes(ast.Children, childScope, &buf); err != nil {
 		return "", err
 	}
 	return buf.String(), nil
+}
+
+// isInsideURLAttributeStart reports whether written HTML ends right at the start of an open
+// URL-bearing attribute value (e.g. `<a href="`, `<img src='`, `<form action=`), so interpolated
+// user strings cannot inject javascript:, vbscript:, or unsafe data: schemes.
+func isInsideURLAttributeStart(written string) bool {
+	n := len(written)
+	if n < 6 {
+		return false
+	}
+	// Fast check: must be inside an unclosed '<...' tag
+	ltIdx := strings.LastIndexByte(written, '<')
+	if ltIdx < 0 {
+		return false
+	}
+	if strings.IndexByte(written[ltIdx:], '>') >= 0 {
+		return false
+	}
+	pos := n - 1
+	if written[pos] == '"' || written[pos] == '\'' {
+		pos--
+	}
+	for pos >= ltIdx && (written[pos] == ' ' || written[pos] == '\t' || written[pos] == '\n' || written[pos] == '\r') {
+		pos--
+	}
+	if pos < ltIdx || written[pos] != '=' {
+		return false
+	}
+	pos--
+	for pos >= ltIdx && (written[pos] == ' ' || written[pos] == '\t' || written[pos] == '\n' || written[pos] == '\r') {
+		pos--
+	}
+	nameEnd := pos + 1
+	for pos >= ltIdx {
+		c := written[pos]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == ':' || c == '_' {
+			pos--
+			continue
+		}
+		break
+	}
+	if pos < ltIdx {
+		return false
+	}
+	prev := written[pos]
+	if prev != ' ' && prev != '\t' && prev != '\n' && prev != '\r' && prev != '"' && prev != '\'' {
+		return false
+	}
+	attrName := strings.ToLower(written[pos+1 : nameEnd])
+	switch attrName {
+	case "href", "src", "action", "formaction", "xlink:href", "poster":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeBladeAttrURL(raw string) string {
+	var cleaned strings.Builder
+	cleaned.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if b <= 0x20 || b == 0x7f {
+			continue
+		}
+		cleaned.WriteByte(b)
+	}
+	norm := strings.ToLower(cleaned.String())
+	if strings.HasPrefix(norm, "javascript:") || strings.HasPrefix(norm, "vbscript:") {
+		return "#"
+	}
+	if strings.HasPrefix(norm, "data:") {
+		if strings.HasPrefix(norm, "data:image/png;base64,") ||
+			strings.HasPrefix(norm, "data:image/jpeg;base64,") ||
+			strings.HasPrefix(norm, "data:image/gif;base64,") ||
+			strings.HasPrefix(norm, "data:image/webp;base64,") {
+			return raw
+		}
+		return "#"
+	}
+	return raw
 }
 
 type bladeEntry struct {
@@ -1721,26 +2202,50 @@ type bladeEntry struct {
 }
 
 func (env *bladeRenderEnv) evalForeach(node *BladeNode, scope *bladeScope, buf *strings.Builder, isForelse bool) error {
-	args := strings.TrimSpace(node.Args)
-	asIdx := findKeywordAsOutsideQuotes(args)
-	if asIdx == -1 {
-		return nil
+	spec := node.foreachSpec
+	if spec == nil {
+		spec = preParseForeachSpec(node.Args)
+		if spec == nil {
+			return nil
+		}
 	}
-	collExpr := strings.TrimSpace(args[:asIdx])
-	varsExpr := strings.TrimSpace(args[asIdx+4:])
-
-	var keyVar, valVar string
-	arrowIdx := findTopLevelArrow(varsExpr)
-	if arrowIdx != -1 {
-		keyVar = strings.TrimPrefix(strings.TrimSpace(varsExpr[:arrowIdx]), "$")
-		valVar = strings.TrimPrefix(strings.TrimSpace(varsExpr[arrowIdx+2:]), "$")
-	} else {
-		valVar = strings.TrimPrefix(strings.TrimSpace(varsExpr), "$")
-	}
+	collExpr, keyVar, valVar := spec.collExpr, spec.keyVar, spec.valVar
 
 	collVal, _ := env.evalExpr(collExpr, scope)
-	entries := bladeToEntries(collVal)
-	if len(entries) == 0 {
+	if collVal == nil {
+		if isForelse {
+			return env.evalNodes(node.EmptyChildren, scope, buf)
+		}
+		return nil
+	}
+
+	var (
+		sliceMaps []map[string]any
+		sliceAny  []any
+		sliceStr  []string
+		entries   []bladeEntry
+		total     int
+		sliceMode int // 1: []map[string]any, 2: []any, 3: []string, 0: entries
+	)
+	switch s := collVal.(type) {
+	case []map[string]any:
+		sliceMaps = s
+		total = len(s)
+		sliceMode = 1
+	case []any:
+		sliceAny = s
+		total = len(s)
+		sliceMode = 2
+	case []string:
+		sliceStr = s
+		total = len(s)
+		sliceMode = 3
+	default:
+		entries = bladeToEntries(collVal)
+		total = len(entries)
+	}
+
+	if total == 0 {
 		if isForelse {
 			return env.evalNodes(node.EmptyChildren, scope, buf)
 		}
@@ -1748,7 +2253,7 @@ func (env *bladeRenderEnv) evalForeach(node *BladeNode, scope *bladeScope, buf *
 	}
 
 	var parentLoop *LoopMeta
-	if pl, ok := scope.get("$loop"); ok {
+	if pl, ok := scope.get("loop"); ok {
 		parentLoop, _ = pl.(*LoopMeta)
 	}
 	depth := 1
@@ -1756,37 +2261,77 @@ func (env *bladeRenderEnv) evalForeach(node *BladeNode, scope *bladeScope, buf *
 		depth = parentLoop.Depth + 1
 	}
 
-	total := len(entries)
-	for i, entry := range entries {
-		loopMeta := &LoopMeta{
-			Index:     i,
-			Iteration: i + 1,
-			Remaining: total - i - 1,
-			Count:     total,
-			First:     i == 0,
-			Last:      i == total-1,
-			Even:      (i+1)%2 == 0,
-			Odd:       (i+1)%2 == 1,
-			Depth:     depth,
-			Parent:    parentLoop,
+	loopMeta := &LoopMeta{
+		Count:  total,
+		Depth:  depth,
+		Parent: parentLoop,
+	}
+	expectedVars := 1
+	if keyVar != "" {
+		expectedVars++
+	}
+	if valVar != "" && valVar != keyVar {
+		expectedVars++
+	}
+	iterScope := newBladeScopeWithHint(scope, expectedVars)
+	iterScope.vars["loop"] = loopMeta
+
+	for i := 0; i < total; i++ {
+		if i > 0 && len(iterScope.vars) > expectedVars {
+			for k := range iterScope.vars {
+				if k != "loop" && k != keyVar && k != valVar {
+					delete(iterScope.vars, k)
+				}
+			}
 		}
-		iterScope := newBladeScope(scope, nil)
-		iterScope.setLocal("loop", loopMeta)
-		if keyVar != "" {
-			iterScope.setLocal(keyVar, entry.Key)
-		}
-		if valVar != "" {
-			iterScope.setLocal(valVar, entry.Val)
+		loopMeta.Index = i
+		loopMeta.Iteration = i + 1
+		loopMeta.Remaining = total - i - 1
+		loopMeta.First = i == 0
+		loopMeta.Last = i == total-1
+		loopMeta.Even = (i & 1) == 1
+		loopMeta.Odd = (i & 1) == 0
+
+		switch sliceMode {
+		case 1:
+			if keyVar != "" {
+				iterScope.vars[keyVar] = i
+			}
+			if valVar != "" {
+				iterScope.vars[valVar] = sliceMaps[i]
+			}
+		case 2:
+			if keyVar != "" {
+				iterScope.vars[keyVar] = i
+			}
+			if valVar != "" {
+				iterScope.vars[valVar] = sliceAny[i]
+			}
+		case 3:
+			if keyVar != "" {
+				iterScope.vars[keyVar] = i
+			}
+			if valVar != "" {
+				iterScope.vars[valVar] = sliceStr[i]
+			}
+		default:
+			entry := entries[i]
+			if keyVar != "" {
+				iterScope.vars[keyVar] = entry.Key
+			}
+			if valVar != "" {
+				iterScope.vars[valVar] = entry.Val
+			}
 		}
 
 		err := env.evalNodes(node.Children, iterScope, buf)
-		if errors.Is(err, errBladeBreak) {
-			break
-		}
-		if errors.Is(err, errBladeContinue) {
-			continue
-		}
 		if err != nil {
+			if err == errBladeContinue || errors.Is(err, errBladeContinue) {
+				continue
+			}
+			if err == errBladeBreak || errors.Is(err, errBladeBreak) {
+				break
+			}
 			return err
 		}
 	}
@@ -1835,30 +2380,64 @@ func parseMarkdownBoolProp(v any) bool {
 	return bladeIsTruthy(v)
 }
 
+func advancePastLiteralEscSentinels(s string, seq int) int {
+	pos := 0
+	for pos < len(s) {
+		idx := strings.Index(s[pos:], bladeEscSentinelPrefix)
+		if idx == -1 {
+			break
+		}
+		numStart := pos + idx + len(bladeEscSentinelPrefix)
+		end := strings.IndexByte(s[numStart:], '\x00')
+		if end == -1 {
+			break
+		}
+		if end > 0 && end <= 18 {
+			if n, err := strconv.Atoi(s[numStart : numStart+end]); err == nil && n >= seq {
+				seq = n + 1
+			}
+		}
+		pos = numStart + end + 1
+	}
+	return seq
+}
+
 func (env *bladeRenderEnv) renderBladeMarkdownBody(rawBody string, trusted bool, plain bool, scope *bladeScope) (string, error) {
-	dedented := dedentMarkdownBlock(rawBody)
-	if strings.TrimSpace(dedented) == "" {
+	var cached bladeCachedMarkdownBody
+	if env != nil && env.engine != nil {
+		cached = env.engine.parseMarkdownBodyCached(rawBody)
+	} else {
+		cached = (*Engine)(nil).parseMarkdownBodyCached(rawBody)
+	}
+	if cached.empty {
 		return "", nil
 	}
-	masked, codeGuards := protectMarkdownCodeForBlade(dedented)
-	tokens := NewBladeLexer(masked).Tokenize()
-	ast := NewBladeParser(tokens).Parse()
 
 	prevEscMap := env.markdownEscMap
-	escMap := make(map[string]string)
+	if prevEscMap == nil {
+		env.markdownEscSeq = 0
+	}
+	if strings.Contains(rawBody, bladeEscSentinelPrefix) {
+		env.markdownEscSeq = advancePastLiteralEscSentinels(rawBody, env.markdownEscSeq)
+	}
+	escMap := make(map[string]string, 4)
 	env.markdownEscMap = escMap
 	var mdBuf strings.Builder
-	evalErr := env.evalNodes(ast.Children, scope, &mdBuf)
+	mdBuf.Grow(len(rawBody))
+	evalErr := env.evalNodes(cached.ast.Children, scope, &mdBuf)
 	env.markdownEscMap = prevEscMap
+	if prevEscMap == nil {
+		env.markdownEscSeq = 0
+	}
 	if evalErr != nil {
 		return "", evalErr
 	}
 
-	restored := restoreMarkdownCodeGuards(mdBuf.String(), codeGuards)
+	restored := restoreMarkdownCodeGuards(mdBuf.String(), cached.guards)
 	if plain {
 		doc := parseMarkdownWithPlaceholders(restored, escMap)
 		var txtBuf strings.Builder
-		renderBlocksText(&txtBuf, doc.Blocks)
+		renderBlocksTextWithEsc(&txtBuf, doc.Blocks, escMap)
 		return bladeEscapeString(strings.TrimSpace(txtBuf.String())), nil
 	}
 	return RenderMarkdownHTML(restored, MarkdownOptions{
@@ -2004,7 +2583,10 @@ func (env *bladeRenderEnv) oldValue(field, fallback string, scope *bladeScope) s
 
 // evalExpr evaluates a portable Blade expression against scope using the recursive-descent AST parser.
 func (env *bladeRenderEnv) evalExpr(raw string, scope *bladeScope) (any, error) {
-	s := strings.TrimSpace(raw)
+	s := raw
+	if len(s) > 0 && (s[0] <= ' ' || s[len(s)-1] <= ' ') {
+		s = strings.TrimSpace(s)
+	}
 	if s == "" {
 		return nil, nil
 	}
@@ -2017,7 +2599,10 @@ func (env *bladeRenderEnv) evalExpr(raw string, scope *bladeScope) (any, error) 
 
 // evalStmt evaluates a Blade statement (allowing assignments and ++/-- updates in @for and @php).
 func (env *bladeRenderEnv) evalStmt(raw string, scope *bladeScope) (any, error) {
-	s := strings.TrimSpace(raw)
+	s := raw
+	if len(s) > 0 && (s[0] <= ' ' || s[len(s)-1] <= ' ') {
+		s = strings.TrimSpace(s)
+	}
 	if s == "" {
 		return nil, nil
 	}
@@ -2369,7 +2954,12 @@ func (env *bladeRenderEnv) evalBuiltinOrCustomFuncValues(name string, args []any
 		return SafeHTML(out), err
 	}
 
-	// Check Engine.funcs
+	// Check per-request ExtraFuncs first, then Engine.funcs
+	if env != nil && env.opts != nil && len(env.opts.ExtraFuncs) > 0 {
+		if fn, ok := env.opts.ExtraFuncs[name]; ok && fn != nil {
+			return callReflectValue(fn, args), nil
+		}
+	}
 	if env.engine != nil {
 		env.engine.mu.RLock()
 		fn, ok := env.engine.funcs[name]
@@ -2733,7 +3323,7 @@ func bladeLookupProp(target any, prop string) any {
 				return rv.Field(i).Interface()
 			}
 			if jsonTag := sf.Tag.Get("json"); jsonTag != "" {
-				tagName := strings.Split(jsonTag, ",")[0]
+				tagName, _, _ := strings.Cut(jsonTag, ",")
 				if strings.EqualFold(tagName, prop) {
 					return rv.Field(i).Interface()
 				}
@@ -3029,6 +3619,48 @@ func (env *bladeRenderEnv) evalOrderedStyleExpr(raw string, scope *bladeScope) s
 func bladeToEntries(val any) []bladeEntry {
 	if val == nil {
 		return nil
+	}
+	switch s := val.(type) {
+	case []map[string]any:
+		out := make([]bladeEntry, len(s))
+		for i, item := range s {
+			out[i] = bladeEntry{Key: i, Val: item}
+		}
+		return out
+	case []any:
+		out := make([]bladeEntry, len(s))
+		for i, item := range s {
+			out[i] = bladeEntry{Key: i, Val: item}
+		}
+		return out
+	case []string:
+		out := make([]bladeEntry, len(s))
+		for i, item := range s {
+			out[i] = bladeEntry{Key: i, Val: item}
+		}
+		return out
+	case map[string]any:
+		keys := make([]string, 0, len(s))
+		for k := range s {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make([]bladeEntry, len(keys))
+		for i, k := range keys {
+			out[i] = bladeEntry{Key: k, Val: s[k]}
+		}
+		return out
+	case map[string]string:
+		keys := make([]string, 0, len(s))
+		for k := range s {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make([]bladeEntry, len(keys))
+		for i, k := range keys {
+			out[i] = bladeEntry{Key: k, Val: s[k]}
+		}
+		return out
 	}
 	rv := reflect.ValueOf(val)
 	for rv.Kind() == reflect.Pointer {

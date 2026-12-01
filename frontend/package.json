@@ -53,6 +53,7 @@
     "./crdt": "./crdt/index.js",
     "./crdt/peritext_movetree.js": "./crdt/peritext_movetree.js",
     "./admin": "./admin/index.js",
+    "./booking/*": "./booking/*",
     "./ai": "./ai/index.js",
     "./i18n": "./i18n/index.js",
     "./feature": "./feature/index.js",
@@ -65,6 +66,7 @@
     "#auth": "./auth/index.js",
     "#auth/pqc-hybrid": "./auth/pqc_hybrid.js",
     "#admin": "./admin/index.js",
+    "#booking/*": "./booking/*",
     "#auth/prf-stepup-rar": "./auth/prf_stepup_rar.js",
     "#auth/privacy-pass-dbsc": "./auth/privacy_pass_dbsc.js",
     "#auth/cose-cwt-jarm": "./auth/cose_cwt_jarm.js",
@@ -108,8 +110,8 @@
     "#reactive/rendering/*": "./reactive/rendering/*.js"
   },
   "scripts": {
-    "test": "node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-scim-ssf-and-crdt.mjs && node tools/test-pqc-hybrid-and-resumable.mjs && node tools/test-admin.mjs && node tools/test-prf-stepup-and-opfs-wal.mjs && node tools/test-privacy-pass-dbsc-httpsig.mjs && node tests/cose_mls_wave10.test.mjs",
-    "check": "node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-scim-ssf-and-crdt.mjs && node tools/test-pqc-hybrid-and-resumable.mjs && node tools/test-admin.mjs && node tools/test-prf-stepup-and-opfs-wal.mjs && node tools/test-privacy-pass-dbsc-httpsig.mjs && node tests/cose_mls_wave10.test.mjs"
+    "test": "node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-scim-ssf-and-crdt.mjs && node tools/test-pqc-hybrid-and-resumable.mjs && node tools/test-admin.mjs && node tools/test-booking.mjs && node tools/test-prf-stepup-and-opfs-wal.mjs && node tools/test-privacy-pass-dbsc-httpsig.mjs && node tests/cose_mls_wave10.test.mjs",
+    "check": "node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-scim-ssf-and-crdt.mjs && node tools/test-pqc-hybrid-and-resumable.mjs && node tools/test-admin.mjs && node tools/test-booking.mjs && node tools/test-prf-stepup-and-opfs-wal.mjs && node tools/test-privacy-pass-dbsc-httpsig.mjs && node tests/cose_mls_wave10.test.mjs"
   },
   "dependencies": {},
   "optionalDependencies": {},

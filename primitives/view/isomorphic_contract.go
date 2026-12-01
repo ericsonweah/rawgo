@@ -86,8 +86,55 @@ func (e *ViewDiagnosticError) Unwrap() error {
 	return nil
 }
 
+func splitViewNamespace(name string) (ns string, rest string, hasNS bool) {
+	trimmed := strings.TrimSpace(name)
+	idx := strings.Index(trimmed, "::")
+	if idx <= 0 {
+		return "", trimmed, false
+	}
+	return trimmed[:idx], trimmed[idx+2:], true
+}
+
+func isValidViewNamespaceIdent(ns string) bool {
+	if ns == "" || len(ns) > 64 {
+		return false
+	}
+	for i := 0; i < len(ns); i++ {
+		c := ns[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func isCleanLogicalViewFastPath(s string) bool {
+	n := len(s)
+	if n == 0 || s[0] <= ' ' || s[n-1] <= ' ' || s[0] == '/' || s[0] == '.' {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c == 0 || c == '\\' || c == ':' {
+			return false
+		}
+		if c == '.' && i+1 < n && s[i+1] == '.' {
+			return false
+		}
+		if c == '/' && i+1 < n && s[i+1] == '/' {
+			return false
+		}
+	}
+	return true
+}
+
 // ValidateLogicalViewName ensures a logical view name cannot traverse directories or escape the canonical root.
 func ValidateLogicalViewName(name string) error {
+	if isCleanLogicalViewFastPath(name) {
+		return nil
+	}
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
 		return &ViewDiagnosticError{
@@ -99,8 +146,32 @@ func ValidateLogicalViewName(name string) error {
 			Cause:   ErrInvalidViewName,
 		}
 	}
+	if ns, rest, hasNS := splitViewNamespace(trimmed); hasNS {
+		if !isValidViewNamespaceIdent(ns) || strings.Contains(rest, "::") {
+			return &ViewDiagnosticError{
+				Code:    DiagPathTraversal,
+				View:    name,
+				Line:    1,
+				Column:  1,
+				Message: fmt.Sprintf("invalid view namespace in identifier %q", name),
+				Cause:   ErrInvalidViewName,
+			}
+		}
+		trimmed = rest
+		if trimmed == "" {
+			return &ViewDiagnosticError{
+				Code:    DiagPathTraversal,
+				View:    name,
+				Line:    1,
+				Column:  1,
+				Message: fmt.Sprintf("empty target in namespaced view identifier %q", name),
+				Cause:   ErrInvalidViewName,
+			}
+		}
+	}
 	if strings.ContainsRune(trimmed, 0) ||
 		strings.ContainsRune(trimmed, '\\') ||
+		strings.ContainsRune(trimmed, ':') ||
 		strings.HasPrefix(trimmed, "/") ||
 		strings.HasPrefix(trimmed, ".") ||
 		strings.Contains(trimmed, "..") ||
@@ -130,9 +201,10 @@ var canonicalViewExtensions = []string{
 
 // NormalizeLogicalViewName converts dotted or slashed view names into canonical slash form
 // (e.g., "partials.incident-preview-card" -> "partials/incident-preview-card"),
-// while preserving explicit ".server" or ".private" boundary suffixes.
+// while preserving optional "namespace::" prefixes and ".server" or ".private" boundary suffixes.
 func NormalizeLogicalViewName(name string) string {
-	clean := strings.TrimSpace(name)
+	ns, clean, hasNS := splitViewNamespace(name)
+	clean = strings.TrimSpace(clean)
 	for _, ext := range canonicalViewExtensions {
 		if len(clean) > len(ext) && strings.EqualFold(clean[len(clean)-len(ext):], ext) {
 			clean = clean[:len(clean)-len(ext)]
@@ -148,7 +220,11 @@ func NormalizeLogicalViewName(name string) string {
 		suffix = ".private"
 		clean = clean[:len(clean)-len(".private")]
 	}
-	return strings.ReplaceAll(clean, ".", "/") + suffix
+	normalized := strings.ReplaceAll(clean, ".", "/") + suffix
+	if hasNS {
+		return strings.ToLower(ns) + "::" + normalized
+	}
+	return normalized
 }
 
 func isAutomaticServerOnlyViewName(name string) (bool, string) {
@@ -207,6 +283,10 @@ func (e *Engine) Root() string {
 func (e *Engine) SetDevReload(enabled bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if enabled {
+		clear(e.cachedFileRevs)
+		clear(e.cachedLayeredViews)
+	}
 	e.devReload = enabled
 }
 
@@ -278,38 +358,57 @@ func (e *Engine) AllowedHydrationKeys(viewName string) []string {
 	return nil
 }
 
+func (e *Engine) lookupCachedDiskViewLocked(key string) (string, bool) {
+	if src, okP := e.bladePages[key]; okP {
+		return src, true
+	}
+	if src, okC := e.components[key]; okC {
+		return src, true
+	}
+	compTrim := strings.TrimPrefix(strings.TrimPrefix(key, "x-"), "components/")
+	if src, okC := e.components["components/"+compTrim]; okC {
+		return src, true
+	}
+	if src, okPt := e.partials[key]; okPt {
+		return src, true
+	}
+	if src, okPt := e.partials["partials/"+key]; okPt {
+		return src, true
+	}
+	if src, okL := e.layouts[key]; okL {
+		return src, true
+	}
+	if src, okL := e.layouts["layouts/"+key]; okL {
+		return src, true
+	}
+	return "", false
+}
+
 func (e *Engine) resolveCanonicalViewSource(name string) (string, bool, error) {
+	return e.resolveCanonicalViewSourceWithOpts(name, nil)
+}
+
+func (e *Engine) resolveCanonicalViewSourceWithOpts(name string, opts *RenderOptions) (string, bool, error) {
+	name = resolveDynamicThemeAlias(name, opts)
 	if err := ValidateLogicalViewName(name); err != nil {
 		return "", false, err
 	}
+	hasOptSources := opts != nil && len(opts.Sources) > 0
 	e.mu.RLock()
+	hasLayered := hasOptSources || len(e.viewSources) > 0
 	rootDir := e.rootDir
 	devReload := e.devReload
-	if rootDir != "" && !devReload {
-		norm := NormalizeLogicalViewName(name)
-		compTrim := strings.TrimPrefix(strings.TrimPrefix(norm, "x-"), "components/")
-		if cached, ok := e.cachedFileRevs[norm]; ok && cached != "" {
-			if src, okP := e.bladePages[norm]; okP {
+	if !hasLayered && rootDir == "" {
+		e.mu.RUnlock()
+		return "", false, nil
+	}
+	if !hasLayered && !devReload && strings.IndexByte(name, ':') == -1 {
+		if cached, ok := e.cachedFileRevs[name]; ok && cached != "" {
+			if cached == "__MISS__" {
 				e.mu.RUnlock()
-				return src, true, nil
+				return "", false, nil
 			}
-			if src, okC := e.components["components/"+compTrim]; okC {
-				e.mu.RUnlock()
-				return src, true, nil
-			}
-			if src, okPt := e.partials[norm]; okPt {
-				e.mu.RUnlock()
-				return src, true, nil
-			}
-			if src, okPt := e.partials["partials/"+norm]; okPt {
-				e.mu.RUnlock()
-				return src, true, nil
-			}
-			if src, okL := e.layouts[norm]; okL {
-				e.mu.RUnlock()
-				return src, true, nil
-			}
-			if src, okL := e.layouts["layouts/"+norm]; okL {
+			if src, found := e.lookupCachedDiskViewLocked(name); found {
 				e.mu.RUnlock()
 				return src, true, nil
 			}
@@ -317,27 +416,66 @@ func (e *Engine) resolveCanonicalViewSource(name string) (string, bool, error) {
 	}
 	e.mu.RUnlock()
 
+	if hasLayered {
+		if layeredSrc, foundLayered, layeredErr := e.resolveFromViewSourcesWithOpts(name, opts); layeredErr != nil || foundLayered {
+			return layeredSrc, foundLayered, layeredErr
+		}
+	}
+	ns, targetName, hasNS := splitViewNamespace(name)
+	if hasNS && !strings.EqualFold(ns, "app") {
+		return "", false, nil
+	}
+	if hasNS {
+		name = targetName
+	}
 	if rootDir == "" {
 		return "", false, nil
 	}
-
 	norm := NormalizeLogicalViewName(name)
+	if !devReload && !hasOptSources {
+		e.mu.RLock()
+		if cached, ok := e.cachedFileRevs[norm]; ok && cached != "" {
+			if cached == "__MISS__" {
+				e.mu.RUnlock()
+				return "", false, nil
+			}
+			if src, found := e.lookupCachedDiskViewLocked(norm); found {
+				e.mu.RUnlock()
+				return src, true, nil
+			}
+		}
+		e.mu.RUnlock()
+	}
 	compTrim := strings.TrimPrefix(strings.TrimPrefix(norm, "x-"), "components/")
-	prefixes := []string{norm}
-	if !strings.HasPrefix(norm, "partials/") {
-		prefixes = append(prefixes, "partials/"+norm)
-	}
-	if !strings.HasPrefix(norm, "layouts/") {
-		prefixes = append(prefixes, "layouts/"+norm)
-	}
-	if !strings.HasPrefix(norm, "components/") {
-		prefixes = append(prefixes, "components/"+compTrim)
-	}
+	prefixes := buildLayeredCandidatePrefixes(norm)
 	exts := canonicalViewExtensions
 
 	realRoot, err := filepath.EvalSymlinks(rootDir)
 	if err != nil {
 		realRoot = rootDir
+	}
+
+	cacheAndReturn := func(pref string, rawBytes []byte, fullPath string) (string, bool, error) {
+		src := StripThemeStyleBlocks(wrapMarkdownViewSource(fullPath, string(rawBytes)))
+		sum := sha256.Sum256(rawBytes)
+		hashHex := hex.EncodeToString(sum[:])
+
+		e.mu.Lock()
+		e.cachedFileRevs[norm] = hashHex
+		e.cachedFileRevs[pref] = hashHex
+		if strings.HasPrefix(pref, "layouts/") {
+			e.layouts[pref] = src
+		} else if strings.HasPrefix(pref, "partials/") || strings.HasPrefix(pref, "parts/") {
+			e.partials[pref] = src
+		} else if strings.HasPrefix(pref, "components/") {
+			e.components[compTrim] = src
+			e.components[pref] = src
+		} else {
+			e.bladePages[pref] = src
+			e.isBladePage[pref] = true
+		}
+		e.mu.Unlock()
+		return src, true, nil
 	}
 
 	for _, pref := range prefixes {
@@ -375,27 +513,22 @@ func (e *Engine) resolveCanonicalViewSource(name string) (string, bool, error) {
 			if readErr != nil {
 				return "", false, readErr
 			}
-			src := wrapMarkdownViewSource(cleanFull, string(rawBytes))
-			sum := sha256.Sum256(rawBytes)
-			hashHex := hex.EncodeToString(sum[:])
-
-			e.mu.Lock()
-			e.cachedFileRevs[norm] = hashHex
-			e.cachedFileRevs[pref] = hashHex
-			if strings.HasPrefix(pref, "layouts/") {
-				e.layouts[pref] = src
-			} else if strings.HasPrefix(pref, "partials/") {
-				e.partials[pref] = src
-			} else if strings.HasPrefix(pref, "components/") {
-				e.components[compTrim] = src
-				e.components[pref] = src
-			} else {
-				e.bladePages[pref] = src
-				e.isBladePage[pref] = true
-			}
-			e.mu.Unlock()
-			return src, true, nil
+			return cacheAndReturn(pref, rawBytes, cleanFull)
 		}
+	}
+
+	if slugFull, slugPref, slugBytes, slugOK := resolveThemeSlugInDiskRoot(rootDir, realRoot, norm); slugOK {
+		return cacheAndReturn(slugPref, slugBytes, slugFull)
+	}
+
+	if !devReload && !hasOptSources {
+		e.mu.Lock()
+		if !e.devReload && e.rootDir == rootDir {
+			if _, exists := e.cachedFileRevs[norm]; !exists {
+				e.cachedFileRevs[norm] = "__MISS__"
+			}
+		}
+		e.mu.Unlock()
 	}
 
 	return "", false, nil
@@ -444,6 +577,7 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 		logicalView = "inline"
 	}
 
+	src = StripThemeStyleBlocks(src)
 	// Mask fenced/inline Markdown code spans inside @markdown...@endmarkdown and <x-markdown>...</x-markdown>
 	// with same-length space/newline padding so literal {{ ... }} and @directives inside code blocks are ignored
 	// while preserving exact 1-based line and column offsets.
@@ -711,7 +845,7 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 			continue
 		}
 		switch strings.ToLower(name) {
-		case "media", "supports", "container", "keyframes", "layer", "font-face", "charset", "property":
+		case "media", "supports", "container", "keyframes", "layer", "font-face", "charset", "property", "scope", "starting-style", "view-transition", "page", "counter-style", "font-palette-values":
 			continue
 		}
 
@@ -1517,15 +1651,27 @@ func toExportedMap(v any) map[string]any {
 // IsomorphicEligibilityReport summarizes whether a canonical view and its transitive dependency graph
 // are eligible for browser compilation/hydration.
 type IsomorphicEligibilityReport struct {
-	View       string               `json:"view"`
-	Eligible   bool                 `json:"eligible"`
-	ServerOnly bool                 `json:"serverOnly"`
-	Reason     string               `json:"reason,omitempty"`
-	Revision   string               `json:"revision,omitempty"`
-	Layout     string               `json:"layout,omitempty"`
-	Partials   []string             `json:"partials,omitempty"`
-	Components []string             `json:"components,omitempty"`
-	Diagnostic *ViewDiagnosticError `json:"diagnostic,omitempty"`
+	View            string               `json:"view"`
+	Eligible        bool                 `json:"eligible"`
+	ServerOnly      bool                 `json:"serverOnly"`
+	ShellOnlyLayout bool                 `json:"shellOnlyLayout,omitempty"`
+	Reason          string               `json:"reason,omitempty"`
+	Revision        string               `json:"revision,omitempty"`
+	Layout          string               `json:"layout,omitempty"`
+	Partials        []string             `json:"partials,omitempty"`
+	Components      []string             `json:"components,omitempty"`
+	Diagnostic      *ViewDiagnosticError `json:"diagnostic,omitempty"`
+}
+
+func isDocumentShellLayout(layoutRef, layoutSrc string) bool {
+	norm := strings.ToLower(NormalizeLogicalViewName(layoutRef))
+	if norm == "layouts/theme" || norm == "theme/layout" || strings.HasPrefix(norm, "layouts/themes/") || strings.HasPrefix(norm, "themes/") {
+		return true
+	}
+	lowerSrc := strings.ToLower(layoutSrc)
+	hasDocShell := strings.Contains(lowerSrc, "<!doctype") || strings.Contains(lowerSrc, "<html")
+	hasOutlet := strings.Contains(layoutSrc, "@spaOutlet") || strings.Contains(layoutSrc, "@outlet") || strings.Contains(lowerSrc, "data-raw-spa-outlet") || strings.Contains(lowerSrc, "data-sdspa-outlet")
+	return hasDocShell && hasOutlet
 }
 
 // InspectIsomorphicEligibility inspects a view and all transitive layouts, partials, and components
@@ -1583,6 +1729,7 @@ func (e *Engine) InspectIsomorphicEligibility(viewName string) (*IsomorphicEligi
 	partialSet := make(map[string]bool)
 	compSet := make(map[string]bool)
 	var layoutName string
+	shellOnlyLayout := false
 	visited := make(map[string]bool)
 
 	var walkDeps func(curView, curSrc string) (*IsomorphicEligibilityReport, error)
@@ -1616,6 +1763,19 @@ func (e *Engine) InspectIsomorphicEligibility(viewName string) (*IsomorphicEligi
 				if err := ValidateBladeTemplate(lRef, lSrc, "browser"); err != nil {
 					var diag *ViewDiagnosticError
 					if errors.As(err, &diag) && diag.Code == DiagServerOnlyDirective {
+						// Outer document-shell layouts (e.g. layouts/themes/* or shells with @spaOutlet + @liveScripts)
+						// render on the server while the page's @section('content') / partials / components remain
+						// eligible for browser hydration inside the outlet.
+						if isDocumentShellLayout(lRef, lSrc) && (diag.Directive == "liveScripts" || diag.Directive == "rawgoLiveScripts") {
+							if sErr := ValidateBladeTemplate(lRef, lSrc, "server"); sErr != nil {
+								return nil, sErr
+							}
+							shellOnlyLayout = true
+							if layoutName == "" {
+								layoutName = lRef
+							}
+							continue
+						}
 						return &IsomorphicEligibilityReport{
 							View:       normView,
 							Eligible:   false,
@@ -1631,6 +1791,12 @@ func (e *Engine) InspectIsomorphicEligibility(viewName string) (*IsomorphicEligi
 				}
 				if rep, err := walkDeps(lRef, lSrc); rep != nil || err != nil {
 					return rep, err
+				}
+			} else if NormalizeLogicalViewName(lRef) == "layouts/theme" || NormalizeLogicalViewName(lRef) == "theme/layout" {
+				// Dynamic active-theme alias resolved at request time via RenderOptions.DynamicThemes
+				shellOnlyLayout = true
+				if layoutName == "" {
+					layoutName = lRef
 				}
 			}
 		}
@@ -1753,13 +1919,14 @@ func (e *Engine) InspectIsomorphicEligibility(viewName string) (*IsomorphicEligi
 	sort.Strings(compList)
 
 	return &IsomorphicEligibilityReport{
-		View:       normView,
-		Eligible:   true,
-		ServerOnly: false,
-		Revision:   rev,
-		Layout:     layoutName,
-		Partials:   partialList,
-		Components: compList,
+		View:            normView,
+		Eligible:        true,
+		ServerOnly:      false,
+		ShellOnlyLayout: shellOnlyLayout,
+		Revision:        rev,
+		Layout:          layoutName,
+		Partials:        partialList,
+		Components:      compList,
 	}, nil
 }
 
@@ -1788,7 +1955,7 @@ func (e *Engine) BuildBrowserViewArtifact(viewName string, state any, explicitAl
 	normView := elig.View
 	rootSrc, _ := e.lookupBladeView(viewName)
 	var layoutSrc string
-	if elig.Layout != "" {
+	if elig.Layout != "" && !elig.ShellOnlyLayout {
 		layoutSrc, _ = e.lookupBladeView(elig.Layout)
 	}
 	partials := make(map[string]string, len(elig.Partials))
@@ -1924,6 +2091,32 @@ func (e *Engine) BuildViewManifest() (*ViewManifest, error) {
 				return nil
 			}
 			logical := NormalizeLogicalViewName(filepath.ToSlash(rel))
+			if ValidateLogicalViewName(logical) == nil {
+				candidates[logical] = true
+			}
+			return nil
+		})
+	}
+
+	for _, layer := range e.ViewSources() {
+		if layer.FS == nil {
+			continue
+		}
+		_ = fs.WalkDir(layer.FS, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			name := d.Name()
+			if strings.HasPrefix(name, ".") && rel != "." {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() || !hasSupportedViewExtension(name) {
+				return nil
+			}
+			logical := NormalizeLogicalViewName(rel)
 			if ValidateLogicalViewName(logical) == nil {
 				candidates[logical] = true
 			}

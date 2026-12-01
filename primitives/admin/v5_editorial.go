@@ -515,19 +515,20 @@ type ContentStatusCounts struct {
 
 // ContentListQuery specifies status-tab, discrete filters, search, sorting, and pagination for CMS list tables.
 type ContentListQuery struct {
-	TenantID      string `json:"tenant_id,omitempty"`
-	ContentType   string `json:"content_type"`
-	Status        string `json:"status,omitempty"` // ""/"all" (non-trash), "mine", "published", "draft", "in_review"/"pending", "scheduled", "archived", "trash"
-	CurrentUserID string `json:"current_user_id,omitempty"`
-	AuthorID      string `json:"author_id,omitempty"`
-	TermID        string `json:"term_id,omitempty"`
-	Month         string `json:"month,omitempty"` // YYYY-MM
-	Locale        string `json:"locale,omitempty"`
-	Search        string `json:"search,omitempty"`
-	SortField     string `json:"sort_field,omitempty"` // title | author | date | comments | menu_order
-	SortDesc      bool   `json:"sort_desc"`
-	Page          int    `json:"page"`
-	PerPage       int    `json:"per_page"`
+	TenantID      string            `json:"tenant_id,omitempty"`
+	ContentType   string            `json:"content_type"`
+	Status        string            `json:"status,omitempty"` // ""/"all" (non-trash), "mine", "published", "draft", "in_review"/"pending", "scheduled", "archived", "trash"
+	CurrentUserID string            `json:"current_user_id,omitempty"`
+	AuthorID      string            `json:"author_id,omitempty"`
+	TermID        string            `json:"term_id,omitempty"`
+	Month         string            `json:"month,omitempty"` // YYYY-MM
+	Locale        string            `json:"locale,omitempty"`
+	FieldFilters  map[string]string `json:"field_filters,omitempty"`
+	Search        string            `json:"search,omitempty"`
+	SortField     string            `json:"sort_field,omitempty"` // title | author | date | comments | menu_order | acf:<field_name>
+	SortDesc      bool              `json:"sort_desc"`
+	Page          int               `json:"page"`
+	PerPage       int               `json:"per_page"`
 }
 
 // ContentListResult holds paginated CMS items, tab counts, comment counts, and available date-filter months.
@@ -573,6 +574,7 @@ func (p *Panel) QueryContent(pr *Principal, q ContentListQuery) ContentListResul
 	commentCounts := make(map[string]int)
 	authorNames := make(map[string]string)
 
+	matchSite := p.contentSiteMatcher(tid)
 	p.cms.mu.RLock()
 	for _, u := range p.cms.Users {
 		if u.DisplayName != "" {
@@ -582,7 +584,7 @@ func (p *Panel) QueryContent(pr *Principal, q ContentListQuery) ContentListResul
 		}
 	}
 	for _, cm := range p.cms.Comments {
-		if (tid == "" || cm.TenantID == "" || cm.TenantID == tid) && (cm.Status == "approved" || cm.Status == "pending") {
+		if matchSite(cm.TenantID) && (cm.Status == "approved" || cm.Status == "pending") {
 			commentCounts[cm.ContentID]++
 		}
 	}
@@ -592,7 +594,7 @@ func (p *Panel) QueryContent(pr *Principal, q ContentListQuery) ContentListResul
 		if cType != "" && it.Type != cType {
 			continue
 		}
-		if tid != "" && it.TenantID != "" && it.TenantID != tid {
+		if !matchSite(it.TenantID) {
 			continue
 		}
 		if it.Visibility == "private" && !canReadPrivate && (curUID == "" || it.AuthorID != curUID) {
@@ -664,6 +666,9 @@ func (p *Panel) QueryContent(pr *Principal, q ContentListQuery) ContentListResul
 		if locFlt != "" && it.Locale != locFlt && (it.Translations == nil || it.Translations[locFlt].Title == "") {
 			continue
 		}
+		if len(q.FieldFilters) > 0 && !contentMatchesACFFieldFilters(it, q.FieldFilters) {
+			continue
+		}
 		if needle != "" && !contentMatchesSearch(it, needle) {
 			continue
 		}
@@ -689,15 +694,18 @@ func (p *Panel) QueryContent(pr *Principal, q ContentListQuery) ContentListResul
 			return a.Sticky
 		}
 		cmp := 0
-		switch sortField {
-		case "title":
+		switch {
+		case sortField == "title":
 			cmp = strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title))
-		case "author":
+		case sortField == "author":
 			cmp = strings.Compare(strings.ToLower(a.AuthorID), strings.ToLower(b.AuthorID))
-		case "comments":
+		case sortField == "comments":
 			cmp = commentCounts[a.ID] - commentCounts[b.ID]
-		case "menu_order":
+		case sortField == "menu_order":
 			cmp = a.MenuOrder - b.MenuOrder
+		case strings.HasPrefix(sortField, "acf:"):
+			fk := strings.TrimPrefix(sortField, "acf:")
+			cmp = compareACFFieldValues(a.Fields[fk], b.Fields[fk])
 		default:
 			if a.UpdatedAt.Before(b.UpdatedAt) {
 				cmp = -1
@@ -762,23 +770,32 @@ func contentMatchesSearch(it ContentItem, needle string) bool {
 			return true
 		}
 	}
+	if len(it.Fields) > 0 && acfValueContainsNeedle(it.Fields, needle) {
+		return true
+	}
 	return false
 }
 
 // QuickEditInput carries fields editable inline from a CMS list row without opening Block Studio.
 type QuickEditInput struct {
-	Title         string   `json:"title,omitempty"`
-	Slug          string   `json:"slug,omitempty"`
-	Status        string   `json:"status,omitempty"`
-	Visibility    string   `json:"visibility,omitempty"`
-	Password      string   `json:"password,omitempty"`
-	Sticky        *bool    `json:"sticky,omitempty"`
-	CommentStatus string   `json:"comment_status,omitempty"`
-	AuthorID      string   `json:"author_id,omitempty"`
-	ParentID      *string  `json:"parent_id,omitempty"`
-	MenuOrder     *int     `json:"menu_order,omitempty"`
-	TermIDs       []string `json:"term_ids,omitempty"`
-	ReplaceTerms  bool     `json:"replace_terms,omitempty"`
+	Title           string         `json:"title,omitempty"`
+	Slug            string         `json:"slug,omitempty"`
+	Date            string         `json:"date,omitempty"`
+	Status          string         `json:"status,omitempty"`
+	Visibility      string         `json:"visibility,omitempty"`
+	Password        string         `json:"password,omitempty"`
+	Sticky          *bool          `json:"sticky,omitempty"`
+	CommentStatus   string         `json:"comment_status,omitempty"`
+	AuthorID        string         `json:"author_id,omitempty"`
+	ParentID        *string        `json:"parent_id,omitempty"`
+	MenuOrder       *int           `json:"menu_order,omitempty"`
+	PageTemplate    string         `json:"page_template,omitempty"`
+	HasPageTemplate bool           `json:"has_page_template,omitempty"`
+	TermIDs         []string       `json:"term_ids,omitempty"`
+	ReplaceTerms    bool           `json:"replace_terms,omitempty"`
+	TagNames        string         `json:"tag_names,omitempty"`
+	HasTagNames     bool           `json:"has_tag_names,omitempty"`
+	Fields          map[string]any `json:"fields,omitempty"`
 }
 
 // QuickUpdateContent performs an inline WordPress-style Quick Edit on an existing ContentItem.
@@ -855,6 +872,16 @@ func (p *Panel) QuickUpdateContent(ctx context.Context, pr *Principal, contentTy
 		pwHash = ""
 	}
 
+	var coercedQuickACF map[string]any
+	if len(in.Fields) > 0 {
+		coercedQuickACF = p.prepareQuickOrBulkACFFields(ctx, pr, ct.Slug, existing.TenantID, in.Fields)
+	}
+	var resolvedTagIDs []string
+	if in.HasTagNames {
+		resolvedTagIDs = p.resolveOrCreateTagTermIDs(existing.TenantID, in.TagNames)
+	}
+	parsedDate, hasParsedDate := parseQuickEditDate(in.Date)
+
 	now := time.Now().UTC()
 	p.cms.mu.Lock()
 	cur, stillExists := p.cms.Content[id]
@@ -870,9 +897,18 @@ func (p *Panel) QuickUpdateContent(ctx context.Context, pr *Principal, contentTy
 			return ContentItem{}, ve
 		}
 	}
+	if in.ParentID != nil && strings.TrimSpace(*in.ParentID) != "" && wouldCreateParentCycle(p.cms.Content, cur.ID, *in.ParentID) {
+		p.cms.mu.Unlock()
+		ve := &ValidationError{}
+		ve.Add("parent_id", "Cannot assign a descendant or the item itself as parent")
+		return ContentItem{}, ve
+	}
 	prev := cur
 	prevRevs := slices.Clone(p.cms.Revisions[id])
 
+	if cur.Status == StatusPublished && cur.Slug != "" && cur.Slug != slug {
+		cur.Fields = appendOldSlugToFields(cur.Fields, cur.Slug, slug)
+	}
 	cur.Title = title
 	cur.Slug = slug
 	cur.Visibility = vis
@@ -895,8 +931,58 @@ func (p *Panel) QuickUpdateContent(ctx context.Context, pr *Principal, contentTy
 	if in.MenuOrder != nil {
 		cur.MenuOrder = *in.MenuOrder
 	}
-	if in.ReplaceTerms {
+	if in.HasPageTemplate {
+		if cur.Fields == nil {
+			cur.Fields = make(Record)
+		}
+		if strings.TrimSpace(in.PageTemplate) == "" {
+			delete(cur.Fields, "page_template")
+		} else {
+			cur.Fields["page_template"] = strings.TrimSpace(in.PageTemplate)
+		}
+	}
+	if in.ReplaceTerms && in.HasTagNames {
+		var merged []string
+		for _, tidItem := range in.TermIDs {
+			if tm, ok := p.cms.Terms[tidItem]; ok && tm.Taxonomy == "tag" {
+				continue
+			}
+			if tidItem != "" && !slices.Contains(merged, tidItem) {
+				merged = append(merged, tidItem)
+			}
+		}
+		for _, tagID := range resolvedTagIDs {
+			if tagID != "" && !slices.Contains(merged, tagID) {
+				merged = append(merged, tagID)
+			}
+		}
+		cur.TermIDs = merged
+	} else if in.HasTagNames {
+		var merged []string
+		for _, tidItem := range cur.TermIDs {
+			if tm, ok := p.cms.Terms[tidItem]; ok && tm.Taxonomy == "tag" {
+				continue
+			}
+			if tidItem != "" && !slices.Contains(merged, tidItem) {
+				merged = append(merged, tidItem)
+			}
+		}
+		for _, tagID := range resolvedTagIDs {
+			if tagID != "" && !slices.Contains(merged, tagID) {
+				merged = append(merged, tagID)
+			}
+		}
+		cur.TermIDs = merged
+	} else if in.ReplaceTerms {
 		cur.TermIDs = slices.Clone(in.TermIDs)
+	}
+	if len(coercedQuickACF) > 0 {
+		if cur.Fields == nil {
+			cur.Fields = make(Record)
+		}
+		for k, v := range coercedQuickACF {
+			cur.Fields[k] = v
+		}
 	}
 	if targetStatus != cur.Status {
 		if targetStatus == StatusPublished && cur.PublishedAt == nil {
@@ -904,6 +990,16 @@ func (p *Panel) QuickUpdateContent(ctx context.Context, pr *Principal, contentTy
 			cur.PublishAt = nil
 		}
 		cur.Status = targetStatus
+	}
+	if hasParsedDate {
+		dt := parsedDate
+		if cur.Status == StatusScheduled {
+			cur.PublishAt = &dt
+		} else if cur.Status == StatusPublished {
+			cur.PublishedAt = &dt
+		} else {
+			cur.CreatedAt = dt
+		}
 	}
 	cur.CurrentRevision++
 	cur.UpdatedAt = now
@@ -942,13 +1038,18 @@ func (p *Panel) QuickUpdateContent(ctx context.Context, pr *Principal, contentTy
 
 // BulkEditInput describes a WordPress-style bulk list action or multi-field Bulk Edit across selected IDs.
 type BulkEditInput struct {
-	Action        string   `json:"action"` // trash | restore | delete_permanently | publish | draft | in_review | bulk_edit
-	IDs           []string `json:"ids"`
-	Status        string   `json:"status,omitempty"`         // Optional for bulk_edit ("", "no_change", "published", "draft", "in_review")
-	AuthorID      string   `json:"author_id,omitempty"`      // Optional for bulk_edit
-	CommentStatus string   `json:"comment_status,omitempty"` // "" | "open" | "closed"
-	Sticky        string   `json:"sticky,omitempty"`         // "" | "sticky" | "unsticky"
-	AddTermIDs    []string `json:"add_term_ids,omitempty"`   // Appends categories/tags without wiping existing terms
+	Action        string         `json:"action"` // trash | restore | delete_permanently | publish | draft | in_review | bulk_edit
+	IDs           []string       `json:"ids"`
+	Status        string         `json:"status,omitempty"`         // Optional for bulk_edit ("", "no_change", "published", "draft", "in_review", "private")
+	Visibility    string         `json:"visibility,omitempty"`     // Optional for bulk_edit ("", "public", "private")
+	AuthorID      string         `json:"author_id,omitempty"`      // Optional for bulk_edit
+	CommentStatus string         `json:"comment_status,omitempty"` // "" | "open" | "closed"
+	Sticky        string         `json:"sticky,omitempty"`         // "" | "sticky" | "unsticky"
+	ParentID      *string        `json:"parent_id,omitempty"`      // Optional for hierarchical bulk_edit
+	PageTemplate  string         `json:"page_template,omitempty"`  // Optional for page/CPT bulk_edit ("__no_change__" = skip)
+	AddTermIDs    []string       `json:"add_term_ids,omitempty"`   // Appends categories/tags without wiping existing terms
+	TagNames      string         `json:"tag_names,omitempty"`      // Appends comma-separated tags without wiping existing terms
+	Fields        map[string]any `json:"fields,omitempty"`         // Optional BulkEditable ACF fields
 }
 
 // BulkContentAction authorizes all target items up-front and executes a batch editorial operation.
@@ -1018,8 +1119,10 @@ func (p *Panel) BulkContentAction(ctx context.Context, pr *Principal, contentTyp
 			}
 		case "bulk_edit":
 			targetSt := ex.Status
-			if in.Status != "" && in.Status != "no_change" {
+			if in.Status != "" && in.Status != "no_change" && in.Status != "private" {
 				targetSt = ContentStatus(in.Status)
+			} else if in.Status == "private" && ex.Status == StatusDraft {
+				targetSt = StatusPublished
 			}
 			if err := p.checkContentAuthz(ctx, pr, "cms.save", ct, ex, targetSt, in.AuthorID); err != nil {
 				return 0, err
@@ -1032,6 +1135,11 @@ func (p *Panel) BulkContentAction(ctx context.Context, pr *Principal, contentTyp
 		default:
 			return 0, fmt.Errorf("admin: unsupported bulk action %q", act)
 		}
+	}
+
+	var bulkExtraTagIDs []string
+	if act == "bulk_edit" && strings.TrimSpace(in.TagNames) != "" {
+		bulkExtraTagIDs = p.resolveOrCreateTagTermIDs(tid, in.TagNames)
 	}
 
 	affected := 0
@@ -1065,26 +1173,50 @@ func (p *Panel) BulkContentAction(ctx context.Context, pr *Principal, contentTyp
 			qe := QuickEditInput{
 				AuthorID:      in.AuthorID,
 				CommentStatus: in.CommentStatus,
+				Visibility:    in.Visibility,
+				ParentID:      in.ParentID,
 			}
-			if in.Status != "" && in.Status != "no_change" {
+			if in.Status == "private" {
+				qe.Visibility = "private"
+				if it.Status == StatusDraft {
+					qe.Status = string(StatusPublished)
+				}
+			} else if in.Status != "" && in.Status != "no_change" {
 				qe.Status = in.Status
 			}
-			if in.Sticky == "sticky" {
+			if in.PageTemplate != "" && in.PageTemplate != "__no_change__" {
+				if in.PageTemplate == "__default__" {
+					qe.PageTemplate = ""
+				} else {
+					qe.PageTemplate = in.PageTemplate
+				}
+				qe.HasPageTemplate = true
+			}
+			if in.Sticky == "sticky" || in.Sticky == "true" {
 				t := true
 				qe.Sticky = &t
-			} else if in.Sticky == "unsticky" {
+			} else if in.Sticky == "unsticky" || in.Sticky == "false" {
 				f := false
 				qe.Sticky = &f
 			}
-			if len(in.AddTermIDs) > 0 {
+			addIDs := slices.Clone(in.AddTermIDs)
+			for _, xid := range bulkExtraTagIDs {
+				if xid != "" && !slices.Contains(addIDs, xid) {
+					addIDs = append(addIDs, xid)
+				}
+			}
+			if len(addIDs) > 0 {
 				merged := slices.Clone(it.TermIDs)
-				for _, tidAdd := range in.AddTermIDs {
+				for _, tidAdd := range addIDs {
 					if tidAdd != "" && !slices.Contains(merged, tidAdd) {
 						merged = append(merged, tidAdd)
 					}
 				}
 				qe.TermIDs = merged
 				qe.ReplaceTerms = true
+			}
+			if len(in.Fields) > 0 {
+				qe.Fields = in.Fields
 			}
 			if _, err := p.QuickUpdateContent(ctx, pr, ct.Slug, it.ID, qe); err != nil {
 				return affected, err
@@ -1206,7 +1338,9 @@ func (p *Panel) StartScheduler(ctx context.Context, interval time.Duration) <-ch
 	}
 
 	// Run synchronous catch-up recovery pass before returning so restart recovery is deterministic.
-	_, _ = p.PublishDueScheduled(ctx, sysPr, time.Now().UTC())
+	nowBoot := time.Now().UTC()
+	_, _ = p.PublishDueScheduled(ctx, sysPr, nowBoot)
+	_ = p.TickDueCronEvents(ctx, "", nowBoot)
 
 	go func() {
 		defer close(done)
@@ -1217,7 +1351,9 @@ func (p *Panel) StartScheduler(ctx context.Context, interval time.Duration) <-ch
 			case <-ctx.Done():
 				return
 			case tickNow := <-ticker.C:
-				_, _ = p.PublishDueScheduled(ctx, sysPr, tickNow.UTC())
+				utcNow := tickNow.UTC()
+				_, _ = p.PublishDueScheduled(ctx, sysPr, utcNow)
+				_ = p.TickDueCronEvents(ctx, "", utcNow)
 			}
 		}
 	}()

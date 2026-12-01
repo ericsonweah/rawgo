@@ -12,40 +12,76 @@ import (
 )
 
 type dashboardV5Data struct {
-	PostCounts      ContentStatusCounts
-	PageCounts      ContentStatusCounts
-	CommentCounts   CommentStatusCounts
-	MediaCount      int
-	UserCount       int
-	ActiveTheme     ThemeSpec
-	MyRecentDrafts  []ContentItem
-	ScheduledSoon   []ContentItem
-	RecentPublished []ContentItem
-	RecentComments  []Comment
-	SiteHealth      *SiteHealthReport
-	HiddenWidgets   []string
-	CanEditPosts    bool
-	CanModerateCmts bool
+	SiteTitle               string
+	Timezone                string
+	PostCounts              ContentStatusCounts
+	PageCounts              ContentStatusCounts
+	CommentCounts           CommentStatusCounts
+	MediaCount              int
+	UserCount               int
+	ActiveTheme             ThemeSpec
+	MyRecentDrafts          []ContentItem
+	ScheduledSoon           []ContentItem
+	RecentPublished         []ContentItem
+	RecentComments          []Comment
+	SiteHealth              *SiteHealthReport
+	HiddenWidgets           []string
+	WelcomeDismissed        bool
+	CanEditPosts            bool
+	CanModerateCmts         bool
+	CanManageOptions        bool
+	DiscourageSearchEngines bool
 }
 
 type cmsEditorV5Extras struct {
-	CustomBlockTypes []string
-	PreviewLinks     map[string]string
-	DirectPreviewURL string
-	ActiveDiff       *RevisionDiff
-	Locales          []LocaleSpec
-	ActiveLocale     string
-	DefaultLocale    string
-	Autosave         *ContentAutosave
-	Conflict         *EditConflictError
-	Authors          []UserAccount
-	ParentOptions    []ContentItem
-	CanPublish       bool
-	CanEditOthers    bool
-	AutosaveSec      int
-	SiteBaseURL      string
-	ClassicMode      bool
-	FullscreenMode   bool
+	CustomBlockTypes          []string
+	Patterns                  []BlockPatternSpec
+	PreviewLinks              map[string]string
+	DirectPreviewURL          string
+	ActiveDiff                *RevisionDiff
+	Locales                   []LocaleSpec
+	ActiveLocale              string
+	DefaultLocale             string
+	Autosave                  *ContentAutosave
+	Conflict                  *EditConflictError
+	Authors                   []UserAccount
+	ParentOptions             []ContentItem
+	CanPublish                bool
+	CanEditOthers             bool
+	AutosaveSec               int
+	SiteBaseURL               string
+	ClassicMode               bool
+	FullscreenMode            bool
+	Taxonomies                []TaxonomySpec
+	FieldGroups               []FieldGroupSpec
+	AllContent                []ContentItem
+	Principal                 *Principal
+	ActiveLock                *ContentEditLock
+	LockHeldByOther           bool
+	HideOnScreen              map[string]bool
+	HiddenMetaBoxes           map[string]bool
+	ReservedFieldKeys         map[string]bool
+	TemplateOptions           []FieldOption
+	PermalinkBase             string
+	PermalinkSlug             string
+	AfterTitleMetaBoxesHTML   string
+	NormalMetaBoxesHTML       string
+	AdvancedMetaBoxesHTML     string
+	SideMetaBoxesHTML         string
+	InspectorTabMetaBoxesHTML string
+	ModalDrawerMetaBoxesHTML  string
+}
+
+type cmsListV7Extras struct {
+	Taxonomies      []TaxonomySpec
+	ACFColumns      []ACFFieldSpec
+	ACFQuickEdit    []ACFFieldSpec
+	ACFBulkEdit     []ACFFieldSpec
+	ParentOptions   []FieldOption
+	TemplateOptions []FieldOption
+	ContentTitles   map[string]string
+	ActiveLocks     map[string]ContentEditLock
+	CurrentUserID   string
 }
 
 func truncateRunes(s string, maxLen int) string {
@@ -69,6 +105,7 @@ func renderDashboardV5Body(prefix string, widgets []WidgetData, searchHits []Sea
 	}
 	var b strings.Builder
 	b.WriteString(`<h1>Dashboard</h1><hr class="wp-header-end">`)
+	b.WriteString(renderWPWelcomePanelHTML(prefix, csrfToken, d.SiteTitle, d.WelcomeDismissed))
 
 	if query != "" {
 		b.WriteString(`<div class="postbox">`)
@@ -113,119 +150,11 @@ func renderDashboardV5Body(prefix string, widgets []WidgetData, searchHits []Sea
 	}
 
 	if !isHidden("at_a_glance") {
-		postsTotal := d.PostCounts.Published
-		if postsTotal == 0 {
-			postsTotal = d.PostCounts.All
-		}
-		pagesTotal := d.PageCounts.Published
-		if pagesTotal == 0 {
-			pagesTotal = d.PageCounts.All
-		}
-		cmtsTotal := d.CommentCounts.All
-		cmtsPending := d.CommentCounts.Pending
-		postWord := "Posts"
-		if postsTotal == 1 {
-			postWord = "Post"
-		}
-		pageWord := "Pages"
-		if pagesTotal == 1 {
-			pageWord = "Page"
-		}
-		cmtWord := "Comments"
-		if cmtsTotal == 1 {
-			cmtWord = "Comment"
-		}
-		modWord := "Comments in moderation"
-		if cmtsPending == 1 {
-			modWord = "Comment in moderation"
-		}
-
-		b.WriteString(`<div id="dashboard_right_now" class="postbox">`)
-		b.WriteString(renderPostboxHeader("At a Glance"))
-		b.WriteString(`<div class="inside"><ul class="rg-glance-grid">`)
-		fmt.Fprintf(&b, `<li>%s <a href="%s/cms/post">%d %s</a></li>`, wpMenuSVG("post"), html.EscapeString(prefix), postsTotal, postWord)
-		fmt.Fprintf(&b, `<li>%s <a href="%s/cms/page">%d %s</a></li>`, wpMenuSVG("page"), html.EscapeString(prefix), pagesTotal, pageWord)
-		fmt.Fprintf(&b, `<li>%s <a href="%s/comments">%d %s</a></li>`, wpMenuSVG("comments"), html.EscapeString(prefix), cmtsTotal, cmtWord)
-		fmt.Fprintf(&b, `<li>%s <a href="%s/comments?status=pending">%d %s</a></li>`, wpMenuSVG("comments"), html.EscapeString(prefix), cmtsPending, modWord)
-		b.WriteString(`</ul>`)
-		themeTitle := d.ActiveTheme.Title
-		if themeTitle == "" {
-			themeTitle = "Default Editorial"
-		}
-		fmt.Fprintf(&b, `<p class="rg-glance-footer">RawGo Admin running <a href="%s/themes">%s</a> theme.</p>`,
-			html.EscapeString(prefix), html.EscapeString(themeTitle))
-		b.WriteString(`</div></div>`)
+		b.WriteString(renderDashboardAtAGlanceV19HTML(prefix, d))
 	}
 
 	if !isHidden("activity") {
-		b.WriteString(`<div id="dashboard_activity" class="postbox">`)
-		b.WriteString(renderPostboxHeader("Activity"))
-		b.WriteString(`<div class="inside">`)
-		if len(d.ScheduledSoon) > 0 {
-			b.WriteString(`<div id="future-posts" class="activity-block"><h3>Publishing Soon</h3><ul>`)
-			for _, it := range d.ScheduledSoon {
-				ts := ""
-				if it.PublishAt != nil {
-					ts = it.PublishAt.Format("Jan 2, 2006, 15:04")
-				}
-				fmt.Fprintf(&b, `<li><span>%s</span><a href="%s/cms/%s/%s">%s</a></li>`,
-					html.EscapeString(ts), html.EscapeString(prefix), url.PathEscape(it.Type), url.PathEscape(it.ID), html.EscapeString(it.Title))
-			}
-			b.WriteString(`</ul></div>`)
-		}
-		if len(d.RecentPublished) > 0 {
-			b.WriteString(`<div id="published-posts" class="activity-block"><h3>Recently Published</h3><ul>`)
-			for _, it := range d.RecentPublished {
-				ts := it.UpdatedAt.Format("Nov 2, 15:04")
-				if it.PublishedAt != nil {
-					ts = it.PublishedAt.Format("Nov 2, 15:04")
-				}
-				fmt.Fprintf(&b, `<li><span>%s</span><a href="%s/cms/%s/%s">%s</a></li>`,
-					html.EscapeString(ts), html.EscapeString(prefix), url.PathEscape(it.Type), url.PathEscape(it.ID), html.EscapeString(it.Title))
-			}
-			b.WriteString(`</ul></div>`)
-		}
-		if len(d.RecentComments) > 0 {
-			b.WriteString(`<div id="latest-comments" class="activity-block"><h3>Recent Comments</h3><div id="the-comment-list">`)
-			for _, c := range d.RecentComments {
-				cls := "comment-item"
-				pendingTag := ""
-				if c.Status == "pending" {
-					cls += " unapproved"
-					pendingTag = ` <span class="post-state">[Pending]</span>`
-				}
-				fmt.Fprintf(&b, `<div class="%s"><div class="comment-avatar">%s</div><div>`, cls, wpMenuSVG("avatar"))
-				fmt.Fprintf(&b, `<p class="comment-meta">From <strong>%s</strong> on <a href="%s/cms/%s/%s">%s</a>%s</p>`,
-					html.EscapeString(c.AuthorName), html.EscapeString(prefix), url.PathEscape(c.ContentType), url.PathEscape(c.ContentID), html.EscapeString(c.ContentTitle), pendingTag)
-				fmt.Fprintf(&b, `<blockquote class="comment-excerpt">%s</blockquote>`, html.EscapeString(truncateRunes(c.Body, 140)))
-				if d.CanModerateCmts {
-					b.WriteString(`<div class="row-actions">`)
-					if c.Status != "approved" {
-						fmt.Fprintf(&b, `<form method="post" action="%s/comments/%s/moderate" class="inline-form"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="action" value="approved"><input type="hidden" name="return_to" value="%s"><button type="submit" class="button-link">Approve</button></form> | `,
-							html.EscapeString(prefix), url.PathEscape(c.ID), html.EscapeString(csrfToken), html.EscapeString(prefix))
-					} else {
-						fmt.Fprintf(&b, `<form method="post" action="%s/comments/%s/moderate" class="inline-form"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="action" value="pending"><input type="hidden" name="return_to" value="%s"><button type="submit" class="button-link">Unapprove</button></form> | `,
-							html.EscapeString(prefix), url.PathEscape(c.ID), html.EscapeString(csrfToken), html.EscapeString(prefix))
-					}
-					fmt.Fprintf(&b, `<a href="%s/comments?edit=%s">Edit</a> | `, html.EscapeString(prefix), url.QueryEscape(c.ID))
-					fmt.Fprintf(&b, `<span class="spam"><form method="post" action="%s/comments/%s/moderate" class="inline-form"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="action" value="spam"><input type="hidden" name="return_to" value="%s"><button type="submit" class="button-link">Spam</button></form></span> | `,
-						html.EscapeString(prefix), url.PathEscape(c.ID), html.EscapeString(csrfToken), html.EscapeString(prefix))
-					fmt.Fprintf(&b, `<span class="trash"><form method="post" action="%s/comments/%s/moderate" class="inline-form"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="action" value="trash"><input type="hidden" name="return_to" value="%s"><button type="submit" class="button-link">Trash</button></form></span>`,
-						html.EscapeString(prefix), url.PathEscape(c.ID), html.EscapeString(csrfToken), html.EscapeString(prefix))
-					b.WriteString(`</div>`)
-				}
-				b.WriteString(`</div></div>`)
-			}
-			b.WriteString(`</div>`)
-			fmt.Fprintf(&b, `<ul class="subsubsub"><li><a href="%s/comments" class="current">All <span class="count">(%d)</span></a> | </li><li><a href="%s/comments?status=pending">Pending <span class="count">(%d)</span></a> | </li><li><a href="%s/comments?status=approved">Approved <span class="count">(%d)</span></a> | </li><li><a href="%s/comments?status=spam">Spam <span class="count">(%d)</span></a> | </li><li><a href="%s/comments?status=trash">Trash <span class="count">(%d)</span></a></li></ul><div class="clear"></div>`,
-				html.EscapeString(prefix), d.CommentCounts.All,
-				html.EscapeString(prefix), d.CommentCounts.Pending,
-				html.EscapeString(prefix), d.CommentCounts.Approved,
-				html.EscapeString(prefix), d.CommentCounts.Spam,
-				html.EscapeString(prefix), d.CommentCounts.Trash)
-			b.WriteString(`</div>`)
-		}
-		b.WriteString(`</div></div>`)
+		b.WriteString(renderDashboardActivityV19HTML(prefix, csrfToken, d))
 	}
 	b.WriteString(`</div>`)
 
@@ -253,6 +182,10 @@ func renderDashboardV5Body(prefix string, widgets []WidgetData, searchHits []Sea
 			b.WriteString(`</ul></div>`)
 		}
 		b.WriteString(`</div></div>`)
+	}
+
+	if !isHidden("events_news") {
+		b.WriteString(renderWPEventsAndNewsPostboxHTML(prefix))
 	}
 
 	if !isHidden("kpi_cards") {
@@ -319,6 +252,11 @@ func buildCMSListURL(base string, q ContentListQuery, overrides map[string]strin
 	if q.PerPage > 0 && q.PerPage != 20 {
 		vals.Set("per_page", strconv.Itoa(q.PerPage))
 	}
+	for fk, fv := range q.FieldFilters {
+		if fv != "" {
+			vals.Set("acf_"+fk, fv)
+		}
+	}
 	for k, v := range overrides {
 		if v == "" {
 			vals.Del(k)
@@ -345,7 +283,12 @@ func renderCMSListV5Body(
 	canPublish bool,
 	canDelete bool,
 	csrfToken string,
+	v7Extras ...cmsListV7Extras,
 ) string {
+	var v7 cmsListV7Extras
+	if len(v7Extras) > 0 {
+		v7 = v7Extras[0]
+	}
 	base := prefix + "/cms/" + ct.Slug
 	sing := singularName(ct.SingularTitle, ct.Title)
 	colHidden := func(c string) bool { return slices.Contains(hiddenCols, c) }
@@ -415,14 +358,14 @@ func renderCMSListV5Body(
 	b.WriteString(`</ul>`)
 
 	// Right-floated .search-box
-	fmt.Fprintf(&b, `<form method="get" action="%s"><p class="search-box">`, html.EscapeString(base))
+	fmt.Fprintf(&b, `<search><form method="get" action="%s" data-rg-reactive-search="true"><p class="search-box">`, html.EscapeString(base))
 	if q.Status != "" {
 		fmt.Fprintf(&b, `<input type="hidden" name="status" value="%s">`, html.EscapeString(q.Status))
 	}
 	fmt.Fprintf(&b, `<label class="screen-reader-text" for="post-search-input">Search %s:</label>`, html.EscapeString(ct.Title))
 	fmt.Fprintf(&b, `<input type="search" id="post-search-input" name="q" value="%s">`, html.EscapeString(q.Search))
 	fmt.Fprintf(&b, `<button type="submit" id="search-submit" class="button">Search %s</button>`, html.EscapeString(ct.Title))
-	b.WriteString(`</p></form>`)
+	b.WriteString(`</p></form></search>`)
 
 	isTrashView := strings.EqualFold(q.Status, "trash")
 
@@ -448,7 +391,7 @@ func renderCMSListV5Body(
 	}
 
 	if !isTrashView {
-		fmt.Fprintf(&b, `<form method="get" action="%s" class="actions">`, html.EscapeString(base))
+		fmt.Fprintf(&b, `<form method="get" action="%s" class="actions" data-rg-reactive-filter="true">`, html.EscapeString(base))
 		if q.Status != "" {
 			fmt.Fprintf(&b, `<input type="hidden" name="status" value="%s">`, html.EscapeString(q.Status))
 		}
@@ -475,6 +418,36 @@ func renderCMSListV5Body(
 			}
 			b.WriteString(`</select>`)
 		}
+		for _, af := range v7.ACFColumns {
+			if !af.Filterable {
+				continue
+			}
+			curFlt := ""
+			if q.FieldFilters != nil {
+				curFlt = q.FieldFilters[af.Name]
+			}
+			fltID := "acf-filter-" + af.Name
+			fmt.Fprintf(&b, `<label for="%s" class="screen-reader-text">Filter by %s</label><select id="%s" name="acf_%s"><option value="">All %s</option>`,
+				html.EscapeString(fltID), html.EscapeString(af.Label), html.EscapeString(fltID), html.EscapeString(af.Name), html.EscapeString(af.Label))
+			if af.Type == ACFTrueFalse {
+				for _, pair := range [][2]string{{"1", "Yes"}, {"0", "No"}} {
+					sel := ""
+					if curFlt == pair[0] {
+						sel = " selected"
+					}
+					fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`, pair[0], sel, pair[1])
+				}
+			} else {
+				for _, ch := range af.Choices {
+					sel := ""
+					if curFlt == ch.Value {
+						sel = " selected"
+					}
+					fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`, html.EscapeString(ch.Value), sel, html.EscapeString(ch.Label))
+				}
+			}
+			b.WriteString(`</select>`)
+		}
 		b.WriteString(`<button type="submit" id="post-query-submit" class="button">Filter</button></form>`)
 	}
 	b.WriteString(`</div>`)
@@ -485,29 +458,7 @@ func renderCMSListV5Body(
 
 	// Bulk Edit panel (revealed when Bulk actions == "edit")
 	if !isTrashView {
-		b.WriteString(`<div id="rg-bulk-edit-panel" class="rg-bulk-edit-panel" hidden><div class="inline-edit-wrapper">`)
-		b.WriteString(`<div class="inline-edit-col"><div class="inline-edit-legend">BULK EDIT</div>`)
-		b.WriteString(`<label><span>Status</span><select form="rg-cms-bulk-form" name="bulk_status"><option value="">— No Change —</option><option value="draft">Draft</option><option value="in_review">Pending Review</option>`)
-		if canPublish {
-			b.WriteString(`<option value="published">Published</option>`)
-		}
-		b.WriteString(`</select></label>`)
-		if len(authors) > 0 {
-			b.WriteString(`<label><span>Author</span><select form="rg-cms-bulk-form" name="bulk_author_id"><option value="">— No Change —</option>`)
-			for _, u := range authors {
-				fmt.Fprintf(&b, `<option value="%s">%s</option>`, html.EscapeString(u.ID), html.EscapeString(u.Username))
-			}
-			b.WriteString(`</select></label>`)
-		}
-		b.WriteString(`</div><div class="inline-edit-col"><div class="inline-edit-legend">Categories</div><ul class="cat-checklist">`)
-		for _, tm := range categories {
-			fmt.Fprintf(&b, `<li><label class="inline-check-label"><input form="rg-cms-bulk-form" type="checkbox" name="bulk_term_ids" value="%s"> %s</label></li>`,
-				html.EscapeString(tm.ID), html.EscapeString(tm.Name))
-		}
-		b.WriteString(`</ul></div><div class="inline-edit-col"><div class="inline-edit-legend">Discussion &amp; Sticky</div>`)
-		b.WriteString(`<label><span>Comments</span><select form="rg-cms-bulk-form" name="bulk_comment_status"><option value="">— No Change —</option><option value="open">Allow</option><option value="closed">Do not allow</option></select></label>`)
-		b.WriteString(`<label><span>Sticky</span><select form="rg-cms-bulk-form" name="bulk_sticky"><option value="">— No Change —</option><option value="true">Sticky</option><option value="false">Not Sticky</option></select></label>`)
-		b.WriteString(`</div><div class="inline-edit-save submit"><button type="button" class="button" data-rg-close-bulk-edit="rg-bulk-edit-panel">Cancel</button><button type="submit" form="rg-cms-bulk-form" class="button button-primary">Update</button></div></div></div>`)
+		b.WriteString(renderV16BulkEditPanelHTML(ct, categories, authors, canPublish, v7))
 	}
 
 	activeSort := strings.ToLower(strings.TrimSpace(q.SortField))
@@ -520,6 +471,12 @@ func renderCMSListV5Body(
 	showTags := !colHidden("terms") && ct.Slug == "post"
 	showComments := !colHidden("comments")
 	showDate := !colHidden("date")
+	var visibleACFCols []ACFFieldSpec
+	for _, af := range v7.ACFColumns {
+		if !colHidden("acf:" + af.Name) {
+			visibleACFCols = append(visibleACFCols, af)
+		}
+	}
 
 	writeTableHeaders := func(isTfoot bool) {
 		b.WriteString(`<tr>`)
@@ -535,7 +492,8 @@ func renderCMSListV5Body(
 			stateCls := "sortable desc"
 			isSorted := (colKey == "title" && activeSort == "title") ||
 				(colKey == "comments" && activeSort == "comments") ||
-				(colKey == "date" && activeSort == "date")
+				(colKey == "date" && activeSort == "date") ||
+				(strings.HasPrefix(colKey, "acf:") && activeSort == colKey)
 			if isSorted {
 				if q.SortDesc {
 					stateCls = "sorted desc"
@@ -564,10 +522,22 @@ func renderCMSListV5Body(
 			b.WriteString(`<th scope="col" class="manage-column column-author">Author</th>`)
 		}
 		if showCats {
-			b.WriteString(`<th scope="col" class="manage-column column-categories">Categories</th>`)
+			catHdr := "Categories"
+			if ct.Slug != "post" {
+				catHdr = "Taxonomies"
+			}
+			fmt.Fprintf(&b, `<th scope="col" class="manage-column column-categories">%s</th>`, catHdr)
 		}
 		if showTags {
 			b.WriteString(`<th scope="col" class="manage-column column-tags">Tags</th>`)
+		}
+		for _, af := range visibleACFCols {
+			if af.Sortable {
+				writeSortable("acf:"+af.Name, html.EscapeString(af.Label), "column-acf column-acf-"+html.EscapeString(af.Name))
+			} else {
+				fmt.Fprintf(&b, `<th scope="col" class="manage-column column-acf column-acf-%s">%s</th>`,
+					html.EscapeString(af.Name), html.EscapeString(af.Label))
+			}
 		}
 		if showComments {
 			writeSortable("comments", wpMenuSVG("comments")+`<span class="screen-reader-text">Comments</span>`, "column-comments num")
@@ -582,7 +552,7 @@ func renderCMSListV5Body(
 	writeTableHeaders(false)
 	b.WriteString(`</thead><tbody id="the-list">`)
 
-	colCount := 2
+	colCount := 2 + len(visibleACFCols)
 	if showAuthor {
 		colCount++
 	}
@@ -606,11 +576,18 @@ func renderCMSListV5Body(
 	for _, it := range res.Items {
 		editHref := base + "/" + url.PathEscape(it.ID)
 		qeRowID := "qe-" + it.ID
-		fmt.Fprintf(&b, `<tr id="post-%s">`, html.EscapeString(it.ID))
+		fmt.Fprintf(&b, `<tr id="post-%s" data-live-key="post-%s" data-rg-content-row="%s:%s">`,
+			html.EscapeString(it.ID), html.EscapeString(it.ID), html.EscapeString(ct.Slug), html.EscapeString(it.ID))
 		fmt.Fprintf(&b, `<th scope="row" class="check-column"><input type="checkbox" class="rg-cms-row-check" form="rg-cms-bulk-form" name="ids" value="%s" aria-label="Select %s"></th>`,
 			html.EscapeString(it.ID), html.EscapeString(it.Title))
 
-		b.WriteString(`<td class="title column-title has-row-actions column-primary"><strong>`)
+		b.WriteString(`<td class="title column-title has-row-actions column-primary">`)
+		if lk, hasLk := v7.ActiveLocks[it.ID]; hasLk && lk.UserID != v7.CurrentUserID {
+			fmt.Fprintf(&b, `<div class="locked-info" data-rg-lock-indicator="true"><span class="locked-text">%s is currently editing</span></div>`, html.EscapeString(lk.UserName))
+		} else {
+			b.WriteString(`<div class="locked-info" data-rg-lock-indicator="true" hidden><span class="locked-text"></span></div>`)
+		}
+		b.WriteString(`<strong>`)
 		if isTrashView {
 			b.WriteString(html.EscapeString(it.Title))
 		} else {
@@ -705,6 +682,14 @@ func renderCMSListV5Body(
 				fmt.Fprintf(&b, `<td class="tags column-tags" data-colname="Tags">%s</td>`, strings.Join(tagLinks, ", "))
 			}
 		}
+		for _, af := range visibleACFCols {
+			var fVal any
+			if it.Fields != nil {
+				fVal = it.Fields[af.Name]
+			}
+			fmt.Fprintf(&b, `<td class="column-acf column-acf-%s" data-colname="%s">%s</td>`,
+				html.EscapeString(af.Name), html.EscapeString(af.Label), formatACFListTableCellHTML(prefix, af, fVal, v7.ContentTitles))
+		}
 		if showComments {
 			cmtCnt := 0
 			if res.CommentCounts != nil {
@@ -737,82 +722,7 @@ func renderCMSListV5Body(
 
 		// Inline Quick Edit row (tr.inline-edit-row)
 		if !isTrashView {
-			fmt.Fprintf(&b, `<tr id="%s" class="inline-edit-row" data-parent-row="post-%s" hidden><td colspan="%d">`, html.EscapeString(qeRowID), html.EscapeString(it.ID), colCount)
-			fmt.Fprintf(&b, `<form method="post" action="%s/%s/quick-edit" class="inline-edit-wrapper">`, html.EscapeString(base), url.PathEscape(it.ID))
-			fmt.Fprintf(&b, `<input type="hidden" name="_csrf" value="%s"><input type="hidden" name="replace_terms" value="true">`, html.EscapeString(csrfToken))
-
-			// Left column
-			b.WriteString(`<div class="inline-edit-col"><fieldset><legend class="inline-edit-legend">QUICK EDIT</legend>`)
-			fmt.Fprintf(&b, `<label><span>Title</span><input type="text" name="title" value="%s" required></label>`, html.EscapeString(it.Title))
-			fmt.Fprintf(&b, `<label><span>Slug</span><input type="text" name="slug" value="%s"></label>`, html.EscapeString(it.Slug))
-			if len(authors) > 0 {
-				b.WriteString(`<label><span>Author</span><select name="author_id">`)
-				for _, u := range authors {
-					sel := ""
-					if u.ID == it.AuthorID {
-						sel = " selected"
-					}
-					fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`, html.EscapeString(u.ID), sel, html.EscapeString(u.Username))
-				}
-				b.WriteString(`</select></label>`)
-			}
-			b.WriteString(`<label><span>Visibility</span><select name="visibility">`)
-			for _, vis := range []string{"public", "private", "password"} {
-				sel := ""
-				if it.Visibility == vis || (it.Visibility == "" && vis == "public") {
-					sel = " selected"
-				}
-				fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`, vis, sel, vis)
-			}
-			b.WriteString(`</select></label></fieldset></div>`)
-
-			// Center column: Categories checklist
-			b.WriteString(`<div class="inline-edit-col"><fieldset><legend class="inline-edit-legend">Categories</legend><ul class="cat-checklist">`)
-			for _, tm := range terms {
-				chk := ""
-				if slices.Contains(it.TermIDs, tm.ID) {
-					chk = " checked"
-				}
-				fmt.Fprintf(&b, `<li><label class="inline-check-label"><input type="checkbox" name="term_ids" value="%s"%s> %s</label></li>`,
-					html.EscapeString(tm.ID), chk, html.EscapeString(tm.Name))
-			}
-			b.WriteString(`</ul></fieldset></div>`)
-
-			// Right column: Comments, Status, Sticky
-			b.WriteString(`<div class="inline-edit-col"><fieldset><legend class="inline-edit-legend">Status &amp; Discussion</legend>`)
-			cmtChk := " checked"
-			if it.CommentStatus == "closed" {
-				cmtChk = ""
-			}
-			fmt.Fprintf(&b, `<label class="inline-check-label"><input type="checkbox" name="comment_status" value="open"%s> Allow Comments</label><br>`, cmtChk)
-			b.WriteString(`<label><span>Status</span><select name="status">`)
-			stOpts := [][2]string{{"draft", "Draft"}, {"in_review", "Pending Review"}}
-			if canPublish {
-				stOpts = append(stOpts, [2]string{"published", "Published"}, [2]string{"scheduled", "Scheduled"})
-			}
-			for _, pair := range stOpts {
-				sel := ""
-				if string(it.Status) == pair[0] {
-					sel = " selected"
-				}
-				fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`, pair[0], sel, pair[1])
-			}
-			b.WriteString(`</select></label>`)
-			if ct.Slug == "post" {
-				stChk := ""
-				if it.Sticky {
-					stChk = " checked"
-				}
-				fmt.Fprintf(&b, `<label class="inline-check-label"><input type="checkbox" name="sticky" value="true"%s> Make this post sticky</label>`, stChk)
-			}
-			if ct.Hierarchical {
-				fmt.Fprintf(&b, `<label><span>Order</span><input type="number" class="small-text" name="menu_order" value="%d"></label>`, it.MenuOrder)
-			}
-			b.WriteString(`</fieldset></div>`)
-
-			fmt.Fprintf(&b, `<div class="inline-edit-save submit"><button type="button" class="button" data-rg-quick-edit-cancel="%s">Cancel</button><button type="submit" class="button button-primary">Update</button></div>`,
-				html.EscapeString(qeRowID))
-			b.WriteString(`</form></td></tr>`)
+			b.WriteString(renderV16QuickEditRowHTML(base, ct, it, qeRowID, colCount, categories, tags, authors, canPublish, csrfToken, v7))
 		}
 	}
 
@@ -820,7 +730,9 @@ func renderCMSListV5Body(
 	writeTableHeaders(true)
 	b.WriteString(`</tfoot></table>`)
 
-	b.WriteString(`<div class="tablenav bottom"><div class="tablenav-left"></div>`)
+	b.WriteString(`<div class="tablenav bottom"><div class="tablenav-left">`)
+	b.WriteString(renderV16BottomTablenavBulkActions(isTrashView, canDelete))
+	b.WriteString(`</div>`)
 	renderTablenavPagination(&b, res.Total, res.Page, res.TotalPages, func(pg int) string {
 		return buildCMSListURL(base, q, map[string]string{"page": strconv.Itoa(pg)})
 	})
@@ -890,8 +802,16 @@ func renderCMSEditorV5BodyClean(
 	collabAttr string,
 	ivSec int,
 ) string {
+	lockAttrs := ""
+	if !isCreate && item.ID != "" {
+		lockAttrs = fmt.Sprintf(` data-rg-lock-type="%s" data-rg-lock-id="%s"`, html.EscapeString(ct.Slug), html.EscapeString(item.ID))
+	}
 	var b strings.Builder
-	b.WriteString(`<div class="rg-gutenberg-shell" data-rg-gutenberg="true">`)
+	fmt.Fprintf(&b, `<div class="rg-gutenberg-shell" data-rg-gutenberg="true"%s>`, lockAttrs)
+	if ext.LockHeldByOther && ext.ActiveLock != nil {
+		fmt.Fprintf(&b, `<div class="notice notice-warning rg-post-locked-banner" role="status" data-rg-lock-banner="true"><p><strong>%s</strong> is currently editing this %s. Saving may trigger an edit conflict unless you take over.</p><form method="post" action="%s/%s/take-over" class="inline-form"><input type="hidden" name="_csrf" value="%s"><button type="submit" class="button button-primary button-small">Take Over</button></form></div>`,
+			html.EscapeString(ext.ActiveLock.UserName), html.EscapeString(strings.ToLower(sing)), html.EscapeString(cmsBase), url.PathEscape(item.ID), html.EscapeString(csrfToken))
+	}
 
 	// 1. Top 60px Gutenberg Header Bar
 	b.WriteString(`<header class="rg-gb-header"><div class="rg-gb-header-left">`)
@@ -963,11 +883,13 @@ func renderCMSEditorV5BodyClean(
 	b.WriteString(`<aside id="rg-gb-secondary-sidebar" class="rg-gb-secondary-sidebar" aria-label="Block library and document overview" hidden>`)
 	b.WriteString(`<div id="rg-gb-pane-inserter" data-rg-gb-pane="inserter">`)
 	b.WriteString(`<div class="rg-gb-panel-tabs" role="tablist" aria-label="Block inserter tabs">`)
-	b.WriteString(`<button type="button" class="rg-gb-tab" role="tab" aria-selected="true">Blocks</button>`)
-	b.WriteString(`<button type="button" class="rg-gb-tab" role="tab" aria-selected="false">Patterns</button>`)
-	b.WriteString(`<button type="button" class="rg-gb-tab" role="tab" aria-selected="false">Media</button>`)
+	b.WriteString(`<button type="button" class="rg-gb-tab" role="tab" data-rg-gb-inserter-tab="blocks" aria-selected="true">Blocks</button>`)
+	b.WriteString(`<button type="button" class="rg-gb-tab" role="tab" data-rg-gb-inserter-tab="patterns" aria-selected="false">Patterns</button>`)
+	b.WriteString(`<button type="button" class="rg-gb-tab" role="tab" data-rg-gb-inserter-tab="media" aria-selected="false">Media</button>`)
 	fmt.Fprintf(&b, `<button type="button" class="rg-gb-icon-btn rg-gb-panel-close" data-rg-gb-close-secondary="true" aria-label="Close block inserter">%s</button>`, gbIconSVG("close"))
 	b.WriteString(`</div>`)
+
+	b.WriteString(`<div role="tabpanel" data-rg-gb-inserter-body="blocks">`)
 	b.WriteString(`<div class="rg-gb-inserter-search"><input type="search" id="rg-gb-inserter-filter" placeholder="Search" aria-label="Search blocks"></div>`)
 	b.WriteString(`<div class="rg-gb-inserter-section-title">Text</div><div class="rg-gb-block-grid">`)
 	for _, blk := range [][3]string{
@@ -996,6 +918,33 @@ func renderCMSEditorV5BodyClean(
 	}
 	b.WriteString(`</div></div>`)
 
+	patterns := ext.Patterns
+	if len(patterns) == 0 {
+		patterns = DefaultBlockPatterns()
+	}
+	b.WriteString(`<div role="tabpanel" data-rg-gb-inserter-body="patterns" hidden><div class="rg-gb-pattern-list">`)
+	for _, pat := range patterns {
+		patJSON, _ := json.Marshal(pat.Blocks)
+		fmt.Fprintf(&b, `<button type="button" class="rg-gb-pattern-card" data-rg-insert-pattern="%s" data-rg-pattern-blocks="%s"><strong>%s</strong><span>%s</span></button>`,
+			html.EscapeString(pat.Slug), html.EscapeString(string(patJSON)), html.EscapeString(pat.Title), html.EscapeString(pat.Description))
+	}
+	b.WriteString(`</div></div>`)
+
+	b.WriteString(`<div role="tabpanel" data-rg-gb-inserter-body="media" hidden><div class="rg-gb-pattern-list">`)
+	if len(media) == 0 {
+		b.WriteString(`<p class="description">No media uploaded yet.</p>`)
+	}
+	for _, m := range media {
+		lbl := m.Title
+		if lbl == "" {
+			lbl = m.Filename
+		}
+		imgBlockJSON, _ := json.Marshal([]ContentBlock{{Type: "image", URL: m.URL, Alt: m.AltText, Caption: m.Caption}})
+		fmt.Fprintf(&b, `<button type="button" class="rg-gb-pattern-card" data-rg-insert-pattern="media-%s" data-rg-pattern-blocks="%s"><strong>%s</strong><span>%s</span></button>`,
+			html.EscapeString(m.ID), html.EscapeString(string(imgBlockJSON)), html.EscapeString(lbl), html.EscapeString(m.MIMEType))
+	}
+	b.WriteString(`</div></div></div>`)
+
 	b.WriteString(`<div id="rg-gb-pane-overview" data-rg-gb-pane="overview" hidden>`)
 	b.WriteString(`<div class="rg-gb-panel-tabs" role="tablist" aria-label="Document Overview">`)
 	b.WriteString(`<button type="button" class="rg-gb-tab" role="tab" data-rg-gb-overview-tab="listview" aria-selected="true">List View</button>`)
@@ -1011,12 +960,14 @@ func renderCMSEditorV5BodyClean(
 	if ext.Autosave != nil && ext.Conflict == nil {
 		restoreAction := cmsBase + "/autosave/restore"
 		discardAction := cmsBase + "/autosave/discard"
+		viewDiffLink := ""
 		if !isCreate && item.ID != "" {
 			restoreAction = fmt.Sprintf("%s/%s/autosave/restore", cmsBase, url.PathEscape(item.ID))
 			discardAction = fmt.Sprintf("%s/%s/autosave/discard", cmsBase, url.PathEscape(item.ID))
+			viewDiffLink = fmt.Sprintf(`<a class="button button-small" href="%s/%s/revisions?autosave=1">View the autosave</a> `, html.EscapeString(cmsBase), url.PathEscape(item.ID))
 		}
 		b.WriteString(`<div class="notice notice-warning" role="alert"><p>`)
-		fmt.Fprintf(&b, `There is a <strong>newer autosave</strong> of this entry (%s). `, html.EscapeString(ext.Autosave.UpdatedAt.Format(time.RFC3339)))
+		fmt.Fprintf(&b, `There is a <strong>newer autosave</strong> of this entry (%s). %s`, html.EscapeString(ext.Autosave.UpdatedAt.Format(time.RFC3339)), viewDiffLink)
 		fmt.Fprintf(&b, `<form method="post" action="%s" class="inline-form"><input type="hidden" name="_csrf" value="%s"><button type="submit" class="button button-small button-primary">Restore Autosave</button></form> `,
 			html.EscapeString(restoreAction), html.EscapeString(csrfToken))
 		fmt.Fprintf(&b, `<form method="post" action="%s" class="inline-form"><input type="hidden" name="_csrf" value="%s"><button type="submit" class="button button-small">Dismiss</button></form>`,
@@ -1055,13 +1006,30 @@ func renderCMSEditorV5BodyClean(
 		b.WriteString(`<input type="hidden" name="force_overwrite" value="true">`)
 	}
 
+	titlePlaceholder := firstNonEmpty(ct.TitlePlaceholder, "Add title")
+	hideScreen := ext.HideOnScreen
+	if hideScreen == nil {
+		hideScreen = map[string]bool{}
+	}
+
 	b.WriteString(`<div class="rg-gb-writing-flow">`)
 	titleInvalid := ` aria-invalid="false"`
 	if verr != nil && len(verr.Errors["title"]) > 0 {
 		titleInvalid = ` aria-invalid="true"`
 	}
-	fmt.Fprintf(&b, `<label class="screen-reader-text" for="cms-title">Title</label><input id="cms-title" class="rg-gb-title-input" type="text" name="title" value="%s" placeholder="Add title" required%s>`,
-		html.EscapeString(item.Title), titleInvalid)
+	fmt.Fprintf(&b, `<label class="screen-reader-text" for="cms-title">Title</label><input id="cms-title" class="rg-gb-title-input" type="text" name="title" value="%s" placeholder="%s" required%s>`,
+		html.EscapeString(item.Title), html.EscapeString(titlePlaceholder), titleInvalid)
+	if ext.PermalinkBase != "" {
+		b.WriteString(renderPermalinkSlugBarV20HTML(ext.PermalinkBase, ext.PermalinkSlug, ext.DirectPreviewURL, sing, !isCreate && item.Status == StatusPublished))
+	}
+
+	afterTitleHTML := ext.AfterTitleMetaBoxesHTML
+	if afterTitleHTML == "" && len(ext.FieldGroups) > 0 {
+		afterTitleHTML = renderACFFieldGroupsForPositionHTML(ext.FieldGroups, "acf_after_title", item.Fields, verr, ext.Principal, media, terms, ext.AllContent, ext.Authors, "rg-cms-editor-form")
+	}
+	if afterTitleHTML != "" {
+		b.WriteString(afterTitleHTML)
+	}
 
 	// Floating 48px Contextual Block Toolbar
 	b.WriteString(`<div id="rg-gb-contextual-toolbar" class="rg-gb-block-toolbar" role="toolbar" aria-label="Block tools" hidden>`)
@@ -1078,10 +1046,34 @@ func renderCMSEditorV5BodyClean(
 	b.WriteString(`<button type="button" class="rg-gb-toolbar-btn button-link-delete" data-rg-toolbar-act="remove" aria-label="Remove block">Remove</button>`)
 	b.WriteString(`</div></div>`)
 
-	if ct.SupportsBlocks {
-		fmt.Fprintf(&b, `<div data-rg-block-composer="true" data-target="rg-blocks-json" data-rg-custom-blocks="%s"></div>`, html.EscapeString(customCSV))
+	if ct.SupportsBlocks && !hideScreen["the_content"] {
+		lockAttr := ""
+		if ct.TemplateLock != "" {
+			lockAttr = fmt.Sprintf(` data-rg-template-lock="%s"`, html.EscapeString(ct.TemplateLock))
+		}
+		fmt.Fprintf(&b, `<div data-rg-block-composer="true" data-target="rg-blocks-json" data-rg-custom-blocks="%s"%s></div>`, html.EscapeString(customCSV), lockAttr)
 		fmt.Fprintf(&b, `<label class="screen-reader-text" for="rg-blocks-json">Blocks JSON</label><textarea id="rg-blocks-json" name="blocks_json" rows="8" hidden>%s</textarea>`,
 			html.EscapeString(blocksJSON))
+	} else if ct.SupportsBlocks {
+		fmt.Fprintf(&b, `<textarea id="rg-blocks-json" name="blocks_json" rows="2" hidden>%s</textarea>`, html.EscapeString(blocksJSON))
+	}
+	normalBoxes := ext.NormalMetaBoxesHTML
+	if normalBoxes == "" && len(ext.FieldGroups) > 0 {
+		normalBoxes = renderACFFieldGroupsForPositionHTML(ext.FieldGroups, "normal", item.Fields, verr, ext.Principal, media, terms, ext.AllContent, ext.Authors, "rg-cms-editor-form")
+	}
+	if normalBoxes != "" || ext.AdvancedMetaBoxesHTML != "" {
+		b.WriteString(`<div class="rg-gb-metaboxes metabox-holder" data-rg-acf-metabox-area="normal">`)
+		b.WriteString(normalBoxes)
+		b.WriteString(ext.AdvancedMetaBoxesHTML)
+		b.WriteString(`</div>`)
+	}
+	if !hideScreen["custom_fields"] && !(ext.HiddenMetaBoxes != nil && ext.HiddenMetaBoxes["postcustom"]) {
+		b.WriteString(`<div class="rg-gb-metaboxes metabox-holder">`)
+		b.WriteString(renderPostCustomFieldsMetaBoxV20HTML(ct, ext.FieldGroups, ext.ReservedFieldKeys, item.Fields, "rg-cms-editor-form"))
+		b.WriteString(`</div>`)
+	}
+	if ext.ModalDrawerMetaBoxesHTML != "" {
+		b.WriteString(`<p><button type="button" class="button" data-rg-open-media-picker="rg-acf-modal-drawer">Open Extended Fields Drawer</button></p>`)
 	}
 	b.WriteString(`</div></form></div>`)
 
@@ -1089,18 +1081,26 @@ func renderCMSEditorV5BodyClean(
 	b.WriteString(`<aside id="rg-gb-inspector" class="rg-gb-inspector" aria-label="Editor settings">`)
 
 	// Pre-Publish Drawer (slides over inspector when Publish clicked)
+	preVis := editorVisibilitySummaryLabel(item, ct.Slug == "post")
+	prePub := "Immediately"
+	if item.PublishAt != nil {
+		prePub = item.PublishAt.UTC().Format("Jan 2, 2006 @ 15:04")
+	}
 	b.WriteString(`<div id="rg-gb-prepublish-panel" hidden>`)
 	b.WriteString(`<div class="rg-gb-summary"><div class="rg-gb-summary-head"><strong>Are you ready to publish?</strong></div>`)
 	b.WriteString(`<p class="description">Double-check your settings before publishing.</p>`)
-	b.WriteString(`<p><strong>Visibility:</strong> Public</p><p><strong>Publish:</strong> Immediately</p>`)
+	fmt.Fprintf(&b, `<p><strong>Visibility:</strong> %s</p><p><strong>Publish:</strong> %s</p>`, html.EscapeString(preVis), html.EscapeString(prePub))
 	b.WriteString(`<div class="actions"><button type="submit" form="rg-cms-editor-form" name="_intent" value="publish" class="rg-gb-publish-btn">Publish</button> <button type="button" class="button" data-rg-gb-close-prepublish="true">Cancel</button></div>`)
 	b.WriteString(`</div></div>`)
 
-	// Main Inspector Tabs (Post / Block)
+	// Main Inspector Tabs (Post / Block / Optional Dedicated Fields Tab)
 	b.WriteString(`<div id="rg-gb-inspector-main">`)
 	b.WriteString(`<div class="rg-gb-panel-tabs" role="tablist" aria-label="Settings tabs">`)
 	fmt.Fprintf(&b, `<button type="button" class="rg-gb-tab" role="tab" data-rg-gb-inspector-tab="document" aria-selected="true">%s</button>`, html.EscapeString(sing))
 	b.WriteString(`<button type="button" class="rg-gb-tab" role="tab" data-rg-gb-inspector-tab="block" aria-selected="false">Block</button>`)
+	if ext.InspectorTabMetaBoxesHTML != "" {
+		b.WriteString(`<button type="button" class="rg-gb-tab" role="tab" data-rg-gb-inspector-tab="fields" aria-selected="false">Fields</button>`)
+	}
 	fmt.Fprintf(&b, `<button type="button" class="rg-gb-icon-btn rg-gb-panel-close" data-rg-gb-toggle="inspector" aria-label="Close settings">%s</button>`, gbIconSVG("close"))
 	b.WriteString(`</div>`)
 
@@ -1111,12 +1111,14 @@ func renderCMSEditorV5BodyClean(
 
 	// Featured Image button
 	fmt.Fprintf(&b, `<input type="hidden" form="rg-cms-editor-form" id="rg-featured-media-input" name="featured_media_id" value="%s">`, html.EscapeString(item.FeaturedMediaID))
-	b.WriteString(`<div id="rg-featured-preview" class="description">`)
-	if item.FeaturedMediaID != "" {
-		fmt.Fprintf(&b, `Featured Media: <code>%s</code>`, html.EscapeString(item.FeaturedMediaID))
+	if !hideScreen["featured_image"] {
+		b.WriteString(`<div id="rg-featured-preview" class="description">`)
+		if item.FeaturedMediaID != "" {
+			fmt.Fprintf(&b, `Featured Media: <code>%s</code>`, html.EscapeString(item.FeaturedMediaID))
+		}
+		b.WriteString(`</div>`)
+		b.WriteString(`<button type="button" class="rg-gb-featured-btn" data-rg-open-media-picker="rg-featured-picker-dialog">Set featured image</button>`)
 	}
-	b.WriteString(`</div>`)
-	b.WriteString(`<button type="button" class="rg-gb-featured-btn" data-rg-open-media-picker="rg-featured-picker-dialog">Set featured image</button>`)
 
 	if item.Excerpt != "" {
 		fmt.Fprintf(&b, `<p class="description">%s</p>`, html.EscapeString(truncateRunes(item.Excerpt, 120)))
@@ -1129,6 +1131,11 @@ func renderCMSEditorV5BodyClean(
 	}
 	b.WriteString(`<dt><label for="gb-status">Status</label></dt><dd><select form="rg-cms-editor-form" id="gb-status" name="status">`)
 	stChoices := [][2]string{{"draft", "Draft"}, {"in_review", "Pending Review"}}
+	for _, cs := range ct.CustomStatuses {
+		if cs.Slug != "" {
+			stChoices = append(stChoices, [2]string{cs.Slug, firstNonEmpty(cs.Label, cs.Slug)})
+		}
+	}
 	if ext.CanPublish {
 		stChoices = append(stChoices, [2]string{"published", "Published"}, [2]string{"scheduled", "Scheduled"})
 	}
@@ -1137,7 +1144,7 @@ func renderCMSEditorV5BodyClean(
 		if curStatus == st[0] {
 			sel = " selected"
 		}
-		fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`, st[0], sel, st[1])
+		fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`, html.EscapeString(st[0]), sel, html.EscapeString(st[1]))
 	}
 	b.WriteString(`</select></dd>`)
 
@@ -1162,8 +1169,10 @@ func renderCMSEditorV5BodyClean(
 	}
 	b.WriteString(`</select></dd>`)
 
-	fmt.Fprintf(&b, `<dt><label for="cms-slug">Slug</label></dt><dd><input form="rg-cms-editor-form" id="cms-slug" type="text" name="slug" value="%s" placeholder="auto-generated"></dd>`,
-		html.EscapeString(item.Slug))
+	if !hideScreen["slug"] {
+		fmt.Fprintf(&b, `<dt><label for="cms-slug">Slug</label></dt><dd><input form="rg-cms-editor-form" id="cms-slug" type="text" name="slug" value="%s" placeholder="auto-generated"></dd>`,
+			html.EscapeString(item.Slug))
+	}
 
 	if ext.CanEditOthers && len(ext.Authors) > 0 {
 		b.WriteString(`<dt><label for="gb-author">Author</label></dt><dd><select form="rg-cms-editor-form" id="gb-author" name="author_id">`)
@@ -1181,14 +1190,39 @@ func renderCMSEditorV5BodyClean(
 		b.WriteString(`</select></dd>`)
 	}
 
-	cmtOpen := item.CommentStatus != "closed"
-	b.WriteString(`<dt><label for="gb-comments">Discussion</label></dt><dd><select form="rg-cms-editor-form" id="gb-comments" name="comment_status">`)
-	if cmtOpen {
-		b.WriteString(`<option value="open" selected>Open</option><option value="closed">Closed</option>`)
-	} else {
-		b.WriteString(`<option value="open">Open</option><option value="closed" selected>Closed</option>`)
+	if !hideScreen["discussion"] {
+		cmtOpen := item.CommentStatus != "closed"
+		b.WriteString(`<dt><label for="gb-comments">Discussion</label></dt><dd><select form="rg-cms-editor-form" id="gb-comments" name="comment_status">`)
+		if cmtOpen {
+			b.WriteString(`<option value="open" selected>Open</option><option value="closed">Closed</option>`)
+		} else {
+			b.WriteString(`<option value="open">Open</option><option value="closed" selected>Closed</option>`)
+		}
+		b.WriteString(`</select></dd>`)
+		if ct.Slug == "post" {
+			pingOpen := ItemPingStatus(item, "open") != "closed"
+			b.WriteString(`<dt><label for="gb-pings">Pingbacks</label></dt><dd><select form="rg-cms-editor-form" id="gb-pings" name="ping_status">`)
+			if pingOpen {
+				b.WriteString(`<option value="open" selected>Allow</option><option value="closed">Closed</option>`)
+			} else {
+				b.WriteString(`<option value="open">Allow</option><option value="closed" selected>Closed</option>`)
+			}
+			b.WriteString(`</select></dd>`)
+		}
 	}
-	b.WriteString(`</select></dd></dl>`)
+	if ct.Slug == "post" && !hideScreen["formatdiv"] {
+		curFmt := PostFormatOf(item)
+		b.WriteString(`<dt><label for="gb-post-format">Format</label></dt><dd><select form="rg-cms-editor-form" id="gb-post-format" name="post_format">`)
+		for _, pf := range StandardPostFormats() {
+			sel := ""
+			if pf.Slug == curFmt {
+				sel = " selected"
+			}
+			fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`, html.EscapeString(pf.Slug), sel, html.EscapeString(pf.Label))
+		}
+		b.WriteString(`</select></dd>`)
+	}
+	b.WriteString(`</dl>`)
 
 	pwHidden := " hidden"
 	if vis == "password" {
@@ -1226,37 +1260,88 @@ func renderCMSEditorV5BodyClean(
 	b.WriteString(`</div>`)
 
 	// Collapsible Inspector Accordions
-	if ct.Slug != "page" && len(terms) > 0 {
-		b.WriteString(`<details class="rg-gb-accordion" open><summary>Categories</summary><div class="rg-gb-accordion-body"><ul class="cat-checklist">`)
-		for _, tm := range terms {
-			if tm.Taxonomy == "tag" {
-				continue
+	if !hideScreen["categories"] {
+		if ct.Slug != "page" && len(terms) > 0 {
+			b.WriteString(`<details class="rg-gb-accordion" open><summary>Categories</summary><div class="rg-gb-accordion-body"><ul class="cat-checklist">`)
+			for _, tm := range terms {
+				if tm.Taxonomy == "tag" {
+					continue
+				}
+				// Skip custom taxonomies rendered below
+				isCustomTx := false
+				for _, tx := range ext.Taxonomies {
+					if tx.Slug != "category" && tx.Slug != "tag" && tx.Slug == tm.Taxonomy {
+						isCustomTx = true
+						break
+					}
+				}
+				if isCustomTx {
+					continue
+				}
+				chk := ""
+				if slices.Contains(item.TermIDs, tm.ID) {
+					chk = " checked"
+				}
+				fmt.Fprintf(&b, `<li><label><input form="rg-cms-editor-form" type="checkbox" name="term_ids" value="%s"%s> %s</label></li>`,
+					html.EscapeString(tm.ID), chk, html.EscapeString(tm.Name))
 			}
-			chk := ""
-			if slices.Contains(item.TermIDs, tm.ID) {
-				chk = " checked"
-			}
-			fmt.Fprintf(&b, `<li><label><input form="rg-cms-editor-form" type="checkbox" name="term_ids" value="%s"%s> %s</label></li>`,
-				html.EscapeString(tm.ID), chk, html.EscapeString(tm.Name))
-		}
-		b.WriteString(`</ul></div></details>`)
+			b.WriteString(`</ul></div></details>`)
 
-		b.WriteString(`<details class="rg-gb-accordion"><summary>Tags</summary><div class="rg-gb-accordion-body">`)
-		for _, tm := range terms {
-			if tm.Taxonomy != "tag" {
+			b.WriteString(`<details class="rg-gb-accordion"><summary>Tags</summary><div class="rg-gb-accordion-body">`)
+			for _, tm := range terms {
+				if tm.Taxonomy != "tag" {
+					continue
+				}
+				chk := ""
+				if slices.Contains(item.TermIDs, tm.ID) {
+					chk = " checked"
+				}
+				fmt.Fprintf(&b, `<label class="inline-check-label"><input form="rg-cms-editor-form" type="checkbox" name="term_ids" value="%s"%s> %s</label> `,
+					html.EscapeString(tm.ID), chk, html.EscapeString(tm.Name))
+			}
+			b.WriteString(`</div></details>`)
+		}
+		for _, tx := range ext.Taxonomies {
+			if tx.Slug == "category" || tx.Slug == "tag" {
 				continue
 			}
-			chk := ""
-			if slices.Contains(item.TermIDs, tm.ID) {
-				chk = " checked"
+			fmt.Fprintf(&b, `<details class="rg-gb-accordion" open><summary>%s</summary><div class="rg-gb-accordion-body"><ul class="cat-checklist">`, html.EscapeString(tx.Title))
+			hasTxTerms := false
+			for _, tm := range terms {
+				if tm.Taxonomy != tx.Slug {
+					continue
+				}
+				hasTxTerms = true
+				chk := ""
+				if slices.Contains(item.TermIDs, tm.ID) {
+					chk = " checked"
+				}
+				if tx.Exclusive {
+					fmt.Fprintf(&b, `<li><label><input form="rg-cms-editor-form" type="radio" name="term_tax_%s" value="%s"%s> %s</label></li>`,
+						html.EscapeString(tx.Slug), html.EscapeString(tm.ID), chk, html.EscapeString(tm.Name))
+				} else {
+					fmt.Fprintf(&b, `<li><label><input form="rg-cms-editor-form" type="checkbox" name="term_ids" value="%s"%s> %s</label></li>`,
+						html.EscapeString(tm.ID), chk, html.EscapeString(tm.Name))
+				}
 			}
-			fmt.Fprintf(&b, `<label class="inline-check-label"><input form="rg-cms-editor-form" type="checkbox" name="term_ids" value="%s"%s> %s</label> `,
-				html.EscapeString(tm.ID), chk, html.EscapeString(tm.Name))
+			if !hasTxTerms {
+				fmt.Fprintf(&b, `<li class="description">No %s terms yet. <a href="%s/taxonomies?taxonomy=%s">Manage %s</a></li>`,
+					html.EscapeString(strings.ToLower(tx.Title)), html.EscapeString(prefix), url.QueryEscape(tx.Slug), html.EscapeString(tx.Title))
+			}
+			b.WriteString(`</ul></div></details>`)
 		}
-		b.WriteString(`</div></details>`)
+	}
+	sideBoxes := ext.SideMetaBoxesHTML
+	if sideBoxes == "" && len(ext.FieldGroups) > 0 {
+		sideBoxes = renderACFFieldGroupsForPositionHTML(ext.FieldGroups, "side", item.Fields, verr, ext.Principal, media, terms, ext.AllContent, ext.Authors, "rg-cms-editor-form")
+	}
+	if sideBoxes != "" {
+		b.WriteString(`<div class="rg-gb-side-acf" data-rg-acf-metabox-area="side">`)
+		b.WriteString(sideBoxes)
+		b.WriteString(`</div>`)
 	}
 
-	if ct.SupportsExcerpt {
+	if ct.SupportsExcerpt && !hideScreen["excerpt"] {
 		b.WriteString(`<details class="rg-gb-accordion"><summary>Excerpt</summary><div class="rg-gb-accordion-body">`)
 		fmt.Fprintf(&b, `<label class="screen-reader-text" for="cms-excerpt">Write an excerpt</label><textarea form="rg-cms-editor-form" id="cms-excerpt" name="excerpt" rows="3">%s</textarea>`,
 			html.EscapeString(item.Excerpt))
@@ -1284,14 +1369,15 @@ func renderCMSEditorV5BodyClean(
 		b.WriteString(`</div></details>`)
 	}
 
-	if !isCreate && len(revs) > 0 {
+	if !isCreate && len(revs) > 0 && !hideScreen["revisions"] {
 		fmt.Fprintf(&b, `<details class="rg-gb-accordion"><summary>Revisions (%d)</summary><div class="rg-gb-accordion-body">`, len(revs))
+		fmt.Fprintf(&b, `<p><a class="button button-small" href="%s/revisions">Browse Revisions</a></p>`, html.EscapeString(actionURL))
 		fmt.Fprintf(&b, `<p><label for="cms-change-note">Revision note</label><input form="rg-cms-editor-form" id="cms-change-note" type="text" name="change_note" placeholder="Describe edits..."></p>`)
 		for i := len(revs) - 1; i >= 0; i-- {
 			rv := revs[i]
 			fmt.Fprintf(&b, `<div class="description"><strong>v%d</strong> (%s) `, rv.Revision, html.EscapeString(string(rv.Status)))
 			if rv.Revision != item.CurrentRevision {
-				fmt.Fprintf(&b, `<a href="%s?diff_from=%d&amp;diff_to=%d">Diff</a> `, html.EscapeString(actionURL), rv.Revision, item.CurrentRevision)
+				fmt.Fprintf(&b, `<a href="%s/revisions?from=%d&amp;to=%d&amp;compare_two=1">Diff</a> `, html.EscapeString(actionURL), rv.Revision, item.CurrentRevision)
 				fmt.Fprintf(&b, `<form method="post" action="%s/%s/rollback" class="inline-form"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="revision" value="%d"><button type="submit" class="button-link">Restore</button></form>`,
 					html.EscapeString(cmsBase), url.PathEscape(item.ID), html.EscapeString(csrfToken), rv.Revision)
 			}
@@ -1329,12 +1415,25 @@ func renderCMSEditorV5BodyClean(
 
 	// Block Inspector Tab Panel
 	b.WriteString(`<div data-rg-gb-inspector-body="block" hidden><div class="rg-gb-summary" data-rg-gb-block-inspector="true"><p class="description">No block selected.</p></div></div>`)
+	if ext.InspectorTabMetaBoxesHTML != "" {
+		b.WriteString(`<div data-rg-gb-inspector-body="fields" hidden><div class="rg-gb-side-acf">`)
+		b.WriteString(ext.InspectorTabMetaBoxesHTML)
+		b.WriteString(`</div></div>`)
+	}
 	b.WriteString(`</div></aside></div>`)
 
 	// 3. Bottom 25px Block Breadcrumb Footer
 	fmt.Fprintf(&b, `<footer class="rg-gb-breadcrumbs" aria-label="Block breadcrumb"><span>%s</span><span data-rg-gb-active-crumb="true"></span></footer>`,
 		html.EscapeString(sing))
 	b.WriteString(`</div>`)
+
+	if ext.ModalDrawerMetaBoxesHTML != "" {
+		b.WriteString(`<dialog id="rg-acf-modal-drawer" class="rg-media-modal" aria-label="Extended custom fields" closedby="any">`)
+		b.WriteString(`<div class="media-modal-frame"><div class="media-frame-title"><h1>Extended Custom Fields</h1><button type="button" class="media-modal-close" data-rg-close-dialog="rg-acf-modal-drawer" aria-label="Close">&times;</button></div>`)
+		b.WriteString(`<div class="inside">`)
+		b.WriteString(ext.ModalDrawerMetaBoxesHTML)
+		b.WriteString(`</div></div></dialog>`)
+	}
 
 	// Featured Image Picker Modal (<dialog>)
 	b.WriteString(`<dialog id="rg-featured-picker-dialog" class="rg-media-modal" aria-label="Featured image" closedby="any">`)
@@ -1363,74 +1462,10 @@ func renderClassicEditorBody(
 	ext cmsEditorV5Extras,
 	actionURL, blocksJSON string,
 ) string {
-	cmsBase := prefix + "/cms/" + ct.Slug
-	sing := singularName(ct.SingularTitle, ct.Title)
-	blockHref := actionURL
-	if isCreate {
-		blockHref = cmsBase + "/new"
-	}
-
-	var b strings.Builder
-	if isCreate {
-		fmt.Fprintf(&b, `<h1 class="wp-heading-inline">Add New %s</h1>`, html.EscapeString(sing))
-	} else {
-		fmt.Fprintf(&b, `<h1 class="wp-heading-inline">Edit %s</h1>`, html.EscapeString(sing))
-	}
-	fmt.Fprintf(&b, `<a class="page-title-action" href="%s">Switch to Block Editor</a>`, html.EscapeString(blockHref))
-	b.WriteString(`<hr class="wp-header-end">`)
-
-	fmt.Fprintf(&b, `<form id="post" method="post" action="%s">`, html.EscapeString(actionURL))
-	fmt.Fprintf(&b, `<input type="hidden" name="_csrf" value="%s"><input type="hidden" name="base_revision" value="%d">`,
-		html.EscapeString(csrfToken), item.CurrentRevision)
-
-	b.WriteString(`<div id="poststuff"><div id="post-body" class="metabox-holder columns-2"><div id="post-body-content">`)
-	b.WriteString(`<div id="titlediv"><label class="screen-reader-text" for="title">Add title</label>`)
-	fmt.Fprintf(&b, `<input type="text" name="title" size="30" value="%s" id="title" autocomplete="off" placeholder="Add title" required>`, html.EscapeString(item.Title))
-	fmt.Fprintf(&b, `<div class="inside"><strong>Permalink:</strong> <code>/%s/</code> <input type="text" name="slug" value="%s" placeholder="post-slug"></div></div>`,
-		html.EscapeString(ct.Slug), html.EscapeString(item.Slug))
-
-	b.WriteString(`<div class="wp-editor-tools"><button type="button" class="button" data-rg-open-media-picker="rg-featured-picker-dialog">Add Media</button></div>`)
-	b.WriteString(`<div class="quicktags-toolbar"><button type="button" class="button button-small">b</button><button type="button" class="button button-small">i</button><button type="button" class="button button-small">link</button><button type="button" class="button button-small">b-quote</button><button type="button" class="button button-small">code</button><button type="button" class="button button-small">ul</button><button type="button" class="button button-small">ol</button></div>`)
-	fmt.Fprintf(&b, `<label class="screen-reader-text" for="content">Content blocks JSON</label><textarea class="wp-editor-area" rows="16" name="blocks_json" id="content">%s</textarea>`,
-		html.EscapeString(blocksJSON))
-
-	if ct.SupportsExcerpt {
-		b.WriteString(`<div class="postbox">`)
-		b.WriteString(renderPostboxHeader("Excerpt"))
-		fmt.Fprintf(&b, `<div class="inside"><textarea name="excerpt" rows="3">%s</textarea></div></div>`, html.EscapeString(item.Excerpt))
-	}
-	b.WriteString(`</div>`)
-
-	b.WriteString(`<div id="postbox-container-1" class="postbox-container">`)
-	b.WriteString(`<div id="submitdiv" class="postbox">`)
-	b.WriteString(renderPostboxHeader("Publish"))
-	b.WriteString(`<div class="inside"><p><button type="submit" name="_intent" value="draft" class="button">Save Draft</button></p>`)
-	fmt.Fprintf(&b, `<p>Status: <strong>%s</strong></p><p>Visibility: <strong>Public</strong></p>`, html.EscapeString(string(item.Status)))
-	b.WriteString(`<div id="major-publishing-actions"><div>`)
-	if !isCreate && item.ID != "" {
-		fmt.Fprintf(&b, `<a class="button-link button-link-delete" href="%s">Cancel</a>`, html.EscapeString(cmsBase))
-	}
-	b.WriteString(`</div><div><button type="submit" name="_intent" value="publish" class="button button-primary">Publish</button></div></div></div></div>`)
-
-	if len(terms) > 0 {
-		b.WriteString(`<div class="postbox">`)
-		b.WriteString(renderPostboxHeader("Categories"))
-		b.WriteString(`<div class="inside"><ul class="cat-checklist">`)
-		for _, tm := range terms {
-			chk := ""
-			if slices.Contains(item.TermIDs, tm.ID) {
-				chk = " checked"
-			}
-			fmt.Fprintf(&b, `<li><label><input type="checkbox" name="term_ids" value="%s"%s> %s</label></li>`,
-				html.EscapeString(tm.ID), chk, html.EscapeString(tm.Name))
-		}
-		b.WriteString(`</ul></div></div>`)
-	}
-	b.WriteString(`</div></div></div></form>`)
-	return b.String()
+	return renderClassicEditorV20Body(prefix, ct, item, isCreate, revs, terms, media, verr, csrfToken, ext, actionURL, blocksJSON)
 }
 
-func renderTaxonomiesV5Body(prefix string, specs []TaxonomySpec, activeTaxonomy, search string, terms []Term, usageCounts map[string]int, editTerm *Term, csrfToken string) string {
+func renderTaxonomiesV5Body(prefix string, specs []TaxonomySpec, activeTaxonomy, search string, terms []Term, usageCounts map[string]int, editTerm *Term, csrfToken string, metaBoxesHTML ...string) string {
 	var activeSpec TaxonomySpec
 	for _, sp := range specs {
 		if sp.Slug == activeTaxonomy {
@@ -1442,7 +1477,7 @@ func renderTaxonomiesV5Body(prefix string, specs []TaxonomySpec, activeTaxonomy,
 		activeSpec = specs[0]
 		activeTaxonomy = activeSpec.Slug
 	}
-	sing := singularName("", activeSpec.Title)
+	sing := singularName(activeSpec.SingularTitle, activeSpec.Title)
 	if activeSpec.Slug == "category" {
 		sing = "Category"
 	} else if activeSpec.Slug == "tag" {
@@ -1475,23 +1510,25 @@ func renderTaxonomiesV5Body(prefix string, specs []TaxonomySpec, activeTaxonomy,
 	// #col-container (35% #col-left Add/Edit form | 65% #col-right .wp-list-table)
 	b.WriteString(`<div id="col-container" class="wp-clearfix"><div id="col-left"><div class="col-wrap"><div class="form-wrap">`)
 	if editTerm != nil {
-		fmt.Fprintf(&b, `<h2>Edit %s</h2><form method="post" action="%s/taxonomies/%s/edit">`, html.EscapeString(sing), html.EscapeString(prefix), url.PathEscape(editTerm.ID))
+		fmt.Fprintf(&b, `<h2>Edit %s</h2><form method="post" action="%s/taxonomies/%s/edit" data-rg-acf-form-scope="true">`, html.EscapeString(sing), html.EscapeString(prefix), url.PathEscape(editTerm.ID))
 	} else {
-		fmt.Fprintf(&b, `<h2>Add New %s</h2><form method="post" action="%s/taxonomies">`, html.EscapeString(sing), html.EscapeString(prefix))
+		fmt.Fprintf(&b, `<h2>Add New %s</h2><form method="post" action="%s/taxonomies" data-rg-acf-form-scope="true">`, html.EscapeString(sing), html.EscapeString(prefix))
 	}
 	fmt.Fprintf(&b, `<input type="hidden" name="_csrf" value="%s"><input type="hidden" name="taxonomy" value="%s">`,
 		html.EscapeString(csrfToken), html.EscapeString(activeTaxonomy))
 	nameVal, slugVal, descVal, parentVal := "", "", "", ""
+	orderVal := 0
 	if editTerm != nil {
 		nameVal = editTerm.Name
 		slugVal = editTerm.Slug
 		descVal = editTerm.Description
 		parentVal = editTerm.ParentID
+		orderVal = editTerm.Order
 	}
 	fmt.Fprintf(&b, `<div class="form-field form-required"><label for="tag-name">Name</label><input id="tag-name" type="text" name="name" value="%s" required><p>The name is how it appears on your site.</p></div>`, html.EscapeString(nameVal))
 	fmt.Fprintf(&b, `<div class="form-field"><label for="tag-slug">Slug</label><input id="tag-slug" type="text" name="slug" value="%s"><p>The &ldquo;slug&rdquo; is the URL-friendly version of the name. It is usually all lowercase and contains only letters, numbers, and hyphens.</p></div>`, html.EscapeString(slugVal))
 	if activeSpec.Hierarchical {
-		b.WriteString(`<div class="form-field"><label for="parent">Parent Category</label><select id="parent" name="parent_id"><option value="">None</option>`)
+		b.WriteString(`<div class="form-field"><label for="parent">Parent ` + html.EscapeString(sing) + `</label><select id="parent" name="parent_id"><option value="">None</option>`)
 		for _, cand := range allInTax {
 			if editTerm != nil && cand.ID == editTerm.ID {
 				continue
@@ -1504,7 +1541,15 @@ func renderTaxonomiesV5Body(prefix string, specs []TaxonomySpec, activeTaxonomy,
 		}
 		b.WriteString(`</select><p>Categories, unlike tags, can have a hierarchy.</p></div>`)
 	}
+	if activeSpec.SortableTerms {
+		fmt.Fprintf(&b, `<div class="form-field"><label for="tag-order">Term Order</label><input id="tag-order" type="number" class="small-text" name="order" value="%d"></div>`, orderVal)
+	}
 	fmt.Fprintf(&b, `<div class="form-field"><label for="tag-description">Description</label><textarea id="tag-description" name="description" rows="5">%s</textarea><p>The description is not prominent by default; however, some themes may show it.</p></div>`, html.EscapeString(descVal))
+	if len(metaBoxesHTML) > 0 && metaBoxesHTML[0] != "" {
+		b.WriteString(`<div class="metabox-holder rg-universal-metaboxes">`)
+		b.WriteString(metaBoxesHTML[0])
+		b.WriteString(`</div>`)
+	}
 	btnLbl := "Add New " + sing
 	if editTerm != nil {
 		btnLbl = "Update"
@@ -1531,12 +1576,17 @@ func renderTaxonomiesV5Body(prefix string, specs []TaxonomySpec, activeTaxonomy,
 	}
 	for _, tm := range filtered {
 		pfx := ""
-		if tm.ParentID != "" {
-			if _, ok := termByID[tm.ParentID]; ok {
-				pfx = "&mdash; "
+		curParent := tm.ParentID
+		for depth := 0; depth < 6 && curParent != ""; depth++ {
+			parentTm, ok := termByID[curParent]
+			if !ok {
+				break
 			}
+			pfx += "&mdash; "
+			curParent = parentTm.ParentID
 		}
 		editHref := fmt.Sprintf("%s/taxonomies?taxonomy=%s&edit=%s", prefix, url.QueryEscape(activeTaxonomy), url.QueryEscape(tm.ID))
+		childHref := fmt.Sprintf("%s/taxonomies?taxonomy=%s&parent=%s", prefix, url.QueryEscape(activeTaxonomy), url.QueryEscape(tm.ID))
 		desc := html.EscapeString(tm.Description)
 		if desc == "" {
 			desc = "&mdash;"
@@ -1546,8 +1596,13 @@ func renderTaxonomiesV5Body(prefix string, specs []TaxonomySpec, activeTaxonomy,
 			html.EscapeString(tm.ID), html.EscapeString(tm.Name))
 		fmt.Fprintf(&b, `<td class="name column-name has-row-actions column-primary"><strong><a class="row-title" href="%s">%s%s</a></strong>`,
 			html.EscapeString(editHref), pfx, html.EscapeString(tm.Name))
-		fmt.Fprintf(&b, `<div class="row-actions"><span class="edit"><a href="%s">Edit</a> | </span><span class="delete"><button type="submit" formaction="%s/taxonomies/%s/delete" class="button-link button-link-delete">Delete</button></span></div><button type="button" class="toggle-row"><span class="screen-reader-text">Show more details</span></button></td>`,
-			html.EscapeString(editHref), html.EscapeString(prefix), url.PathEscape(tm.ID))
+		b.WriteString(`<div class="row-actions">`)
+		fmt.Fprintf(&b, `<span class="edit"><a href="%s">Edit</a> | </span>`, html.EscapeString(editHref))
+		if activeSpec.Hierarchical {
+			fmt.Fprintf(&b, `<span class="inline"><a href="%s">+ Add Child</a> | </span>`, html.EscapeString(childHref))
+		}
+		fmt.Fprintf(&b, `<span class="delete"><button type="submit" formaction="%s/taxonomies/%s/delete" class="button-link button-link-delete">Delete</button></span></div><button type="button" class="toggle-row"><span class="screen-reader-text">Show more details</span></button></td>`,
+			html.EscapeString(prefix), url.PathEscape(tm.ID))
 		fmt.Fprintf(&b, `<td class="description column-description" data-colname="Description">%s</td>`, desc)
 		fmt.Fprintf(&b, `<td class="slug column-slug" data-colname="Slug">%s</td>`, html.EscapeString(tm.Slug))
 		fmt.Fprintf(&b, `<td class="posts column-posts" data-colname="Count"><a href="%s/cms/post?term=%s">%d</a></td>`,
@@ -1559,344 +1614,23 @@ func renderTaxonomiesV5Body(prefix string, specs []TaxonomySpec, activeTaxonomy,
 	return b.String()
 }
 
-func renderMediaLibraryV5Body(prefix string, res MediaListResult, q MediaQuery, selected *MediaItem, selectedRefs []MediaUsageRef, canDelete bool, csrfToken string) string {
-	base := prefix + "/media"
-	mode := q.Mode
-	if mode != "list" {
-		mode = "grid"
+func renderMediaLibraryV5Body(prefix string, res MediaListResult, q MediaQuery, selected *MediaItem, selectedRefs []MediaUsageRef, canDelete bool, csrfToken string, metaBoxesHTML ...string) string {
+	mb := ""
+	if len(metaBoxesHTML) > 0 {
+		mb = metaBoxesHTML[0]
 	}
-
-	var b strings.Builder
-	b.WriteString(`<h1 class="wp-heading-inline">Media Library</h1>`)
-	b.WriteString(`<button type="button" class="page-title-action" data-rg-toggle-uploader="rg-media-uploader">Add New Media File</button>`)
-	b.WriteString(`<hr class="wp-header-end">`)
-
-	// Uploader dropzone
-	b.WriteString(`<div id="rg-media-uploader" class="upload-ui" data-rg-resumable-uploader="true" data-rg-upload-init="` + html.EscapeString(prefix+"/api/media/uploads") + `" hidden>`)
-	fmt.Fprintf(&b, `<form method="post" action="%s" enctype="multipart/form-data">`, html.EscapeString(base))
-	fmt.Fprintf(&b, `<input type="hidden" name="_csrf" value="%s">`, html.EscapeString(csrfToken))
-	b.WriteString(`<p><strong>Drop files to upload</strong> or select files</p>`)
-	b.WriteString(`<p><input id="media-file" type="file" name="file" required> <input type="text" name="alt_text" placeholder="Alt text"> <button type="submit" class="button button-primary">Upload</button></p>`)
-	b.WriteString(`<div data-rg-upload-progress="true" aria-live="polite"></div></form></div>`)
-
-	// .wp-filter toolbar
-	b.WriteString(`<div class="wp-filter"><div class="filter-items">`)
-	gridCls, listCls := "", ""
-	if mode == "grid" {
-		gridCls = "current"
-	} else {
-		listCls = "current"
-	}
-	fmt.Fprintf(&b, `<div class="view-switch"><a href="%s?mode=list" class="%s" aria-label="List view">%s</a><a href="%s?mode=grid" class="%s" aria-label="Grid view">%s</a></div>`,
-		html.EscapeString(base), listCls, wpMenuSVG("list"), html.EscapeString(base), gridCls, wpMenuSVG("grid"))
-
-	fmt.Fprintf(&b, `<form method="get" action="%s" class="filter-items"><input type="hidden" name="mode" value="%s">`, html.EscapeString(base), mode)
-	b.WriteString(`<label for="attachment-filter" class="screen-reader-text">Filter by type</label><select id="attachment-filter" name="mime"><option value="">All media items</option>`)
-	for _, mf := range [][2]string{{"image", "Images"}, {"audio", "Audio"}, {"video", "Video"}, {"document", "Documents"}} {
-		sel := ""
-		if q.MIMEFilter == mf[0] {
-			sel = " selected"
-		}
-		fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`, mf[0], sel, mf[1])
-	}
-	b.WriteString(`</select><label for="media-attachment-date-filters" class="screen-reader-text">Filter by date</label><select id="media-attachment-date-filters" name="month"><option value="">All dates</option>`)
-	for _, m := range res.AvailableMonths {
-		sel := ""
-		if q.Month == m {
-			sel = " selected"
-		}
-		fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`, html.EscapeString(m), sel, html.EscapeString(m))
-	}
-	b.WriteString(`</select><button type="submit" class="button">Filter</button></form>`)
-	if mode == "grid" {
-		fmt.Fprintf(&b, `<a class="button" href="%s?mode=list">Bulk select</a>`, html.EscapeString(base))
-	}
-	b.WriteString(`</div>`)
-	fmt.Fprintf(&b, `<form method="get" action="%s" class="search-form"><input type="hidden" name="mode" value="%s"><label for="media-search-input">Search media</label> <input type="search" id="media-search-input" name="q" value="%s"></form>`,
-		html.EscapeString(base), mode, html.EscapeString(q.Search))
-	b.WriteString(`</div>`)
-
-	if mode == "grid" {
-		b.WriteString(`<div class="attachments-wrapper"><ul class="attachments">`)
-		for _, m := range res.Items {
-			selCls := "attachment"
-			if selected != nil && selected.ID == m.ID {
-				selCls += " selected"
-			}
-			href := fmt.Sprintf("%s?mode=grid&item=%s", base, url.QueryEscape(m.ID))
-			fmt.Fprintf(&b, `<li class="%s"><a class="attachment-preview" href="%s">`, selCls, html.EscapeString(href))
-			if strings.HasPrefix(m.MIMEType, "image/") {
-				src := m.URL
-				if m.ThumbURL != "" {
-					src = m.ThumbURL
-				}
-				fmt.Fprintf(&b, `<img src="%s" alt="%s">`, html.EscapeString(src), html.EscapeString(m.AltText))
-			} else {
-				fmt.Fprintf(&b, `<span>%s</span>`, wpMenuSVG("media"))
-			}
-			title := m.Title
-			if title == "" {
-				title = m.Filename
-			}
-			fmt.Fprintf(&b, `</a><div class="filename">%s</div></li>`, html.EscapeString(title))
-		}
-		b.WriteString(`</ul></div>`)
-		if len(res.Items) == 0 {
-			b.WriteString(`<p>No media items found.</p>`)
-		}
-	} else {
-		fmt.Fprintf(&b, `<form id="rg-media-bulk-form" method="post" action="%s/bulk-delete"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="confirm" value="true"><input type="hidden" name="force" value="true">`,
-			html.EscapeString(base), html.EscapeString(csrfToken))
-		b.WriteString(`<div class="tablenav top"><div class="actions bulkactions"><select name="action"><option value="delete">Delete permanently</option></select><button type="submit" class="button action">Apply</button></div></div>`)
-		b.WriteString(`<table class="wp-list-table widefat fixed striped media"><thead><tr><td class="manage-column column-cb check-column"><input type="checkbox" data-rg-select-all=".rg-media-check" aria-label="Select all"></td><th scope="col" class="column-primary">File</th><th scope="col">Author</th><th scope="col">MIME</th><th scope="col">Date</th></tr></thead><tbody>`)
-		if len(res.Items) == 0 {
-			b.WriteString(`<tr><td colspan="5">No media files found.</td></tr>`)
-		}
-		for _, m := range res.Items {
-			href := fmt.Sprintf("%s?mode=list&item=%s", base, url.QueryEscape(m.ID))
-			fmt.Fprintf(&b, `<tr><th scope="row" class="check-column"><input type="checkbox" class="rg-media-check" name="ids" value="%s"></th><td class="column-primary"><strong><a class="row-title" href="%s">%s</a></strong><div class="row-actions"><span class="edit"><a href="%s">Edit</a> | </span><span class="view"><a href="%s" target="_blank" rel="noopener">View</a></span></div></td><td>%s</td><td><code>%s</code></td><td>%s</td></tr>`,
-				html.EscapeString(m.ID), html.EscapeString(href), html.EscapeString(m.Filename), html.EscapeString(href), html.EscapeString(m.URL), html.EscapeString(m.UploadedBy), html.EscapeString(m.MIMEType), html.EscapeString(m.CreatedAt.Format("2006/01/02")))
-		}
-		b.WriteString(`</tbody></table></form>`)
-	}
-
-	// Attachment Details Split Modal (<dialog class="rg-media-modal">)
-	if selected != nil {
-		b.WriteString(`<dialog id="rg-attachment-modal" class="rg-media-modal" aria-label="Attachment details" closedby="any" data-rg-auto-open="true">`)
-		b.WriteString(`<div class="media-modal-frame"><div class="media-frame-title"><h1>Attachment details</h1>`)
-		fmt.Fprintf(&b, `<a class="media-modal-close" href="%s?mode=%s" aria-label="Close dialog">&times;</a></div>`, html.EscapeString(base), mode)
-		b.WriteString(`<div class="attachment-media-view"><div class="thumbnail">`)
-		if strings.HasPrefix(selected.MIMEType, "image/") {
-			fmt.Fprintf(&b, `<img src="%s" alt="%s">`, html.EscapeString(selected.URL), html.EscapeString(selected.AltText))
-		} else {
-			fmt.Fprintf(&b, `<p><code>%s</code></p>`, html.EscapeString(selected.Filename))
-		}
-		b.WriteString(`</div><div class="attachment-info"><div class="details">`)
-		fmt.Fprintf(&b, `<div><strong>Uploaded on:</strong> %s</div><div><strong>Uploaded by:</strong> %s</div><div><strong>File name:</strong> %s</div><div><strong>File type:</strong> %s</div><div><strong>File size:</strong> %d bytes</div>`,
-			html.EscapeString(selected.CreatedAt.Format("January 2, 2006")), html.EscapeString(selected.UploadedBy), html.EscapeString(selected.Filename), html.EscapeString(selected.MIMEType), selected.SizeBytes)
-		if selected.Width > 0 && selected.Height > 0 {
-			fmt.Fprintf(&b, `<div><strong>Dimensions:</strong> %d by %d pixels</div>`, selected.Width, selected.Height)
-		}
-		b.WriteString(`</div>`)
-
-		fmt.Fprintf(&b, `<form method="post" action="%s/%s/edit"><input type="hidden" name="_csrf" value="%s">`,
-			html.EscapeString(base), url.PathEscape(selected.ID), html.EscapeString(csrfToken))
-		titleVal := selected.Title
-		if titleVal == "" {
-			titleVal = selected.Filename
-		}
-		fmt.Fprintf(&b, `<div class="setting"><label for="att-alt">Alternative Text</label><textarea id="att-alt" name="alt_text" rows="2">%s</textarea></div>`, html.EscapeString(selected.AltText))
-		fmt.Fprintf(&b, `<div class="setting"><label for="att-title">Title</label><input id="att-title" type="text" name="title" value="%s"></div>`, html.EscapeString(titleVal))
-		fmt.Fprintf(&b, `<div class="setting"><label for="att-cap">Caption</label><textarea id="att-cap" name="caption" rows="2">%s</textarea></div>`, html.EscapeString(selected.Caption))
-		fmt.Fprintf(&b, `<div class="setting"><label for="att-desc">Description</label><textarea id="att-desc" name="description" rows="2">%s</textarea></div>`, html.EscapeString(selected.Description))
-		fmt.Fprintf(&b, `<div class="setting"><label for="rg-media-url">File URL:</label><div><input id="rg-media-url" type="text" readonly value="%s"><p><button type="button" class="button button-small" data-rg-copy-target="rg-media-url">Copy URL to clipboard</button> <button type="submit" class="button button-small button-primary">Save</button></p></div></div></form>`,
-			html.EscapeString(selected.URL))
-
-		b.WriteString(`<div class="actions">`)
-		fmt.Fprintf(&b, `<a href="%s" target="_blank" rel="noopener">View media file</a>`, html.EscapeString(selected.URL))
-		if len(selectedRefs) > 0 {
-			fmt.Fprintf(&b, ` | Used in %d item(s)`, len(selectedRefs))
-		}
-		if canDelete {
-			fmt.Fprintf(&b, ` | <form method="post" action="%s/%s/delete" class="inline-form"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="confirm" value="true"><input type="hidden" name="force" value="true"><button type="submit" class="button-link button-link-delete" data-rg-confirm="Delete %s permanently?">Delete permanently</button></form>`,
-				html.EscapeString(base), url.PathEscape(selected.ID), html.EscapeString(csrfToken), html.EscapeString(selected.Filename))
-		}
-		b.WriteString(`</div></div></div></div></dialog>`)
-	}
-	return b.String()
+	return renderMediaLibraryV16Body(prefix, res, q, selected, selectedRefs, canDelete, csrfToken, mb, mediaLibraryV16Extras{})
 }
 
-func renderCommentsV5Body(prefix string, res CommentListResult, q CommentQuery, editComment *Comment, csrfToken string) string {
-	base := prefix + "/comments"
-	var b strings.Builder
-	b.WriteString(`<h1 class="wp-heading-inline">Comments</h1><hr class="wp-header-end">`)
-
-	if editComment != nil {
-		b.WriteString(`<div class="postbox">`)
-		b.WriteString(renderPostboxHeader("Edit Comment"))
-		b.WriteString(`<div class="inside">`)
-		fmt.Fprintf(&b, `<form method="post" action="%s/%s/edit"><input type="hidden" name="_csrf" value="%s">`,
-			html.EscapeString(base), url.PathEscape(editComment.ID), html.EscapeString(csrfToken))
-		b.WriteString(`<table class="form-table" role="presentation"><tbody>`)
-		fmt.Fprintf(&b, `<tr><th scope="row"><label for="ec-name">Name</label></th><td><input id="ec-name" class="regular-text" type="text" name="author_name" value="%s" required></td></tr>`, html.EscapeString(editComment.AuthorName))
-		fmt.Fprintf(&b, `<tr><th scope="row"><label for="ec-email">Email</label></th><td><input id="ec-email" class="regular-text" type="email" name="author_email" value="%s"></td></tr>`, html.EscapeString(editComment.AuthorEmail))
-		fmt.Fprintf(&b, `<tr><th scope="row"><label for="ec-url">URL</label></th><td><input id="ec-url" class="regular-text" type="url" name="author_url" value="%s"></td></tr>`, html.EscapeString(editComment.AuthorURL))
-		fmt.Fprintf(&b, `<tr><th scope="row"><label for="ec-body">Comment</label></th><td><textarea id="ec-body" name="body" rows="4" required>%s</textarea></td></tr>`, html.EscapeString(editComment.Body))
-		b.WriteString(`<tr><th scope="row"><label for="ec-st">Status</label></th><td><select id="ec-st" name="status">`)
-		for _, st := range []string{"approved", "pending", "spam", "trash"} {
-			sel := ""
-			if editComment.Status == st {
-				sel = " selected"
-			}
-			fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`, st, sel, st)
-		}
-		fmt.Fprintf(&b, `</select></td></tr></tbody></table><p class="submit"><button type="submit" class="button button-primary">Update Comment</button> <a class="button" href="%s">Cancel</a></p></form></div></div>`, html.EscapeString(base))
-	}
-
-	b.WriteString(`<ul class="subsubsub">`)
-	tabs := []struct {
-		Key   string
-		Label string
-		Count int
-	}{
-		{"", "All", res.Counts.All},
-		{"pending", "Pending", res.Counts.Pending},
-		{"approved", "Approved", res.Counts.Approved},
-		{"spam", "Spam", res.Counts.Spam},
-		{"trash", "Trash", res.Counts.Trash},
-	}
-	for idx, tb := range tabs {
-		if idx > 0 {
-			b.WriteString(` | </li>`)
-		}
-		cls := ""
-		if (tb.Key == "" && (q.Status == "" || q.Status == "all")) || q.Status == tb.Key {
-			cls = ` class="current" aria-current="page"`
-		}
-		href := base
-		if tb.Key != "" {
-			href = base + "?status=" + tb.Key
-		}
-		fmt.Fprintf(&b, `<li><a href="%s"%s>%s <span class="count">(%d)</span></a>`, html.EscapeString(href), cls, tb.Label, tb.Count)
-	}
-	b.WriteString(`</li></ul>`)
-
-	fmt.Fprintf(&b, `<form method="get" action="%s"><p class="search-box"><label class="screen-reader-text" for="comment-search-input">Search Comments:</label><input type="search" id="comment-search-input" name="q" value="%s"><button type="submit" class="button">Search Comments</button></p></form>`,
-		html.EscapeString(base), html.EscapeString(q.Search))
-
-	b.WriteString(`<div class="tablenav top"><div class="tablenav-left">`)
-	fmt.Fprintf(&b, `<form id="rg-cmt-bulk-form" method="post" action="%s/bulk" class="actions bulkactions"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="confirm" value="true">`,
-		html.EscapeString(base), html.EscapeString(csrfToken))
-	b.WriteString(`<select name="action"><option value="">Bulk actions</option><option value="approved">Approve</option><option value="pending">Unapprove</option><option value="spam">Mark as spam</option><option value="trash">Move to Trash</option><option value="delete">Delete permanently</option></select><button type="submit" class="button action">Apply</button></form>`)
-	emptyCnt := 0
-	if q.Status == "spam" {
-		emptyCnt = res.Counts.Spam
-	} else if q.Status == "trash" {
-		emptyCnt = res.Counts.Trash
-	}
-	if (q.Status == "spam" || q.Status == "trash") && emptyCnt > 0 {
-		fmt.Fprintf(&b, `<form method="post" action="%s/empty" class="actions"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="bucket" value="%s"><button type="submit" class="button action">Empty %s</button></form>`,
-			html.EscapeString(base), html.EscapeString(csrfToken), html.EscapeString(q.Status), html.EscapeString(q.Status))
-	}
-	b.WriteString(`</div>`)
-	renderTablenavPagination(&b, res.Total, res.Page, res.TotalPages, func(pg int) string {
-		return fmt.Sprintf("%s?status=%s&page=%d", base, url.QueryEscape(q.Status), pg)
-	})
-	b.WriteString(`</div>`)
-
-	b.WriteString(`<table class="wp-list-table widefat fixed striped comments"><thead><tr>`)
-	b.WriteString(`<td class="manage-column column-cb check-column"><input type="checkbox" data-rg-select-all=".rg-cmt-check" aria-label="Select all"></td>`)
-	b.WriteString(`<th scope="col" class="manage-column column-author">Author</th><th scope="col" class="manage-column column-comment column-primary">Comment</th><th scope="col" class="manage-column column-response">In response to</th><th scope="col" class="manage-column column-date">Submitted on</th>`)
-	b.WriteString(`</tr></thead><tbody id="the-comment-list">`)
-	if len(res.Items) == 0 {
-		b.WriteString(`<tr><td colspan="5">No comments found.</td></tr>`)
-	}
-	for _, c := range res.Items {
-		trCls := ""
-		if c.Status == "pending" {
-			trCls = ` class="unapproved"`
-		}
-		replyID := "reply-" + c.ID
-		fmt.Fprintf(&b, `<tr%s>`, trCls)
-		fmt.Fprintf(&b, `<th scope="row" class="check-column"><input type="checkbox" class="rg-cmt-check" form="rg-cmt-bulk-form" name="ids" value="%s"></th>`, html.EscapeString(c.ID))
-		fmt.Fprintf(&b, `<td class="author column-author" data-colname="Author"><strong>%s</strong><br><a href="mailto:%s">%s</a></td>`,
-			html.EscapeString(c.AuthorName), html.EscapeString(c.AuthorEmail), html.EscapeString(c.AuthorEmail))
-		fmt.Fprintf(&b, `<td class="comment column-comment has-row-actions column-primary"><p>%s</p><div class="row-actions">`, html.EscapeString(c.Body))
-		if c.Status != "approved" {
-			fmt.Fprintf(&b, `<form method="post" action="%s/%s/moderate" class="inline-form"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="action" value="approved"><button type="submit" class="button-link">Approve</button></form> | `,
-				html.EscapeString(base), url.PathEscape(c.ID), html.EscapeString(csrfToken))
-		} else {
-			fmt.Fprintf(&b, `<form method="post" action="%s/%s/moderate" class="inline-form"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="action" value="pending"><button type="submit" class="button-link">Unapprove</button></form> | `,
-				html.EscapeString(base), url.PathEscape(c.ID), html.EscapeString(csrfToken))
-		}
-		fmt.Fprintf(&b, `<button type="button" class="button-link" data-rg-quick-edit-toggle="%s" aria-expanded="false">Reply</button> | `, html.EscapeString(replyID))
-		fmt.Fprintf(&b, `<a href="%s?edit=%s">Edit</a> | `, html.EscapeString(base), url.QueryEscape(c.ID))
-		fmt.Fprintf(&b, `<span class="spam"><form method="post" action="%s/%s/moderate" class="inline-form"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="action" value="spam"><button type="submit" class="button-link">Spam</button></form></span> | `,
-			html.EscapeString(base), url.PathEscape(c.ID), html.EscapeString(csrfToken))
-		fmt.Fprintf(&b, `<span class="trash"><form method="post" action="%s/%s/moderate" class="inline-form"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="action" value="trash"><button type="submit" class="button-link">Trash</button></form></span>`,
-			html.EscapeString(base), url.PathEscape(c.ID), html.EscapeString(csrfToken))
-		b.WriteString(`</div><button type="button" class="toggle-row"><span class="screen-reader-text">Show more details</span></button></td>`)
-
-		fmt.Fprintf(&b, `<td class="response column-response" data-colname="In response to"><a href="%s/cms/%s/%s"><strong>%s</strong></a><br><a href="%s/preview?type=%s&amp;id=%s">View Post</a></td>`,
-			html.EscapeString(prefix), url.PathEscape(c.ContentType), url.PathEscape(c.ContentID), html.EscapeString(c.ContentTitle),
-			html.EscapeString(prefix), url.QueryEscape(c.ContentType), url.QueryEscape(c.ContentID))
-		fmt.Fprintf(&b, `<td class="date column-date" data-colname="Submitted on">%s</td></tr>`, html.EscapeString(c.CreatedAt.Format("2006/01/02 at 3:04 pm")))
-
-		fmt.Fprintf(&b, `<tr id="%s" class="inline-edit-row" hidden><td colspan="5"><form method="post" action="%s/%s/reply"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="content_id" value="%s"><p><strong>Reply to Comment</strong></p><textarea name="body" rows="3" required></textarea><p class="submit"><button type="submit" class="button button-primary">Approve and Reply</button> <button type="button" class="button" data-rg-quick-edit-cancel="%s">Cancel</button></p></form></td></tr>`,
-			html.EscapeString(replyID), html.EscapeString(base), url.PathEscape(c.ID), html.EscapeString(csrfToken), html.EscapeString(c.ContentID), html.EscapeString(replyID))
-	}
-	b.WriteString(`</tbody><tfoot><tr><td class="manage-column column-cb check-column"><input type="checkbox" data-rg-select-all=".rg-cmt-check"></td><th scope="col">Author</th><th scope="col" class="column-primary">Comment</th><th scope="col">In response to</th><th scope="col">Submitted on</th></tr></tfoot></table>`)
-	return b.String()
+func renderCommentsV5Body(prefix string, res CommentListResult, q CommentQuery, editComment *Comment, csrfToken string, metaBoxesHTML ...string) string {
+	return renderCommentsV18Body(prefix, res, q, editComment, nil, nil, csrfToken, metaBoxesHTML...)
 }
 
 func renderUsersListV5Body(prefix string, users []UserAccount, roleCounts map[string]int, roles []RoleSpec, postCounts map[string]int, roleFilter, search string, currentUserID string, canCreate, canDelete bool, csrfToken string) string {
-	base := prefix + "/users"
-	var b strings.Builder
-	b.WriteString(`<h1 class="wp-heading-inline">Users</h1>`)
-	if canCreate {
-		fmt.Fprintf(&b, `<a class="page-title-action" href="%s/new">Add New User</a>`, html.EscapeString(base))
-	}
-	b.WriteString(`<hr class="wp-header-end">`)
-
-	b.WriteString(`<ul class="subsubsub">`)
-	allCls := ""
-	if roleFilter == "" {
-		allCls = ` class="current" aria-current="page"`
-	}
-	fmt.Fprintf(&b, `<li><a href="%s"%s>All <span class="count">(%d)</span></a>`, html.EscapeString(base), allCls, roleCounts["all"])
-	for _, r := range roles {
-		cnt := roleCounts[r.Slug]
-		if cnt == 0 && roleFilter != r.Slug {
-			continue
-		}
-		b.WriteString(` | </li><li>`)
-		cls := ""
-		if roleFilter == r.Slug {
-			cls = ` class="current" aria-current="page"`
-		}
-		fmt.Fprintf(&b, `<a href="%s?role=%s"%s>%s <span class="count">(%d)</span></a>`, html.EscapeString(base), url.QueryEscape(r.Slug), cls, html.EscapeString(r.Title), cnt)
-	}
-	b.WriteString(`</li></ul>`)
-
-	fmt.Fprintf(&b, `<form method="get" action="%s"><p class="search-box"><label class="screen-reader-text" for="user-search-input">Search Users:</label><input type="search" id="user-search-input" name="q" value="%s"><button type="submit" class="button">Search Users</button></p></form>`,
-		html.EscapeString(base), html.EscapeString(search))
-
-	fmt.Fprintf(&b, `<div class="tablenav top"><div class="tablenav-left"><div class="actions"><select aria-label="Bulk actions"><option>Bulk actions</option></select><button type="button" class="button">Apply</button></div></div><div class="tablenav-pages"><span class="displaying-num">%d items</span></div></div>`,
-		len(users))
-
-	b.WriteString(`<table class="wp-list-table widefat fixed striped users"><thead><tr><td class="manage-column column-cb check-column"><input type="checkbox" data-rg-select-all=".rg-user-check" aria-label="Select all"></td><th scope="col" class="column-username column-primary">Username</th><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Role</th><th scope="col" class="num">Posts</th></tr></thead><tbody>`)
-	if len(users) == 0 {
-		b.WriteString(`<tr><td colspan="6">No users found.</td></tr>`)
-	}
-	for _, u := range users {
-		editHref := base + "/" + url.PathEscape(u.ID)
-		disp := u.DisplayName
-		if disp == "" {
-			disp = "&mdash;"
-		} else {
-			disp = html.EscapeString(disp)
-		}
-		b.WriteString(`<tr>`)
-		fmt.Fprintf(&b, `<th scope="row" class="check-column"><input type="checkbox" class="rg-user-check" value="%s"></th>`, html.EscapeString(u.ID))
-		fmt.Fprintf(&b, `<td class="username column-username has-row-actions column-primary">%s <strong><a class="row-title" href="%s">%s</a></strong>`,
-			wpMenuSVG("avatar"), html.EscapeString(editHref), html.EscapeString(u.Username))
-		b.WriteString(`<div class="row-actions">`)
-		fmt.Fprintf(&b, `<span class="edit"><a href="%s">Edit</a></span>`, html.EscapeString(editHref))
-		if canDelete && u.ID != currentUserID {
-			fmt.Fprintf(&b, ` | <span class="delete"><a class="button-link-delete" href="%s/%s/delete">Delete</a></span>`, html.EscapeString(base), url.PathEscape(u.ID))
-		}
-		b.WriteString(`</div><button type="button" class="toggle-row"><span class="screen-reader-text">Show more details</span></button></td>`)
-		fmt.Fprintf(&b, `<td data-colname="Name">%s</td>`, disp)
-		fmt.Fprintf(&b, `<td data-colname="Email"><a href="mailto:%s">%s</a></td>`, html.EscapeString(u.Email), html.EscapeString(u.Email))
-		fmt.Fprintf(&b, `<td data-colname="Role">%s</td>`, html.EscapeString(strings.Join(u.Roles, ", ")))
-		fmt.Fprintf(&b, `<td data-colname="Posts" class="num"><a href="%s/cms/post?author=%s">%d</a></td></tr>`,
-			html.EscapeString(prefix), url.QueryEscape(u.ID), postCounts[u.ID])
-	}
-	b.WriteString(`</tbody><tfoot><tr><td class="manage-column column-cb check-column"><input type="checkbox" data-rg-select-all=".rg-user-check"></td><th scope="col" class="column-primary">Username</th><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Role</th><th scope="col" class="num">Posts</th></tr></tfoot></table>`)
-	return b.String()
+	return renderUsersListV16Body(prefix, users, roleCounts, roles, postCounts, roleFilter, search, currentUserID, canCreate, canDelete, canCreate || canDelete, csrfToken)
 }
 
-func renderUserFormV5Body(prefix string, user UserAccount, isCreate bool, roles []RoleSpec, locales []LocaleSpec, verr *ValidationError, csrfToken string) string {
+func renderUserFormV5Body(prefix string, user UserAccount, isCreate bool, roles []RoleSpec, locales []LocaleSpec, verr *ValidationError, csrfToken string, metaBoxesHTML ...string) string {
 	base := prefix + "/users"
 	actionURL := base
 	heading := "Add New User"
@@ -1906,7 +1640,7 @@ func renderUserFormV5Body(prefix string, user UserAccount, isCreate bool, roles 
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `<h1 class="wp-heading-inline">%s</h1><hr class="wp-header-end">`, html.EscapeString(heading))
-	fmt.Fprintf(&b, `<form method="post" action="%s" novalidate><input type="hidden" name="_csrf" value="%s">`, html.EscapeString(actionURL), html.EscapeString(csrfToken))
+	fmt.Fprintf(&b, `<form method="post" action="%s" data-rg-acf-form-scope="true" novalidate><input type="hidden" name="_csrf" value="%s">`, html.EscapeString(actionURL), html.EscapeString(csrfToken))
 	b.WriteString(`<table class="form-table" role="presentation"><tbody>`)
 	if isCreate {
 		fmt.Fprintf(&b, `<tr><th scope="row"><label for="u-username">Username <span class="description">(required)</span></label></th><td><input id="u-username" class="regular-text" type="text" name="username" value="%s" required></td></tr>`, html.EscapeString(user.Username))
@@ -1946,6 +1680,11 @@ func renderUserFormV5Body(prefix string, user UserAccount, isCreate bool, roles 
 	}
 	fmt.Fprintf(&b, `<tr><th scope="row"><label for="u-pass">Password</label></th><td><input id="u-pass" class="regular-text" type="password" name="password" minlength="10" autocomplete="new-password"%s><p class="description">Minimum 10 characters.</p></td></tr>`, pwReq)
 	b.WriteString(`</tbody></table>`)
+	if len(metaBoxesHTML) > 0 && metaBoxesHTML[0] != "" {
+		b.WriteString(`<div class="metabox-holder rg-universal-metaboxes">`)
+		b.WriteString(metaBoxesHTML[0])
+		b.WriteString(`</div>`)
+	}
 	if verr != nil && len(verr.Errors) > 0 {
 		for k, errs := range verr.Errors {
 			fmt.Fprintf(&b, `<p class="rg-field-error">%s: %s</p>`, html.EscapeString(k), html.EscapeString(strings.Join(errs, "; ")))
@@ -1964,30 +1703,13 @@ func renderUserFormV5Body(prefix string, user UserAccount, isCreate bool, roles 
 }
 
 func renderUserDeleteConfirmV5Body(prefix string, victim UserAccount, otherUsers []UserAccount, postCount int, csrfToken string) string {
-	var b strings.Builder
-	b.WriteString(`<h1 class="wp-heading-inline">Delete Users</h1><hr class="wp-header-end">`)
-	fmt.Fprintf(&b, `<p>You have specified this user for deletion: <strong>%s</strong> (%s, %d content item(s)).</p>`,
-		html.EscapeString(victim.Username), html.EscapeString(victim.Email), postCount)
-	fmt.Fprintf(&b, `<form method="post" action="%s/users/%s/delete"><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="confirm" value="true">`,
-		html.EscapeString(prefix), url.PathEscape(victim.ID), html.EscapeString(csrfToken))
-	if postCount > 0 {
-		b.WriteString(`<p><label for="reassign-sel">Attribute all content to:</label> <select id="reassign-sel" name="reassign_to">`)
-		for _, u := range otherUsers {
-			if u.ID == victim.ID {
-				continue
-			}
-			fmt.Fprintf(&b, `<option value="%s">%s (%s)</option>`, html.EscapeString(u.ID), html.EscapeString(u.Username), html.EscapeString(u.Email))
-		}
-		b.WriteString(`</select></p>`)
-	}
-	fmt.Fprintf(&b, `<p class="submit"><button type="submit" class="button button-primary">Confirm Deletion</button> <a class="button" href="%s/users">Cancel</a></p></form>`, html.EscapeString(prefix))
-	return b.String()
+	return renderUsersDeleteConfirmV16Body(prefix, []UserAccount{victim}, otherUsers, map[string]int{victim.ID: postCount}, false, csrfToken)
 }
 
-func renderProfileV5Body(prefix string, acct UserAccount, locales []LocaleSpec, verr *ValidationError, csrfToken string) string {
+func renderProfileV5Body(prefix string, acct UserAccount, locales []LocaleSpec, verr *ValidationError, csrfToken string, metaBoxesHTML ...string) string {
 	var b strings.Builder
 	b.WriteString(`<h1 class="wp-heading-inline">Profile</h1><hr class="wp-header-end">`)
-	fmt.Fprintf(&b, `<form method="post" action="%s/profile" novalidate><input type="hidden" name="_csrf" value="%s">`, html.EscapeString(prefix), html.EscapeString(csrfToken))
+	fmt.Fprintf(&b, `<form method="post" action="%s/profile" data-rg-acf-form-scope="true" novalidate><input type="hidden" name="_csrf" value="%s">`, html.EscapeString(prefix), html.EscapeString(csrfToken))
 	b.WriteString(`<h2>Name</h2><table class="form-table" role="presentation"><tbody>`)
 	fmt.Fprintf(&b, `<tr><th scope="row"><label for="pf-user">Username</label></th><td><input id="pf-user" class="regular-text" type="text" value="%s" disabled> <span class="description">Usernames cannot be changed.</span></td></tr>`, html.EscapeString(acct.Username))
 	fmt.Fprintf(&b, `<tr><th scope="row"><label for="pf-disp">Display name publicly as</label></th><td><input id="pf-disp" class="regular-text" type="text" name="display_name" value="%s"></td></tr>`, html.EscapeString(acct.DisplayName))
@@ -2011,6 +1733,11 @@ func renderProfileV5Body(prefix string, acct UserAccount, locales []LocaleSpec, 
 	b.WriteString(`<tr><th scope="row"><label for="pf-curpw">Current Password</label></th><td><input id="pf-curpw" class="regular-text" type="password" name="current_password" autocomplete="current-password"></td></tr>`)
 	b.WriteString(`<tr><th scope="row"><label for="pf-newpw">New Password</label></th><td><input id="pf-newpw" class="regular-text" type="password" name="new_password" autocomplete="new-password"></td></tr>`)
 	b.WriteString(`</tbody></table>`)
+	if len(metaBoxesHTML) > 0 && metaBoxesHTML[0] != "" {
+		b.WriteString(`<div class="metabox-holder rg-universal-metaboxes">`)
+		b.WriteString(metaBoxesHTML[0])
+		b.WriteString(`</div>`)
+	}
 	if verr != nil && len(verr.Errors) > 0 {
 		for k, errs := range verr.Errors {
 			fmt.Fprintf(&b, `<p class="rg-field-error">%s: %s</p>`, html.EscapeString(k), html.EscapeString(strings.Join(errs, "; ")))

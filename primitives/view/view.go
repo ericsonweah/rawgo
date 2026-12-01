@@ -199,6 +199,8 @@ type Engine struct {
 	serverOnlyViews      map[string]bool
 	allowedHydrationKeys map[string][]string
 	cachedFileRevs       map[string]string
+	viewSources          []ViewSource
+	cachedLayeredViews   map[string]string
 	layout               string
 	layouts              map[string]string
 	partials             map[string]string
@@ -214,6 +216,108 @@ type Engine struct {
 	devToolbarRenderer   DevToolbarRendererFunc
 	autoInjectDevToolbar bool
 	reloadRevision       uint64
+	bladeASTMu           sync.RWMutex
+	bladeASTCache        map[string]*BladeNode
+	bladeASTRing         [maxBladeASTCacheEntries]string
+	bladeASTHand         int
+	bladeMdBodyCache     map[string]bladeCachedMarkdownBody
+	bladeMdBodyRing      [maxBladeMdBodyCacheEntries]string
+	bladeMdBodyHand      int
+}
+
+type bladeCachedMarkdownBody struct {
+	empty  bool
+	ast    *BladeNode
+	guards map[string]string
+}
+
+const (
+	maxBladeASTCacheEntries    = 512
+	maxBladeMdBodyCacheEntries = 256
+)
+
+func (e *Engine) parseMarkdownBodyCached(rawBody string) bladeCachedMarkdownBody {
+	if e != nil && len(rawBody) <= 128*1024 {
+		e.bladeASTMu.RLock()
+		if e.bladeMdBodyCache != nil {
+			if entry, ok := e.bladeMdBodyCache[rawBody]; ok {
+				e.bladeASTMu.RUnlock()
+				return entry
+			}
+		}
+		e.bladeASTMu.RUnlock()
+	}
+
+	dedented := dedentMarkdownBlock(rawBody)
+	var entry bladeCachedMarkdownBody
+	if strings.TrimSpace(dedented) == "" {
+		entry = bladeCachedMarkdownBody{empty: true}
+	} else {
+		masked, guards := protectMarkdownCodeForBlade(dedented)
+		ast := NewBladeParser(NewBladeLexer(masked).Tokenize()).Parse()
+		entry = bladeCachedMarkdownBody{
+			empty:  false,
+			ast:    ast,
+			guards: guards,
+		}
+	}
+
+	if e != nil && len(rawBody) <= 128*1024 {
+		e.bladeASTMu.Lock()
+		if e.bladeMdBodyCache == nil {
+			e.bladeMdBodyCache = make(map[string]bladeCachedMarkdownBody, 16)
+			e.bladeMdBodyHand = 0
+		}
+		if existing, ok := e.bladeMdBodyCache[rawBody]; ok {
+			e.bladeASTMu.Unlock()
+			return existing
+		}
+		if len(e.bladeMdBodyCache) >= maxBladeMdBodyCacheEntries {
+			evictKey := e.bladeMdBodyRing[e.bladeMdBodyHand]
+			delete(e.bladeMdBodyCache, evictKey)
+		}
+		e.bladeMdBodyRing[e.bladeMdBodyHand] = rawBody
+		e.bladeMdBodyHand = (e.bladeMdBodyHand + 1) % maxBladeMdBodyCacheEntries
+		e.bladeMdBodyCache[rawBody] = entry
+		e.bladeASTMu.Unlock()
+	}
+	return entry
+}
+
+func (e *Engine) parseBladeCached(src string) *BladeNode {
+	src = StripThemeStyleBlocks(src)
+	if e == nil || len(src) > 256*1024 {
+		return NewBladeParser(NewBladeLexer(src).Tokenize()).Parse()
+	}
+	e.bladeASTMu.RLock()
+	if e.bladeASTCache != nil {
+		if ast, ok := e.bladeASTCache[src]; ok {
+			e.bladeASTMu.RUnlock()
+			return ast
+		}
+	}
+	e.bladeASTMu.RUnlock()
+
+	ast := NewBladeParser(NewBladeLexer(src).Tokenize()).Parse()
+
+	e.bladeASTMu.Lock()
+	if e.bladeASTCache == nil {
+		e.bladeASTCache = make(map[string]*BladeNode, 32)
+		e.bladeASTHand = 0
+	}
+	if existing, ok := e.bladeASTCache[src]; ok {
+		e.bladeASTMu.Unlock()
+		return existing
+	}
+	if len(e.bladeASTCache) >= maxBladeASTCacheEntries {
+		evictKey := e.bladeASTRing[e.bladeASTHand]
+		delete(e.bladeASTCache, evictKey)
+	}
+	e.bladeASTRing[e.bladeASTHand] = src
+	e.bladeASTHand = (e.bladeASTHand + 1) % maxBladeASTCacheEntries
+	e.bladeASTCache[src] = ast
+	e.bladeASTMu.Unlock()
+	return ast
 }
 
 // SetObserver installs an optional observer hook invoked when views are rendered.
@@ -242,6 +346,7 @@ func NewEngine(assets *AssetManager, extraFuncs template.FuncMap) *Engine {
 		serverOnlyViews:      make(map[string]bool),
 		allowedHydrationKeys: make(map[string][]string),
 		cachedFileRevs:       make(map[string]string),
+		cachedLayeredViews:   make(map[string]string),
 		layouts:              make(map[string]string),
 		partials:             make(map[string]string),
 		components:           make(map[string]string),
@@ -452,6 +557,8 @@ func (e *Engine) SetLayout(layoutSource string) {
 	e.layouts["layout"] = layoutSource
 	e.layouts["layouts.app"] = layoutSource
 	e.layouts["layouts/app"] = layoutSource
+	delete(e.cachedFileRevs, "layout")
+	delete(e.cachedFileRevs, "layouts/app")
 }
 
 // RegisterLayout registers a named Blade layout (e.g. "layouts.app" for @extends('layouts.app')).
@@ -464,6 +571,8 @@ func (e *Engine) RegisterLayout(name, layoutSource string) {
 	e.layouts[norm] = wrapped
 	slash := strings.ReplaceAll(name, ".", "/")
 	e.layouts[slash] = wrapped
+	delete(e.cachedFileRevs, norm)
+	delete(e.cachedFileRevs, slash)
 }
 
 // RegisterPartial registers a reusable partial template snippet by name.
@@ -476,6 +585,8 @@ func (e *Engine) RegisterPartial(name, source string) {
 	e.partials[norm] = wrapped
 	slash := strings.ReplaceAll(name, ".", "/")
 	e.partials[slash] = wrapped
+	delete(e.cachedFileRevs, norm)
+	delete(e.cachedFileRevs, slash)
 }
 
 // RegisterComponent registers a Blade component template (for <x-name> or @component('name')).
@@ -492,6 +603,9 @@ func (e *Engine) RegisterComponent(name, source string) {
 	e.components[slash] = wrapped
 	e.components["components/"+slash] = wrapped
 	e.components["components."+strings.ReplaceAll(slash, "/", ".")] = wrapped
+	delete(e.cachedFileRevs, clean)
+	delete(e.cachedFileRevs, slash)
+	delete(e.cachedFileRevs, "components/"+slash)
 }
 
 // Directive registers a custom Blade directive (@name(...)) on the Engine
@@ -509,29 +623,56 @@ func (e *Engine) lookupDirective(name string) (CustomDirectiveFunc, bool) {
 	return fn, ok
 }
 
+func (e *Engine) lookupInMemoryViewLocked(cand string) (string, bool) {
+	if src, ok := e.components[cand]; ok {
+		return src, true
+	}
+	if src, ok := e.partials[cand]; ok {
+		return src, true
+	}
+	if src, ok := e.layouts[cand]; ok {
+		return src, true
+	}
+	if src, ok := e.bladePages[cand]; ok {
+		return src, true
+	}
+	return "", false
+}
+
 func (e *Engine) lookupBladeView(name string) (string, bool) {
-	if src, ok, err := e.resolveCanonicalViewSource(name); err == nil && ok {
+	return e.lookupBladeViewWithOpts(name, nil)
+}
+
+func (e *Engine) lookupBladeViewWithOpts(name string, opts *RenderOptions) (string, bool) {
+	name = resolveDynamicThemeAlias(name, opts)
+	if src, ok, err := e.resolveCanonicalViewSourceWithOpts(name, opts); err == nil && ok {
 		return src, true
 	} else if err != nil {
 		return "", false
 	}
+	clean := strings.TrimSpace(name)
+	e.mu.RLock()
+	if src, ok := e.lookupInMemoryViewLocked(clean); ok {
+		e.mu.RUnlock()
+		return StripThemeStyleBlocks(src), true
+	}
+	e.mu.RUnlock()
+
+	norm := NormalizeLogicalViewName(clean)
+	slash := clean
+	if strings.IndexByte(clean, '.') != -1 {
+		slash = strings.ReplaceAll(clean, ".", "/")
+	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	clean := strings.TrimSpace(name)
-	norm := NormalizeLogicalViewName(clean)
-	slash := strings.ReplaceAll(clean, ".", "/")
-	for _, cand := range []string{clean, norm, slash} {
-		if src, ok := e.components[cand]; ok {
-			return src, true
+	if norm != clean {
+		if src, ok := e.lookupInMemoryViewLocked(norm); ok {
+			return StripThemeStyleBlocks(src), true
 		}
-		if src, ok := e.partials[cand]; ok {
-			return src, true
-		}
-		if src, ok := e.layouts[cand]; ok {
-			return src, true
-		}
-		if src, ok := e.bladePages[cand]; ok {
-			return src, true
+	}
+	if slash != clean && slash != norm {
+		if src, ok := e.lookupInMemoryViewLocked(slash); ok {
+			return StripThemeStyleBlocks(src), true
 		}
 	}
 	return "", false
@@ -548,6 +689,8 @@ func (e *Engine) RegisterPage(name, pageSource string) error {
 	norm := NormalizeLogicalViewName(name)
 	e.bladePages[name] = wrapped
 	e.bladePages[norm] = wrapped
+	delete(e.cachedFileRevs, name)
+	delete(e.cachedFileRevs, norm)
 	if isMarkdownViewName(name) || isBladeTemplate(wrapped) || isBladeTemplate(e.layout) {
 		e.isBladePage[name] = true
 		e.isBladePage[norm] = true
@@ -603,12 +746,56 @@ func extractPageTitle(data any) string {
 	return ""
 }
 
-func applySPAHeaders(w http.ResponseWriter, r *http.Request, data any) {
-	w.Header().Set("Vary", "X-RawGo-SPA, X-RawNode-SPA, X-RawGo-Fragment")
+func sanitizeViewHeaderVal(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' || s[i] == '\n' || s[i] == 0 {
+			var b strings.Builder
+			b.Grow(len(s))
+			for j := 0; j < len(s); j++ {
+				if s[j] != '\r' && s[j] != '\n' && s[j] != 0 {
+					b.WriteByte(s[j])
+				}
+			}
+			return b.String()
+		}
+	}
+	return s
+}
+
+func hasNonEmptyHeaderValue(h http.Header, canonicalKey string) bool {
+	if vals := h[canonicalKey]; len(vals) > 0 && vals[0] != "" {
+		return true
+	}
+	return false
+}
+
+func firstHeaderValue(h http.Header, canonicalKey string) string {
+	if vals := h[canonicalKey]; len(vals) > 0 {
+		return vals[0]
+	}
+	return ""
+}
+
+func applySPAAndHTMLHeaders(w http.ResponseWriter, r *http.Request, data any) {
+	applySPAAndHTMLHeadersWithOpts(w, r, data, nil)
+}
+
+func applySPAAndHTMLHeadersWithOpts(w http.ResponseWriter, r *http.Request, data any, opts *RenderOptions) {
+	var slots [5]string
+	slots[0] = "X-RawGo-SPA, X-RawNode-SPA, X-RawGo-Fragment"
+	slots[1] = "text/html; charset=utf-8"
+	h := w.Header()
+	if opts != nil && strings.TrimSpace(opts.SPALayoutID) != "" {
+		slots[0] = "X-RawGo-SPA, X-RawNode-SPA, X-RawGo-Fragment, X-RawGo-SPA-Layout"
+		slots[4] = sanitizeViewHeaderVal(strings.TrimSpace(opts.SPALayoutID))
+		h["X-Rawgo-Spa-Layout"] = slots[4:5:5]
+	}
+	h["Vary"] = slots[0:1:1]
+	h["Content-Type"] = slots[1:2:2]
 	if r == nil {
 		return
 	}
-	if r.Header.Get("X-RawGo-SPA") != "" || r.Header.Get("X-RawNode-SPA") != "" {
+	if hasNonEmptyHeaderValue(r.Header, "X-Rawgo-Spa") || hasNonEmptyHeaderValue(r.Header, "X-Rawnode-Spa") {
 		reqURI := r.URL.RequestURI()
 		if reqURI == "" && r.URL != nil {
 			reqURI = r.URL.Path
@@ -617,10 +804,12 @@ func applySPAHeaders(w http.ResponseWriter, r *http.Request, data any) {
 			}
 		}
 		if reqURI != "" {
-			w.Header().Set("X-RawGo-SPA-URL", reqURI)
+			slots[2] = sanitizeViewHeaderVal(reqURI)
+			h["X-Rawgo-Spa-Url"] = slots[2:3:3]
 		}
 		if title := strings.TrimSpace(extractPageTitle(data)); title != "" {
-			w.Header().Set("X-RawGo-SPA-Title", title)
+			slots[3] = sanitizeViewHeaderVal(title)
+			h["X-Rawgo-Spa-Title"] = slots[3:4:4]
 		}
 	}
 }
@@ -630,11 +819,28 @@ func applySPAHeaders(w http.ResponseWriter, r *http.Request, data any) {
 // If r carries the "X-RawGo-Fragment" header matching a defined @fragment, @section, or block,
 // only that fragment block is rendered for progressive enhancement swaps.
 func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, pageName string, data any) (err error) {
-	start := time.Now()
+	var optsPtr *RenderOptions
+	if r != nil {
+		if ctxOpts, ok := RenderOptionsFromContext(r.Context()); ok {
+			optsCopy := ctxOpts
+			optsPtr = &optsCopy
+		}
+	}
+	return e.renderHTTPWithOpts(w, r, status, pageName, data, optsPtr)
+}
+
+func (e *Engine) renderHTTPWithOpts(w http.ResponseWriter, r *http.Request, status int, pageName string, data any, opts *RenderOptions) (err error) {
+	e.mu.RLock()
+	obs := e.observer
+	e.mu.RUnlock()
+	var start time.Time
+	if obs != nil {
+		start = time.Now()
+	}
 	if err := ValidateLogicalViewName(pageName); err != nil {
 		return err
 	}
-	diskSrc, hasDisk, diskErr := e.resolveCanonicalViewSource(pageName)
+	diskSrc, hasDisk, diskErr := e.resolveCanonicalViewSourceWithOpts(pageName, opts)
 	if diskErr != nil {
 		return diskErr
 	}
@@ -660,33 +866,45 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, page
 
 	frag := ""
 	isSPA := false
-	ctx := context.Background()
 	if r != nil {
-		ctx = r.Context()
-		frag = strings.TrimSpace(r.Header.Get("X-RawGo-Fragment"))
-		isSPA = r.Header.Get("X-RawGo-SPA") != "" || r.Header.Get("X-RawNode-SPA") != ""
+		frag = strings.TrimSpace(firstHeaderValue(r.Header, "X-Rawgo-Fragment"))
+		isSPA = hasNonEmptyHeaderValue(r.Header, "X-Rawgo-Spa") || hasNonEmptyHeaderValue(r.Header, "X-Rawnode-Spa")
+		// When navigating across routes with different theme layouts (e.g. dynamic active theme
+		// <-> route-pinned @extends('layouts.themes.MyFirstTheme')), force a full document render
+		// so SDSPA swaps both <head> stylesheet links and the full document shell cleanly.
+		if frag != "" && opts != nil && strings.TrimSpace(opts.SPALayoutID) != "" {
+			clientLayout := strings.TrimSpace(firstHeaderValue(r.Header, "X-Rawgo-Spa-Layout"))
+			if clientLayout != "" && clientLayout != strings.TrimSpace(opts.SPALayoutID) {
+				frag = ""
+			}
+		}
 	}
-	defer func() {
-		meta := map[string]any{
-			"page":        pageName,
-			"status":      status,
-			"fragment":    frag,
-			"spa":         isSPA,
-			"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
+	if obs != nil {
+		ctx := context.Background()
+		if r != nil {
+			ctx = r.Context()
 		}
-		if err != nil {
-			meta["error"] = err.Error()
-		}
-		e.emitEvent(ctx, "view.rendered", meta)
-	}()
+		defer func() {
+			meta := map[string]any{
+				"page":        pageName,
+				"status":      status,
+				"fragment":    frag,
+				"spa":         isSPA,
+				"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
+			}
+			if err != nil {
+				meta["error"] = err.Error()
+			}
+			obs(ctx, "view.rendered", meta)
+		}()
+	}
 
 	if useBlade && hasBlade {
-		out, err := e.renderBladeSource(bladeSrc, frag, data)
+		out, err := e.renderBladeSourceWithOpts(bladeSrc, frag, data, opts)
 		if err != nil {
 			return err
 		}
-		applySPAHeaders(w, r, data)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		applySPAAndHTMLHeadersWithOpts(w, r, data, opts)
 		w.WriteHeader(status)
 		_, err = w.Write([]byte(out))
 		return err
@@ -694,12 +912,11 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, page
 
 	if !hasGoTmpl {
 		if hasBlade {
-			out, err := e.renderBladeSource(bladeSrc, frag, data)
+			out, err := e.renderBladeSourceWithOpts(bladeSrc, frag, data, opts)
 			if err != nil {
 				return err
 			}
-			applySPAHeaders(w, r, data)
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			applySPAAndHTMLHeadersWithOpts(w, r, data, opts)
 			w.WriteHeader(status)
 			_, err = w.Write([]byte(out))
 			return err
@@ -720,8 +937,7 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, page
 	if frag == "" && !isSPA && e.AutoInjectDevToolbar() {
 		rendered = InjectDevToolbarBeforeBodyClose(rendered, e.RenderDevToolbar(nil))
 	}
-	applySPAHeaders(w, r, data)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	applySPAAndHTMLHeadersWithOpts(w, r, data, opts)
 	w.WriteHeader(status)
 	_, err = w.Write([]byte(rendered))
 	return err
@@ -730,11 +946,15 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, page
 // BuiltinCSS provides RawGo's responsive, accessible design system and progressive
 // enhancement styles (:user-invalid, @container responsive tables, dialog::backdrop).
 const BuiltinCSS = `
+@layer reset, tokens, base, themes, layout, components, utilities, overrides;
+
+@layer tokens {
 :root {
   --raw-bg: #f8fafc;
   --raw-surface: #ffffff;
   --raw-text: #0f172a;
   --raw-muted: #475569;
+  --raw-text-muted: #475569;
   --raw-border: #cbd5e1;
   --raw-primary: #0b57d0;
   --raw-primary-hover: #0842a0;
@@ -744,9 +964,29 @@ const BuiltinCSS = `
   --raw-success-bg: #e6f4ea;
   --raw-warning: #b06000;
   --raw-warning-bg: #fef7e0;
-  color-scheme: light;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --raw-bg: #0b0f19;
+    --raw-surface: #111827;
+    --raw-text: #f8fafc;
+    --raw-muted: #cbd5e1;
+    --raw-text-muted: #cbd5e1;
+    --raw-border: #334155;
+    --raw-primary: #60a5fa;
+    --raw-primary-hover: #93c5fd;
+    --raw-danger: #f87171;
+    --raw-danger-bg: #450a0a;
+    --raw-success: #34d399;
+    --raw-success-bg: #064e3b;
+    --raw-warning: #fbbf24;
+    --raw-warning-bg: #451a03;
+  }
+}
 }
 
+@layer base {
 *, *::before, *::after {
   box-sizing: border-box;
 }
@@ -759,6 +999,9 @@ body {
   color: var(--raw-text);
   background-color: var(--raw-bg);
 }
+}
+
+@layer components {
 
 .raw-container {
   max-inline-size: 1120px;
@@ -1149,8 +1392,10 @@ tbody th {
   gap: 0.35rem;
   padding: 0.2rem 0.6rem;
   border-radius: 9999px;
-  background: #e2e8f0;
+  background: var(--raw-surface);
+  border: 1px solid var(--raw-border);
   font-size: 0.85rem;
+}
 }
 `
 
@@ -3078,4 +3323,3 @@ func NewModuleDirHandler(dir string, urlPrefix string) http.Handler {
 func (e *Engine) TemplateSource(name string) (string, bool) {
 	return e.lookupBladeView(name)
 }
-

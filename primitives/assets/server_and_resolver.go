@@ -75,8 +75,13 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.Mode != ModeProduction && cfg.Mode != ModeDevelopment {
 		return nil, fmt.Errorf("%w: unsupported Mode %q", ErrInvalidConfig, cfg.Mode)
 	}
-	if len(cfg.Sources) == 0 {
+	if len(cfg.Sources) == 0 && len(cfg.PinnedSources) == 0 {
 		return nil, fmt.Errorf("%w: Server requires at least one Source", ErrInvalidConfig)
+	}
+	for i, src := range cfg.PinnedSources {
+		if src == nil || src.fsys == nil {
+			return nil, fmt.Errorf("%w: nil PinnedSource at index %d", ErrInvalidConfig, i)
+		}
 	}
 	for i, src := range cfg.Sources {
 		if src == nil || src.fsys == nil {
@@ -132,8 +137,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.Manifest != nil && cfg.Manifest.ReleaseID != "" {
 		relID = cfg.Manifest.ReleaseID
 	}
-	srcCopy := make([]*Source, len(cfg.Sources))
-	copy(srcCopy, cfg.Sources)
+	srcCopy := mergePinnedSources(cfg.PinnedSources, cfg.Sources)
 
 	initialSnap := &ReleaseSnapshot{
 		ReleaseID: relID,
@@ -151,6 +155,49 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	s.activeSnapshot.Store(initialSnap)
 	s.snapshotActivations.Store(1)
 	return s, nil
+}
+
+func mergePinnedSources(pinned, base []*Source) []*Source {
+	out := make([]*Source, 0, len(pinned)+len(base))
+	seen := make(map[*Source]bool, len(pinned)+len(base))
+	for _, src := range pinned {
+		if src == nil || seen[src] {
+			continue
+		}
+		seen[src] = true
+		out = append(out, src)
+	}
+	for _, src := range base {
+		if src == nil || seen[src] {
+			continue
+		}
+		seen[src] = true
+		out = append(out, src)
+	}
+	return out
+}
+
+func (s *Server) isAllowedUnlistedPath(relPath string) bool {
+	if len(s.cfg.AllowedUnlistedPrefixes) == 0 {
+		return false
+	}
+	cleanRel := strings.TrimPrefix(relPath, "/")
+	for _, rawPrefix := range s.cfg.AllowedUnlistedPrefixes {
+		p := strings.TrimPrefix(strings.TrimSpace(rawPrefix), "/")
+		if p == "" {
+			continue
+		}
+		if strings.HasSuffix(p, "/") {
+			if strings.HasPrefix(cleanRel, p) {
+				return true
+			}
+			continue
+		}
+		if cleanRel == p || strings.HasPrefix(cleanRel, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func validateURLPrefixConfig(prefix string) error {
@@ -265,8 +312,7 @@ func (s *Server) ActivateSnapshot(manifest *Manifest, sources ...*Source) error 
 	cur := s.activeSnapshot.Load()
 	nextSources := cur.Sources
 	if len(sources) > 0 {
-		nextSources = make([]*Source, len(sources))
-		copy(nextSources, sources)
+		nextSources = mergePinnedSources(s.cfg.PinnedSources, sources)
 	}
 	// Verify every asset in the manifest is readable from at least one source before activating
 	if err := verifyManifestAcrossSources(nextSources, manifest); err != nil {
@@ -446,7 +492,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				openPath = ma.FingerprintedPath
 			}
 		}
-		if !inManifest && s.cfg.RequireManifest && !s.cfg.AllowUnlistedAssets && s.cfg.Mode == ModeProduction {
+		if !inManifest && s.cfg.RequireManifest && !s.cfg.AllowUnlistedAssets && s.cfg.Mode == ModeProduction && !s.isAllowedUnlistedPath(relPath) {
 			s.serveNotFound(w, r, relID, start)
 			return
 		}

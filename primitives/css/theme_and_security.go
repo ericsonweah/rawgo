@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -202,7 +201,7 @@ func BuildThemeCSS(cfg ThemeConfig) (string, error) {
 		layer = LayerThemes
 	}
 	switch layer {
-	case LayerReset, LayerTokens, LayerBase, LayerThemes, LayerLayouts, LayerComponents, LayerUtilities:
+	case LayerReset, LayerTokens, LayerBase, LayerThemes, LayerLayouts, LayerComponents, LayerUtilities, LayerOverrides:
 	default:
 		return "", fmt.Errorf("rawgo-css: invalid theme target layer %q", layer)
 	}
@@ -351,15 +350,17 @@ type ContrastAuditItem struct {
 	Ratio          float64 `json:"ratio"`
 	MinRequired    float64 `json:"min_required"`
 	Passes         bool    `json:"passes"`
+	ManualReview   bool    `json:"manual_review,omitempty"`
 }
 
-// ContrastRatio calculates the WCAG 2.1 contrast ratio between two hex colors (#RRGGBB or #RGB).
-func ContrastRatio(hexA, hexB string) (float64, error) {
-	lumA, err := relativeLuminance(hexA)
+// ContrastRatio calculates the WCAG 2.1 contrast ratio between two CSS colors
+// (#RGB, #RRGGBB, #RRGGBBAA, rgb(...), or hsl(...)).
+func ContrastRatio(colorA, colorB string) (float64, error) {
+	lumA, err := relativeLuminance(colorA)
 	if err != nil {
 		return 0, err
 	}
-	lumB, err := relativeLuminance(hexB)
+	lumB, err := relativeLuminance(colorB)
 	if err != nil {
 		return 0, err
 	}
@@ -371,27 +372,12 @@ func ContrastRatio(hexA, hexB string) (float64, error) {
 	return math.Round(ratio*100) / 100, nil
 }
 
-func relativeLuminance(hexColor string) (float64, error) {
-	s := strings.TrimPrefix(strings.TrimSpace(hexColor), "#")
-	if len(s) == 3 {
-		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
-	}
-	if len(s) != 6 {
-		return 0, fmt.Errorf("rawgo-css: invalid hex color %q", hexColor)
-	}
-	r8, err := strconv.ParseUint(s[0:2], 16, 8)
+func relativeLuminance(colorStr string) (float64, error) {
+	r8, g8, b8, err := ParseCSSColorRGB(colorStr)
 	if err != nil {
 		return 0, err
 	}
-	g8, err := strconv.ParseUint(s[2:4], 16, 8)
-	if err != nil {
-		return 0, err
-	}
-	b8, err := strconv.ParseUint(s[4:6], 16, 8)
-	if err != nil {
-		return 0, err
-	}
-	chanLum := func(v uint64) float64 {
+	chanLum := func(v uint8) float64 {
 		c := float64(v) / 255.0
 		if c <= 0.04045 {
 			return c / 12.92

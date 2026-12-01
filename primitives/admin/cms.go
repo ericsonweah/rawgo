@@ -77,19 +77,61 @@ func CanTransitionContentStatus(from, to ContentStatus) bool {
 	}
 }
 
-// ContentTypeSpec defines a structured publishing content type (e.g., "post", "page", "changelog").
-// Unlike WordPress's untyped wp_postmeta EAV model, custom fields are explicitly typed and validated.
+// CustomStatusSpec defines a per-CPT custom editorial workflow status.
+type CustomStatusSpec struct {
+	Slug       string `json:"slug"`
+	Label      string `json:"label"`
+	Tone       string `json:"tone,omitempty"` // neutral | info | warning | success | danger
+	Public     bool   `json:"public,omitempty"`
+	Capability string `json:"capability,omitempty"`
+}
+
+// ContentTypeSpec defines a structured publishing content type (e.g., "post", "page", "case-study").
+// Unlike WordPress's untyped wp_postmeta EAV model, custom fields are explicitly typed and validated,
+// while supporting full CPT Pro dynamic registration, archives, rewrites, icons, and granular capabilities.
 type ContentTypeSpec struct {
-	Slug               string      `json:"slug"`
-	Title              string      `json:"title"`
-	SingularTitle      string      `json:"singular_title"`
-	Hierarchical       bool        `json:"hierarchical,omitempty"`
-	SupportsBlocks     bool        `json:"supports_blocks"`
-	SupportsExcerpt    bool        `json:"supports_excerpt"`
-	SupportsMedia      bool        `json:"supports_media"`
-	Taxonomies         []string    `json:"taxonomies,omitempty"`
-	Fields             []FieldSpec `json:"fields,omitempty"`
-	RequiredPermission string      `json:"required_permission,omitempty"`
+	Slug                string              `json:"slug"`
+	Title               string              `json:"title"`
+	SingularTitle       string              `json:"singular_title"`
+	MenuLabel           string              `json:"menu_label,omitempty"`
+	Labels              map[string]string   `json:"labels,omitempty"`
+	Description         string              `json:"description,omitempty"`
+	MenuIcon            string              `json:"menu_icon,omitempty"`
+	MenuPosition        int                 `json:"menu_position,omitempty"`
+	ShowInMenu          *bool               `json:"show_in_menu,omitempty"`
+	Public              *bool               `json:"public,omitempty"`
+	HasArchive          bool                `json:"has_archive,omitempty"`
+	ArchiveSlug         string              `json:"archive_slug,omitempty"`
+	ArchiveSortField    string              `json:"archive_sort_field,omitempty"`
+	ArchiveSortDir      string              `json:"archive_sort_dir,omitempty"` // desc (default) | asc
+	ArchivePerPage      int                 `json:"archive_per_page,omitempty"`
+	ArchiveFacetFields  []string            `json:"archive_facet_fields,omitempty"`
+	RewriteSlug         string              `json:"rewrite_slug,omitempty"`
+	RewritePattern      string              `json:"rewrite_pattern,omitempty"` // e.g. "/%taxonomy%/%postname%/" or "/%year%/%monthnum%/%postname%/"
+	ShowInREST          *bool               `json:"show_in_rest,omitempty"`
+	ShowInGraphQL       *bool               `json:"show_in_graphql,omitempty"`
+	GraphQLSingleName   string              `json:"graphql_single_name,omitempty"`
+	GraphQLPluralName   string              `json:"graphql_plural_name,omitempty"`
+	Hierarchical        bool                `json:"hierarchical,omitempty"`
+	SupportsBlocks      bool                `json:"supports_blocks"`
+	SupportsExcerpt     bool                `json:"supports_excerpt"`
+	SupportsMedia       bool                `json:"supports_media"`
+	SupportsComments    bool                `json:"supports_comments,omitempty"`
+	SupportsAuthor      *bool               `json:"supports_author,omitempty"`
+	SupportsRevisions   *bool               `json:"supports_revisions,omitempty"`
+	Taxonomies          []string            `json:"taxonomies,omitempty"`
+	Fields              []FieldSpec         `json:"fields,omitempty"`
+	CustomStatuses      []CustomStatusSpec  `json:"custom_statuses,omitempty"`
+	WorkflowTransitions map[string][]string `json:"workflow_transitions,omitempty"`
+	DefaultPatternSlug  string              `json:"default_pattern_slug,omitempty"`
+	TemplateLock        string              `json:"template_lock,omitempty"` // "" | "none" | "insert" | "all"
+	TitlePlaceholder    string              `json:"title_placeholder,omitempty"`
+	DedicatedTable      bool                `json:"dedicated_table,omitempty"`
+	CapabilityType      string              `json:"capability_type,omitempty"`
+	RequiredPermission  string              `json:"required_permission,omitempty"`
+	Dynamic             bool                `json:"dynamic,omitempty"`
+	TenantID            string              `json:"tenant_id,omitempty"`
+	UpdatedAt           time.Time           `json:"updated_at,omitempty"`
 }
 
 // DefaultContentTypes returns the built-in structured Posts and Pages specs.
@@ -242,13 +284,23 @@ func RenderBlocksHTML(blocks []ContentBlock) string {
 func RenderBlocksHTMLWithCustom(ctx context.Context, blocks []ContentBlock, custom map[string]CustomBlockSpec) (string, error) {
 	var b strings.Builder
 	for _, blk := range blocks {
+		secStyle := ""
+		if blk.Attrs != nil {
+			secStyle = strings.TrimSpace(blk.Attrs["section_style"])
+		}
+		var blkBuf strings.Builder
 		if custom != nil {
 			if spec, ok := custom[blk.Type]; ok && spec.Render != nil {
 				rawCustom, err := spec.Render(ctx, blk)
 				if err != nil {
 					return "", fmt.Errorf("custom block %q (%s) failed: %w", blk.Type, blk.ID, err)
 				}
-				b.WriteString(SanitizeCustomBlockHTML(rawCustom))
+				blkBuf.WriteString(SanitizeCustomBlockHTML(rawCustom))
+				outFrag := blkBuf.String()
+				if secStyle != "" {
+					outFrag = WrapSectionStyleHTML(secStyle, outFrag)
+				}
+				b.WriteString(outFrag)
 				b.WriteString("\n")
 				continue
 			}
@@ -259,80 +311,80 @@ func RenderBlocksHTMLWithCustom(ctx context.Context, blocks []ContentBlock, cust
 			if lvl < 1 || lvl > 6 {
 				lvl = 2
 			}
-			fmt.Fprintf(&b, "<h%d id=%q>%s</h%d>\n", lvl, html.EscapeString(Slugify(blk.Text)), html.EscapeString(blk.Text), lvl)
+			fmt.Fprintf(&blkBuf, "<h%d id=%q>%s</h%d>\n", lvl, html.EscapeString(Slugify(blk.Text)), html.EscapeString(blk.Text), lvl)
 		case "quote":
-			b.WriteString("<blockquote><p>")
-			b.WriteString(html.EscapeString(blk.Text))
-			b.WriteString("</p>")
+			blkBuf.WriteString("<blockquote><p>")
+			blkBuf.WriteString(html.EscapeString(blk.Text))
+			blkBuf.WriteString("</p>")
 			if blk.Caption != "" {
-				b.WriteString("<cite>")
-				b.WriteString(html.EscapeString(blk.Caption))
-				b.WriteString("</cite>")
+				blkBuf.WriteString("<cite>")
+				blkBuf.WriteString(html.EscapeString(blk.Caption))
+				blkBuf.WriteString("</cite>")
 			}
-			b.WriteString("</blockquote>\n")
+			blkBuf.WriteString("</blockquote>\n")
 		case "code":
 			lang := Slugify(blk.Language)
 			if lang != "" {
-				fmt.Fprintf(&b, "<pre><code class=\"language-%s\">%s</code></pre>\n", html.EscapeString(lang), html.EscapeString(blk.Text))
+				fmt.Fprintf(&blkBuf, "<pre><code class=\"language-%s\">%s</code></pre>\n", html.EscapeString(lang), html.EscapeString(blk.Text))
 			} else {
-				fmt.Fprintf(&b, "<pre><code>%s</code></pre>\n", html.EscapeString(blk.Text))
+				fmt.Fprintf(&blkBuf, "<pre><code>%s</code></pre>\n", html.EscapeString(blk.Text))
 			}
 		case "list":
 			tag := "ul"
 			if blk.Ordered {
 				tag = "ol"
 			}
-			b.WriteString("<" + tag + ">")
+			blkBuf.WriteString("<" + tag + ">")
 			for _, item := range blk.Items {
 				if strings.TrimSpace(item) == "" {
 					continue
 				}
-				b.WriteString("<li>")
-				b.WriteString(html.EscapeString(item))
-				b.WriteString("</li>")
+				blkBuf.WriteString("<li>")
+				blkBuf.WriteString(html.EscapeString(item))
+				blkBuf.WriteString("</li>")
 			}
-			b.WriteString("</" + tag + ">\n")
+			blkBuf.WriteString("</" + tag + ">\n")
 		case "callout":
 			tone := Slugify(blk.Tone)
 			if tone == "" {
 				tone = "info"
 			}
-			fmt.Fprintf(&b, "<aside class=\"rg-callout rg-callout-%s\" role=\"note\"><p>%s</p></aside>\n",
+			fmt.Fprintf(&blkBuf, "<aside class=\"rg-callout rg-callout-%s\" role=\"note\"><p>%s</p></aside>\n",
 				html.EscapeString(tone), html.EscapeString(blk.Text))
 		case "image":
 			if IsSafeHrefOrSrc(blk.URL) && blk.URL != "" {
-				b.WriteString("<figure>")
-				fmt.Fprintf(&b, "<img src=%q alt=%q loading=\"lazy\">", html.EscapeString(blk.URL), html.EscapeString(blk.Alt))
+				blkBuf.WriteString("<figure>")
+				fmt.Fprintf(&blkBuf, "<img src=%q alt=%q loading=\"lazy\">", html.EscapeString(blk.URL), html.EscapeString(blk.Alt))
 				if blk.Caption != "" {
-					fmt.Fprintf(&b, "<figcaption>%s</figcaption>", html.EscapeString(blk.Caption))
+					fmt.Fprintf(&blkBuf, "<figcaption>%s</figcaption>", html.EscapeString(blk.Caption))
 				}
-				b.WriteString("</figure>\n")
+				blkBuf.WriteString("</figure>\n")
 			}
 		case "divider":
-			b.WriteString("<hr>\n")
+			blkBuf.WriteString("<hr>\n")
 		case "table":
 			capText := blk.Caption
 			if capText == "" {
 				capText = "Data table"
 			}
-			fmt.Fprintf(&b, "<div class=\"rg-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=%q><table class=\"rg-table\"><caption>%s</caption>",
+			fmt.Fprintf(&blkBuf, "<div class=\"rg-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=%q><table class=\"rg-table\"><caption>%s</caption>",
 				html.EscapeString(capText), html.EscapeString(capText))
 			if len(blk.Headers) > 0 {
-				b.WriteString("<thead><tr>")
+				blkBuf.WriteString("<thead><tr>")
 				for _, h := range blk.Headers {
-					fmt.Fprintf(&b, "<th scope=\"col\">%s</th>", html.EscapeString(h))
+					fmt.Fprintf(&blkBuf, "<th scope=\"col\">%s</th>", html.EscapeString(h))
 				}
-				b.WriteString("</tr></thead>")
+				blkBuf.WriteString("</tr></thead>")
 			}
-			b.WriteString("<tbody>")
+			blkBuf.WriteString("<tbody>")
 			for _, row := range blk.Rows {
-				b.WriteString("<tr>")
+				blkBuf.WriteString("<tr>")
 				for _, cell := range row {
-					fmt.Fprintf(&b, "<td>%s</td>", html.EscapeString(cell))
+					fmt.Fprintf(&blkBuf, "<td>%s</td>", html.EscapeString(cell))
 				}
-				b.WriteString("</tr>")
+				blkBuf.WriteString("</tr>")
 			}
-			b.WriteString("</tbody></table></div>\n")
+			blkBuf.WriteString("</tbody></table></div>\n")
 		case "button":
 			if IsSafeHrefOrSrc(blk.URL) && blk.URL != "" {
 				btnCls := "rg-btn rg-btn-primary"
@@ -343,21 +395,26 @@ func RenderBlocksHTMLWithCustom(ctx context.Context, blocks []ContentBlock, cust
 				if strings.TrimSpace(lbl) == "" {
 					lbl = blk.URL
 				}
-				fmt.Fprintf(&b, "<p><a class=%q href=%q>%s</a></p>\n", btnCls, html.EscapeString(blk.URL), html.EscapeString(lbl))
+				fmt.Fprintf(&blkBuf, "<p><a class=%q href=%q>%s</a></p>\n", btnCls, html.EscapeString(blk.URL), html.EscapeString(lbl))
 			}
 		case "columns":
-			b.WriteString("<div class=\"rg-grid-2col\"><div><p>")
-			b.WriteString(html.EscapeString(blk.Text))
-			b.WriteString("</p></div><div><p>")
-			b.WriteString(html.EscapeString(blk.Caption))
-			b.WriteString("</p></div></div>\n")
+			blkBuf.WriteString("<div class=\"rg-grid-2col\"><div><p>")
+			blkBuf.WriteString(html.EscapeString(blk.Text))
+			blkBuf.WriteString("</p></div><div><p>")
+			blkBuf.WriteString(html.EscapeString(blk.Caption))
+			blkBuf.WriteString("</p></div></div>\n")
 		case "markdown":
-			b.WriteString(renderSafeMarkdownSubsetHTML(blk.Text))
+			blkBuf.WriteString(renderSafeMarkdownSubsetHTML(blk.Text))
 		default:
-			b.WriteString("<p>")
-			b.WriteString(html.EscapeString(blk.Text))
-			b.WriteString("</p>\n")
+			blkBuf.WriteString("<p>")
+			blkBuf.WriteString(html.EscapeString(blk.Text))
+			blkBuf.WriteString("</p>\n")
 		}
+		outFrag := blkBuf.String()
+		if secStyle != "" {
+			outFrag = WrapSectionStyleHTML(secStyle, strings.TrimSpace(outFrag)) + "\n"
+		}
+		b.WriteString(outFrag)
 	}
 	return b.String(), nil
 }
@@ -546,26 +603,9 @@ func CompareRevisions(a, b ContentRevision) RevisionDiff {
 		diff.StatusChanged = true
 		diff.SummaryLines = append(diff.SummaryLines, fmt.Sprintf("Status: %s -> %s", a.Status, b.Status))
 	}
-	seenFields := make(map[string]bool)
-	for k := range a.Fields {
-		seenFields[k] = true
-	}
-	for k := range b.Fields {
-		seenFields[k] = true
-	}
-	fieldKeys := make([]string, 0, len(seenFields))
-	for k := range seenFields {
-		fieldKeys = append(fieldKeys, k)
-	}
-	slices.Sort(fieldKeys)
-	for _, k := range fieldKeys {
-		va := fmt.Sprint(a.Fields[k])
-		vb := fmt.Sprint(b.Fields[k])
-		if va != vb {
-			diff.FieldsChanged++
-			diff.SummaryLines = append(diff.SummaryLines, fmt.Sprintf("Field %s: %q -> %q", k, va, vb))
-		}
-	}
+	fieldChanges, fieldLines := formatGranularRecordDiff(a.Fields, b.Fields, "Field ")
+	diff.FieldsChanged += fieldChanges
+	diff.SummaryLines = append(diff.SummaryLines, fieldLines...)
 
 	aByID := make(map[string]ContentBlock, len(a.Blocks))
 	for _, blk := range a.Blocks {
@@ -595,19 +635,34 @@ func CompareRevisions(a, b ContentRevision) RevisionDiff {
 	return diff
 }
 
-// TaxonomySpec declares a content classification scheme (e.g., hierarchical "category" or flat "tag").
+// TaxonomySpec declares a content classification scheme (e.g., hierarchical "category", flat "tag", or custom CPT taxonomy).
 type TaxonomySpec struct {
-	Slug          string `json:"slug"`
-	Title         string `json:"title"`
-	SingularTitle string `json:"singular_title"`
-	Hierarchical  bool   `json:"hierarchical"`
+	Slug            string            `json:"slug"`
+	Title           string            `json:"title"`
+	SingularTitle   string            `json:"singular_title"`
+	Labels          map[string]string `json:"labels,omitempty"`
+	Description     string            `json:"description,omitempty"`
+	Hierarchical    bool              `json:"hierarchical"`
+	Exclusive       bool              `json:"exclusive,omitempty"` // Single-term radio selection mode
+	DefaultTermSlug string            `json:"default_term_slug,omitempty"`
+	SortableTerms   bool              `json:"sortable_terms,omitempty"`
+	ObjectTypes     []string          `json:"object_types,omitempty"` // CPT slugs, "media", "user", or "resource:<slug>"
+	Public          *bool             `json:"public,omitempty"`
+	ShowInREST      *bool             `json:"show_in_rest,omitempty"`
+	ShowInGraphQL   *bool             `json:"show_in_graphql,omitempty"`
+	RewriteSlug     string            `json:"rewrite_slug,omitempty"`
+	ShowAdminColumn bool              `json:"show_admin_column,omitempty"`
+	ShowInQuickEdit *bool             `json:"show_in_quick_edit,omitempty"`
+	Dynamic         bool              `json:"dynamic,omitempty"`
+	TenantID        string            `json:"tenant_id,omitempty"`
+	UpdatedAt       time.Time         `json:"updated_at,omitempty"`
 }
 
 // DefaultTaxonomies returns built-in Categories and Tags.
 func DefaultTaxonomies() []TaxonomySpec {
 	return []TaxonomySpec{
-		{Slug: "category", Title: "Categories", SingularTitle: "Category", Hierarchical: true},
-		{Slug: "tag", Title: "Tags", SingularTitle: "Tag", Hierarchical: false},
+		{Slug: "category", Title: "Categories", SingularTitle: "Category", Hierarchical: true, ObjectTypes: []string{"post"}, ShowAdminColumn: true},
+		{Slug: "tag", Title: "Tags", SingularTitle: "Tag", Hierarchical: false, ObjectTypes: []string{"post"}, ShowAdminColumn: true},
 	}
 }
 
@@ -620,67 +675,155 @@ type Term struct {
 	Name        string    `json:"name"`
 	Slug        string    `json:"slug"`
 	Description string    `json:"description,omitempty"`
+	Order       int       `json:"order,omitempty"`
+	Meta        Record    `json:"meta,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at,omitempty"`
 }
 
 // MenuItem represents a single link or nested node in a NavigationMenu.
 type MenuItem struct {
-	ID        string     `json:"id"`
-	Label     string     `json:"label"`
-	URL       string     `json:"url"`
-	ContentID string     `json:"content_id,omitempty"`
-	Target    string     `json:"target,omitempty"` // _self | _blank
-	Children  []MenuItem `json:"children,omitempty"`
+	ID            string     `json:"id"`
+	Label         string     `json:"label"`
+	URL           string     `json:"url"`
+	ContentID     string     `json:"content_id,omitempty"`
+	Target        string     `json:"target,omitempty"`      // _self | _blank
+	Type          string     `json:"type,omitempty"`        // page | post | custom | taxonomy | cpt
+	ObjectSlug    string     `json:"object_slug,omitempty"` // e.g., "page", "post", "category"
+	OriginalTitle string     `json:"original_title,omitempty"`
+	TitleAttr     string     `json:"title_attr,omitempty"`
+	CSSClasses    string     `json:"css_classes,omitempty"`
+	XFN           string     `json:"xfn,omitempty"`
+	Description   string     `json:"description,omitempty"`
+	ParentID      string     `json:"parent_id,omitempty"`
+	Depth         int        `json:"depth,omitempty"`
+	Meta          Record     `json:"meta,omitempty"`
+	Children      []MenuItem `json:"children,omitempty"`
 }
 
 // NavigationMenu represents a named site navigation menu (e.g., "primary", "footer").
 type NavigationMenu struct {
-	Location  string     `json:"location"`
-	TenantID  string     `json:"tenant_id,omitempty"`
-	Title     string     `json:"title"`
-	Items     []MenuItem `json:"items"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	Location     string     `json:"location"`
+	Slug         string     `json:"slug,omitempty"`
+	TenantID     string     `json:"tenant_id,omitempty"`
+	Title        string     `json:"title"`
+	AutoAddPages bool       `json:"auto_add_pages,omitempty"`
+	Locations    []string   `json:"locations,omitempty"`
+	Items        []MenuItem `json:"items"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 // CMSState holds in-memory/SQL/replicated/file-persisted CMS entities (content, revisions, autosaves, terms, menus, comments, users, roles, preferences, settings, forms, webhooks).
 type CMSState struct {
-	mu              sync.RWMutex
-	path            string
-	backend         CMSBackend
-	replicator      ClusterReplicator
-	Content         map[string]ContentItem            `json:"content"`
-	Revisions       map[string][]ContentRevision      `json:"revisions"`
-	Autosaves       map[string]ContentAutosave        `json:"autosaves,omitempty"`
-	Terms           map[string]Term                   `json:"terms"`
-	Menus           map[string]NavigationMenu         `json:"menus"`
-	Settings        map[string]Record                 `json:"settings"`
-	Comments        map[string]Comment                `json:"comments,omitempty"`
-	Users           map[string]UserAccount            `json:"users,omitempty"`
-	Roles           map[string]RoleSpec               `json:"roles,omitempty"`
-	UserPrefs       map[string]ScreenPreference       `json:"user_prefs,omitempty"`
-	Forms           map[string]FormSpec               `json:"forms,omitempty"`
-	FormSubmissions map[string]FormSubmission         `json:"form_submissions,omitempty"`
-	Webhooks        map[string]WebhookEndpoint        `json:"webhooks,omitempty"`
-	Analytics       map[string]ContentAnalyticsMetric `json:"analytics,omitempty"`
+	mu                  sync.RWMutex
+	path                string
+	backend             CMSBackend
+	replicator          ClusterReplicator
+	Content             map[string]ContentItem            `json:"content"`
+	Revisions           map[string][]ContentRevision      `json:"revisions"`
+	Autosaves           map[string]ContentAutosave        `json:"autosaves,omitempty"`
+	Terms               map[string]Term                   `json:"terms"`
+	Menus               map[string]NavigationMenu         `json:"menus"`
+	Settings            map[string]Record                 `json:"settings"`
+	Comments            map[string]Comment                `json:"comments,omitempty"`
+	Users               map[string]UserAccount            `json:"users,omitempty"`
+	Roles               map[string]RoleSpec               `json:"roles,omitempty"`
+	UserPrefs           map[string]ScreenPreference       `json:"user_prefs,omitempty"`
+	Forms               map[string]FormSpec               `json:"forms,omitempty"`
+	FormSubmissions     map[string]FormSubmission         `json:"form_submissions,omitempty"`
+	Webhooks            map[string]WebhookEndpoint        `json:"webhooks,omitempty"`
+	Analytics           map[string]ContentAnalyticsMetric `json:"analytics,omitempty"`
+	GlobalStyles        map[string]ThemeGlobalStyles      `json:"global_styles,omitempty"`
+	DynamicContentTypes map[string]ContentTypeSpec        `json:"dynamic_content_types,omitempty"`
+	DynamicTaxonomies   map[string]TaxonomySpec           `json:"dynamic_taxonomies,omitempty"`
+	FieldGroups         map[string]FieldGroupSpec         `json:"field_groups,omitempty"`
+	FieldGroupRevisions map[string][]FieldGroupRevision   `json:"field_group_revisions,omitempty"`
+	OptionsPages        map[string]OptionsPageSpec        `json:"options_pages,omitempty"`
+	OptionsValues       map[string]Record                 `json:"options_values,omitempty"`
+
+	// V9 Enterprise Storage, Virtual Folders/Versioning & Document Libraries.
+	StorageProfiles     map[string]StorageProfile      `json:"storage_profiles,omitempty"`
+	StorageRoutingRules map[string]StorageRoutingRule  `json:"storage_routing_rules,omitempty"`
+	StorageObjects      map[string]StorageObjectRecord `json:"storage_objects,omitempty"`
+	MediaFolders        map[string]MediaFolder         `json:"media_folders,omitempty"`
+	MediaMeta           map[string]MediaExtendedMeta   `json:"media_meta,omitempty"`
+	MediaVersions       map[string][]MediaVersion      `json:"media_versions,omitempty"`
+	DocumentLibraries   map[string]DocumentLibrary     `json:"document_libraries,omitempty"`
+	SignedDownloadLinks map[string]SignedDownloadLink  `json:"signed_download_links,omitempty"`
+	MediaDownloadLogs   []MediaDownloadLog             `json:"media_download_logs,omitempty"`
+	V9SigningKey        string                         `json:"v9_signing_key,omitempty"`
+
+	// V11 Universal Object Meta, Polymorphic Pivot Edges & Front-End Content Forms.
+	RelationshipEdges map[string]RelationshipEdgeRecord   `json:"relationship_edges,omitempty"`
+	PublicForms       map[string]PublicSubmissionFormSpec `json:"public_forms,omitempty"`
+	ObjectMeta        map[string]Record                   `json:"object_meta,omitempty"`
+
+	// V12 Booking, Appointments, Calendars & Events OS (Configuration + Live Operational State).
+	BookingServices     map[string]BookingService        `json:"booking_services,omitempty"`
+	BookingProviders    map[string]BookingProvider       `json:"booking_providers,omitempty"`
+	BookingResources    map[string]BookingResource       `json:"booking_resources,omitempty"`
+	BookingLocations    map[string]BookingLocation       `json:"booking_locations,omitempty"`
+	BookingLinks        map[string]BookingSchedulingLink `json:"booking_links,omitempty"`
+	BookingRoutingForms map[string]BookingRoutingForm    `json:"booking_routing_forms,omitempty"`
+	BookingPackages     map[string]BookingPackagePlan    `json:"booking_packages,omitempty"`
+	BookingVenues       map[string]BookingVenue          `json:"booking_venues,omitempty"`
+	BookingEvents       map[string]BookingEventSeries    `json:"booking_events,omitempty"`
+	BookingPromos       map[string]BookingPromoCode      `json:"booking_promos,omitempty"`
+	BookingHolds        map[string]BookingCheckoutHold   `json:"booking_holds,omitempty"`
+	BookingAppointments map[string]BookingAppointment    `json:"booking_appointments,omitempty"`
+	BookingPasses       map[string]BookingCustomerPass   `json:"booking_passes,omitempty"`
+	BookingPolls        map[string]BookingMeetingPoll    `json:"booking_polls,omitempty"`
+	BookingOrders       map[string]BookingTicketOrder    `json:"booking_orders,omitempty"`
+	BookingTickets      map[string]BookingIssuedTicket   `json:"booking_tickets,omitempty"`
+	BookingRSVPs        map[string]BookingRSVPEntry      `json:"booking_rsvps,omitempty"`
+	BookingWaitlist     map[string]BookingWaitlistEntry  `json:"booking_waitlist,omitempty"`
+
+	// V13 Native WordPress Appearance (Themes, Customizer, Widgets, Menu Locations, Patterns, Templates) & Plugins OS.
+	AppearanceThemes        map[string]InstalledThemeRecord `json:"appearance_themes,omitempty"`
+	AppearanceCustomizer    map[string]CustomizerChangeset  `json:"appearance_customizer,omitempty"`
+	AppearanceWidgets       map[string]TenantWidgetsState   `json:"appearance_widgets,omitempty"`
+	AppearanceMenuLocations map[string]map[string]string    `json:"appearance_menu_locations,omitempty"`
+	AppearancePatterns      map[string]CustomPatternRecord  `json:"appearance_patterns,omitempty"`
+	AppearanceTemplates     map[string]ThemeTemplateRecord  `json:"appearance_templates,omitempty"`
+	PluginsState            map[string]PluginStateRecord    `json:"plugins_state,omitempty"`
+
+	// V14 Native WordPress Updates, Privacy Policy, GDPR Personal Data Requests & Application Passwords.
+	AppPasswords     map[string][]ApplicationPasswordRecord `json:"app_passwords,omitempty"`
+	PrivacyRequests  map[string]PersonalDataRequest         `json:"privacy_requests,omitempty"`
+	UpdateCoreStatus map[string]CoreUpdateCheckState        `json:"update_core_status,omitempty"`
+
+	// V16 Dual-Persona Theming: Multi-revision history & Admin Back-Office White-Labeling.
+	AppearanceRevisions map[string][]ThemeRevisionRecord   `json:"appearance_revisions,omitempty"`
+	AdminWhiteLabel     map[string]AdminWhiteLabelConfig   `json:"admin_white_label,omitempty"`
 }
 
 // NewCMSState creates an in-memory CMSState, optionally persisted atomically to jsonPath when non-empty.
 func NewCMSState(jsonPath string) (*CMSState, error) {
 	st := &CMSState{
-		Content:         make(map[string]ContentItem),
-		Revisions:       make(map[string][]ContentRevision),
-		Autosaves:       make(map[string]ContentAutosave),
-		Terms:           make(map[string]Term),
-		Menus:           make(map[string]NavigationMenu),
-		Settings:        make(map[string]Record),
-		Comments:        make(map[string]Comment),
-		Users:           make(map[string]UserAccount),
-		Roles:           make(map[string]RoleSpec),
-		UserPrefs:       make(map[string]ScreenPreference),
-		Forms:           make(map[string]FormSpec),
-		FormSubmissions: make(map[string]FormSubmission),
-		Webhooks:        make(map[string]WebhookEndpoint),
-		Analytics:       make(map[string]ContentAnalyticsMetric),
+		Content:             make(map[string]ContentItem),
+		Revisions:           make(map[string][]ContentRevision),
+		Autosaves:           make(map[string]ContentAutosave),
+		Terms:               make(map[string]Term),
+		Menus:               make(map[string]NavigationMenu),
+		Settings:            make(map[string]Record),
+		Comments:            make(map[string]Comment),
+		Users:               make(map[string]UserAccount),
+		Roles:               make(map[string]RoleSpec),
+		UserPrefs:           make(map[string]ScreenPreference),
+		Forms:               make(map[string]FormSpec),
+		FormSubmissions:     make(map[string]FormSubmission),
+		Webhooks:            make(map[string]WebhookEndpoint),
+		Analytics:           make(map[string]ContentAnalyticsMetric),
+		GlobalStyles:        make(map[string]ThemeGlobalStyles),
+		DynamicContentTypes: make(map[string]ContentTypeSpec),
+		DynamicTaxonomies:   make(map[string]TaxonomySpec),
+		FieldGroups:         make(map[string]FieldGroupSpec),
+		FieldGroupRevisions: make(map[string][]FieldGroupRevision),
+		OptionsPages:        make(map[string]OptionsPageSpec),
+		OptionsValues:       make(map[string]Record),
+		RelationshipEdges:   make(map[string]RelationshipEdgeRecord),
+		PublicForms:         make(map[string]PublicSubmissionFormSpec),
+		ObjectMeta:          make(map[string]Record),
 	}
 	if strings.TrimSpace(jsonPath) != "" {
 		clean := filepath.Clean(strings.TrimSpace(jsonPath))
@@ -696,12 +839,48 @@ func NewCMSState(jsonPath string) (*CMSState, error) {
 			return nil, err
 		}
 	}
+	st.ensureV9MapsLocked()
+	st.ensureV11MapsLocked()
+	st.ensureV12MapsLocked()
+	st.ensureV13MapsLocked()
+	st.ensureV14MapsLocked()
 	return st, nil
 }
 
 func (s *CMSState) persistLocked() error {
 	if s.backend != nil {
 		if err := s.backend.PersistCMSState(context.Background(), s); err != nil {
+			return err
+		}
+	}
+	if s.replicator != nil {
+		raw, err := json.Marshal(s)
+		if err != nil {
+			return err
+		}
+		if err := s.replicator.ProposeAdminState(context.Background(), "admin/cms_state", raw); err != nil {
+			return err
+		}
+	}
+	if s.path == "" {
+		return nil
+	}
+	raw, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(s.path, raw, 0o600)
+}
+
+// persistStorageObjectLocked persists a single StorageObjects mutation without re-syncing all
+// V11 SQL content/term/edge projection tables during chunked backup or object writes.
+func (s *CMSState) persistStorageObjectLocked(idxKey string, rec *StorageObjectRecord) error {
+	if s.backend != nil {
+		if sob, ok := s.backend.(StorageObjectBackend); ok {
+			if err := sob.PersistStorageObject(context.Background(), idxKey, rec); err != nil {
+				return err
+			}
+		} else if err := s.backend.PersistCMSState(context.Background(), s); err != nil {
 			return err
 		}
 	}
@@ -742,6 +921,24 @@ type MediaItem struct {
 	URL         string    `json:"url"`
 	ThumbURL    string    `json:"thumb_url,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
+
+	// V9 storage, virtual folder, versioning & delivery fields (merged from CMSState.MediaMeta overlay).
+	FolderID         string            `json:"folder_id,omitempty"`
+	StorageProfileID string            `json:"storage_profile_id,omitempty"`
+	StorageKey       string            `json:"storage_key,omitempty"`
+	Visibility       string            `json:"visibility,omitempty"` // public (default) | private | authenticated
+	Offloaded        bool              `json:"offloaded,omitempty"`
+	Encrypted        bool              `json:"encrypted,omitempty"`
+	Deduplicated     bool              `json:"deduplicated,omitempty"`
+	Version          int               `json:"version,omitempty"`
+	FocalX           float64           `json:"focal_x,omitempty"`
+	FocalY           float64           `json:"focal_y,omitempty"`
+	PerceptualHash   string            `json:"perceptual_hash,omitempty"`
+	Variants         map[string]string `json:"variants,omitempty"`
+	Tags             []string          `json:"tags,omitempty"`
+	DownloadCount    int64             `json:"download_count,omitempty"`
+	CustomFields     Record            `json:"custom_fields,omitempty"`
+	TermIDs          []string          `json:"term_ids,omitempty"`
 }
 
 // MediaStore manages safe binary media uploads, metadata updates, and blob retrieval.

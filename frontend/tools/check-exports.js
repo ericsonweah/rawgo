@@ -75,6 +75,7 @@ for (const symbol of [
   'Nexos',
   'CRDT',
   'Admin',
+  'Booking',
   'Storage',
   'Security',
   'Crypto',
