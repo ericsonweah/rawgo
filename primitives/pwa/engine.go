@@ -124,19 +124,20 @@ type EngineStats struct {
 // Engine coordinates Web App Manifests, Service Worker lifecycles, bounded offline caching,
 // outbox synchronization, and RFC 8291/8292 Web Push notifications.
 type Engine struct {
-	cfg            Config
-	manifest       Manifest
-	manifestBytes  []byte
-	manifestETag   string
-	buildHash      string
-	swNormalBytes  []byte
-	swRecoverBytes []byte
-	clientJSBytes  []byte
-	clientJSETag   string
-	clientCSSBytes []byte
-	clientCSSETag  string
-	offlineHTML    []byte
-	icons          map[string]CustomIcon
+	cfg                Config
+	manifest           Manifest
+	manifestBytes      []byte
+	manifestETag       string
+	buildHash          string
+	swNormalBytes      []byte
+	swRecoverBytes     []byte
+	clientJSBytes      []byte
+	clientJSETag       string
+	clientCSSBytes     []byte
+	clientCSSETag      string
+	offlineHTML        []byte
+	versionHeaderSlice []string
+	icons              map[string]CustomIcon
 
 	Outbox *OutboxCoordinator
 	Push   *PushManager
@@ -371,6 +372,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 	eng.clientCSSBytes = clientCSS
 	eng.clientCSSETag = computeETag(clientCSS)
 	eng.offlineHTML = RenderOfflineHTML(manifest.Name, manifest.Scope, cfg.Endpoint, cfg.AppVersion, manifest.ThemeColor)
+	eng.versionHeaderSlice = []string{sanitizePWAHeaderVal(cfg.AppVersion)}[:1:1]
 
 	return eng, nil
 }
@@ -454,6 +456,22 @@ func (e *Engine) StatusWidgetHTML() string {
 		`</div>`
 }
 
+func sanitizePWAHeaderVal(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' || s[i] == '\n' || s[i] == 0 {
+			var b strings.Builder
+			b.Grow(len(s))
+			for j := 0; j < len(s); j++ {
+				if s[j] != '\r' && s[j] != '\n' && s[j] != 0 {
+					b.WriteByte(s[j])
+				}
+			}
+			return b.String()
+		}
+	}
+	return s
+}
+
 // Wrap wraps an application `http.Handler` with PWA version/epoch response headers and,
 // when Outbox is enabled, the server-side `OutboxCoordinator` idempotency and conflict middleware.
 func (e *Engine) Wrap(next http.Handler) http.Handler {
@@ -469,8 +487,12 @@ func (e *Engine) Wrap(next http.Handler) http.Handler {
 			e.ServeHTTP(w, r)
 			return
 		}
-		w.Header().Set(HeaderPWAVersion, e.cfg.AppVersion)
-		w.Header().Set(HeaderPWAEpoch, e.extractEpoch(r))
+		var slots [2]string
+		slots[0] = e.versionHeaderSlice[0]
+		slots[1] = sanitizePWAHeaderVal(e.extractEpoch(r))
+		wHdr := w.Header()
+		wHdr["X-Rawgo-Pwa-Version"] = slots[0:1:1]
+		wHdr["X-Rawgo-Pwa-Epoch"] = slots[1:2:2]
 		wrapped.ServeHTTP(w, r)
 	})
 }
@@ -1071,9 +1093,14 @@ type memoryFileInfo struct {
 	isDir   bool
 }
 
-func (fi *memoryFileInfo) Name() string               { return fi.name }
-func (fi *memoryFileInfo) Size() int64                { return fi.size }
-func (fi *memoryFileInfo) Mode() fs.FileMode          { if fi.isDir { return fs.ModeDir | 0555 }; return 0444 }
+func (fi *memoryFileInfo) Name() string { return fi.name }
+func (fi *memoryFileInfo) Size() int64  { return fi.size }
+func (fi *memoryFileInfo) Mode() fs.FileMode {
+	if fi.isDir {
+		return fs.ModeDir | 0555
+	}
+	return 0444
+}
 func (fi *memoryFileInfo) ModTime() time.Time         { return fi.modTime }
 func (fi *memoryFileInfo) IsDir() bool                { return fi.isDir }
 func (fi *memoryFileInfo) Sys() any                   { return nil }

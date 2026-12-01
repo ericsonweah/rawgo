@@ -69,21 +69,21 @@ var (
 type ValueType uint8
 
 const (
-	TypeInvalid ValueType = iota
-	TypeSimpleString      // +OK\r\n
-	TypeSimpleError       // -ERR ...\r\n
-	TypeInteger           // :42\r\n
-	TypeBulkString        // $5\r\nhello\r\n
-	TypeArray             // *2\r\n...
-	TypeNull              // _\r\n, $-1\r\n, or *-1\r\n
-	TypeBool              // #t\r\n or #f\r\n (RESP3)
-	TypeDouble            // ,3.14\r\n (RESP3)
-	TypeBigNumber         // (1234567890...\r\n (RESP3)
-	TypeBlobError         // !21\r\nSYNTAX invalid syntax\r\n (RESP3)
-	TypeVerbatimString    // =15\r\ntxt:Some string\r\n (RESP3)
-	TypeMap               // %2\r\n... (RESP3)
-	TypeSet               // ~2\r\n... (RESP3)
-	TypePush              // >3\r\n... (RESP3)
+	TypeInvalid        ValueType = iota
+	TypeSimpleString             // +OK\r\n
+	TypeSimpleError              // -ERR ...\r\n
+	TypeInteger                  // :42\r\n
+	TypeBulkString               // $5\r\nhello\r\n
+	TypeArray                    // *2\r\n...
+	TypeNull                     // _\r\n, $-1\r\n, or *-1\r\n
+	TypeBool                     // #t\r\n or #f\r\n (RESP3)
+	TypeDouble                   // ,3.14\r\n (RESP3)
+	TypeBigNumber                // (1234567890...\r\n (RESP3)
+	TypeBlobError                // !21\r\nSYNTAX invalid syntax\r\n (RESP3)
+	TypeVerbatimString           // =15\r\ntxt:Some string\r\n (RESP3)
+	TypeMap                      // %2\r\n... (RESP3)
+	TypeSet                      // ~2\r\n... (RESP3)
+	TypePush                     // >3\r\n... (RESP3)
 )
 
 // String returns the human-readable name of ValueType.
@@ -532,7 +532,7 @@ func IsAmbiguousOutcome(err error) bool {
 }
 
 // Error classification helpers.
-func IsNil(err error) bool       { return errors.Is(err, ErrNil) }
+func IsNil(err error) bool           { return errors.Is(err, ErrNil) }
 func IsWatchConflict(err error) bool { return errors.Is(err, ErrWatchConflict) }
 
 func AsRedisError(err error) (*RedisError, bool) {
@@ -646,8 +646,9 @@ func (l ProtoLimits) withDefaults() ProtoLimits {
 
 // Reader decodes RESP2 and RESP3 frames from a buffered stream with bounded memory usage.
 type Reader struct {
-	br     *bufio.Reader
-	limits ProtoLimits
+	br            *bufio.Reader
+	limits        ProtoLimits
+	onBeforeBlock func()
 	// OnPush is invoked when an out-of-band RESP3 > push frame arrives during ReadReply.
 	OnPush func(Value)
 }
@@ -816,6 +817,11 @@ func (r *Reader) ReadFrame() (Value, error) {
 
 // ReadCommand decodes an incoming client command (either RESP multibulk * array or inline command).
 func (r *Reader) ReadCommand() ([]string, error) {
+	return r.ReadCommandInto(nil)
+}
+
+// ReadCommandInto decodes an incoming client command into dst[:0] (reusing capacity when large enough).
+func (r *Reader) ReadCommandInto(dst []string) ([]string, error) {
 	line, owned, err := r.readLine()
 	if err != nil {
 		return nil, err
@@ -836,11 +842,16 @@ func (r *Reader) ReadCommand() ([]string, error) {
 	}
 	_ = owned
 	count := int(count64)
-	initCap := count
-	if initCap > 64 {
-		initCap = 64
+	var args []string
+	if cap(dst) >= count {
+		args = dst[:0]
+	} else {
+		initCap := count
+		if initCap > 64 {
+			initCap = 64
+		}
+		args = make([]string, 0, initCap)
 	}
-	args := make([]string, 0, initCap)
 	for i := 0; i < count; i++ {
 		hdr, _, err := r.readLine()
 		if err != nil {
@@ -856,13 +867,133 @@ func (r *Reader) ReadCommand() ([]string, error) {
 		if n > r.limits.MaxBulkBytes {
 			return nil, fmt.Errorf("%w: bulk arg %d > %d", ErrProtocolLimit, n, r.limits.MaxBulkBytes)
 		}
-		b, err := r.readExactBulk(int(n))
+		s, err := r.readBulkStringArg(int(n), i == 0)
 		if err != nil {
 			return nil, err
 		}
-		args = append(args, string(b))
+		args = append(args, s)
 	}
 	return args, nil
+}
+
+func internRedisVerb(b []byte) (string, bool) {
+	switch len(b) {
+	case 2:
+		if b[0] == 'P' && b[1] == 'X' {
+			return "PX", true
+		}
+		if b[0] == 'p' && b[1] == 'x' {
+			return "px", true
+		}
+		if b[0] == 'E' && b[1] == 'X' {
+			return "EX", true
+		}
+		if b[0] == 'e' && b[1] == 'x' {
+			return "ex", true
+		}
+	case 3:
+		switch {
+		case b[0] == 'G' && b[1] == 'E' && b[2] == 'T':
+			return "GET", true
+		case b[0] == 'g' && b[1] == 'e' && b[2] == 't':
+			return "get", true
+		case b[0] == 'S' && b[1] == 'E' && b[2] == 'T':
+			return "SET", true
+		case b[0] == 's' && b[1] == 'e' && b[2] == 't':
+			return "set", true
+		case b[0] == 'D' && b[1] == 'E' && b[2] == 'L':
+			return "DEL", true
+		case b[0] == 'd' && b[1] == 'e' && b[2] == 'l':
+			return "del", true
+		}
+	case 4:
+		switch {
+		case b[0] == 'P' && b[1] == 'I' && b[2] == 'N' && b[3] == 'G':
+			return "PING", true
+		case b[0] == 'p' && b[1] == 'i' && b[2] == 'n' && b[3] == 'g':
+			return "ping", true
+		case b[0] == 'I' && b[1] == 'N' && b[2] == 'C' && b[3] == 'R':
+			return "INCR", true
+		case b[0] == 'i' && b[1] == 'n' && b[2] == 'c' && b[3] == 'r':
+			return "incr", true
+		case b[0] == 'H' && b[1] == 'G' && b[2] == 'E' && b[3] == 'T':
+			return "HGET", true
+		case b[0] == 'h' && b[1] == 'g' && b[2] == 'e' && b[3] == 't':
+			return "hget", true
+		case b[0] == 'H' && b[1] == 'S' && b[2] == 'E' && b[3] == 'T':
+			return "HSET", true
+		case b[0] == 'h' && b[1] == 's' && b[2] == 'e' && b[3] == 't':
+			return "hset", true
+		case b[0] == 'X' && b[1] == 'A' && b[2] == 'D' && b[3] == 'D':
+			return "XADD", true
+		case b[0] == 'x' && b[1] == 'a' && b[2] == 'd' && b[3] == 'd':
+			return "xadd", true
+		case b[0] == 'E' && b[1] == 'X' && b[2] == 'E' && b[3] == 'C':
+			return "EXEC", true
+		case b[0] == 'e' && b[1] == 'x' && b[2] == 'e' && b[3] == 'c':
+			return "exec", true
+		case b[0] == 'R' && b[1] == 'P' && b[2] == 'O' && b[3] == 'P':
+			return "RPOP", true
+		case b[0] == 'r' && b[1] == 'p' && b[2] == 'o' && b[3] == 'p':
+			return "rpop", true
+		}
+	case 5:
+		switch {
+		case b[0] == 'M' && b[1] == 'U' && b[2] == 'L' && b[3] == 'T' && b[4] == 'I':
+			return "MULTI", true
+		case b[0] == 'm' && b[1] == 'u' && b[2] == 'l' && b[3] == 't' && b[4] == 'i':
+			return "multi", true
+		case b[0] == 'L' && b[1] == 'P' && b[2] == 'U' && b[3] == 'S' && b[4] == 'H':
+			return "LPUSH", true
+		case b[0] == 'l' && b[1] == 'p' && b[2] == 'u' && b[3] == 's' && b[4] == 'h':
+			return "lpush", true
+		}
+	case 7:
+		switch {
+		case b[0] == 'P' && b[1] == 'U' && b[2] == 'B' && b[3] == 'L' && b[4] == 'I' && b[5] == 'S' && b[6] == 'H':
+			return "PUBLISH", true
+		case b[0] == 'p' && b[1] == 'u' && b[2] == 'b' && b[3] == 'l' && b[4] == 'i' && b[5] == 's' && b[6] == 'h':
+			return "publish", true
+		case b[0] == 'H' && b[1] == 'G' && b[2] == 'E' && b[3] == 'T' && b[4] == 'A' && b[5] == 'L' && b[6] == 'L':
+			return "HGETALL", true
+		case b[0] == 'h' && b[1] == 'g' && b[2] == 'e' && b[3] == 't' && b[4] == 'a' && b[5] == 'l' && b[6] == 'l':
+			return "hgetall", true
+		}
+	}
+	return "", false
+}
+
+func (r *Reader) readBulkStringArg(n int, isVerb bool) (string, error) {
+	if r.br.Buffered() >= n+2 {
+		peek, err := r.br.Peek(n + 2)
+		if err == nil {
+			if peek[n] != '\r' || peek[n+1] != '\n' {
+				return "", fmt.Errorf("%w: missing CRLF terminator after bulk payload", ErrProtocol)
+			}
+			var s string
+			if isVerb {
+				if v, ok := internRedisVerb(peek[:n]); ok {
+					s = v
+				} else {
+					s = string(peek[:n])
+				}
+			} else {
+				s = string(peek[:n])
+			}
+			_, _ = r.br.Discard(n + 2)
+			return s, nil
+		}
+	}
+	b, err := r.readExactBulk(n)
+	if err != nil {
+		return "", err
+	}
+	if isVerb {
+		if v, ok := internRedisVerb(b); ok {
+			return v, nil
+		}
+	}
+	return string(b), nil
 }
 
 func (r *Reader) readFrame(depth int) (Value, error) {
@@ -1072,6 +1203,17 @@ func (r *Reader) readLine() ([]byte, bool, error) {
 }
 
 func (r *Reader) readExactBulk(n int) ([]byte, error) {
+	if r.br.Buffered() >= n+2 {
+		if peek, err := r.br.Peek(n + 2); err == nil {
+			if peek[n] != '\r' || peek[n+1] != '\n' {
+				return nil, fmt.Errorf("%w: missing CRLF terminator after bulk payload", ErrProtocol)
+			}
+			buf := make([]byte, n)
+			copy(buf, peek[:n])
+			_, _ = r.br.Discard(n + 2)
+			return buf, nil
+		}
+	}
 	buf := make([]byte, n)
 	if n > 0 {
 		if _, err := io.ReadFull(r.br, buf); err != nil {
@@ -1251,6 +1393,11 @@ func NewWriterSize(w io.Writer, bufSize int) *Writer {
 // Flush flushes buffered wire bytes to the underlying io.Writer.
 func (w *Writer) Flush() error {
 	return w.bw.Flush()
+}
+
+// Buffered returns the number of unwritten bytes currently buffered in Writer.
+func (w *Writer) Buffered() int {
+	return w.bw.Buffered()
 }
 
 // Reset rebinds the Writer to a different io.Writer.

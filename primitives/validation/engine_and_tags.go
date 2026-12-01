@@ -89,7 +89,7 @@ func NewEngine(opts ...EngineOptions) *Engine {
 		o.Locale = "en"
 	}
 	if o.Translator == nil {
-		o.Translator = NewCatalogTranslator()
+		o.Translator = sharedDefaultTranslator
 	}
 	// Default UseJSONFieldPath to true unless explicitly configured otherwise via options
 	if len(opts) == 0 {
@@ -159,7 +159,7 @@ type compiledFieldPlan struct {
 	rules           []compiledRule
 	diveKeyRules    []compiledRule
 	diveValRules    []compiledRule
-	 traverseStruct bool
+	traverseStruct  bool
 }
 
 type compiledStructPlan struct {

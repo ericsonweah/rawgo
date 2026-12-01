@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 type fuzzToolArgs struct {
@@ -61,6 +62,12 @@ func FuzzProtocol(f *testing.F) {
 		if len(tmplExpr) <= 256 {
 			if ct, err := CompileURITemplate(tmplExpr); err == nil {
 				_, _ = ct.Match(candidateURI)
+			}
+		}
+		// 5. Capability token decoder & HMAC-SHA256 verifier against untrusted input.
+		if len(payload) <= 4096 {
+			if tok, err := DecodeCapabilityToken(string(payload)); err == nil {
+				_ = VerifyCapabilityToken([]byte("fuzz-secret"), tok, time.Unix(1_800_000_000, 0))
 			}
 		}
 	})

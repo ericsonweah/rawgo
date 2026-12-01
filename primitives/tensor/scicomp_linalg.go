@@ -95,13 +95,120 @@ func validateVector(v []float64, expectedLen int) error {
 	return nil
 }
 
+func allocDenseSlab(m, n int) ([][]float64, []float64) {
+	flat := make([]float64, m*n)
+	rows := make([][]float64, m)
+	for i := 0; i < m; i++ {
+		rows[i] = flat[i*n : (i+1)*n : (i+1)*n]
+	}
+	return rows, flat
+}
+
 func cloneMatrix(A [][]float64) [][]float64 {
-	out := make([][]float64, len(A))
-	for i := range A {
-		out[i] = make([]float64, len(A[i]))
-		copy(out[i], A[i])
+	m := len(A)
+	if m == 0 {
+		return nil
+	}
+	n := len(A[0])
+	out, flat := allocDenseSlab(m, n)
+	for i := 0; i < m; i++ {
+		copy(flat[i*n:(i+1)*n], A[i])
 	}
 	return out
+}
+
+func dotFloat64(a, b []float64) float64 {
+	n := len(a)
+	if n == 0 {
+		return 0
+	}
+	_ = b[n-1]
+	var s0, s1, s2, s3 float64
+	i := 0
+	for ; i <= n-4; i += 4 {
+		s0 += a[i] * b[i]
+		s1 += a[i+1] * b[i+1]
+		s2 += a[i+2] * b[i+2]
+		s3 += a[i+3] * b[i+3]
+	}
+	s := (s0 + s1) + (s2 + s3)
+	for ; i < n; i++ {
+		s += a[i] * b[i]
+	}
+	return s
+}
+
+func daxpyFloat64(dst []float64, alpha float64, x []float64) {
+	n := len(dst)
+	if n == 0 || alpha == 0 {
+		return
+	}
+	_ = x[n-1]
+	i := 0
+	for ; i <= n-4; i += 4 {
+		dst[i] += alpha * x[i]
+		dst[i+1] += alpha * x[i+1]
+		dst[i+2] += alpha * x[i+2]
+		dst[i+3] += alpha * x[i+3]
+	}
+	for ; i < n; i++ {
+		dst[i] += alpha * x[i]
+	}
+}
+
+func givensRotRows(r1, r2 []float64, cs, sn float64) {
+	n := len(r1)
+	if n == 0 {
+		return
+	}
+	_ = r2[n-1]
+	i := 0
+	for ; i <= n-4; i += 4 {
+		a0, b0 := r1[i], r2[i]
+		a1, b1 := r1[i+1], r2[i+1]
+		a2, b2 := r1[i+2], r2[i+2]
+		a3, b3 := r1[i+3], r2[i+3]
+		r1[i] = cs*a0 + sn*b0
+		r2[i] = -sn*a0 + cs*b0
+		r1[i+1] = cs*a1 + sn*b1
+		r2[i+1] = -sn*a1 + cs*b1
+		r1[i+2] = cs*a2 + sn*b2
+		r2[i+2] = -sn*a2 + cs*b2
+		r1[i+3] = cs*a3 + sn*b3
+		r2[i+3] = -sn*a3 + cs*b3
+	}
+	for ; i < n; i++ {
+		a, b := r1[i], r2[i]
+		r1[i] = cs*a + sn*b
+		r2[i] = -sn*a + cs*b
+	}
+}
+
+func transposeBlockedInto(dst, src [][]float64) {
+	rows := len(src)
+	if rows == 0 {
+		return
+	}
+	cols := len(src[0])
+	const tile = 16
+	for ii := 0; ii < rows; ii += tile {
+		iEnd := ii + tile
+		if iEnd > rows {
+			iEnd = rows
+		}
+		for jj := 0; jj < cols; jj += tile {
+			jEnd := jj + tile
+			if jEnd > cols {
+				jEnd = cols
+			}
+			for i := ii; i < iEnd; i++ {
+				srcRow := src[i]
+				for j := jj; j < jEnd; j++ {
+					dst[j][i] = srcRow[j]
+				}
+			}
+		}
+	}
 }
 
 func matrixNorm1(A [][]float64) float64 {
@@ -109,12 +216,21 @@ func matrixNorm1(A [][]float64) float64 {
 		return 0
 	}
 	m, n := len(A), len(A[0])
-	maxCol := 0.0
-	for j := 0; j < n; j++ {
-		s := 0.0
-		for i := 0; i < m; i++ {
-			s += math.Abs(A[i][j])
+	var stackSums [256]float64
+	var colSums []float64
+	if n <= len(stackSums) {
+		colSums = stackSums[:n]
+	} else {
+		colSums = make([]float64, n)
+	}
+	for i := 0; i < m; i++ {
+		row := A[i]
+		for j := 0; j < n; j++ {
+			colSums[j] += math.Abs(row[j])
 		}
+	}
+	maxCol := 0.0
+	for _, s := range colSums {
 		if s > maxCol {
 			maxCol = s
 		}
@@ -132,9 +248,10 @@ func vecNorm2(v []float64) float64 {
 	if maxAbs == 0 {
 		return 0
 	}
+	invMax := 1.0 / maxAbs
 	sumSq := 0.0
 	for _, x := range v {
-		u := x / maxAbs
+		u := x * invMax
 		sumSq += u * u
 	}
 	return maxAbs * math.Sqrt(sumSq)
@@ -142,15 +259,15 @@ func vecNorm2(v []float64) float64 {
 
 func denseRelativeResidual2(A [][]float64, x, b []float64) (absRes, relRes float64) {
 	m := len(A)
-	n := len(x)
-	r := make([]float64, m)
+	var stackR [256]float64
+	var r []float64
+	if m <= len(stackR) {
+		r = stackR[:m]
+	} else {
+		r = make([]float64, m)
+	}
 	for i := 0; i < m; i++ {
-		var s float64
-		row := A[i]
-		for j := 0; j < n; j++ {
-			s += row[j] * x[j]
-		}
-		r[i] = s - b[i]
+		r[i] = dotFloat64(A[i], x) - b[i]
 	}
 	absRes = vecNorm2(r)
 	bNorm := vecNorm2(b)
@@ -162,20 +279,32 @@ func denseRelativeResidual2(A [][]float64, x, b []float64) (absRes, relRes float
 
 // hagerHighamInvNorm1 estimates ||A^{-1}||_1 in O(n^2) time using Hager (1984) / Higham (1988)
 // convex 1-norm maximization via linear solves with A and A^T.
-func hagerHighamInvNorm1(n int, solveA, solveAT func([]float64) []float64) float64 {
+func hagerHighamInvNorm1Into(n int, solveAInto, solveATInto func(dst, b []float64)) float64 {
 	if n == 1 {
-		y := solveA([]float64{1.0})
+		var y, b [1]float64
+		b[0] = 1.0
+		solveAInto(y[:], b[:])
 		return math.Abs(y[0])
 	}
-	x := make([]float64, n)
+	var stackBuf [4 * 256]float64
+	var buf []float64
+	if 4*n <= len(stackBuf) {
+		buf = stackBuf[:4*n]
+	} else {
+		buf = make([]float64, 4*n)
+	}
+	x := buf[:n]
+	xi := buf[n : 2*n]
+	y := buf[2*n : 3*n]
+	z := buf[3*n : 4*n]
+
 	invN := 1.0 / float64(n)
 	for i := range x {
 		x[i] = invN
 	}
-	xi := make([]float64, n)
 	est := 0.0
 	for iter := 1; iter <= 5; iter++ {
-		y := solveA(x)
+		solveAInto(y, x)
 		gamma := 0.0
 		for i, v := range y {
 			if math.IsNaN(v) || math.IsInf(v, 0) {
@@ -189,7 +318,7 @@ func hagerHighamInvNorm1(n int, solveA, solveAT func([]float64) []float64) float
 			}
 		}
 		est = gamma
-		z := solveAT(xi)
+		solveATInto(z, xi)
 		maxIdx := 0
 		maxVal := math.Abs(z[0])
 		zDotX := 0.0
@@ -206,9 +335,7 @@ func hagerHighamInvNorm1(n int, solveA, solveAT func([]float64) []float64) float
 		if iter >= 2 && maxVal <= zDotX {
 			break
 		}
-		for i := range x {
-			x[i] = 0
-		}
+		clear(x)
 		x[maxIdx] = 1.0
 	}
 	return est
@@ -291,12 +418,12 @@ func DecomposeLU(A [][]float64) (*LUDecomposition, error) {
 			pivSign = -pivSign
 		}
 		invDiag := 1.0 / lu[k][k]
+		rowKTail := lu[k][k+1 : n]
 		for i := k + 1; i < n; i++ {
-			mult := lu[i][k] * invDiag
-			lu[i][k] = mult
-			for j := k + 1; j < n; j++ {
-				lu[i][j] -= mult * lu[k][j]
-			}
+			rowI := lu[i]
+			mult := rowI[k] * invDiag
+			rowI[k] = mult
+			daxpyFloat64(rowI[k+1:n], -mult, rowKTail)
 		}
 	}
 
@@ -309,7 +436,7 @@ func DecomposeLU(A [][]float64) (*LUDecomposition, error) {
 		origA:     cloneMatrix(A),
 	}
 
-	invNorm1 := hagerHighamInvNorm1(n, dec.solveRaw, dec.solveTransposeRaw)
+	invNorm1 := hagerHighamInvNorm1Into(n, dec.solveRawInto, dec.solveTransposeRawInto)
 	if math.IsInf(invNorm1, 0) || math.IsNaN(invNorm1) || invNorm1 <= 0 {
 		dec.RCond1 = 0
 	} else {
@@ -319,58 +446,63 @@ func DecomposeLU(A [][]float64) (*LUDecomposition, error) {
 	return dec, nil
 }
 
-func (d *LUDecomposition) solveRaw(b []float64) []float64 {
+func (d *LUDecomposition) solveRawInto(x, b []float64) {
 	n := d.N
-	x := make([]float64, n)
 	for i := 0; i < n; i++ {
 		x[i] = b[d.Pivot[i]]
 	}
 	// Forward substitution L y = P b (unit diagonal)
-	for i := 0; i < n; i++ {
-		s := x[i]
-		row := d.LU[i]
-		for j := 0; j < i; j++ {
-			s -= row[j] * x[j]
-		}
-		x[i] = s
+	for i := 1; i < n; i++ {
+		x[i] -= dotFloat64(d.LU[i][:i], x[:i])
 	}
 	// Back substitution U x = y
 	for i := n - 1; i >= 0; i-- {
-		s := x[i]
 		row := d.LU[i]
-		for j := i + 1; j < n; j++ {
-			s -= row[j] * x[j]
-		}
-		x[i] = s / row[i]
+		x[i] = (x[i] - dotFloat64(row[i+1:n], x[i+1:n])) / row[i]
 	}
+}
+
+func (d *LUDecomposition) solveRaw(b []float64) []float64 {
+	x := make([]float64, d.N)
+	d.solveRawInto(x, b)
 	return x
 }
 
-func (d *LUDecomposition) solveTransposeRaw(b []float64) []float64 {
-	// Solve A^T z = b <=> U^T L^T (P z) = b
+func (d *LUDecomposition) solveTransposeRawInto(z, b []float64) {
+	// Solve A^T z = b <=> U^T L^T (P z) = b using unit-stride row updates.
 	n := d.N
-	u := make([]float64, n)
+	var stackU [256]float64
+	var u []float64
+	if n <= len(stackU) {
+		u = stackU[:n]
+	} else {
+		u = make([]float64, n)
+	}
 	copy(u, b)
-	// Solve U^T v = b
-	for i := 0; i < n; i++ {
-		s := u[i]
-		for j := 0; j < i; j++ {
-			s -= d.LU[j][i] * u[j]
+	// Solve U^T v = b via row-wise SAXPY
+	for j := 0; j < n; j++ {
+		row := d.LU[j]
+		uj := u[j] / row[j]
+		u[j] = uj
+		if uj != 0 && j+1 < n {
+			daxpyFloat64(u[j+1:n], -uj, row[j+1:n])
 		}
-		u[i] = s / d.LU[i][i]
 	}
-	// Solve L^T u = v (unit diagonal)
-	for i := n - 1; i >= 0; i-- {
-		s := u[i]
-		for j := i + 1; j < n; j++ {
-			s -= d.LU[j][i] * u[j]
+	// Solve L^T u = v (unit diagonal) via reverse row-wise SAXPY
+	for j := n - 1; j >= 1; j-- {
+		uj := u[j]
+		if uj != 0 {
+			daxpyFloat64(u[:j], -uj, d.LU[j][:j])
 		}
-		u[i] = s
 	}
-	z := make([]float64, n)
 	for i := 0; i < n; i++ {
 		z[d.Pivot[i]] = u[i]
 	}
+}
+
+func (d *LUDecomposition) solveTransposeRaw(b []float64) []float64 {
+	z := make([]float64, d.N)
+	d.solveTransposeRawInto(z, b)
 	return z
 }
 
@@ -379,23 +511,28 @@ func (d *LUDecomposition) Solve(b []float64) ([]float64, float64, error) {
 	if err := validateVector(b, d.N); err != nil {
 		return nil, 0, err
 	}
+	n := d.N
 	x := d.solveRaw(b)
 	_, relRes := denseRelativeResidual2(d.origA, x, b)
 
 	// One step of iterative refinement when residual > eps
 	if relRes > scicompMachEps {
-		r := make([]float64, d.N)
-		for i := 0; i < d.N; i++ {
-			var ax float64
-			for j := 0; j < d.N; j++ {
-				ax += d.origA[i][j] * x[j]
-			}
-			r[i] = b[i] - ax
+		var stackBuf [2 * 256]float64
+		var r, corr []float64
+		if 2*n <= len(stackBuf) {
+			r = stackBuf[:n]
+			corr = stackBuf[n : 2*n]
+		} else {
+			r = make([]float64, n)
+			corr = make([]float64, n)
 		}
-		corr := d.solveRaw(r)
-		xRef := make([]float64, d.N)
+		for i := 0; i < n; i++ {
+			r[i] = b[i] - dotFloat64(d.origA[i], x)
+		}
+		d.solveRawInto(corr, r)
+		xRef := make([]float64, n)
 		finite := true
-		for i := 0; i < d.N; i++ {
+		for i := 0; i < n; i++ {
 			xRef[i] = x[i] + corr[i]
 			if math.IsNaN(xRef[i]) || math.IsInf(xRef[i], 0) {
 				finite = false
@@ -457,31 +594,29 @@ func DecomposeCholesky(A [][]float64) (*CholeskyDecomposition, error) {
 	}
 	// Verify symmetry within working tolerance
 	for i := 0; i < n; i++ {
+		rowI := A[i]
 		for j := i + 1; j < n; j++ {
-			scale := math.Max(1.0, math.Max(math.Abs(A[i][j]), math.Abs(A[j][i])))
-			if math.Abs(A[i][j]-A[j][i]) > 1e-12*scale {
+			aij, aji := rowI[j], A[j][i]
+			scale := math.Max(1.0, math.Max(math.Abs(aij), math.Abs(aji)))
+			if math.Abs(aij-aji) > 1e-12*scale {
 				return nil, ErrNotPositiveDefinite
 			}
 		}
 	}
 
-	L := make([][]float64, n)
+	L, _ := allocDenseSlab(n, n)
 	for i := 0; i < n; i++ {
-		L[i] = make([]float64, n)
-		for j := 0; j <= i; j++ {
-			s := 0.5 * (A[i][j] + A[j][i])
-			for k := 0; k < j; k++ {
-				s -= L[i][k] * L[j][k]
-			}
-			if i == j {
-				if s <= 0 || math.IsNaN(s) {
-					return nil, ErrNotPositiveDefinite
-				}
-				L[i][i] = math.Sqrt(s)
-			} else {
-				L[i][j] = s / L[j][j]
-			}
+		rowI := L[i]
+		aRowI := A[i]
+		for j := 0; j < i; j++ {
+			s := 0.5*(aRowI[j]+A[j][i]) - dotFloat64(rowI[:j], L[j][:j])
+			rowI[j] = s / L[j][j]
 		}
+		diag := aRowI[i] - dotFloat64(rowI[:i], rowI[:i])
+		if diag <= 0 || math.IsNaN(diag) {
+			return nil, ErrNotPositiveDefinite
+		}
+		rowI[i] = math.Sqrt(diag)
 	}
 
 	norm1 := matrixNorm1(A)
@@ -491,7 +626,7 @@ func DecomposeCholesky(A [][]float64) (*CholeskyDecomposition, error) {
 		Norm1: norm1,
 		origA: cloneMatrix(A),
 	}
-	invNorm1 := hagerHighamInvNorm1(n, dec.solveRaw, dec.solveRaw)
+	invNorm1 := hagerHighamInvNorm1Into(n, dec.solveRawInto, dec.solveRawInto)
 	if invNorm1 > 0 && !math.IsInf(invNorm1, 0) {
 		dec.RCond1 = 1.0 / (norm1 * invNorm1)
 	}
@@ -499,26 +634,28 @@ func DecomposeCholesky(A [][]float64) (*CholeskyDecomposition, error) {
 	return dec, nil
 }
 
-func (c *CholeskyDecomposition) solveRaw(b []float64) []float64 {
+func (c *CholeskyDecomposition) solveRawInto(x, b []float64) {
 	n := c.N
-	x := make([]float64, n)
 	copy(x, b)
 	// Solve L y = b
 	for i := 0; i < n; i++ {
-		s := x[i]
-		for k := 0; k < i; k++ {
-			s -= c.L[i][k] * x[k]
-		}
-		x[i] = s / c.L[i][i]
+		row := c.L[i]
+		x[i] = (x[i] - dotFloat64(row[:i], x[:i])) / row[i]
 	}
-	// Solve L^T x = y
-	for i := n - 1; i >= 0; i-- {
-		s := x[i]
-		for k := i + 1; k < n; k++ {
-			s -= c.L[k][i] * x[k]
+	// Solve L^T x = y via reverse row-wise SAXPY
+	for k := n - 1; k >= 0; k-- {
+		row := c.L[k]
+		xk := x[k] / row[k]
+		x[k] = xk
+		if xk != 0 && k > 0 {
+			daxpyFloat64(x[:k], -xk, row[:k])
 		}
-		x[i] = s / c.L[i][i]
 	}
+}
+
+func (c *CholeskyDecomposition) solveRaw(b []float64) []float64 {
+	x := make([]float64, c.N)
+	c.solveRawInto(x, b)
 	return x
 }
 
@@ -557,14 +694,14 @@ func (c *CholeskyDecomposition) LogAbsDet() float64 {
 // QRDecomposition holds the full orthogonal Q (m x m), upper-trapezoidal R (m x n),
 // column permutation Perm, and numerical rank of m x n matrix A (A[:, Perm] = Q R).
 type QRDecomposition struct {
-	M      int         `json:"m"`
-	N      int         `json:"n"`
-	Q      [][]float64 `json:"q"`
-	R      [][]float64 `json:"r"`
-	Perm   []int       `json:"perm"`
-	Rank   int         `json:"rank"`
-	Pivoted bool       `json:"pivoted"`
-	origA  [][]float64
+	M       int         `json:"m"`
+	N       int         `json:"n"`
+	Q       [][]float64 `json:"q"`
+	R       [][]float64 `json:"r"`
+	Perm    []int       `json:"perm"`
+	Rank    int         `json:"rank"`
+	Pivoted bool        `json:"pivoted"`
+	origA   [][]float64
 }
 
 // DecomposeQR computes the Householder QR factorization A P = Q R with optional Businger-Golub column pivoting.
@@ -574,9 +711,8 @@ func DecomposeQR(A [][]float64, pivot bool) (*QRDecomposition, error) {
 		return nil, err
 	}
 	R := cloneMatrix(A)
-	Q := make([][]float64, m)
+	Q, _ := allocDenseSlab(m, m)
 	for i := 0; i < m; i++ {
-		Q[i] = make([]float64, m)
 		Q[i][i] = 1.0
 	}
 	perm := make([]int, n)
@@ -589,18 +725,26 @@ func DecomposeQR(A [][]float64, pivot bool) (*QRDecomposition, error) {
 		kMax = n
 	}
 
+	work := make([]float64, m+n)
+	colBuf := work[:m]
+	dots := work[m : m+n]
+
 	for k := 0; k < kMax; k++ {
 		if pivot {
+			dNorms := dots[k:n]
+			clear(dNorms)
+			for i := k; i < m; i++ {
+				rowR := R[i][k:n]
+				for idx, v := range rowR {
+					dNorms[idx] += v * v
+				}
+			}
 			bestCol := k
 			bestSq := -1.0
-			for j := k; j < n; j++ {
-				sq := 0.0
-				for i := k; i < m; i++ {
-					sq += R[i][j] * R[i][j]
-				}
+			for idx, sq := range dNorms {
 				if sq > bestSq {
 					bestSq = sq
-					bestCol = j
+					bestCol = k + idx
 				}
 			}
 			if bestCol != k {
@@ -612,7 +756,7 @@ func DecomposeQR(A [][]float64, pivot bool) (*QRDecomposition, error) {
 		}
 
 		// Householder reflector on R[k:m, k]
-		colSlice := make([]float64, m-k)
+		colSlice := colBuf[:m-k]
 		for i := k; i < m; i++ {
 			colSlice[i-k] = R[i][k]
 		}
@@ -629,37 +773,34 @@ func DecomposeQR(A [][]float64, pivot bool) (*QRDecomposition, error) {
 		if vNorm == 0 {
 			continue
 		}
+		invVNorm := 1.0 / vNorm
 		for i := range colSlice {
-			colSlice[i] /= vNorm
+			colSlice[i] *= invVNorm
 		}
 
-		// R[k:m, k:n] <- (I - 2 u u^T) R[k:m, k:n]
+		// R[k:m, k:n] <- (I - 2 u u^T) R[k:m, k:n] via unit-stride row passes
 		R[k][k] = alpha
 		for i := k + 1; i < m; i++ {
 			R[i][k] = 0
 		}
-		for j := k + 1; j < n; j++ {
-			dot := 0.0
+		if k+1 < n {
+			dSlice := dots[k+1 : n]
+			clear(dSlice)
 			for i := k; i < m; i++ {
-				dot += colSlice[i-k] * R[i][j]
+				daxpyFloat64(dSlice, colSlice[i-k], R[i][k+1:n])
 			}
-			twoDot := 2.0 * dot
+			for idx := range dSlice {
+				dSlice[idx] *= -2.0
+			}
 			for i := k; i < m; i++ {
-				R[i][j] -= twoDot * colSlice[i-k]
+				daxpyFloat64(R[i][k+1:n], colSlice[i-k], dSlice)
 			}
 		}
 
 		// Q[:, k:m] <- Q[:, k:m] (I - 2 u u^T)
 		for i := 0; i < m; i++ {
-			dot := 0.0
-			rowQ := Q[i]
-			for l := k; l < m; l++ {
-				dot += rowQ[l] * colSlice[l-k]
-			}
-			twoDot := 2.0 * dot
-			for l := k; l < m; l++ {
-				rowQ[l] -= twoDot * colSlice[l-k]
-			}
+			rowQ := Q[i][k:m]
+			daxpyFloat64(rowQ, -2.0*dotFloat64(rowQ, colSlice), colSlice)
 		}
 	}
 
@@ -730,32 +871,26 @@ func (qr *QRDecomposition) SolveLeastSquares(b []float64) ([]float64, float64, e
 		return make([]float64, qr.N), vecNorm2(b), nil
 	}
 
-	// c = Q^T b
+	// c = Q^T b via unit-stride row SAXPY
 	c := make([]float64, workQR.M)
-	for j := 0; j < workQR.M; j++ {
-		var s float64
-		for i := 0; i < workQR.M; i++ {
-			s += workQR.Q[i][j] * b[i]
+	for i := 0; i < workQR.M; i++ {
+		if bi := b[i]; bi != 0 {
+			daxpyFloat64(c, bi, workQR.Q[i])
 		}
-		c[j] = s
 	}
 
 	y := make([]float64, workQR.N)
 	if r == workQR.N {
 		// Full column rank: standard upper-triangular back substitution
 		for i := r - 1; i >= 0; i-- {
-			s := c[i]
-			for j := i + 1; j < r; j++ {
-				s -= workQR.R[i][j] * y[j]
-			}
-			y[i] = s / workQR.R[i][i]
+			rowR := workQR.R[i]
+			y[i] = (c[i] - dotFloat64(rowR[i+1:r], y[i+1:r])) / rowR[i]
 		}
 	} else {
 		// Rank-deficient or underdetermined (r < N): Complete Orthogonal Decomposition (right Householder)
 		// Zero out W[0:r, r:N] from bottom row i = r-1 up to 0 so y has minimum 2-norm.
-		W := make([][]float64, r)
+		W, _ := allocDenseSlab(r, workQR.N)
 		for i := 0; i < r; i++ {
-			W[i] = make([]float64, workQR.N)
 			copy(W[i], workQR.R[i])
 		}
 		rightVecs := make([][]float64, r) // each has length 1 + (N - r) acting on cols {i} U {r..N-1}
@@ -784,29 +919,20 @@ func (qr *QRDecomposition) SolveLeastSquares(b []float64) ([]float64, float64, e
 
 			// Apply right reflector to rows 0..i of W on columns {i} U {r..N-1}
 			W[i][i] = alpha
-			for t := 0; t < tailLen; t++ {
-				W[i][r+t] = 0
-			}
+			clear(W[i][r : r+tailLen])
 			for row := 0; row < i; row++ {
-				dot := W[row][i] * u[0]
-				for t := 0; t < tailLen; t++ {
-					dot += W[row][r+t] * u[1+t]
-				}
+				wRow := W[row]
+				dot := wRow[i]*u[0] + dotFloat64(wRow[r:r+tailLen], u[1:])
 				twoDot := 2.0 * dot
-				W[row][i] -= twoDot * u[0]
-				for t := 0; t < tailLen; t++ {
-					W[row][r+t] -= twoDot * u[1+t]
-				}
+				wRow[i] -= twoDot * u[0]
+				daxpyFloat64(wRow[r:r+tailLen], -twoDot, u[1:])
 			}
 		}
 
 		// Solve upper-triangular T z = c[0:r]
 		for i := r - 1; i >= 0; i-- {
-			s := c[i]
-			for j := i + 1; j < r; j++ {
-				s -= W[i][j] * y[j]
-			}
-			y[i] = s / W[i][i]
+			wRow := W[i]
+			y[i] = (c[i] - dotFloat64(wRow[i+1:r], y[i+1:r])) / wRow[i]
 		}
 		// Apply right Householder reflectors i = 0 .. r-1 to [z; 0] to map back into row space
 		for i := 0; i < r; i++ {
@@ -814,15 +940,10 @@ func (qr *QRDecomposition) SolveLeastSquares(b []float64) ([]float64, float64, e
 			if u == nil {
 				continue
 			}
-			dot := y[i] * u[0]
-			for t := 0; t < tailLen; t++ {
-				dot += y[r+t] * u[1+t]
-			}
+			dot := y[i]*u[0] + dotFloat64(y[r:r+tailLen], u[1:])
 			twoDot := 2.0 * dot
 			y[i] -= twoDot * u[0]
-			for t := 0; t < tailLen; t++ {
-				y[r+t] -= twoDot * u[1+t]
-			}
+			daxpyFloat64(y[r:r+tailLen], -twoDot, u[1:])
 		}
 	}
 
@@ -858,32 +979,17 @@ func DecomposeSVD(A [][]float64) (*SVDDecomposition, error) {
 		return nil, err
 	}
 	if m < n {
-		AT := make([][]float64, n)
-		for j := 0; j < n; j++ {
-			AT[j] = make([]float64, m)
-			for i := 0; i < m; i++ {
-				AT[j][i] = A[i][j]
-			}
-		}
+		AT, _ := allocDenseSlab(n, m)
+		transposeBlockedInto(AT, A)
 		sub, err := decomposeSVDTall(AT)
 		if err != nil {
 			return nil, err
 		}
 		// AT = sub.U (n x m) * diag(S) * sub.Vt (m x m) => A = sub.Vt^T * diag(S) * sub.U^T
-		U := make([][]float64, m)
-		for i := 0; i < m; i++ {
-			U[i] = make([]float64, m)
-			for j := 0; j < m; j++ {
-				U[i][j] = sub.Vt[j][i]
-			}
-		}
-		Vt := make([][]float64, m)
-		for i := 0; i < m; i++ {
-			Vt[i] = make([]float64, n)
-			for j := 0; j < n; j++ {
-				Vt[i][j] = sub.U[j][i]
-			}
-		}
+		U, _ := allocDenseSlab(m, m)
+		transposeBlockedInto(U, sub.Vt)
+		Vt, _ := allocDenseSlab(m, n)
+		transposeBlockedInto(Vt, sub.U)
 		out := &SVDDecomposition{
 			M:              m,
 			N:              n,
@@ -908,24 +1014,22 @@ func decomposeSVDTall(A [][]float64) (*SVDDecomposition, error) {
 	m, n := len(A), len(A[0]) // m >= n >= 1
 	W := cloneMatrix(A)
 
-	Ufull := make([][]float64, m)
-	for i := 0; i < m; i++ {
-		Ufull[i] = make([]float64, m)
-		Ufull[i][i] = 1.0
-	}
-	V := make([][]float64, n)
-	for i := 0; i < n; i++ {
-		V[i] = make([]float64, n)
-		V[i][i] = 1.0
-	}
+	// Ut holds U^T (n rows of length m) and Vt holds V^T (n rows of length n) so all
+	// Householder accumulations and Golub-Kahan Givens rotations operate on contiguous rows.
+	Ut, _ := allocDenseSlab(n, m)
+	Vt, _ := allocDenseSlab(n, n)
 
 	s := make([]float64, n)
 	e := make([]float64, n)
+	work := make([]float64, m+n)
+	colBuf := work[:m]
+	dots := work[m : m+n]
+	flags := make([]uint8, n) // bit 0: hasLeft, bit 1: hasRight
 
 	// Step 1: Householder reduction to upper bidiagonal form B (A = U * B * V^T)
 	for k := 0; k < n; k++ {
-		// Left Householder on W[k:m, k]
-		col := make([]float64, m-k)
+		// Left Householder on W[k:m, k], staged temporarily in Ut[k][k:m]
+		col := Ut[k][k:m]
 		for i := k; i < m; i++ {
 			col[i-k] = W[i][k]
 		}
@@ -938,33 +1042,23 @@ func decomposeSVDTall(A [][]float64) (*SVDDecomposition, error) {
 			col[0] -= alpha
 			vn := vecNorm2(col)
 			if vn > 0 {
+				invVN := 1.0 / vn
 				for i := range col {
-					col[i] /= vn
+					col[i] *= invVN
 				}
 				s[k] = alpha
-				W[k][k] = alpha
-				for i := k + 1; i < m; i++ {
-					W[i][k] = 0
-				}
-				for j := k + 1; j < n; j++ {
-					dot := 0.0
+				flags[k] |= 1
+				if k+1 < n {
+					dSlice := dots[k+1 : n]
+					clear(dSlice)
 					for i := k; i < m; i++ {
-						dot += col[i-k] * W[i][j]
+						daxpyFloat64(dSlice, col[i-k], W[i][k+1:n])
 					}
-					two := 2.0 * dot
+					for idx := range dSlice {
+						dSlice[idx] *= -2.0
+					}
 					for i := k; i < m; i++ {
-						W[i][j] -= two * col[i-k]
-					}
-				}
-				for i := 0; i < m; i++ {
-					dot := 0.0
-					uRow := Ufull[i]
-					for l := k; l < m; l++ {
-						dot += uRow[l] * col[l-k]
-					}
-					two := 2.0 * dot
-					for l := k; l < m; l++ {
-						uRow[l] -= two * col[l-k]
+						daxpyFloat64(W[i][k+1:n], col[i-k], dSlice)
 					}
 				}
 			} else {
@@ -972,50 +1066,31 @@ func decomposeSVDTall(A [][]float64) (*SVDDecomposition, error) {
 			}
 		}
 
-		// Right Householder on W[k, k+1:n]
+		// Right Householder on W[k, k+1:n], stored in-place in W[k][k+1:n]
 		if k < n-2 {
-			row := make([]float64, n-k-1)
-			copy(row, W[k][k+1:n])
-			sigR := vecNorm2(row)
+			rSlice := W[k][k+1 : n]
+			sigR := vecNorm2(rSlice)
 			if sigR > 0 {
-				alphaR := -math.Copysign(sigR, row[0])
-				if row[0] == 0 {
+				orig0 := rSlice[0]
+				alphaR := -math.Copysign(sigR, orig0)
+				if orig0 == 0 {
 					alphaR = -sigR
 				}
-				row[0] -= alphaR
-				rn := vecNorm2(row)
+				rSlice[0] = orig0 - alphaR
+				rn := vecNorm2(rSlice)
 				if rn > 0 {
-					for j := range row {
-						row[j] /= rn
+					invRN := 1.0 / rn
+					for j := range rSlice {
+						rSlice[j] *= invRN
 					}
 					e[k] = alphaR
-					W[k][k+1] = alphaR
-					for j := k + 2; j < n; j++ {
-						W[k][j] = 0
-					}
+					flags[k] |= 2
 					for i := k + 1; i < m; i++ {
-						dot := 0.0
-						for j := k + 1; j < n; j++ {
-							dot += W[i][j] * row[j-k-1]
-						}
-						two := 2.0 * dot
-						for j := k + 1; j < n; j++ {
-							W[i][j] -= two * row[j-k-1]
-						}
-					}
-					for i := 0; i < n; i++ {
-						dot := 0.0
-						vRow := V[i]
-						for j := k + 1; j < n; j++ {
-							dot += vRow[j] * row[j-k-1]
-						}
-						two := 2.0 * dot
-						for j := k + 1; j < n; j++ {
-							vRow[j] -= two * row[j-k-1]
-						}
+						wRow := W[i][k+1 : n]
+						daxpyFloat64(wRow, -2.0*dotFloat64(wRow, rSlice), rSlice)
 					}
 				} else {
-					e[k] = W[k][k+1]
+					e[k] = orig0
 				}
 			}
 		} else if k == n-2 {
@@ -1024,10 +1099,42 @@ func decomposeSVDTall(A [][]float64) (*SVDDecomposition, error) {
 	}
 	e[n-1] = 0.0
 
-	U := make([][]float64, m)
-	for i := 0; i < m; i++ {
-		U[i] = make([]float64, n)
-		copy(U[i], Ufull[i][:n])
+	// Backward-accumulate Ut = [I_n, 0] * H_{n-1} * ... * H_0
+	for k := n - 1; k >= 0; k-- {
+		if flags[k]&1 == 0 {
+			clear(Ut[k][k:m])
+			Ut[k][k] = 1.0
+			continue
+		}
+		u := colBuf[:m-k]
+		copy(u, Ut[k][k:m])
+		u0 := u[0]
+		twoU0 := -2.0 * u0
+		ukRow := Ut[k][k:m]
+		ukRow[0] = 1.0 + twoU0*u0
+		for l := 1; l < len(u); l++ {
+			ukRow[l] = twoU0 * u[l]
+		}
+		for i := k + 1; i < n; i++ {
+			rowU := Ut[i][k:m]
+			daxpyFloat64(rowU, -2.0*dotFloat64(rowU, u), u)
+		}
+	}
+
+	// Backward-accumulate Vt = I_n * G_{n-3} * ... * G_0
+	Vt[n-1][n-1] = 1.0
+	if n >= 2 {
+		Vt[n-2][n-2] = 1.0
+	}
+	for k := n - 3; k >= 0; k-- {
+		Vt[k][k] = 1.0
+		if flags[k]&2 != 0 {
+			rSlice := W[k][k+1 : n]
+			for i := k + 1; i < n; i++ {
+				vRow := Vt[i][k+1 : n]
+				daxpyFloat64(vRow, -2.0*dotFloat64(vRow, rSlice), rSlice)
+			}
+		}
 	}
 
 	// Step 2: Golub-Kahan Implicit Wilkinson-Shift QR Iteration on upper bidiagonal (s, e)
@@ -1101,11 +1208,7 @@ func decomposeSVDTall(A [][]float64) (*SVDDecomposition, error) {
 					f = -sn * e[j-1]
 					e[j-1] = cs * e[j-1]
 				}
-				for i := 0; i < n; i++ {
-					vj, vp := V[i][j], V[i][p-1]
-					V[i][j] = cs*vj + sn*vp
-					V[i][p-1] = -sn*vj + cs*vp
-				}
+				givensRotRows(Vt[j], Vt[p-1], cs, sn)
 			}
 
 		case 2:
@@ -1119,11 +1222,7 @@ func decomposeSVDTall(A [][]float64) (*SVDDecomposition, error) {
 				s[j] = t
 				f = -sn * e[j]
 				e[j] = cs * e[j]
-				for i := 0; i < m; i++ {
-					uj, uk := U[i][j], U[i][k-1]
-					U[i][j] = cs*uj + sn*uk
-					U[i][k-1] = -sn*uj + cs*uk
-				}
+				givensRotRows(Ut[j], Ut[k-1], cs, sn)
 			}
 
 		case 3:
@@ -1164,11 +1263,7 @@ func decomposeSVDTall(A [][]float64) (*SVDDecomposition, error) {
 				e[j] = cs*e[j] - sn*s[j]
 				g = sn * s[j+1]
 				s[j+1] = cs * s[j+1]
-				for i := 0; i < n; i++ {
-					vj, vj1 := V[i][j], V[i][j+1]
-					V[i][j] = cs*vj + sn*vj1
-					V[i][j+1] = -sn*vj + cs*vj1
-				}
+				givensRotRows(Vt[j], Vt[j+1], cs, sn)
 
 				t = math.Hypot(f, g)
 				cs = f / t
@@ -1178,11 +1273,7 @@ func decomposeSVDTall(A [][]float64) (*SVDDecomposition, error) {
 				s[j+1] = -sn*e[j] + cs*s[j+1]
 				g = sn * e[j+1]
 				e[j+1] = cs * e[j+1]
-				for i := 0; i < m; i++ {
-					uj, uj1 := U[i][j], U[i][j+1]
-					U[i][j] = cs*uj + sn*uj1
-					U[i][j+1] = -sn*uj + cs*uj1
-				}
+				givensRotRows(Ut[j], Ut[j+1], cs, sn)
 			}
 			e[p-2] = f
 
@@ -1194,31 +1285,23 @@ func decomposeSVDTall(A [][]float64) (*SVDDecomposition, error) {
 				} else {
 					s[k] = 0.0
 				}
-				for i := 0; i < n; i++ {
-					V[i][k] = -V[i][k]
+				vkRow := Vt[k]
+				for i := range vkRow {
+					vkRow[i] = -vkRow[i]
 				}
 			}
 			for k < n-1 && s[k] < s[k+1] {
 				s[k], s[k+1] = s[k+1], s[k]
-				for i := 0; i < n; i++ {
-					V[i][k], V[i][k+1] = V[i][k+1], V[i][k]
-				}
-				for i := 0; i < m; i++ {
-					U[i][k], U[i][k+1] = U[i][k+1], U[i][k]
-				}
+				Vt[k], Vt[k+1] = Vt[k+1], Vt[k]
+				Ut[k], Ut[k+1] = Ut[k+1], Ut[k]
 				k++
 			}
 			p--
 		}
 	}
 
-	Vt := make([][]float64, n)
-	for i := 0; i < n; i++ {
-		Vt[i] = make([]float64, n)
-		for j := 0; j < n; j++ {
-			Vt[i][j] = V[j][i]
-		}
-	}
+	U, _ := allocDenseSlab(m, n)
+	transposeBlockedInto(U, Ut)
 
 	ill := true
 	if s[0] > 0 && s[n-1] > 0 {

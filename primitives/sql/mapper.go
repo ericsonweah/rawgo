@@ -66,7 +66,7 @@ type structMappingPlan struct {
 }
 
 type boundedTypeCache struct {
-	mu       sync.Mutex
+	mu       sync.RWMutex
 	capacity int
 	order    *list.List
 	items    map[reflect.Type]*list.Element
@@ -94,8 +94,8 @@ func PurgeMapperCache() {
 
 // MapperCacheLen returns the number of struct types currently cached in the bounded reflection cache.
 func MapperCacheLen() int {
-	globalStructPlanCache.mu.Lock()
-	defer globalStructPlanCache.mu.Unlock()
+	globalStructPlanCache.mu.RLock()
+	defer globalStructPlanCache.mu.RUnlock()
 	return globalStructPlanCache.order.Len()
 }
 
@@ -103,14 +103,13 @@ func getStructMappingPlan(t reflect.Type) (*structMappingPlan, error) {
 	if t.Kind() != reflect.Struct {
 		return nil, fmt.Errorf("rawsql: %v is not a struct", t)
 	}
-	globalStructPlanCache.mu.Lock()
+	globalStructPlanCache.mu.RLock()
 	if el, ok := globalStructPlanCache.items[t]; ok {
-		globalStructPlanCache.order.MoveToFront(el)
 		plan := el.Value.(*typeCacheEntry).plan
-		globalStructPlanCache.mu.Unlock()
+		globalStructPlanCache.mu.RUnlock()
 		return plan, nil
 	}
-	globalStructPlanCache.mu.Unlock()
+	globalStructPlanCache.mu.RUnlock()
 
 	plan, err := buildStructMappingPlan(t)
 	if err != nil {
@@ -517,6 +516,23 @@ func fieldByIndexAlloc(v reflect.Value, index []int) (reflect.Value, error) {
 	return v, nil
 }
 
+type scanRowScratch struct {
+	vals [32]any
+	ptrs [32]any
+}
+
+var scanRowScratchPool = sync.Pool{
+	New: func() any {
+		s := &scanRowScratch{}
+		for i := range s.vals {
+			s.ptrs[i] = &s.vals[i]
+		}
+		return s
+	},
+}
+
+var errStopAfterFirstRow = errors.New("rawsql: stop after first row")
+
 // StreamRows incrementally scans each row in r into T and passes it to fn without
 // buffering the entire result set in memory.
 //
@@ -547,10 +563,23 @@ func StreamRows[T any](ctx context.Context, r *Rows, fn func(item T) error) (ret
 		return err
 	}
 
-	rawVals := make([]any, len(cols))
-	scanPtrs := make([]any, len(cols))
-	for i := range rawVals {
-		scanPtrs[i] = &rawVals[i]
+	var rawVals, scanPtrs []any
+	if len(cols) <= 32 {
+		scratch := scanRowScratchPool.Get().(*scanRowScratch)
+		defer func() {
+			for i := 0; i < len(cols); i++ {
+				scratch.vals[i] = nil
+			}
+			scanRowScratchPool.Put(scratch)
+		}()
+		rawVals = scratch.vals[:len(cols)]
+		scanPtrs = scratch.ptrs[:len(cols)]
+	} else {
+		rawVals = make([]any, len(cols))
+		scanPtrs = make([]any, len(cols))
+		for i := range rawVals {
+			scanPtrs[i] = &rawVals[i]
+		}
 	}
 
 	for r.Next() {
@@ -597,13 +626,12 @@ func ScanOne[T any](ctx context.Context, r *Rows) (T, error) {
 		found bool
 		first T
 	)
-	stopSentinel := errors.New("stop_after_first_row")
 	err := StreamRows[T](ctx, r, func(item T) error {
 		first = item
 		found = true
-		return stopSentinel
+		return errStopAfterFirstRow
 	})
-	if err != nil && !errors.Is(err, stopSentinel) {
+	if err != nil && !errors.Is(err, errStopAfterFirstRow) {
 		return zero, err
 	}
 	if !found {

@@ -1,9 +1,7 @@
 package store
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -243,7 +241,7 @@ func (db *DB) computeTransactionRecordDiffsLocked(prevTables, nextTables map[str
 	return out
 }
 
-func (db *DB) recordMVCCCommitLocked(txID uint64, committedAt time.Time, prevTables, nextTables map[string]*tableData, dirtyNames []string) {
+func (db *DB) recordMVCCCommitToBufLocked(txID uint64, committedAt time.Time, prevTables, nextTables map[string]*tableData, dirtyNames []string) *[]byte {
 	if committedAt.IsZero() {
 		committedAt = time.Now().UTC()
 	}
@@ -264,7 +262,6 @@ func (db *DB) recordMVCCCommitLocked(txID uint64, committedAt time.Time, prevTab
 		}
 		sort.Strings(dirtyNames)
 	}
-	sum, _ := ComputeSnapshotChecksum(txID, repTables)
 	entry := TxAuditEntry{
 		TxID:         txID,
 		CommittedAt:  committedAt,
@@ -274,7 +271,6 @@ func (db *DB) recordMVCCCommitLocked(txID uint64, committedAt time.Time, prevTab
 		DirtyTables:  append([]string(nil), dirtyNames...),
 		Diffs:        diffs,
 		Tables:       repTables,
-		Checksum:     sum,
 	}
 
 	retention := db.effectiveMVCCRetentionLocked()
@@ -297,11 +293,18 @@ func (db *DB) recordMVCCCommitLocked(txID uint64, committedAt time.Time, prevTab
 	}
 
 	if db.mvccFile != nil {
-		if line, err := json.Marshal(entry); err == nil {
-			line = append(line, '\n')
-			_, _ = db.mvccFile.Write(line)
-			_ = db.mvccFile.Sync()
+		if bp, err := encodeBinaryMVCCEntry(entry); err == nil {
+			return bp
 		}
+	}
+	return nil
+}
+
+func (db *DB) recordMVCCCommitLocked(txID uint64, committedAt time.Time, prevTables, nextTables map[string]*tableData, dirtyNames []string) {
+	if bp := db.recordMVCCCommitToBufLocked(txID, committedAt, prevTables, nextTables, dirtyNames); bp != nil {
+		_, _ = db.mvccFile.Write(*bp)
+		putWALBuf(bp)
+		_ = db.mvccFile.Sync()
 	}
 }
 
@@ -336,24 +339,9 @@ func (db *DB) recoverMVCCHistoryLocked() error {
 	defer f.Close()
 
 	retention := db.effectiveMVCCRetentionLocked()
-	byTx := make(map[uint64]TxAuditEntry)
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var entry TxAuditEntry
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			break
-		}
-		if entry.Checksum != "" && len(entry.Tables) > 0 {
-			if expected, cErr := ComputeSnapshotChecksum(entry.TxID, entry.Tables); cErr != nil || expected != entry.Checksum {
-				break
-			}
-		}
-		byTx[entry.TxID] = entry
+	byTx, sErr := recoverMVCCStream(f)
+	if sErr != nil {
+		return fmt.Errorf("store: read mvcc.log: %w", sErr)
 	}
 	entries := make([]TxAuditEntry, 0, len(byTx))
 	for _, e := range byTx {
@@ -661,6 +649,10 @@ func (db *DB) recoverToHistoricalState(ctx context.Context, asOfTx *uint64, asOf
 	var derivedEvents []ModelEvent
 	var repFrame *WALReplicationFrame
 
+	db.waitGroupCommitIdle()
+	db.walIOMu.Lock()
+	defer db.walIOMu.Unlock()
+
 	err := func() error {
 		db.mu.Lock()
 		defer db.mu.Unlock()
@@ -746,12 +738,13 @@ func (db *DB) recoverToHistoricalState(ctx context.Context, asOfTx *uint64, asOf
 		}
 
 		if db.walFile != nil {
-			line, mErr := json.Marshal(frame)
-			if mErr != nil {
-				return mErr
+			bp, bErr := encodeBinaryWALFrame(nextTxID, now, changedTables)
+			if bErr != nil {
+				return bErr
 			}
-			line = append(line, '\n')
-			if _, wErr := db.walFile.Write(line); wErr != nil {
+			_, wErr := db.walFile.Write(*bp)
+			putWALBuf(bp)
+			if wErr != nil {
 				return fmt.Errorf("store: write wal on PITR: %w", wErr)
 			}
 			if sErr := db.walFile.Sync(); sErr != nil {
@@ -762,6 +755,8 @@ func (db *DB) recoverToHistoricalState(ctx context.Context, asOfTx *uint64, asOf
 		db.recordMVCCCommitLocked(nextTxID, now, db.tables, restoredTables, dirtyNames)
 		db.lastTxID = nextTxID
 		db.tables = restoredTables
+		db.syncedTxID = nextTxID
+		db.syncedTables = restoredTables
 		newTxID = nextTxID
 		repFrame = candidateRepFrame
 		_ = resolvedTxID

@@ -40,10 +40,12 @@ type pager struct {
 	isSnapshot   bool
 	snapWALFrame uint32
 
-	inTx              bool
-	holdsWALWriteLock bool
-	txBaseWALFrame    uint32
-	txSpilledCount    int
+	inTx                  bool
+	holdsWALWriteLock     bool
+	txBaseWALFrame        uint32
+	lastCommittedWALFrame uint32
+	pendingWALSyncTarget  uint32
+	txSpilledCount        int
 	txHeader          Header
 	txPageCount       uint32
 	txDirty           map[uint32][]byte
@@ -448,7 +450,7 @@ func (p *pager) beginTx() error {
 			p.wal.writeMu.Unlock()
 			return err
 		}
-		maxF, _, _, dbPages, dbHdr := p.wal.currentCommittedState()
+		maxF, _, _, dbPages, dbHdr := p.wal.currentStagedState()
 		p.header = dbHdr
 		p.pageCount = dbPages
 		p.txBaseWALFrame = maxF
@@ -505,7 +507,13 @@ func (p *pager) refreshFromDiskIfChanged() error {
 		if werr != nil {
 			return werr
 		}
-		_, _, _, dbPages, dbHdr := p.wal.currentCommittedState()
+		var dbPages uint32
+		var dbHdr Header
+		if p.holdsWALWriteLock {
+			_, _, _, dbPages, dbHdr = p.wal.currentStagedState()
+		} else {
+			_, _, _, dbPages, dbHdr = p.wal.currentCommittedState()
+		}
 		if walChanged || dbHdr.FileChangeCounter != p.header.FileChangeCounter || dbPages != p.pageCount || dbHdr.SchemaCookie != p.header.SchemaCookie {
 			p.header = dbHdr
 			p.pageCount = dbPages
@@ -645,6 +653,9 @@ func (p *pager) readPage(pgno uint32) ([]byte, error) {
 			walLimit = p.txBaseWALFrame
 		} else {
 			walLimit, _, _, _, _ = p.wal.currentCommittedState()
+			if p.lastCommittedWALFrame > walLimit {
+				walLimit = p.lastCommittedWALFrame
+			}
 		}
 		if walLimit > 0 {
 			buf, found, err := p.wal.lookupPage(pgno, walLimit)
@@ -701,6 +712,11 @@ func (p *pager) syncTxHeaderToPage1() error {
 }
 
 func (p *pager) commitTx() error {
+	return p.commitTxWithMode(false)
+}
+
+func (p *pager) commitTxWithMode(deferWALSync bool) error {
+	p.pendingWALSyncTarget = 0
 	if !p.inTx {
 		return fmt.Errorf("%w: commitTx with no active transaction", ErrTransactionState)
 	}
@@ -720,6 +736,7 @@ func (p *pager) commitTx() error {
 		}
 	}
 
+	schemaChanged := p.txHeader.SchemaCookie != p.header.SchemaCookie
 	p.txHeader.FileChangeCounter++
 	p.txHeader.DatabaseSizePages = p.txPageCount
 	p.txHeader.VersionValidFor = p.txHeader.FileChangeCounter
@@ -741,15 +758,18 @@ func (p *pager) commitTx() error {
 		return nil
 	}
 
-	// WAL Mode Commit: append frames to <path>-wal, fsync, and publish new committed watermark.
+	// WAL Mode Commit: write coalesced frames to <path>-wal, release w.writeMu, and group-fsync.
 	if p.wal != nil {
 		committedDirty := p.txDirty
-		err := p.wal.commitTransaction(p.txDirty, p.txHeader, p.txPageCount, p.crashAfterWALUncommittedWrite)
+		targetFrame, err := p.wal.commitTransactionStaged(p.txDirty, p.txHeader, p.txPageCount, p.crashAfterWALUncommittedWrite)
 		if err != nil {
 			return err
 		}
 		p.header = p.txHeader
 		p.pageCount = p.txPageCount
+		if targetFrame > p.lastCommittedWALFrame {
+			p.lastCommittedWALFrame = targetFrame
+		}
 		p.inTx = false
 		p.txDirty = nil
 		p.txSpilledCount = 0
@@ -759,6 +779,15 @@ func (p *pager) commitTx() error {
 		}
 		if p.onCommit != nil {
 			p.onCommit(committedDirty, p.header, p.pageCount)
+		}
+		if targetFrame > 0 {
+			if deferWALSync && !schemaChanged && p.crashAfterWALUncommittedWrite == nil {
+				p.pendingWALSyncTarget = targetFrame
+			} else {
+				if err := p.wal.waitForDurableSync(targetFrame); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	}

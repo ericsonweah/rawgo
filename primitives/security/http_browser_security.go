@@ -21,19 +21,38 @@ type CORSOptions struct {
 	Auditor          *SecurityAuditor
 }
 
+type corsWildcard struct {
+	scheme string
+	suffix string
+}
+
 // CORSPolicy enforces browser CORS preflight and simple/credentialed request policies.
 type CORSPolicy struct {
 	allowAllOrigins  bool
 	exactOrigins     map[string]bool
 	wildcardSuffixes []string // e.g. "https://|.example.com"
+	wildcards        []corsWildcard
 	methodsHeader    string
+	methodsSlice     []string
 	allowedMethods   map[string]bool
 	headersHeader    string
+	headersSlice     []string
 	allowedHeaders   map[string]bool
 	exposedHeader    string
+	exposedSlice     []string
 	allowCredentials bool
 	maxAgeHeader     string
+	maxAgeSlice      []string
 	auditor          *SecurityAuditor
+}
+
+func toLowerASCIIIfNeeded(s string) string {
+	for i := 0; i < len(s); i++ {
+		if (s[i] >= 'A' && s[i] <= 'Z') || s[i] >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
 }
 
 // NewCORSPolicy validates opts and constructs a CORSPolicy.
@@ -73,6 +92,7 @@ func NewCORSPolicy(opts CORSOptions) (*CORSPolicy, error) {
 				return nil, fmt.Errorf("security: invalid wildcard origin pattern %q", rawOrig)
 			}
 			p.wildcardSuffixes = append(p.wildcardSuffixes, schemePrefix+"|"+domainSuffix)
+			p.wildcards = append(p.wildcards, corsWildcard{scheme: schemePrefix, suffix: domainSuffix})
 			continue
 		}
 		u, err := url.Parse(o)
@@ -95,6 +115,9 @@ func NewCORSPolicy(opts CORSOptions) (*CORSPolicy, error) {
 		}
 	}
 	p.methodsHeader = strings.Join(normMethods, ", ")
+	if p.methodsHeader != "" {
+		p.methodsSlice = []string{p.methodsHeader}[:1:1]
+	}
 
 	normHeaders := make([]string, 0, len(opts.AllowedHeaders))
 	for _, h := range opts.AllowedHeaders {
@@ -105,19 +128,26 @@ func NewCORSPolicy(opts CORSOptions) (*CORSPolicy, error) {
 		}
 	}
 	p.headersHeader = strings.Join(normHeaders, ", ")
+	if p.headersHeader != "" {
+		p.headersSlice = []string{p.headersHeader}[:1:1]
+	}
 
 	if len(opts.ExposedHeaders) > 0 {
 		p.exposedHeader = strings.Join(opts.ExposedHeaders, ", ")
+		if p.exposedHeader != "" {
+			p.exposedSlice = []string{p.exposedHeader}[:1:1]
+		}
 	}
 	if opts.MaxAgeSeconds > 0 {
 		p.maxAgeHeader = strconv.Itoa(opts.MaxAgeSeconds)
+		p.maxAgeSlice = []string{p.maxAgeHeader}[:1:1]
 	}
 	return p, nil
 }
 
 // IsOriginAllowed reports whether origin matches the configured CORS policy.
 func (p *CORSPolicy) IsOriginAllowed(origin string) bool {
-	clean := strings.ToLower(strings.TrimSpace(origin))
+	clean := toLowerASCIIIfNeeded(strings.TrimSpace(origin))
 	if clean == "" || clean == "null" {
 		return false
 	}
@@ -127,13 +157,22 @@ func (p *CORSPolicy) IsOriginAllowed(origin string) bool {
 	if p.exactOrigins[clean] {
 		return true
 	}
-	for _, pat := range p.wildcardSuffixes {
-		sep := strings.IndexByte(pat, '|')
-		scheme := pat[:sep]
-		suffix := pat[sep+1:]
-		if strings.HasPrefix(clean, scheme) && strings.HasSuffix(clean, suffix) {
-			rest := clean[len(scheme) : len(clean)-len(suffix)]
-			if rest != "" && !strings.ContainsAny(rest, "/:@?") {
+	for i := range p.wildcards {
+		wc := p.wildcards[i]
+		if len(clean) > len(wc.scheme)+len(wc.suffix) && strings.HasPrefix(clean, wc.scheme) && strings.HasSuffix(clean, wc.suffix) {
+			rest := clean[len(wc.scheme) : len(clean)-len(wc.suffix)]
+			bad := false
+			for j := 0; j < len(rest); j++ {
+				if rest[j] <= ' ' {
+					bad = true
+					break
+				}
+				switch rest[j] {
+				case '/', ':', '@', '?':
+					bad = true
+				}
+			}
+			if !bad {
 				return true
 			}
 		}
@@ -144,17 +183,28 @@ func (p *CORSPolicy) IsOriginAllowed(origin string) bool {
 // Middleware returns an http.Handler middleware enforcing the CORSPolicy.
 func (p *CORSPolicy) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		addVaryHeader(w.Header(), "Origin")
-		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		h := w.Header()
+		var slots [6]string
+		if len(h["Vary"]) == 0 {
+			slots[0] = "Origin"
+			h["Vary"] = slots[0:1:1]
+		} else {
+			addVaryHeader(h, "Origin")
+		}
+		var rawOrigin string
+		if origVals := r.Header["Origin"]; len(origVals) > 0 {
+			rawOrigin = origVals[0]
+		}
+		origin := strings.TrimSpace(rawOrigin)
 		if origin == "" {
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		isPreflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
+		isPreflight := r.Method == http.MethodOptions && len(r.Header["Access-Control-Request-Method"]) > 0 && r.Header["Access-Control-Request-Method"][0] != ""
 		if isPreflight {
-			addVaryHeader(w.Header(), "Access-Control-Request-Method")
-			addVaryHeader(w.Header(), "Access-Control-Request-Headers")
+			addVaryHeader(h, "Access-Control-Request-Method")
+			addVaryHeader(h, "Access-Control-Request-Headers")
 		}
 
 		if !p.IsOriginAllowed(origin) {
@@ -186,8 +236,17 @@ func (p *CORSPolicy) Middleware(next http.Handler) http.Handler {
 				return
 			}
 			if reqHdrs := strings.TrimSpace(r.Header.Get("Access-Control-Request-Headers")); reqHdrs != "" && len(p.allowedHeaders) > 0 {
-				for _, part := range strings.Split(reqHdrs, ",") {
-					hName := strings.ToLower(strings.TrimSpace(part))
+				rem := reqHdrs
+				for len(rem) > 0 {
+					var part string
+					if comma := strings.IndexByte(rem, ','); comma >= 0 {
+						part = rem[:comma]
+						rem = rem[comma+1:]
+					} else {
+						part = rem
+						rem = ""
+					}
+					hName := toLowerASCIIIfNeeded(strings.TrimSpace(part))
 					if hName != "" && !p.allowedHeaders[hName] {
 						if p.auditor != nil {
 							p.auditor.corsRejected.Add(1)
@@ -199,49 +258,68 @@ func (p *CORSPolicy) Middleware(next http.Handler) http.Handler {
 			}
 
 			if p.allowAllOrigins && !p.allowCredentials {
-				w.Header().Set("Access-Control-Allow-Origin", "*")
+				slots[1] = "*"
 			} else {
-				w.Header().Set("Access-Control-Allow-Origin", origin)
+				slots[1] = origin
 			}
+			h["Access-Control-Allow-Origin"] = slots[1:2:2]
 			if p.allowCredentials {
-				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				slots[2] = "true"
+				h["Access-Control-Allow-Credentials"] = slots[2:3:3]
 			}
-			w.Header().Set("Access-Control-Allow-Methods", p.methodsHeader)
+			if p.methodsHeader != "" {
+				slots[3] = p.methodsHeader
+				h["Access-Control-Allow-Methods"] = slots[3:4:4]
+			}
 			if p.headersHeader != "" {
-				w.Header().Set("Access-Control-Allow-Headers", p.headersHeader)
+				slots[4] = p.headersHeader
+				h["Access-Control-Allow-Headers"] = slots[4:5:5]
 			}
 			if p.maxAgeHeader != "" {
-				w.Header().Set("Access-Control-Max-Age", p.maxAgeHeader)
+				slots[5] = p.maxAgeHeader
+				h["Access-Control-Max-Age"] = slots[5:6:6]
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 
 		if p.allowAllOrigins && !p.allowCredentials {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
+			slots[1] = "*"
 		} else {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
+			slots[1] = origin
 		}
+		h["Access-Control-Allow-Origin"] = slots[1:2:2]
 		if p.allowCredentials {
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			slots[2] = "true"
+			h["Access-Control-Allow-Credentials"] = slots[2:3:3]
 		}
 		if p.exposedHeader != "" {
-			w.Header().Set("Access-Control-Expose-Headers", p.exposedHeader)
+			slots[3] = p.exposedHeader
+			h["Access-Control-Expose-Headers"] = slots[3:4:4]
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
 func addVaryHeader(h http.Header, token string) {
-	existing := h.Values("Vary")
+	existing := h["Vary"]
 	for _, v := range existing {
-		for _, part := range strings.Split(v, ",") {
+		rem := v
+		for len(rem) > 0 {
+			var part string
+			if comma := strings.IndexByte(rem, ','); comma >= 0 {
+				part = rem[:comma]
+				rem = rem[comma+1:]
+			} else {
+				part = rem
+				rem = ""
+			}
 			if strings.EqualFold(strings.TrimSpace(part), token) {
 				return
 			}
 		}
 	}
-	h.Add("Vary", token)
+	h["Vary"] = append(existing, token)
 }
 
 // TrustedProxyExtractor safely extracts the real client IP address and HTTPS status

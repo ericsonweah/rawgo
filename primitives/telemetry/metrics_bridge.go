@@ -99,9 +99,44 @@ func (t *Tracer) OnSpanMetric(fn func(SpanMetricSample)) (int, func()) {
 	if t == nil || fn == nil {
 		return 0, func() {}
 	}
-	return t.Subscribe(func(sp SpanData) {
+	return t.subscribeInternal(func(sp SpanData) {
 		fn(ToSpanMetricSample(sp))
-	})
+	}, false)
+}
+
+// OnSpanMetricLight registers a zero-map-allocation SpanMetricSample callback (omitting the optional Labels map).
+func (t *Tracer) OnSpanMetricLight(fn func(SpanMetricSample)) (int, func()) {
+	if t == nil || fn == nil {
+		return 0, func() {}
+	}
+	return t.subscribeInternal(func(sp SpanData) {
+		tsMs := sp.EndUnixNano / 1e6
+		if tsMs <= 0 && !sp.EndTime.IsZero() {
+			tsMs = sp.EndTime.UTC().UnixMilli()
+		}
+		transport := strings.TrimSpace(sp.Transport)
+		if transport == "" {
+			transport = "internal"
+		}
+		op := strings.TrimSpace(sp.Operation)
+		if op == "" {
+			op = strings.TrimSpace(sp.Name)
+		}
+		fn(SpanMetricSample{
+			TraceID:     sp.TraceID,
+			SpanID:      sp.SpanID,
+			Name:        sp.Name,
+			ServiceName: sp.ServiceName,
+			NodeID:      sp.NodeID,
+			Transport:   transport,
+			Operation:   op,
+			Kind:        sp.Kind,
+			Status:      sp.Status,
+			TimestampMs: tsMs,
+			DurationMs:  sp.DurationMs,
+			IsError:     sp.Status == StatusError,
+		})
+	}, false)
 }
 
 // SpanMetrics computes a point-in-time SpanMetricsSnapshot (RED metrics by transport and operation)

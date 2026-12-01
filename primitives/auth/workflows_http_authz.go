@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -1987,39 +1988,76 @@ func (a *Authenticator) resolveOrLinkOIDCAccount(ctx context.Context, cfg OIDCPr
 // PolicyFunc evaluates resource-specific or attribute-based authorization for a Principal.
 type PolicyFunc func(ctx context.Context, p *Principal, action string, resource any) (bool, error)
 
-// Gate enforces role-based, permission-based, token-scope, resource-policy, and multi-tenant authorization.
-type Gate struct {
-	mu              sync.RWMutex
+type gateSnapshot struct {
 	rolePermissions map[string][]string
 	policies        map[string]PolicyFunc
 }
 
+// Gate enforces role-based, permission-based, token-scope, resource-policy, and multi-tenant authorization
+// using a lock-free atomic snapshot on read-heavy HTTP/RPC authorization paths.
+type Gate struct {
+	writeMu sync.Mutex
+	snap    atomic.Pointer[gateSnapshot]
+}
+
 // NewGate creates an initialized authorization Gate.
 func NewGate() *Gate {
-	return &Gate{
+	g := &Gate{}
+	g.snap.Store(&gateSnapshot{
+		rolePermissions: make(map[string][]string),
+		policies:        make(map[string]PolicyFunc),
+	})
+	return g
+}
+
+func (g *Gate) loadSnapshot() *gateSnapshot {
+	if s := g.snap.Load(); s != nil {
+		return s
+	}
+	empty := &gateSnapshot{
 		rolePermissions: make(map[string][]string),
 		policies:        make(map[string]PolicyFunc),
 	}
+	g.snap.CompareAndSwap(nil, empty)
+	return g.snap.Load()
 }
 
 // GrantRolePermissions associates one or more permissions with a role name.
 func (g *Gate) GrantRolePermissions(role string, permissions ...string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	existing := g.rolePermissions[role]
+	g.writeMu.Lock()
+	defer g.writeMu.Unlock()
+	prev := g.loadSnapshot()
+	nextRoles := make(map[string][]string, len(prev.rolePermissions)+1)
+	for k, v := range prev.rolePermissions {
+		nextRoles[k] = slices.Clone(v)
+	}
+	existing := nextRoles[role]
 	for _, perm := range permissions {
 		if !slices.Contains(existing, perm) {
 			existing = append(existing, perm)
 		}
 	}
-	g.rolePermissions[role] = existing
+	nextRoles[role] = existing
+	g.snap.Store(&gateSnapshot{
+		rolePermissions: nextRoles,
+		policies:        prev.policies,
+	})
 }
 
 // RegisterPolicy registers a resource-level PolicyFunc for resourceType.
 func (g *Gate) RegisterPolicy(resourceType string, policy PolicyFunc) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.policies[resourceType] = policy
+	g.writeMu.Lock()
+	defer g.writeMu.Unlock()
+	prev := g.loadSnapshot()
+	nextPolicies := make(map[string]PolicyFunc, len(prev.policies)+1)
+	for k, v := range prev.policies {
+		nextPolicies[k] = v
+	}
+	nextPolicies[resourceType] = policy
+	g.snap.Store(&gateSnapshot{
+		rolePermissions: prev.rolePermissions,
+		policies:        nextPolicies,
+	})
 }
 
 // HasPermission checks whether Principal p has permission either directly or via one of p's roles.
@@ -2030,10 +2068,9 @@ func (g *Gate) HasPermission(p *Principal, permission string) bool {
 	if p.HasPermission(permission) {
 		return true
 	}
-	g.mu.RLock()
-	defer g.mu.RUnlock()
+	snap := g.loadSnapshot()
 	for _, role := range p.Roles {
-		for _, granted := range g.rolePermissions[role] {
+		for _, granted := range snap.rolePermissions[role] {
 			if granted == "*" || granted == permission {
 				return true
 			}
@@ -2083,9 +2120,8 @@ func (g *Gate) AuthorizeResource(ctx context.Context, p *Principal, resourceType
 	if (p.Method == MethodAPIKey || p.Method == MethodBearer || p.Method == MethodDPoP || p.Method == MethodMTLS) && action != "" && !p.HasScope(resourceType+":"+action) && !p.HasScope(action) {
 		return ErrInsufficientScope
 	}
-	g.mu.RLock()
-	policy, hasPolicy := g.policies[resourceType]
-	g.mu.RUnlock()
+	snap := g.loadSnapshot()
+	policy, hasPolicy := snap.policies[resourceType]
 	if hasPolicy {
 		allowed, err := policy(ctx, p, action, resource)
 		if err != nil {

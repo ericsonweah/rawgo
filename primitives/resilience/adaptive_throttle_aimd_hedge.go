@@ -10,7 +10,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
-	"sort"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1136,12 +1136,21 @@ func (b *AIMDBulkhead) Shutdown(ctx context.Context) error {
 // LatencyQuantileTracker tracks a bounded rolling ring buffer of recent operation
 // latencies to compute dynamic tail latency quantiles (such as P95) for speculative hedging.
 type LatencyQuantileTracker struct {
-	mu         sync.Mutex
-	quantile   float64
-	minSamples int
-	ring       []time.Duration
-	head       int
-	count      int
+	mu          sync.Mutex
+	quantile    float64
+	minSamples  int
+	ring        []time.Duration
+	head        int
+	count       int
+	cachedEstNs atomic.Int64 // -1 when dirty/uninitialized
+}
+
+var hedgeTimerPool = sync.Pool{
+	New: func() any {
+		tm := time.NewTimer(time.Hour)
+		tm.Stop()
+		return tm
+	},
 }
 
 // NewLatencyQuantileTracker creates a rolling latency quantile tracker over windowSize
@@ -1156,11 +1165,13 @@ func NewLatencyQuantileTracker(windowSize int, quantile float64) *LatencyQuantil
 	if math.IsNaN(quantile) || quantile <= 0 || quantile >= 1.0 {
 		quantile = 0.95
 	}
-	return &LatencyQuantileTracker{
+	qt := &LatencyQuantileTracker{
 		quantile:   quantile,
 		minSamples: 1,
 		ring:       make([]time.Duration, windowSize),
 	}
+	qt.cachedEstNs.Store(-1)
+	return qt
 }
 
 // WithMinSamples sets the minimum recorded sample count before Estimate returns true.
@@ -1173,6 +1184,7 @@ func (qt *LatencyQuantileTracker) WithMinSamples(minSamples int) *LatencyQuantil
 	}
 	qt.mu.Lock()
 	qt.minSamples = minSamples
+	qt.cachedEstNs.Store(-1)
 	qt.mu.Unlock()
 	return qt
 }
@@ -1191,6 +1203,7 @@ func (qt *LatencyQuantileTracker) Record(d time.Duration) {
 	if qt.count < len(qt.ring) {
 		qt.count++
 	}
+	qt.cachedEstNs.Store(-1)
 	qt.mu.Unlock()
 }
 
@@ -1232,7 +1245,7 @@ func (qt *LatencyQuantileTracker) Quantile(q float64) (time.Duration, bool) {
 	copy(buf, qt.ring[:n])
 	qt.mu.Unlock()
 
-	sort.Slice(buf, func(i, j int) bool { return buf[i] < buf[j] })
+	slices.Sort(buf)
 	rank := int(math.Ceil(q*float64(n))) - 1
 	if rank < 0 {
 		rank = 0
@@ -1243,15 +1256,23 @@ func (qt *LatencyQuantileTracker) Quantile(q float64) (time.Duration, bool) {
 	return buf[rank], true
 }
 
-// Estimate returns the tracker's configured target quantile (e.g. rolling P95).
+// Estimate returns the tracker's configured target quantile (e.g. rolling P95),
+// serving cached estimates in O(1) lock-free when no new samples were recorded.
 func (qt *LatencyQuantileTracker) Estimate() (time.Duration, bool) {
 	if qt == nil {
 		return 0, false
 	}
+	if cached := qt.cachedEstNs.Load(); cached >= 0 {
+		return time.Duration(cached), true
+	}
 	qt.mu.Lock()
 	q := qt.quantile
 	qt.mu.Unlock()
-	return qt.Quantile(q)
+	est, ok := qt.Quantile(q)
+	if ok {
+		qt.cachedEstNs.Store(int64(est))
+	}
+	return est, ok
 }
 
 // HedgeBudgetConfig configures a token-bucket HedgeBudget bounding speculative load amplification.
@@ -1604,9 +1625,16 @@ func ExecuteHedged[T any](
 			}
 		}()
 	} else {
-		tm := time.NewTimer(delay)
+		tm := hedgeTimerPool.Get().(*time.Timer)
+		tm.Reset(delay)
 		timerCh = tm.C
-		stopTimer = func() { tm.Stop() }
+		var releaseOnce sync.Once
+		stopTimer = func() {
+			releaseOnce.Do(func() {
+				tm.Stop()
+				hedgeTimerPool.Put(tm)
+			})
+		}
 	}
 	defer stopTimer()
 

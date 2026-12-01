@@ -72,12 +72,42 @@ func isValidHexSessionID(id string) bool {
 	return true
 }
 
+type csprngChunk struct {
+	buf [4096]byte
+	pos int
+}
+
+var csprngChunkPool = sync.Pool{
+	New: func() any {
+		return &csprngChunk{pos: 4096}
+	},
+}
+
+func readCSPRNG32(dst *[32]byte) error {
+	ch := csprngChunkPool.Get().(*csprngChunk)
+	if ch.pos+32 > len(ch.buf) {
+		if _, err := rand.Read(ch.buf[:]); err != nil {
+			csprngChunkPool.Put(ch)
+			return err
+		}
+		ch.pos = 0
+	}
+	copy(dst[:], ch.buf[ch.pos:ch.pos+32])
+	// Zero consumed CSPRNG bytes immediately so generated secrets never remain in pool memory.
+	clear(ch.buf[ch.pos : ch.pos+32])
+	ch.pos += 32
+	csprngChunkPool.Put(ch)
+	return nil
+}
+
 func generateSessionID() (string, error) {
 	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	if err := readCSPRNG32(&b); err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(b[:]), nil
+	var out [64]byte
+	hex.Encode(out[:], b[:])
+	return string(out[:]), nil
 }
 
 func fnv32(s string) uint32 {
@@ -234,6 +264,17 @@ func rebaseData(latest *Data, incoming *Data) Data {
 	}
 
 	return merged
+}
+
+func syncCallerDataAfterSave(dst *Data, committed *Data) {
+	if dst == nil || committed == nil {
+		return
+	}
+	cp := cloneData(committed)
+	cp.loadedVersion = committed.Version
+	cp.policy = dst.policy
+	cp.allowCreate = false
+	*dst = *cp
 }
 
 // ============================================================================
@@ -431,8 +472,7 @@ func (m *MemoryStore) Save(ctx context.Context, data *Data) error {
 	sh.sessions[data.ID] = toStore
 	sh.mu.Unlock()
 
-	data.Version = toStore.Version
-	data.loadedVersion = toStore.Version
+	syncCallerDataAfterSave(data, &toStore)
 
 	if evictedUser != "" || (hadPrev && prev.UserID != toStore.UserID) || toStore.UserID != "" {
 		m.userMu.Lock()
@@ -607,6 +647,7 @@ type FileStore struct {
 	dir      string
 	l1       *MemoryStore
 	modTimes map[string]int64
+	fileInfo map[string]os.FileInfo
 }
 
 // NewFileStore initializes a durable FileStore rooted at dir and preloads active sessions into its L1 cache.
@@ -619,6 +660,7 @@ func NewFileStore(dir string) (*FileStore, error) {
 		dir:      cleanDir,
 		l1:       NewMemoryStore(),
 		modTimes: make(map[string]int64),
+		fileInfo: make(map[string]os.FileInfo),
 	}
 	now := time.Now().UTC()
 	if entries, err := os.ReadDir(cleanDir); err == nil {
@@ -641,7 +683,7 @@ func NewFileStore(dir string) (*FileStore, error) {
 				continue
 			}
 			fullPath := filepath.Join(cleanDir, name)
-			info, err := entry.Info()
+			info, err := os.Stat(fullPath)
 			if err != nil {
 				continue
 			}
@@ -657,6 +699,7 @@ func NewFileStore(dir string) (*FileStore, error) {
 				d.allowCreate = true
 				_ = fs.l1.Save(context.Background(), &d)
 				fs.modTimes[d.ID] = info.ModTime().UnixNano()
+				fs.fileInfo[d.ID] = info
 			}
 		}
 	}
@@ -760,6 +803,7 @@ func (fs *FileStore) Load(ctx context.Context, id string) (*Data, error) {
 
 	fs.mu.Lock()
 	fs.modTimes[id] = info.ModTime().UnixNano()
+	fs.fileInfo[id] = info
 	fs.mu.Unlock()
 
 	out := cloneData(&d)
@@ -783,31 +827,43 @@ func (fs *FileStore) Save(ctx context.Context, data *Data) error {
 	defer fs.mu.Unlock()
 
 	now := fs.l1.now()
-	// Check disk tombstone (cross-process revocation)
-	if tombRaw, err := os.ReadFile(tombPath); err == nil {
-		var tombExp time.Time
-		if json.Unmarshal(tombRaw, &tombExp) == nil && now.Before(tombExp) {
-			return ErrSessionRevoked
+	// Check disk tombstone (cross-process revocation): Stat avoids ReadFile allocs in the common case.
+	if _, tStatErr := os.Stat(tombPath); tStatErr == nil {
+		if tombRaw, err := os.ReadFile(tombPath); err == nil {
+			var tombExp time.Time
+			if json.Unmarshal(tombRaw, &tombExp) == nil && now.Before(tombExp) {
+				return ErrSessionRevoked
+			}
+			_ = os.Remove(tombPath)
 		}
-		_ = os.Remove(tombPath)
 	}
 
-	// Check on-disk existing state for cross-process version/revocation checks
+	// Check on-disk existing state for cross-process version/revocation checks.
+	// When os.SameFile + ModTime + Size match our cached FileInfo, no external process
+	// has replaced or modified p since our last write, so L1 is already coherent!
 	expectedVer := data.loadedVersion
 	if expectedVer == 0 && data.Version > 0 && !data.allowCreate {
 		expectedVer = data.Version
 	}
-	diskRaw, diskErr := os.ReadFile(p)
-	if diskErr == nil {
-		var diskData Data
-		if json.Unmarshal(diskRaw, &diskData) == nil && now.Before(diskData.ExpiresAt) {
-			// Sync L1 with disk before L1.Save applies version check / rebase
-			sh := fs.l1.shardFor(data.ID)
-			sh.mu.Lock()
-			sh.sessions[data.ID] = diskData
-			sh.mu.Unlock()
+	curInfo, statErr := os.Stat(p)
+	if statErr == nil {
+		cachedInfo := fs.fileInfo[data.ID]
+		coherent := cachedInfo != nil &&
+			os.SameFile(cachedInfo, curInfo) &&
+			curInfo.Size() == cachedInfo.Size() &&
+			curInfo.ModTime().Equal(cachedInfo.ModTime())
+		if !coherent {
+			if diskRaw, diskErr := os.ReadFile(p); diskErr == nil {
+				var diskData Data
+				if json.Unmarshal(diskRaw, &diskData) == nil && now.Before(diskData.ExpiresAt) {
+					sh := fs.l1.shardFor(data.ID)
+					sh.mu.Lock()
+					sh.sessions[data.ID] = diskData
+					sh.mu.Unlock()
+				}
+			}
 		}
-	} else if errors.Is(diskErr, os.ErrNotExist) && expectedVer > 0 {
+	} else if errors.Is(statErr, os.ErrNotExist) && expectedVer > 0 {
 		// Session existed when request started but was deleted on disk
 		return ErrSessionRevoked
 	}
@@ -826,9 +882,11 @@ func (fs *FileStore) Save(ctx context.Context, data *Data) error {
 	if err != nil {
 		return err
 	}
-	var randSuffix [8]byte
-	_, _ = rand.Read(randSuffix[:])
-	tmp := fmt.Sprintf("%s.%x.tmp", p, randSuffix[:])
+	var rnd32 [32]byte
+	_ = readCSPRNG32(&rnd32)
+	var hexSuffix [16]byte
+	hex.Encode(hexSuffix[:], rnd32[:8])
+	tmp := p + "." + string(hexSuffix[:]) + ".tmp"
 	if err := os.WriteFile(tmp, encoded, 0o600); err != nil {
 		return fmt.Errorf("%w: %v", ErrStoreUnavailable, err)
 	}
@@ -838,6 +896,7 @@ func (fs *FileStore) Save(ctx context.Context, data *Data) error {
 	}
 	if info, err := os.Stat(p); err == nil {
 		fs.modTimes[data.ID] = info.ModTime().UnixNano()
+		fs.fileInfo[data.ID] = info
 	}
 	return nil
 }
@@ -855,6 +914,7 @@ func (fs *FileStore) Delete(ctx context.Context, id string) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	delete(fs.modTimes, id)
+	delete(fs.fileInfo, id)
 
 	tombExp := fs.l1.now().Add(defaultTombstoneTTL)
 	if tombBytes, err := json.Marshal(tombExp); err == nil {
@@ -912,6 +972,7 @@ func (fs *FileStore) CleanupExpired(ctx context.Context, now time.Time) (int, er
 		if err := json.Unmarshal(raw, &d); err != nil || !now.Before(d.ExpiresAt) || (!d.AbsoluteExpiresAt.IsZero() && !now.Before(d.AbsoluteExpiresAt)) {
 			if os.Remove(fullPath) == nil {
 				delete(fs.modTimes, d.ID)
+				delete(fs.fileInfo, d.ID)
 				removed++
 			}
 		}
@@ -990,11 +1051,12 @@ type ContextKVBackend interface {
 	DelContext(ctx context.Context, keys ...string) (int, error)
 }
 
-// KVStore adapts any KVBackend or ContextKVBackend into a full session Store + UserSessionStore.
+// KVStore adapts any KVBackend, ContextKVBackend, or AtomicKVBackend into a full session Store + UserSessionStore.
 type KVStore struct {
 	mu        sync.Mutex
 	kv        KVBackend
 	ctxKV     ContextKVBackend
+	atomicKV  AtomicKVBackend
 	prefix    string
 	userMu    sync.RWMutex
 	userIndex map[string]map[string]struct{}
@@ -1002,30 +1064,34 @@ type KVStore struct {
 }
 
 // NewKVStore creates a session Store backed by kv with key namespace prefix (default "rawgo:sess:").
-// If kv also implements ContextKVBackend, context and error propagation are used automatically.
+// If kv also implements ContextKVBackend or AtomicKVBackend, context propagation and atomic CAS are used automatically.
 func NewKVStore(kv KVBackend, prefix string) *KVStore {
 	if strings.TrimSpace(prefix) == "" {
 		prefix = "rawgo:sess:"
 	}
 	ctxKV, _ := kv.(ContextKVBackend)
+	atomicKV, _ := kv.(AtomicKVBackend)
 	return &KVStore{
 		kv:        kv,
 		ctxKV:     ctxKV,
+		atomicKV:  atomicKV,
 		prefix:    prefix,
 		userIndex: make(map[string]map[string]struct{}),
 		nowFn:     func() time.Time { return time.Now().UTC() },
 	}
 }
 
-// NewContextKVStore creates a session Store backed by a ContextKVBackend.
+// NewContextKVStore creates a session Store backed by a ContextKVBackend (and AtomicKVBackend when implemented).
 func NewContextKVStore(kv ContextKVBackend, prefix string) *KVStore {
 	if strings.TrimSpace(prefix) == "" {
 		prefix = "rawgo:sess:"
 	}
 	legacyKV, _ := kv.(KVBackend)
+	atomicKV, _ := kv.(AtomicKVBackend)
 	return &KVStore{
 		kv:        legacyKV,
 		ctxKV:     kv,
+		atomicKV:  atomicKV,
 		prefix:    prefix,
 		userIndex: make(map[string]map[string]struct{}),
 		nowFn:     func() time.Time { return time.Now().UTC() },
@@ -1130,6 +1196,9 @@ func (s *KVStore) Save(ctx context.Context, data *Data) error {
 	if data == nil || !isValidHexSessionID(data.ID) {
 		return ErrInvalidSessionID
 	}
+	if s.atomicKV != nil {
+		return s.saveAtomic(ctx, data)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1188,8 +1257,7 @@ func (s *KVStore) Save(ctx context.Context, data *Data) error {
 	if err := s.kvSet(ctx, s.prefix+data.ID, string(raw), ttl); err != nil {
 		return err
 	}
-	data.Version = toStore.Version
-	data.loadedVersion = toStore.Version
+	syncCallerDataAfterSave(data, &toStore)
 
 	if toStore.UserID != "" {
 		s.userMu.Lock()
@@ -1221,6 +1289,9 @@ func (s *KVStore) Delete(ctx context.Context, id string) error {
 	if !isValidHexSessionID(id) {
 		return nil
 	}
+	if s.atomicKV != nil {
+		return s.deleteAtomic(ctx, id)
+	}
 	if err := s.kvSet(ctx, s.revKey(id), "1", defaultTombstoneTTL); err != nil {
 		return err
 	}
@@ -1237,6 +1308,9 @@ func (s *KVStore) ListByUser(ctx context.Context, userID string) ([]Data, error)
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return nil, nil
+	}
+	if s.atomicKV != nil {
+		return s.listByUserAtomic(ctx, userID)
 	}
 	idMap := make(map[string]struct{})
 	s.userMu.RLock()

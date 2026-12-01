@@ -687,11 +687,36 @@ func formatSeriesIdentity(name string, labels Labels) (string, map[string]string
 	return sb.String(), redacted
 }
 
+func appendSeriesIdentityBytes(dst []byte, cleanName string, pairs []sanitizedLabelPair) []byte {
+	dst = append(dst, cleanName...)
+	if len(pairs) == 0 {
+		return dst
+	}
+	dst = append(dst, '{')
+	dst = appendCanonicalLabelKey(dst, pairs)
+	dst = append(dst, '}')
+	return dst
+}
+
 // GetOrCreateSeries returns the GorillaRingBuffer for (name, labels).
 func (db *TimeSeriesDB) GetOrCreateSeries(name string, labels ...Labels) *GorillaRingBuffer {
 	var raw Labels
 	if len(labels) > 0 {
 		raw = labels[0]
+	}
+	if len(raw) <= 8 {
+		cleanName := strings.TrimSpace(name)
+		if cleanName == "" {
+			cleanName = "unnamed_series"
+		}
+		if len(raw) == 0 {
+			return db.getOrCreateFromBytes([]byte(cleanName), nil)
+		}
+		var pairStack [8]sanitizedLabelPair
+		pairs := extractSortedPairsDefault(pairStack[:0], raw)
+		var idStack [256]byte
+		idBytes := appendSeriesIdentityBytes(idStack[:0], cleanName, pairs)
+		return db.getOrCreateFromBytes(idBytes, pairs)
 	}
 	key, cleanLabels := formatSeriesIdentity(name, raw)
 
@@ -719,6 +744,101 @@ func (db *TimeSeriesDB) GetOrCreateSeries(name string, labels ...Labels) *Gorill
 	rb := NewGorillaRingBuffer(key, cleanLabels, db.maxChunks, db.chunkCapacity)
 	db.series[key] = rb
 	return rb
+}
+
+func (db *TimeSeriesDB) getOrCreateFromBytes(idBytes []byte, pairs []sanitizedLabelPair) *GorillaRingBuffer {
+	db.mu.RLock()
+	if rb, ok := db.series[string(idBytes)]; ok {
+		db.mu.RUnlock()
+		return rb
+	}
+	db.mu.RUnlock()
+
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if rb, ok := db.series[string(idBytes)]; ok {
+		return rb
+	}
+	if len(db.series) >= db.maxSeries {
+		overflowKey := "__overflow__"
+		if rb, ok := db.series[overflowKey]; ok {
+			return rb
+		}
+		rb := NewGorillaRingBuffer(overflowKey, nil, db.maxChunks, db.chunkCapacity)
+		db.series[overflowKey] = rb
+		return rb
+	}
+	key := string(idBytes)
+	rb := NewGorillaRingBuffer(key, pairsToLabelMap(pairs), db.maxChunks, db.chunkCapacity)
+	db.series[key] = rb
+	return rb
+}
+
+// Record0 appends (ts, value) into an unlabeled GorillaRingBuffer without variadic slice allocations.
+func (db *TimeSeriesDB) Record0(name string, ts int64, value float64) {
+	if ts <= 0 {
+		ts = time.Now().UTC().UnixMilli()
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = "unnamed_series"
+	}
+	db.getOrCreateFromBytes([]byte(cleanName), nil).Append(ts, value)
+}
+
+// Record1 appends (ts, value) into a 1-label GorillaRingBuffer without allocating a Labels map on warm hits.
+func (db *TimeSeriesDB) Record1(name string, ts int64, value float64, k1, v1 string) {
+	if ts <= 0 {
+		ts = time.Now().UTC().UnixMilli()
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = "unnamed_series"
+	}
+	var pairStack [1]sanitizedLabelPair
+	pairs := appendSanitizedPairDefault(pairStack[:0], k1, v1)
+	var idStack [256]byte
+	idBytes := appendSeriesIdentityBytes(idStack[:0], cleanName, pairs)
+	db.getOrCreateFromBytes(idBytes, pairs).Append(ts, value)
+}
+
+// Record2 appends (ts, value) into a 2-label GorillaRingBuffer without allocating a Labels map on warm hits.
+func (db *TimeSeriesDB) Record2(name string, ts int64, value float64, k1, v1, k2, v2 string) {
+	if ts <= 0 {
+		ts = time.Now().UTC().UnixMilli()
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = "unnamed_series"
+	}
+	var pairStack [2]sanitizedLabelPair
+	pairs := pairStack[:0]
+	pairs = appendSanitizedPairDefault(pairs, k1, v1)
+	pairs = appendSanitizedPairDefault(pairs, k2, v2)
+	pairs = sortAndDedupPairs(pairs)
+	var idStack [256]byte
+	idBytes := appendSeriesIdentityBytes(idStack[:0], cleanName, pairs)
+	db.getOrCreateFromBytes(idBytes, pairs).Append(ts, value)
+}
+
+// Record3 appends (ts, value) into a 3-label GorillaRingBuffer without allocating a Labels map on warm hits.
+func (db *TimeSeriesDB) Record3(name string, ts int64, value float64, k1, v1, k2, v2, k3, v3 string) {
+	if ts <= 0 {
+		ts = time.Now().UTC().UnixMilli()
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = "unnamed_series"
+	}
+	var pairStack [3]sanitizedLabelPair
+	pairs := pairStack[:0]
+	pairs = appendSanitizedPairDefault(pairs, k1, v1)
+	pairs = appendSanitizedPairDefault(pairs, k2, v2)
+	pairs = appendSanitizedPairDefault(pairs, k3, v3)
+	pairs = sortAndDedupPairs(pairs)
+	var idStack [256]byte
+	idBytes := appendSeriesIdentityBytes(idStack[:0], cleanName, pairs)
+	db.getOrCreateFromBytes(idBytes, pairs).Append(ts, value)
 }
 
 // Record appends (ts, value) into the GorillaRingBuffer for (name, labels).

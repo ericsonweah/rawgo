@@ -49,14 +49,30 @@ type wsTask struct {
 	done chan error
 }
 
+var wsTaskPool = sync.Pool{
+	New: func() any {
+		return &wsTask{
+			done: make(chan error, 1),
+		}
+	},
+}
+
+func acquireWSTask(ctx context.Context, fn func(ctx context.Context) error) *wsTask {
+	t := wsTaskPool.Get().(*wsTask)
+	t.ctx = ctx
+	t.fn = fn
+	return t
+}
+
 // wsLocalDeque is a bounded ring buffer supporting owner LIFO Push/PopBack (cache-warm)
 // and peer FIFO StealFront (load-balancing oldest work first).
 type wsLocalDeque struct {
-	mu    sync.Mutex
-	buf   []*wsTask
-	head  int
-	tail  int
-	count int
+	mu          sync.Mutex
+	buf         []*wsTask
+	head        int
+	tail        int
+	count       int
+	atomicCount atomic.Int32
 }
 
 func newWSLocalDeque(capacity int) *wsLocalDeque {
@@ -75,27 +91,42 @@ func (d *wsLocalDeque) pushBack(t *wsTask) bool {
 		return false
 	}
 	d.buf[d.tail] = t
-	d.tail = (d.tail + 1) % len(d.buf)
+	d.tail++
+	if d.tail == len(d.buf) {
+		d.tail = 0
+	}
 	d.count++
+	d.atomicCount.Store(int32(d.count))
 	d.mu.Unlock()
 	return true
 }
 
 func (d *wsLocalDeque) popBack() (*wsTask, bool) {
+	if d.atomicCount.Load() == 0 {
+		return nil, false
+	}
 	d.mu.Lock()
 	if d.count == 0 {
 		d.mu.Unlock()
 		return nil, false
 	}
-	d.tail = (d.tail - 1 + len(d.buf)) % len(d.buf)
+	if d.tail == 0 {
+		d.tail = len(d.buf) - 1
+	} else {
+		d.tail--
+	}
 	t := d.buf[d.tail]
 	d.buf[d.tail] = nil
 	d.count--
+	d.atomicCount.Store(int32(d.count))
 	d.mu.Unlock()
 	return t, true
 }
 
 func (d *wsLocalDeque) stealFront() (*wsTask, bool) {
+	if d.atomicCount.Load() == 0 {
+		return nil, false
+	}
 	d.mu.Lock()
 	if d.count == 0 {
 		d.mu.Unlock()
@@ -103,41 +134,62 @@ func (d *wsLocalDeque) stealFront() (*wsTask, bool) {
 	}
 	t := d.buf[d.head]
 	d.buf[d.head] = nil
-	d.head = (d.head + 1) % len(d.buf)
+	d.head++
+	if d.head == len(d.buf) {
+		d.head = 0
+	}
 	d.count--
+	d.atomicCount.Store(int32(d.count))
 	d.mu.Unlock()
 	return t, true
 }
 
 type wsWorkerCtxKey struct{}
 
-type wsWorkerRef struct {
+type wsWorkerCtx struct {
+	context.Context
 	pool     *WorkStealingPool
 	workerID int
 }
 
+func (w *wsWorkerCtx) Value(key any) any {
+	if key == (wsWorkerCtxKey{}) {
+		return w
+	}
+	return w.Context.Value(key)
+}
+
+const (
+	wsStateUnstarted uint32 = 0
+	wsStateRunning   uint32 = 1
+	wsStateClosed    uint32 = 2
+)
+
 // WorkStealingPool executes tasks across N worker goroutines, each owning a cache-local
 // LIFO deque while idle peers steal from the FIFO head of busy siblings.
 type WorkStealingPool struct {
-	cfg     WorkStealingConfig
-	deques  []*wsLocalDeque
-	globalQ chan *wsTask
-	wakeCh  chan struct{}
-	stopCh  chan struct{}
+	cfg          WorkStealingConfig
+	deques       []*wsLocalDeque
+	workerBgCtxs []wsWorkerCtx
+	globalQ      chan *wsTask
+	wakeCh       chan struct{}
+	stopCh       chan struct{}
 
 	mu      sync.Mutex
 	started bool
 	closed  bool
+	state   atomic.Uint32
 	wg      sync.WaitGroup
 
-	rrCursor   atomic.Uint64
-	submitted  atomic.Uint64
-	completed  atomic.Uint64
-	localPops  atomic.Uint64
-	peerSteals atomic.Uint64
-	globalPops atomic.Uint64
-	rejected   atomic.Uint64
-	panics     atomic.Uint64
+	idleWorkers atomic.Int32
+	rrCursor    atomic.Uint64
+	submitted   atomic.Uint64
+	completed   atomic.Uint64
+	localPops   atomic.Uint64
+	peerSteals  atomic.Uint64
+	globalPops  atomic.Uint64
+	rejected    atomic.Uint64
+	panics      atomic.Uint64
 }
 
 // NewWorkStealingPool validates cfg and allocates a WorkStealingPool without starting any goroutines.
@@ -158,13 +210,23 @@ func NewWorkStealingPool(cfg WorkStealingConfig) (*WorkStealingPool, error) {
 	for i := range deques {
 		deques[i] = newWSLocalDeque(cfg.LocalDequeSize)
 	}
-	return &WorkStealingPool{
-		cfg:     cfg,
-		deques:  deques,
-		globalQ: make(chan *wsTask, cfg.MaxGlobalQueue),
-		wakeCh:  make(chan struct{}, cfg.Workers),
-		stopCh:  make(chan struct{}),
-	}, nil
+	p := &WorkStealingPool{
+		cfg:          cfg,
+		deques:       deques,
+		workerBgCtxs: make([]wsWorkerCtx, cfg.Workers),
+		globalQ:      make(chan *wsTask, cfg.MaxGlobalQueue),
+		wakeCh:       make(chan struct{}, cfg.Workers),
+		stopCh:       make(chan struct{}),
+	}
+	bg := context.Background()
+	for i := 0; i < cfg.Workers; i++ {
+		p.workerBgCtxs[i] = wsWorkerCtx{
+			Context:  bg,
+			pool:     p,
+			workerID: i,
+		}
+	}
+	return p, nil
 }
 
 // Start launches the pool's worker goroutines. Calling Start more than once is a no-op.
@@ -178,6 +240,7 @@ func (p *WorkStealingPool) Start() error {
 		return nil
 	}
 	p.started = true
+	p.state.Store(wsStateRunning)
 	for i := 0; i < p.cfg.Workers; i++ {
 		p.wg.Add(1)
 		go p.workerLoop(i)
@@ -186,6 +249,9 @@ func (p *WorkStealingPool) Start() error {
 }
 
 func (p *WorkStealingPool) signalWake() {
+	if len(p.wakeCh) >= cap(p.wakeCh) {
+		return
+	}
 	select {
 	case p.wakeCh <- struct{}{}:
 	default:
@@ -207,12 +273,14 @@ func (p *WorkStealingPool) workerLoop(workerID int) {
 		}
 
 		// 2. Fair check of global injection queue
-		select {
-		case t := <-p.globalQ:
-			p.globalPops.Add(1)
-			p.runTask(workerID, t)
-			continue
-		default:
+		if len(p.globalQ) > 0 {
+			select {
+			case t := <-p.globalQ:
+				p.globalPops.Add(1)
+				p.runTask(workerID, t)
+				continue
+			default:
+			}
 		}
 
 		// 3. Steal FIFO from peer worker deques
@@ -222,7 +290,10 @@ func (p *WorkStealingPool) workerLoop(workerID int) {
 		stealSeed ^= stealSeed >> 27
 		start := int((stealSeed * 0x2545F4914F6CDD1D) % uint64(n))
 		for off := 0; off < n; off++ {
-			victim := (start + off) % n
+			victim := start + off
+			if victim >= n {
+				victim -= n
+			}
 			if victim == workerID {
 				continue
 			}
@@ -237,13 +308,25 @@ func (p *WorkStealingPool) workerLoop(workerID int) {
 			continue
 		}
 
+		// Register as idle BEFORE final re-check so signalWake() never misses a parking worker.
+		p.idleWorkers.Add(1)
+		if t, ok := myDeque.popBack(); ok {
+			p.idleWorkers.Add(-1)
+			p.localPops.Add(1)
+			p.runTask(workerID, t)
+			continue
+		}
+
 		// 4. Park until signaled, global task arrives, or shutdown
 		select {
 		case t := <-p.globalQ:
+			p.idleWorkers.Add(-1)
 			p.globalPops.Add(1)
 			p.runTask(workerID, t)
 		case <-p.wakeCh:
+			p.idleWorkers.Add(-1)
 		case <-p.stopCh:
+			p.idleWorkers.Add(-1)
 			// Drain remaining local and global tasks before exiting
 			p.drainRemaining(workerID)
 			return
@@ -283,23 +366,38 @@ func (p *WorkStealingPool) drainRemaining(workerID int) {
 	}
 }
 
+func callWSTaskSafely(fn func(context.Context) error, ctx context.Context, poolName string) (err error, panicked bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = true
+			err = newPanicError(poolName, r)
+		}
+	}()
+	return fn(ctx), false
+}
+
 func (p *WorkStealingPool) runTask(workerID int, t *wsTask) {
-	if err := t.ctx.Err(); err != nil {
+	tCtx := t.ctx
+	tFn := t.fn
+	if err := tCtx.Err(); err != nil {
+		t.ctx = nil
+		t.fn = nil
 		p.completed.Add(1)
 		t.done <- err
 		return
 	}
-	childCtx := context.WithValue(t.ctx, wsWorkerCtxKey{}, wsWorkerRef{pool: p, workerID: workerID})
-	var err error
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				p.panics.Add(1)
-				err = newPanicError(p.cfg.Name, r)
-			}
-		}()
-		err = t.fn(childCtx)
-	}()
+	var childCtx context.Context
+	if tCtx == context.Background() {
+		childCtx = &p.workerBgCtxs[workerID]
+	} else {
+		childCtx = &wsWorkerCtx{Context: tCtx, pool: p, workerID: workerID}
+	}
+	err, panicked := callWSTaskSafely(tFn, childCtx, p.cfg.Name)
+	if panicked {
+		p.panics.Add(1)
+	}
+	t.ctx = nil
+	t.fn = nil
 	p.completed.Add(1)
 	t.done <- err
 }
@@ -318,55 +416,54 @@ func (p *WorkStealingPool) Submit(ctx context.Context, fn func(ctx context.Conte
 		return err
 	}
 
-	p.mu.Lock()
-	closed := p.closed
-	started := p.started
-	p.mu.Unlock()
-	if closed || !started {
+	if p.state.Load() != wsStateRunning {
 		p.rejected.Add(1)
 		return ErrExecutorClosed
 	}
 
-	t := &wsTask{
-		ctx:  ctx,
-		fn:   fn,
-		done: make(chan error, 1),
-	}
-
-	if ref, ok := ctx.Value(wsWorkerCtxKey{}).(wsWorkerRef); ok && ref.pool == p {
-		if p.deques[ref.workerID].pushBack(t) {
-			p.submitted.Add(1)
-			p.signalWake()
-			// Help execute work while waiting so nested fork-join trees never deadlock!
-			for {
-				select {
-				case err := <-t.done:
-					return err
-				case <-ctx.Done():
-					return ctx.Err()
-				default:
-					if sub, popped := p.deques[ref.workerID].popBack(); popped {
-						p.localPops.Add(1)
-						p.runTask(ref.workerID, sub)
-					} else {
-						select {
-						case err := <-t.done:
-							return err
-						case <-ctx.Done():
-							return ctx.Err()
+	if ctx != context.Background() {
+		if ref, ok := ctx.Value(wsWorkerCtxKey{}).(*wsWorkerCtx); ok && ref.pool == p {
+			t := acquireWSTask(ctx, fn)
+			if p.deques[ref.workerID].pushBack(t) {
+				p.submitted.Add(1)
+				p.signalWake()
+				// Help execute work while waiting so nested fork-join trees never deadlock!
+				for {
+					select {
+					case err := <-t.done:
+						wsTaskPool.Put(t)
+						return err
+					case <-ctx.Done():
+						return ctx.Err()
+					default:
+						if sub, popped := p.deques[ref.workerID].popBack(); popped {
+							p.localPops.Add(1)
+							p.runTask(ref.workerID, sub)
+						} else {
+							select {
+							case err := <-t.done:
+								wsTaskPool.Put(t)
+								return err
+							case <-ctx.Done():
+								return ctx.Err()
+							}
 						}
 					}
 				}
 			}
+			// Local deque full inside nested call: run inline with panic guard to prevent deadlock.
+			p.submitted.Add(1)
+			p.runTask(ref.workerID, t)
+			err := <-t.done
+			wsTaskPool.Put(t)
+			return err
 		}
-		// Local deque full inside nested call: run inline with panic guard to prevent deadlock.
-		p.submitted.Add(1)
-		p.runTask(ref.workerID, t)
-		return <-t.done
 	}
 
+	t := acquireWSTask(ctx, fn)
+
 	// External caller: try fast round-robin worker deque first, else bounded global queue.
-	idx := int(p.rrCursor.Add(1)-1) % len(p.deques)
+	idx := int((p.rrCursor.Add(1) - 1) % uint64(len(p.deques)))
 	if p.deques[idx].pushBack(t) {
 		p.submitted.Add(1)
 		p.signalWake()
@@ -376,6 +473,9 @@ func (p *WorkStealingPool) Submit(ctx context.Context, fn func(ctx context.Conte
 			p.submitted.Add(1)
 			p.signalWake()
 		default:
+			t.ctx = nil
+			t.fn = nil
+			wsTaskPool.Put(t)
 			p.rejected.Add(1)
 			return &OverloadError{
 				Component: p.cfg.Name,
@@ -386,8 +486,15 @@ func (p *WorkStealingPool) Submit(ctx context.Context, fn func(ctx context.Conte
 		}
 	}
 
+	if ctx.Done() == nil {
+		err := <-t.done
+		wsTaskPool.Put(t)
+		return err
+	}
+
 	select {
 	case err := <-t.done:
+		wsTaskPool.Put(t)
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
@@ -422,6 +529,7 @@ func (p *WorkStealingPool) Shutdown(ctx context.Context) error {
 	p.mu.Lock()
 	if !p.closed {
 		p.closed = true
+		p.state.Store(wsStateClosed)
 		close(p.stopCh)
 	}
 	started := p.started
@@ -445,9 +553,7 @@ func (p *WorkStealingPool) Shutdown(ctx context.Context) error {
 
 // Snapshot returns point-in-time operational telemetry for the WorkStealingPool.
 func (p *WorkStealingPool) Snapshot() WorkStealingSnapshot {
-	p.mu.Lock()
-	running := p.started && !p.closed
-	p.mu.Unlock()
+	running := p.state.Load() == wsStateRunning
 	return WorkStealingSnapshot{
 		Name:        p.cfg.Name,
 		Workers:     p.cfg.Workers,

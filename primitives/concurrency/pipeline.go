@@ -52,34 +52,34 @@ type StreamItem[T any] struct {
 
 // StageStats provides a concurrency-safe snapshot of a pipeline stage's progress and resource usage.
 type StageStats struct {
-	Name              string `json:"name"`
-	Workers           int    `json:"workers"`
-	ActiveWorkers     int    `json:"active_workers"`
-	BufferedReorders  int    `json:"buffered_reorders"`
-	MaxReorderBuffer  int    `json:"max_reorder_buffer"`
-	InputReadTotal    uint64 `json:"input_read_total"`
-	EmittedTotal      uint64 `json:"emitted_total"`
-	SucceededTotal    uint64 `json:"succeeded_total"`
-	FailedTotal       uint64 `json:"failed_total"`
-	PanickedTotal     uint64 `json:"panicked_total"`
-	CancelledTotal    uint64 `json:"cancelled_total"`
-	ProcessingNanos   uint64 `json:"processing_nanos"`
-	DownstreamWaitNs  uint64 `json:"downstream_wait_nanos"`
-	Finished          bool   `json:"finished"`
+	Name             string `json:"name"`
+	Workers          int    `json:"workers"`
+	ActiveWorkers    int    `json:"active_workers"`
+	BufferedReorders int    `json:"buffered_reorders"`
+	MaxReorderBuffer int    `json:"max_reorder_buffer"`
+	InputReadTotal   uint64 `json:"input_read_total"`
+	EmittedTotal     uint64 `json:"emitted_total"`
+	SucceededTotal   uint64 `json:"succeeded_total"`
+	FailedTotal      uint64 `json:"failed_total"`
+	PanickedTotal    uint64 `json:"panicked_total"`
+	CancelledTotal   uint64 `json:"cancelled_total"`
+	ProcessingNanos  uint64 `json:"processing_nanos"`
+	DownstreamWaitNs uint64 `json:"downstream_wait_nanos"`
+	Finished         bool   `json:"finished"`
 }
 
 // StageHandle controls and observes a running concurrent pipeline stage.
 // Calling Cancel() (or Close()) signals upstream readers and workers in the stage to stop
 // when downstream consumers exit early.
 type StageHandle struct {
-	name             string
-	workers          int
-	maxReorder       int
-	stageCtx         context.Context
-	stageCancel      context.CancelCauseFunc
-	abortCh          chan struct{}
-	abortOnce        sync.Once
-	doneCh           chan struct{}
+	name        string
+	workers     int
+	maxReorder  int
+	stageCtx    context.Context
+	stageCancel context.CancelCauseFunc
+	abortCh     chan struct{}
+	abortOnce   sync.Once
+	doneCh      chan struct{}
 
 	activeWorkers    atomic.Int64
 	bufferedReorders atomic.Int64
@@ -327,9 +327,11 @@ func RunStage[In, Out any](
 			go func() {
 				defer workerWG.Done()
 				var (
-					localRead uint64
-					localSucc uint64
-					localEmit uint64
+					localRead  uint64
+					localSucc  uint64
+					localEmit  uint64
+					localNanos uint64
+					active     bool
 				)
 				flushLocal := func() {
 					if localRead > 0 {
@@ -344,8 +346,19 @@ func RunStage[In, Out any](
 						handle.emittedTotal.Add(localEmit)
 						localEmit = 0
 					}
+					if localNanos > 0 {
+						handle.processingNanos.Add(localNanos)
+						localNanos = 0
+					}
 				}
-				defer flushLocal()
+				setIdle := func() {
+					flushLocal()
+					if active {
+						handle.activeWorkers.Add(-1)
+						active = false
+					}
+				}
+				defer setIdle()
 
 				for {
 					if stageCtx.Err() != nil {
@@ -354,12 +367,24 @@ func RunStage[In, Out any](
 					var item In
 					var ok bool
 					select {
-					case <-stageCtx.Done():
-						return
 					case item, ok = <-in:
 						if !ok {
 							return
 						}
+					default:
+						setIdle()
+						select {
+						case <-stageCtx.Done():
+							return
+						case item, ok = <-in:
+							if !ok {
+								return
+							}
+						}
+					}
+					if !active {
+						handle.activeWorkers.Add(1)
+						active = true
 					}
 
 					seq := nextSeq.Add(1) - 1
@@ -370,6 +395,7 @@ func RunStage[In, Out any](
 						err      error
 						panicked bool
 					)
+					procStart := time.Now()
 					func() {
 						defer func() {
 							if r := recover(); r != nil {
@@ -379,6 +405,11 @@ func RunStage[In, Out any](
 						}()
 						val, err = fn(stageCtx, item)
 					}()
+					elapsed := time.Since(procStart).Nanoseconds()
+					if elapsed < 1 {
+						elapsed = 1
+					}
+					localNanos += uint64(elapsed)
 
 					if panicked {
 						flushLocal()
@@ -457,32 +488,64 @@ func RunStage[In, Out any](
 	// Coordinator goroutine: reads from `in` with backpressure and dispatches to the fixed worker pool.
 	go func() {
 		defer close(workCh)
-		var seq uint64
+		var (
+			seq       uint64
+			localRead uint64
+		)
+		flushRead := func() {
+			if localRead > 0 {
+				handle.inputReadTotal.Add(localRead)
+				localRead = 0
+			}
+		}
+		defer flushRead()
+
+		stageDone := stageCtx.Done()
 		for {
 			// If preserving order, acquire a reorder window slot BEFORE pulling from `in`
 			// so at most MaxReorderBuffer items can ever be in flight or buffered out-of-order.
 			if windowSem != nil {
 				select {
-				case <-stageCtx.Done():
-					return
 				case <-windowSem:
+				default:
+					flushRead()
+					select {
+					case <-stageDone:
+						return
+					case <-windowSem:
+					}
+				}
+				if stageCtx.Err() != nil {
+					windowSem <- struct{}{}
+					return
 				}
 			}
 
 			var item In
 			var ok bool
 			select {
-			case <-stageCtx.Done():
-				if windowSem != nil {
-					windowSem <- struct{}{}
-				}
-				return
 			case item, ok = <-in:
 				if !ok {
 					if windowSem != nil {
 						windowSem <- struct{}{}
 					}
 					return
+				}
+			default:
+				flushRead()
+				select {
+				case <-stageDone:
+					if windowSem != nil {
+						windowSem <- struct{}{}
+					}
+					return
+				case item, ok = <-in:
+					if !ok {
+						if windowSem != nil {
+							windowSem <- struct{}{}
+						}
+						return
+					}
 				}
 			}
 
@@ -495,6 +558,7 @@ func RunStage[In, Out any](
 					if windowSem != nil {
 						windowSem <- struct{}{}
 					}
+					flushRead()
 					handle.cancelledTotal.Add(1)
 					handle.recordError(err, cfg.FailureMode == CancelOnError)
 					return
@@ -503,64 +567,119 @@ func RunStage[In, Out any](
 
 			curSeq := seq
 			seq++
-			handle.inputReadTotal.Add(1)
+			localRead++
+			if localRead >= 32 {
+				flushRead()
+			}
 
+			req := sequencedInput[In]{seq: curSeq, val: item, lease: lease}
 			select {
-			case <-stageCtx.Done():
-				if lease != nil {
-					lease.Release()
+			case workCh <- req:
+			default:
+				flushRead()
+				select {
+				case <-stageDone:
+					if lease != nil {
+						lease.Release()
+					}
+					if windowSem != nil {
+						windowSem <- struct{}{}
+					}
+					return
+				case workCh <- req:
 				}
-				if windowSem != nil {
-					windowSem <- struct{}{}
-				}
-				return
-			case workCh <- sequencedInput[In]{seq: curSeq, val: item, lease: lease}:
 			}
 		}
 	}()
 
+	callStageSafely := func(item In) (val Out, err error, panicked bool) {
+		defer func() {
+			if r := recover(); r != nil {
+				panicked = true
+				err = newPanicError(cfg.Name, r)
+			}
+		}()
+		val, err = fn(stageCtx, item)
+		return val, err, false
+	}
+
+	maxReorderU64 := uint64(cfg.MaxReorderBuffer)
+
 	for w := 0; w < cfg.Workers; w++ {
 		go func() {
 			defer workerWG.Done()
-			for req := range workCh {
-				handle.activeWorkers.Add(1)
-				startProc := time.Now()
-
-				var (
-					val      Out
-					err      error
-					panicked bool
-				)
-				func() {
-					defer func() {
-						if r := recover(); r != nil {
-							panicked = true
-							err = newPanicError(cfg.Name, r)
-						}
-					}()
-					val, err = fn(stageCtx, req.val)
-				}()
-
-				procDur := time.Since(startProc)
-				if procDur > 0 {
-					handle.processingNanos.Add(uint64(procDur.Nanoseconds()))
+			var (
+				localSucc  uint64
+				localNanos uint64
+				active     bool
+				drainBuf   [16]StreamItem[Out]
+			)
+			flushSucc := func() {
+				if localSucc > 0 {
+					handle.succeededTotal.Add(localSucc)
+					localSucc = 0
 				}
+				if localNanos > 0 {
+					handle.processingNanos.Add(localNanos)
+					localNanos = 0
+				}
+			}
+			setIdle := func() {
+				flushSucc()
+				if active {
+					handle.activeWorkers.Add(-1)
+					active = false
+				}
+			}
+			defer setIdle()
+
+			for {
+				var req sequencedInput[In]
+				var ok bool
+				select {
+				case req, ok = <-workCh:
+					if !ok {
+						return
+					}
+				default:
+					setIdle()
+					req, ok = <-workCh
+					if !ok {
+						return
+					}
+				}
+				if !active {
+					handle.activeWorkers.Add(1)
+					active = true
+				}
+
+				procStart := time.Now()
+				val, err, panicked := callStageSafely(req.val)
+				elapsed := time.Since(procStart).Nanoseconds()
+				if elapsed < 1 {
+					elapsed = 1
+				}
+				localNanos += uint64(elapsed)
 				if req.lease != nil {
 					req.lease.Release()
 				}
-				handle.activeWorkers.Add(-1)
 
 				if panicked {
+					flushSucc()
 					handle.panickedTotal.Add(1)
 					handle.failedTotal.Add(1)
 				} else if err != nil {
+					flushSucc()
 					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 						handle.cancelledTotal.Add(1)
 					} else {
 						handle.failedTotal.Add(1)
 					}
 				} else {
-					handle.succeededTotal.Add(1)
+					localSucc++
+					if localSucc >= 32 {
+						flushSucc()
+					}
 				}
 
 				si := StreamItem[Out]{
@@ -573,6 +692,7 @@ func RunStage[In, Out any](
 					if err != nil {
 						handle.recordError(err, cfg.FailureMode == CancelOnError)
 						if cfg.FailureMode == CancelOnError {
+							flushSucc()
 							_ = emitDownstream(si)
 							continue
 						}
@@ -581,18 +701,17 @@ func RunStage[In, Out any](
 					continue
 				}
 
-				// OrderPreserveInput: deposit into bounded slot and drain consecutive ready items.
-				slotIdx := int(req.seq % uint64(cfg.MaxReorderBuffer))
+				// OrderPreserveInput: deposit into bounded slot and batch-drain consecutive ready items.
+				slotIdx := int(req.seq % maxReorderU64)
 				reorderMu.Lock()
 				slots[slotIdx] = reorderSlot[Out]{
 					ready: true,
 					item:  si,
 				}
 				readyCount++
-				handle.bufferedReorders.Store(int64(readyCount))
 
 				if emitting {
-					// Another worker is already draining ready consecutive slots in strict sequence order.
+					handle.bufferedReorders.Store(int64(readyCount))
 					reorderMu.Unlock()
 					continue
 				}
@@ -600,29 +719,65 @@ func RunStage[In, Out any](
 				for {
 					if stageCtx.Err() != nil {
 						emitting = false
+						handle.bufferedReorders.Store(int64(readyCount))
 						break
 					}
-					curIdx := int(nextEmitSeq % uint64(cfg.MaxReorderBuffer))
-					if !slots[curIdx].ready || slots[curIdx].item.Sequence != nextEmitSeq {
+					nDrain := 0
+					for nDrain < len(drainBuf) {
+						curIdx := int(nextEmitSeq % maxReorderU64)
+						if !slots[curIdx].ready || slots[curIdx].item.Sequence != nextEmitSeq {
+							break
+						}
+						drainBuf[nDrain] = slots[curIdx].item
+						slots[curIdx] = reorderSlot[Out]{}
+						readyCount--
+						nextEmitSeq++
+						nDrain++
+					}
+					handle.bufferedReorders.Store(int64(readyCount))
+					if nDrain == 0 {
 						emitting = false
 						break
 					}
-					readyItem := slots[curIdx].item
-					slots[curIdx] = reorderSlot[Out]{}
-					readyCount--
-					handle.bufferedReorders.Store(int64(readyCount))
-					nextEmitSeq++
 					reorderMu.Unlock()
 
-					// Return the window token so upstream can read 1 more item.
-					windowSem <- struct{}{}
-
-					if readyItem.Err != nil {
-						handle.recordError(readyItem.Err, cfg.FailureMode == CancelOnError)
+					var fastEmitted uint64
+					aborted := false
+					for idx := 0; idx < nDrain; idx++ {
+						windowSem <- struct{}{}
+						readyItem := drainBuf[idx]
+						drainBuf[idx] = StreamItem[Out]{}
+						if readyItem.Err != nil {
+							handle.recordError(readyItem.Err, cfg.FailureMode == CancelOnError)
+						}
+						if !aborted {
+							if stageCtx.Err() == nil {
+								select {
+								case out <- readyItem:
+									fastEmitted++
+									continue
+								default:
+								}
+							}
+							if fastEmitted > 0 {
+								handle.emittedTotal.Add(fastEmitted)
+								fastEmitted = 0
+							}
+							flushSucc()
+							if !emitDownstream(readyItem) {
+								aborted = true
+							}
+						}
 					}
-					_ = emitDownstream(readyItem)
+					if fastEmitted > 0 {
+						handle.emittedTotal.Add(fastEmitted)
+					}
 
 					reorderMu.Lock()
+					if aborted {
+						emitting = false
+						break
+					}
 				}
 				reorderMu.Unlock()
 			}
@@ -687,11 +842,18 @@ func SourceFromSlice[T any](ctx context.Context, items []T, buffer int) <-chan T
 		buffer = 0
 	}
 	out := make(chan T, buffer)
+	doneCh := ctx.Done()
 	go func() {
 		defer close(out)
+		if doneCh == nil {
+			for _, it := range items {
+				out <- it
+			}
+			return
+		}
 		for _, it := range items {
 			select {
-			case <-ctx.Done():
+			case <-doneCh:
 				return
 			case out <- it:
 			}

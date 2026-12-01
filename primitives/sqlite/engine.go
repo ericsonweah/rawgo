@@ -144,14 +144,29 @@ type engineShared struct {
 
 // Engine is RawGo's standalone, pure-Go SQLite3 storage and SQL execution engine.
 type Engine struct {
-	dsn        dsnConfig
-	pager      *pager
-	catalog    *catalog
-	shared     *engineShared
-	coord      *Engine
-	schemaName string
-	explicitTx bool
-	savepoints []savepointFrame
+	dsn             dsnConfig
+	pager           *pager
+	catalog         *catalog
+	shared          *engineShared
+	coord           *Engine
+	schemaName      string
+	explicitTx      bool
+	savepoints      []savepointFrame
+	pendingWALSyncs *[]pendingWALSyncReq
+}
+
+// WALGroupCommitStats returns WAL group-sync batching statistics when the engine is in WAL mode.
+func (e *Engine) WALGroupCommitStats() WALGroupCommitStats {
+	if e == nil || e.shared == nil {
+		return WALGroupCommitStats{}
+	}
+	e.shared.snapMu.RLock()
+	w := e.shared.wal
+	e.shared.snapMu.RUnlock()
+	if w == nil {
+		return WALGroupCommitStats{}
+	}
+	return w.groupCommitStats()
 }
 
 const directCallerID uint64 = 1
@@ -750,6 +765,15 @@ func (e *Engine) execWithCaller(ctx context.Context, callerID uint64, sqlText st
 	if err != nil {
 		return nil, err
 	}
+	return e.execPreparedWithCaller(ctx, callerID, stmts, params)
+}
+
+func (e *Engine) execPreparedWithCaller(ctx context.Context, callerID uint64, stmts []Statement, params []NamedParam) (*QueryResult, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	if len(stmts) == 0 {
 		return &QueryResult{}, nil
 	}
@@ -830,20 +854,40 @@ func (e *Engine) execWithCaller(ctx context.Context, callerID uint64, sqlText st
 	if _, err := e.acquireForCaller(ctx, callerID); err != nil {
 		return nil, err
 	}
-	defer e.finishForCaller(callerID)
+
+	var pendingSyncs []pendingWALSyncReq
+	root := e.rootCoordinator()
+	prevPending := root.pendingWALSyncs
+	if prevPending == nil {
+		root.pendingWALSyncs = &pendingSyncs
+	}
 
 	var lastRes *QueryResult
+	var execErr error
 	for _, stmt := range stmts {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				execErr = err
+				break
 			}
 		}
 		res, err := e.execSingleStatement(ctx, stmt, params)
 		if err != nil {
-			return nil, err
+			execErr = err
+			break
 		}
 		lastRes = res
+	}
+	root.pendingWALSyncs = prevPending
+	e.finishForCaller(callerID)
+
+	for _, req := range pendingSyncs {
+		if sErr := req.wal.waitForDurableSync(req.targetFrame); sErr != nil && execErr == nil {
+			execErr = sErr
+		}
+	}
+	if execErr != nil {
+		return nil, execErr
 	}
 	if lastRes == nil {
 		lastRes = &QueryResult{}

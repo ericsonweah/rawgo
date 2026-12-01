@@ -232,18 +232,18 @@ type WindowAggregation struct {
 
 // WindowSpec defines a Tumbling, Sliding, or Session windowed streaming pipeline.
 type WindowSpec struct {
-	Name              string              `json:"name"`
-	TopicPattern      string              `json:"topic_pattern"`
-	Type              WindowType          `json:"type"`
-	Size              time.Duration       `json:"size,omitempty"`
-	Slide             time.Duration       `json:"slide,omitempty"`
-	Gap               time.Duration       `json:"gap,omitempty"`
-	KeyField          string              `json:"key_field,omitempty"`
-	KeyExtractor      func(StreamEvent) string `json:"-"`
-	Watermark         WatermarkPolicy     `json:"watermark"`
-	Aggregations      []WindowAggregation `json:"aggregations,omitempty"`
-	RetainEvents      bool                `json:"retain_events,omitempty"`
-	EmitOnEachArrival bool                `json:"emit_on_each_arrival,omitempty"`
+	Name              string                             `json:"name"`
+	TopicPattern      string                             `json:"topic_pattern"`
+	Type              WindowType                         `json:"type"`
+	Size              time.Duration                      `json:"size,omitempty"`
+	Slide             time.Duration                      `json:"slide,omitempty"`
+	Gap               time.Duration                      `json:"gap,omitempty"`
+	KeyField          string                             `json:"key_field,omitempty"`
+	KeyExtractor      func(StreamEvent) string           `json:"-"`
+	Watermark         WatermarkPolicy                    `json:"watermark"`
+	Aggregations      []WindowAggregation                `json:"aggregations,omitempty"`
+	RetainEvents      bool                               `json:"retain_events,omitempty"`
+	EmitOnEachArrival bool                               `json:"emit_on_each_arrival,omitempty"`
 	ReduceFunc        func([]StreamEvent) map[string]any `json:"-"`
 }
 
@@ -283,7 +283,7 @@ type PatternStagePredicate func(ev StreamEvent, priorStages map[string]StreamEve
 type PatternStage struct {
 	Name        string                `json:"name"`
 	Topic       string                `json:"topic"`
-	Count       int                   `json:"count,omitempty"` // Default 1; if > 1, requires Count occurrences
+	Count       int                   `json:"count,omitempty"`   // Default 1; if > 1, requires Count occurrences
 	Negated     bool                  `json:"negated,omitempty"` // If true (NOT topic), occurrence aborts partial match
 	WhereEquals map[string]string     `json:"where_equals,omitempty"`
 	MinNumeric  map[string]float64    `json:"min_numeric,omitempty"`
@@ -318,15 +318,15 @@ type PatternMatch struct {
 
 // StreamJoinSpec defines a stateful temporal join between two event streams within a bounded time window.
 type StreamJoinSpec struct {
-	Name          string                                        `json:"name"`
-	JoinType      JoinType                                      `json:"join_type"`
-	LeftTopic     string                                        `json:"left_topic"`
-	RightTopic    string                                        `json:"right_topic"`
-	LeftKeyField  string                                        `json:"left_key_field,omitempty"`
-	RightKeyField string                                        `json:"right_key_field,omitempty"`
-	Within        time.Duration                                 `json:"within"`
-	Watermark     WatermarkPolicy                               `json:"watermark"`
-	Predicate     func(left, right StreamEvent) bool            `json:"-"`
+	Name          string                                                    `json:"name"`
+	JoinType      JoinType                                                  `json:"join_type"`
+	LeftTopic     string                                                    `json:"left_topic"`
+	RightTopic    string                                                    `json:"right_topic"`
+	LeftKeyField  string                                                    `json:"left_key_field,omitempty"`
+	RightKeyField string                                                    `json:"right_key_field,omitempty"`
+	Within        time.Duration                                             `json:"within"`
+	Watermark     WatermarkPolicy                                           `json:"watermark"`
+	Predicate     func(left, right StreamEvent) bool                        `json:"-"`
 	Project       func(left StreamEvent, right *StreamEvent) map[string]any `json:"-"`
 }
 
@@ -348,20 +348,20 @@ type JoinedStreamEvent struct {
 
 // CEPStats summarizes the runtime telemetry of a CEPEngine.
 type CEPStats struct {
-	EventsIngested      uint64    `json:"events_ingested"`
-	WindowsEmitted      uint64    `json:"windows_emitted"`
-	LateRefinements     uint64    `json:"late_refinements"`
-	DroppedLateEvents   uint64    `json:"dropped_late_events"`
-	PatternMatches      uint64    `json:"pattern_matches"`
-	JoinedEventsEmitted uint64    `json:"joined_events_emitted"`
-	MaxObservedTime     time.Time `json:"max_observed_time"`
-	CurrentWatermark    time.Time `json:"current_watermark"`
-	ActiveWindowPipelines int     `json:"active_window_pipelines"`
-	ActivePatterns      int       `json:"active_patterns"`
-	ActiveJoins         int       `json:"active_joins"`
-	OpenWindowStates    int       `json:"open_window_states"`
-	OpenPatternStates   int       `json:"open_pattern_states"`
-	BufferedJoinEvents  int       `json:"buffered_join_events"`
+	EventsIngested        uint64    `json:"events_ingested"`
+	WindowsEmitted        uint64    `json:"windows_emitted"`
+	LateRefinements       uint64    `json:"late_refinements"`
+	DroppedLateEvents     uint64    `json:"dropped_late_events"`
+	PatternMatches        uint64    `json:"pattern_matches"`
+	JoinedEventsEmitted   uint64    `json:"joined_events_emitted"`
+	MaxObservedTime       time.Time `json:"max_observed_time"`
+	CurrentWatermark      time.Time `json:"current_watermark"`
+	ActiveWindowPipelines int       `json:"active_window_pipelines"`
+	ActivePatterns        int       `json:"active_patterns"`
+	ActiveJoins           int       `json:"active_joins"`
+	OpenWindowStates      int       `json:"open_window_states"`
+	OpenPatternStates     int       `json:"open_pattern_states"`
+	BufferedJoinEvents    int       `json:"buffered_join_events"`
 }
 
 // ============================================================================
@@ -631,7 +631,7 @@ type windowPipelineRunner struct {
 	spec          WindowSpec
 	maxEventTime  time.Time
 	watermark     time.Time
-	buckets       map[string]*windowBucketState // bucketID -> state (for tumbling/sliding)
+	buckets       map[string]*windowBucketState   // bucketID -> state (for tumbling/sliding)
 	sessionsByKey map[string][]*windowBucketState // partitionKey -> sorted session buckets
 }
 
@@ -646,8 +646,8 @@ type partialPatternRun struct {
 }
 
 type patternRunner struct {
-	spec        PatternSpec
-	runsByKey   map[string][]*partialPatternRun
+	spec      PatternSpec
+	runsByKey map[string][]*partialPatternRun
 }
 
 type bufferedJoinItem struct {
@@ -667,10 +667,10 @@ type streamJoinRunner struct {
 // watermark & out-of-order late-arrival handling, temporal sequence pattern matching (FOLLOWED BY / WITHIN),
 // and stateful two-stream temporal joins.
 type CEPEngine struct {
-	mu          sync.RWMutex
-	windows     map[string]*windowPipelineRunner
-	patterns    map[string]*patternRunner
-	joins       map[string]*streamJoinRunner
+	mu       sync.RWMutex
+	windows  map[string]*windowPipelineRunner
+	patterns map[string]*patternRunner
+	joins    map[string]*streamJoinRunner
 
 	maxObserved time.Time
 	watermark   time.Time
@@ -693,6 +693,8 @@ type CEPEngine struct {
 	patternMatches      atomic.Uint64
 	joinedEventsEmitted atomic.Uint64
 	publishingDerived   atomic.Bool
+	activeRuleCount     atomic.Int64
+	maxObservedNano     atomic.Int64
 }
 
 // NewCEPEngine creates a new standalone Complex Event Processing & Streaming Windowed Pipeline Engine.
@@ -703,6 +705,14 @@ func NewCEPEngine() *CEPEngine {
 		joins:        make(map[string]*streamJoinRunner),
 		historyLimit: 256,
 	}
+}
+
+// ActiveRuleCount returns the total number of registered window pipelines, temporal patterns, and stream joins.
+func (e *CEPEngine) ActiveRuleCount() int {
+	if e == nil {
+		return 0
+	}
+	return int(e.activeRuleCount.Load())
 }
 
 // AttachBus subscribes the CEPEngine to matching events on bus and optionally publishes derived
@@ -772,9 +782,61 @@ func (e *CEPEngine) AttachBus(bus *Bus, topicPattern string, publishDerived bool
 		if strings.HasPrefix(ev.Name, "cep.window.") || strings.HasPrefix(ev.Name, "cep.pattern.") || strings.HasPrefix(ev.Name, "cep.join.") {
 			return nil
 		}
+		if !e.mayMatchTopic(ev.Name) {
+			e.eventsIngested.Add(1)
+			e.recordFastObservedTime(ev.CreatedAt)
+			return nil
+		}
 		e.Ingest(ctx, FromBusEvent(ev))
 		return nil
 	})
+}
+
+func (e *CEPEngine) recordFastObservedTime(t time.Time) {
+	if t.IsZero() {
+		t = time.Now().UTC()
+	}
+	ns := t.UnixNano()
+	for {
+		cur := e.maxObservedNano.Load()
+		if ns <= cur {
+			return
+		}
+		if e.maxObservedNano.CompareAndSwap(cur, ns) {
+			return
+		}
+	}
+}
+
+func (e *CEPEngine) mayMatchTopic(topic string) bool {
+	if e.activeRuleCount.Load() == 0 {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if len(e.windows) == 0 && len(e.patterns) == 0 && len(e.joins) == 0 {
+		return false
+	}
+	clean := strings.TrimSpace(topic)
+	for _, wp := range e.windows {
+		if MatchesTopic(wp.spec.TopicPattern, clean) {
+			return true
+		}
+	}
+	for _, jr := range e.joins {
+		if MatchesTopic(jr.spec.LeftTopic, clean) || MatchesTopic(jr.spec.RightTopic, clean) {
+			return true
+		}
+	}
+	for _, pr := range e.patterns {
+		if len(pr.runsByKey) > 0 {
+			return true
+		}
+		if len(pr.spec.Stages) > 0 && !pr.spec.Stages[0].Negated && MatchesTopic(pr.spec.Stages[0].Topic, clean) {
+			return true
+		}
+	}
+	return false
 }
 
 // OnWindowEmission registers a callback invoked whenever a tumbling, sliding, or session window emits.
@@ -852,6 +914,7 @@ func (e *CEPEngine) RegisterWindowPipeline(spec WindowSpec) error {
 		buckets:       make(map[string]*windowBucketState),
 		sessionsByKey: make(map[string][]*windowBucketState),
 	}
+	e.activeRuleCount.Store(int64(len(e.windows) + len(e.patterns) + len(e.joins)))
 	e.mu.Unlock()
 	return nil
 }
@@ -886,6 +949,7 @@ func (e *CEPEngine) RegisterPattern(spec PatternSpec) error {
 		spec:      spec,
 		runsByKey: make(map[string][]*partialPatternRun),
 	}
+	e.activeRuleCount.Store(int64(len(e.windows) + len(e.patterns) + len(e.joins)))
 	e.mu.Unlock()
 	return nil
 }
@@ -926,6 +990,7 @@ func (e *CEPEngine) RegisterStreamJoin(spec StreamJoinSpec) error {
 		leftByKey:  make(map[string][]*bufferedJoinItem),
 		rightByKey: make(map[string][]*bufferedJoinItem),
 	}
+	e.activeRuleCount.Store(int64(len(e.windows) + len(e.patterns) + len(e.joins)))
 	e.mu.Unlock()
 	return nil
 }
@@ -990,13 +1055,23 @@ func (e *CEPEngine) Ingest(ctx context.Context, ev StreamEvent) {
 	}
 
 	e.recordOutputsLocked(emittedWindows, matchedPatterns, emittedJoins, droppedLate)
-	winHooks = slices.Clone(e.windowHooks)
-	patHooks = slices.Clone(e.patternHooks)
-	joinHooks = slices.Clone(e.joinHooks)
-	lateHooks = slices.Clone(e.lateHooks)
+	if len(emittedWindows) > 0 && len(e.windowHooks) > 0 {
+		winHooks = slices.Clone(e.windowHooks)
+	}
+	if len(matchedPatterns) > 0 && len(e.patternHooks) > 0 {
+		patHooks = slices.Clone(e.patternHooks)
+	}
+	if len(emittedJoins) > 0 && len(e.joinHooks) > 0 {
+		joinHooks = slices.Clone(e.joinHooks)
+	}
+	if len(droppedLate) > 0 && len(e.lateHooks) > 0 {
+		lateHooks = slices.Clone(e.lateHooks)
+	}
 	e.mu.Unlock()
 
-	e.dispatchHooks(ctx, emittedWindows, matchedPatterns, emittedJoins, droppedLate, winHooks, patHooks, joinHooks, lateHooks)
+	if len(winHooks) > 0 || len(patHooks) > 0 || len(joinHooks) > 0 || len(lateHooks) > 0 {
+		e.dispatchHooks(ctx, emittedWindows, matchedPatterns, emittedJoins, droppedLate, winHooks, patHooks, joinHooks, lateHooks)
+	}
 }
 
 // AdvanceWatermark explicitly advances the event-time watermark across all window pipelines and stream joins,
@@ -1036,11 +1111,17 @@ func (e *CEPEngine) AdvanceWatermark(ctx context.Context, watermark time.Time) (
 		emittedJoins = append(emittedJoins, joins...)
 	}
 	e.recordOutputsLocked(emittedWindows, nil, emittedJoins, nil)
-	winHooks = slices.Clone(e.windowHooks)
-	joinHooks = slices.Clone(e.joinHooks)
+	if len(emittedWindows) > 0 && len(e.windowHooks) > 0 {
+		winHooks = slices.Clone(e.windowHooks)
+	}
+	if len(emittedJoins) > 0 && len(e.joinHooks) > 0 {
+		joinHooks = slices.Clone(e.joinHooks)
+	}
 	e.mu.Unlock()
 
-	e.dispatchHooks(ctx, emittedWindows, nil, emittedJoins, nil, winHooks, nil, joinHooks, nil)
+	if len(winHooks) > 0 || len(joinHooks) > 0 {
+		e.dispatchHooks(ctx, emittedWindows, nil, emittedJoins, nil, winHooks, nil, joinHooks, nil)
+	}
 	return emittedWindows, emittedJoins
 }
 
@@ -1932,6 +2013,13 @@ func (e *CEPEngine) Stats() CEPStats {
 			bufferedJoins += len(r)
 		}
 	}
+	maxObs := e.maxObserved
+	if fastNS := e.maxObservedNano.Load(); fastNS > 0 {
+		fastTime := time.Unix(0, fastNS).UTC()
+		if fastTime.After(maxObs) {
+			maxObs = fastTime
+		}
+	}
 	return CEPStats{
 		EventsIngested:        e.eventsIngested.Load(),
 		WindowsEmitted:        e.windowsEmitted.Load(),
@@ -1939,7 +2027,7 @@ func (e *CEPEngine) Stats() CEPStats {
 		DroppedLateEvents:     e.droppedLateEvents.Load(),
 		PatternMatches:        e.patternMatches.Load(),
 		JoinedEventsEmitted:   e.joinedEventsEmitted.Load(),
-		MaxObservedTime:       e.maxObserved,
+		MaxObservedTime:       maxObs,
 		CurrentWatermark:      e.watermark,
 		ActiveWindowPipelines: len(e.windows),
 		ActivePatterns:        len(e.patterns),
@@ -1954,11 +2042,12 @@ func appendBounded[T any](slice []T, item T, limit int) []T {
 	if limit <= 0 {
 		limit = 256
 	}
-	slice = append(slice, item)
-	if len(slice) > limit {
-		slice = slice[len(slice)-limit:]
+	if len(slice) >= limit {
+		copy(slice, slice[1:])
+		slice[len(slice)-1] = item
+		return slice
 	}
-	return slice
+	return append(slice, item)
 }
 
 func coercePayloadToMap(p any) map[string]any {
@@ -2075,7 +2164,12 @@ var cepEventSeq atomic.Uint64
 
 func randomEventID() string {
 	seq := cepEventSeq.Add(1)
-	return fmt.Sprintf("cep_ev_%d_%d", time.Now().UTC().UnixNano(), seq)
+	var buf [48]byte
+	b := append(buf[:0], "cep_ev_"...)
+	b = strconv.AppendInt(b, time.Now().UTC().UnixNano(), 10)
+	b = append(b, '_')
+	b = strconv.AppendUint(b, seq, 10)
+	return string(b)
 }
 
 func roundCEPMetric(v float64) float64 {

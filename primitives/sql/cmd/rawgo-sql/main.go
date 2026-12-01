@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
@@ -20,7 +22,9 @@ import (
 )
 
 func main() {
-	os.Exit(Run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(Run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
 // Run executes the standalone rawgo-sql CLI and returns a POSIX exit code.
@@ -33,6 +37,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return 0
+	case "self-test":
+		return rawsql.RunTestSelfCheck(ctx, args[1:], stdout, stderr)
 	case "ping":
 		return runPing(ctx, args[1:], stdout, stderr)
 	case "status", "up", "down", "baseline", "resolve-dirty", "repair-checksum":

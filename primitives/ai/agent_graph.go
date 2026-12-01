@@ -79,9 +79,6 @@ type ToolApprovalPolicy struct {
 	Condition       func(ctx context.Context, call ToolCall, memory map[string]any) (bool, string) `json:"-"`
 }
 
-var toolPoliciesMu sync.RWMutex
-var toolPoliciesMap = make(map[*ToolRegistry]map[string]ToolApprovalPolicy)
-
 // RegisterWithApproval registers a ToolSpec, its handler, and a ToolApprovalPolicy on r.
 func (r *ToolRegistry) RegisterWithApproval(spec ToolSpec, policy ToolApprovalPolicy, handler ToolHandler) {
 	if r == nil {
@@ -93,17 +90,16 @@ func (r *ToolRegistry) RegisterWithApproval(spec ToolSpec, policy ToolApprovalPo
 
 // SetApprovalPolicy attaches or updates a human-in-the-loop ToolApprovalPolicy for toolName on r.
 func (r *ToolRegistry) SetApprovalPolicy(toolName string, policy ToolApprovalPolicy) {
-	if r == nil || strings.TrimSpace(toolName) == "" {
+	name := strings.TrimSpace(toolName)
+	if r == nil || name == "" {
 		return
 	}
-	toolPoliciesMu.Lock()
-	defer toolPoliciesMu.Unlock()
-	m, ok := toolPoliciesMap[r]
-	if !ok {
-		m = make(map[string]ToolApprovalPolicy)
-		toolPoliciesMap[r] = m
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.policies == nil {
+		r.policies = make(map[string]ToolApprovalPolicy)
 	}
-	m[strings.TrimSpace(toolName)] = policy
+	r.policies[name] = policy
 }
 
 // ApprovalPolicy returns the configured ToolApprovalPolicy for toolName on r, if any.
@@ -111,13 +107,12 @@ func (r *ToolRegistry) ApprovalPolicy(toolName string) (ToolApprovalPolicy, bool
 	if r == nil {
 		return ToolApprovalPolicy{}, false
 	}
-	toolPoliciesMu.RLock()
-	defer toolPoliciesMu.RUnlock()
-	m, ok := toolPoliciesMap[r]
-	if !ok {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.policies == nil {
 		return ToolApprovalPolicy{}, false
 	}
-	p, exists := m[strings.TrimSpace(toolName)]
+	p, exists := r.policies[strings.TrimSpace(toolName)]
 	return p, exists
 }
 
@@ -166,13 +161,17 @@ func (r *ToolRegistry) Merge(other *ToolRegistry) {
 	for k, v := range other.handlers {
 		handlers[k] = v
 	}
+	policies := make(map[string]ToolApprovalPolicy, len(other.policies))
+	for k, v := range other.policies {
+		policies[k] = v
+	}
 	other.mu.RUnlock()
 
 	for _, spec := range specs {
 		if h, ok := handlers[spec.Name]; ok {
 			r.Register(spec, h)
 		}
-		if pol, ok := other.ApprovalPolicy(spec.Name); ok {
+		if pol, ok := policies[spec.Name]; ok {
 			r.SetApprovalPolicy(spec.Name, pol)
 		}
 	}
@@ -299,20 +298,145 @@ type AgentRunState struct {
 	UpdatedAt         time.Time         `json:"updated_at"`
 }
 
-// Clone returns a deep JSON-safe copy of s.
+func cloneToolCallPtr(tc *ToolCall) *ToolCall {
+	if tc == nil {
+		return nil
+	}
+	cp := *tc
+	cp.Arguments = slices.Clone(tc.Arguments)
+	return &cp
+}
+
+func cloneToolResultPtr(tr *ToolResult) *ToolResult {
+	if tr == nil {
+		return nil
+	}
+	cp := *tr
+	cp.Content = slices.Clone(tr.Content)
+	return &cp
+}
+
+func clonePendingApproval(pa PendingApproval) PendingApproval {
+	cp := pa
+	cp.ToolCall = cloneToolCallPtr(pa.ToolCall)
+	cp.ModifiedArguments = slices.Clone(pa.ModifiedArguments)
+	if pa.DecidedAt != nil {
+		t := *pa.DecidedAt
+		cp.DecidedAt = &t
+	}
+	return cp
+}
+
+func cloneMemoryAny(v any) any {
+	switch tv := v.(type) {
+	case nil, string, bool, int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, float32, float64, json.Number, time.Time:
+		return tv
+	case []string:
+		return slices.Clone(tv)
+	case []byte:
+		return slices.Clone(tv)
+	case json.RawMessage:
+		return slices.Clone(tv)
+	case []any:
+		out := make([]any, len(tv))
+		for i, elem := range tv {
+			out[i] = cloneMemoryAny(elem)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(tv))
+		for k, val := range tv {
+			out[k] = val
+		}
+		return out
+	case map[string]any:
+		return cloneMemoryMap(tv)
+	default:
+		raw, err := json.Marshal(tv)
+		if err != nil {
+			return tv
+		}
+		var decoded any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return tv
+		}
+		return decoded
+	}
+}
+
+func cloneMemoryMap(src map[string]any) map[string]any {
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = cloneMemoryAny(v)
+	}
+	return out
+}
+
+// Clone returns a deep JSON-safe copy of s without marshaling the entire struct to JSON.
 func (s *AgentRunState) Clone() *AgentRunState {
 	if s == nil {
 		return nil
 	}
-	raw, err := json.Marshal(s)
-	if err != nil {
-		cp := *s
-		return &cp
+	out := *s
+	out.Memory = cloneMemoryMap(s.Memory)
+
+	if len(s.Steps) > 0 {
+		out.Steps = make([]Step, len(s.Steps))
+		for i, st := range s.Steps {
+			stCopy := st
+			stCopy.FunctionCall = cloneToolCallPtr(st.FunctionCall)
+			stCopy.FunctionResult = cloneToolResultPtr(st.FunctionResult)
+			out.Steps[i] = stCopy
+		}
+	} else if s.Steps != nil {
+		out.Steps = []Step{}
 	}
-	var out AgentRunState
-	_ = json.Unmarshal(raw, &out)
-	if out.Memory == nil {
-		out.Memory = make(map[string]any)
+
+	if s.VisitedNodes != nil {
+		out.VisitedNodes = slices.Clone(s.VisitedNodes)
+	}
+	if len(s.PendingApprovals) > 0 {
+		out.PendingApprovals = make([]PendingApproval, len(s.PendingApprovals))
+		for i, pa := range s.PendingApprovals {
+			out.PendingApprovals[i] = clonePendingApproval(pa)
+		}
+	}
+	if len(s.ApprovalHistory) > 0 {
+		out.ApprovalHistory = make([]PendingApproval, len(s.ApprovalHistory))
+		for i, pa := range s.ApprovalHistory {
+			out.ApprovalHistory[i] = clonePendingApproval(pa)
+		}
+	}
+	if len(s.PendingToolCalls) > 0 {
+		out.PendingToolCalls = make([]ToolCall, len(s.PendingToolCalls))
+		for i, tc := range s.PendingToolCalls {
+			out.PendingToolCalls[i] = ToolCall{
+				ID:        tc.ID,
+				Name:      tc.Name,
+				Arguments: slices.Clone(tc.Arguments),
+			}
+		}
+	}
+	if len(s.TraceLog) > 0 {
+		out.TraceLog = make([]AgentTraceEvent, len(s.TraceLog))
+		for i, ev := range s.TraceLog {
+			evCopy := ev
+			evCopy.ToolCall = cloneToolCallPtr(ev.ToolCall)
+			evCopy.ToolResult = cloneToolResultPtr(ev.ToolResult)
+			if ev.Approval != nil {
+				ap := clonePendingApproval(*ev.Approval)
+				evCopy.Approval = &ap
+			}
+			if ev.Memory != nil {
+				evCopy.Memory = cloneMemoryMap(ev.Memory)
+			}
+			if ev.Usage != nil {
+				u := *ev.Usage
+				evCopy.Usage = &u
+			}
+			out.TraceLog[i] = evCopy
+		}
 	}
 	return &out
 }
@@ -431,24 +555,26 @@ func (s *MemoryCheckpointStore) ListRuns(_ context.Context, graphID string) ([]A
 
 // AgentNode defines one execution vertex in a multi-step AgentGraph.
 type AgentNode struct {
-	ID                string
-	Kind              AgentNodeKind
-	Description       string
-	Provider          string
-	Model             string
-	SystemInstruction string
-	ThinkingLevel     string
-	PromptBuilder     func(ctx context.Context, state *AgentRunState) string
-	Tools             *ToolRegistry
-	ToolName          string
-	ToolArgsBuilder   func(ctx context.Context, state *AgentRunState) (json.RawMessage, error)
-	MaxToolTurns      int
-	PerToolTimeout    time.Duration
-	StoreOutputKey    string
-	RequireApproval   bool
-	ApprovalReason    string
-	RejectBehavior    string
-	Handler           func(ctx context.Context, state *AgentRunState, emit func(AgentTraceEvent)) (nextNode string, err error)
+	ID                 string
+	Kind               AgentNodeKind
+	Description        string
+	Provider           string
+	Model              string
+	SystemInstruction  string
+	ThinkingLevel      string
+	PromptBuilder      func(ctx context.Context, state *AgentRunState) string
+	Tools              *ToolRegistry
+	ToolName           string
+	ToolArgsBuilder    func(ctx context.Context, state *AgentRunState) (json.RawMessage, error)
+	MaxToolTurns       int
+	MaxToolConcurrency int
+	PerToolTimeout     time.Duration
+	DeadlineReserve    time.Duration
+	StoreOutputKey     string
+	RequireApproval    bool
+	ApprovalReason     string
+	RejectBehavior     string
+	Handler            func(ctx context.Context, state *AgentRunState, emit func(AgentTraceEvent)) (nextNode string, err error)
 }
 
 // AgentEdgeCondition dynamically selects the next node ID given the current AgentRunState.
@@ -1311,52 +1437,82 @@ func (r *AgentRunner) executeNode(ctx context.Context, graph *AgentGraph, node A
 				return "", false, nil
 			}
 
+			// Partition the contiguous approval-free prefix so unapproved tools pause cleanly
+			// while approval-free multi-tool batches execute concurrently in deterministic order.
+			approvalIdx := -1
+			var approvalReason string
+			var approvalPol ToolApprovalPolicy
 			for i, tc := range resp.ToolCalls {
-				tcCopy := tc
+				if reqApp, reason, pol := registry.ShouldRequireApproval(ctx, tc, state.Memory); reqApp {
+					approvalIdx = i
+					approvalReason = reason
+					approvalPol = pol
+					break
+				}
+			}
+
+			execSlice := resp.ToolCalls
+			if approvalIdx >= 0 {
+				execSlice = resp.ToolCalls[:approvalIdx]
+			}
+			if len(execSlice) > 0 {
+				for i := range execSlice {
+					tcCopy := execSlice[i]
+					r.emitTrace(state, node.ID, AgentTraceEvent{
+						Type:     TraceToolCall,
+						ToolCall: &tcCopy,
+					}, onTrace)
+				}
+				batchSteps := registry.ExecuteBatch(ctx, execSlice, BatchToolOptions{
+					MaxConcurrency:  node.MaxToolConcurrency,
+					PerToolTimeout:  node.PerToolTimeout,
+					DeadlineReserve: node.DeadlineReserve,
+				})
+				for i, resStep := range batchSteps {
+					tcCopy := execSlice[i]
+					state.Steps = append(state.Steps, resStep)
+					state.recordToolResultInMemory(tcCopy.Name, resStep.FunctionResult)
+					r.emitTrace(state, node.ID, AgentTraceEvent{
+						Type:       TraceToolResult,
+						ToolCall:   &tcCopy,
+						ToolResult: resStep.FunctionResult,
+					}, onTrace)
+				}
+				_ = r.saveCheckpoint(ctx, state, node.ID, "tool_executed", onTrace)
+			}
+
+			if approvalIdx >= 0 {
+				tcCopy := resp.ToolCalls[approvalIdx]
 				r.emitTrace(state, node.ID, AgentTraceEvent{
 					Type:     TraceToolCall,
 					ToolCall: &tcCopy,
 				}, onTrace)
-
-				reqApp, reason, pol := registry.ShouldRequireApproval(ctx, tcCopy, state.Memory)
-				if reqApp {
-					pa := PendingApproval{
-						ApprovalID:     newAgentID("apr"),
-						RunID:          state.RunID,
-						GraphID:        state.GraphID,
-						NodeID:         node.ID,
-						Kind:           "tool_call",
-						ToolCall:       &tcCopy,
-						Reason:         reason,
-						Status:         "pending",
-						RejectBehavior: pol.RejectBehavior,
-						CreatedAt:      time.Now().UTC(),
-					}
-					state.PendingApprovals = append(state.PendingApprovals, pa)
-					if i+1 < len(resp.ToolCalls) {
-						state.PendingToolCalls = slices.Clone(resp.ToolCalls[i+1:])
-					} else {
-						state.PendingToolCalls = nil
-					}
-					state.Status = AgentStatusWaitingApproval
-					r.emitTrace(state, node.ID, AgentTraceEvent{
-						Type:     TraceApprovalRequired,
-						ToolCall: &tcCopy,
-						Approval: &pa,
-					}, onTrace)
-					_ = r.saveCheckpoint(ctx, state, node.ID, "waiting_approval", onTrace)
-					return "", true, nil
+				pa := PendingApproval{
+					ApprovalID:     newAgentID("apr"),
+					RunID:          state.RunID,
+					GraphID:        state.GraphID,
+					NodeID:         node.ID,
+					Kind:           "tool_call",
+					ToolCall:       &tcCopy,
+					Reason:         approvalReason,
+					Status:         "pending",
+					RejectBehavior: approvalPol.RejectBehavior,
+					CreatedAt:      time.Now().UTC(),
 				}
-
-				resStep := registry.Execute(ctx, tcCopy, node.PerToolTimeout)
-				state.Steps = append(state.Steps, resStep)
-				state.recordToolResultInMemory(tcCopy.Name, resStep.FunctionResult)
+				state.PendingApprovals = append(state.PendingApprovals, pa)
+				if approvalIdx+1 < len(resp.ToolCalls) {
+					state.PendingToolCalls = slices.Clone(resp.ToolCalls[approvalIdx+1:])
+				} else {
+					state.PendingToolCalls = nil
+				}
+				state.Status = AgentStatusWaitingApproval
 				r.emitTrace(state, node.ID, AgentTraceEvent{
-					Type:       TraceToolResult,
-					ToolCall:   &tcCopy,
-					ToolResult: resStep.FunctionResult,
+					Type:     TraceApprovalRequired,
+					ToolCall: &tcCopy,
+					Approval: &pa,
 				}, onTrace)
-				_ = r.saveCheckpoint(ctx, state, node.ID, "tool_executed", onTrace)
+				_ = r.saveCheckpoint(ctx, state, node.ID, "waiting_approval", onTrace)
+				return "", true, nil
 			}
 		}
 		return "", false, ErrToolLoopMaxTurns

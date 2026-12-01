@@ -85,12 +85,17 @@ func AccessLogMiddleware(cfg AccessLogConfig) Middleware {
 			}
 
 			start := time.Now()
-			rec := WrapResponseWriter(w)
+			rec, ownedRec := acquireResponseRecorder(w)
 			next.ServeHTTP(rec, r)
 			dur := time.Since(start)
+			status := rec.Status()
+			bytesOut := rec.BytesWritten()
+			releaseResponseRecorder(rec, ownedRec)
 
 			routePattern := "UNMATCHED"
-			if info, ok := MatchedRouteFromContext(r.Context()); ok && info.Pattern != "" {
+			if src := serverReqCtxFrom(r.Context()); src != nil && src.matchedLabel != "" {
+				routePattern = src.matchedLabel
+			} else if info, ok := MatchedRouteFromContext(r.Context()); ok && info.Pattern != "" {
 				routePattern = info.Method + " " + info.Pattern
 			}
 
@@ -124,9 +129,9 @@ func AccessLogMiddleware(cfg AccessLogConfig) Middleware {
 				Path:          r.URL.Path,
 				RedactedQuery: redactQueryString(r.URL.RawQuery, sensQuery),
 				RoutePattern:  routePattern,
-				Status:        rec.Status(),
+				Status:        status,
 				BytesIn:       bytesIn,
-				BytesOut:      rec.BytesWritten(),
+				BytesOut:      bytesOut,
 				Duration:      dur,
 				DurationMS:    float64(dur.Microseconds()) / 1000.0,
 				ClientIP:      clientIP,
@@ -241,9 +246,10 @@ type MetricsCollector struct {
 	overloadRejections  atomic.Uint64
 	rateLimitRejections atomic.Uint64
 
-	mu     sync.RWMutex
-	routes map[string]*routeBucket
-	hook   MetricsHook
+	mu      sync.RWMutex
+	routes  map[string]*routeBucket
+	hook    MetricsHook
+	hasHook atomic.Bool
 }
 
 // NewMetricsCollector creates a bounded-cardinality MetricsCollector tracking at most maxRoutes
@@ -262,6 +268,7 @@ func NewMetricsCollector(maxRoutes int) *MetricsCollector {
 func (mc *MetricsCollector) SetHook(hook MetricsHook) {
 	mc.mu.Lock()
 	mc.hook = hook
+	mc.hasHook.Store(hook != nil)
 	mc.mu.Unlock()
 }
 
@@ -308,11 +315,13 @@ func (mc *MetricsCollector) RecordRequest(routePattern string, status int, dur t
 		}
 	}
 
-	mc.mu.RLock()
-	h := mc.hook
-	mc.mu.RUnlock()
-	if h != nil {
-		h(routePattern, status, dur, bytesIn, bytesOut)
+	if mc.hasHook.Load() {
+		mc.mu.RLock()
+		h := mc.hook
+		mc.mu.RUnlock()
+		if h != nil {
+			h(routePattern, status, dur, bytesIn, bytesOut)
+		}
 	}
 }
 

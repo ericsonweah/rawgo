@@ -2,6 +2,7 @@ package pm
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -16,17 +17,19 @@ type RolloutSlotStatus struct {
 	UpdatedAt        time.Time `json:"updated_at"`
 }
 
-// RolloutSlotTracker tracks Blue-Green / Canary slot assignments for supervised process groups.
+// RolloutSlotTracker tracks Blue-Green / Canary slot assignments for supervised process groups
+// using a lock-free copy-on-write atomic snapshot for zero-contention status reads.
 type RolloutSlotTracker struct {
-	mu    sync.RWMutex
-	slots map[string]RolloutSlotStatus
+	writeMu sync.Mutex
+	snap    atomic.Pointer[map[string]RolloutSlotStatus]
 }
 
 // NewRolloutSlotTracker creates a Blue-Green slot tracker for process management.
 func NewRolloutSlotTracker() *RolloutSlotTracker {
-	return &RolloutSlotTracker{
-		slots: make(map[string]RolloutSlotStatus),
-	}
+	t := &RolloutSlotTracker{}
+	empty := make(map[string]RolloutSlotStatus)
+	t.snap.Store(&empty)
+	return t
 }
 
 // RecordSlotUpdate stores the latest Blue-Green / Canary traffic weight assignment for a service.
@@ -34,15 +37,28 @@ func (t *RolloutSlotTracker) RecordSlotUpdate(st RolloutSlotStatus) {
 	if st.UpdatedAt.IsZero() {
 		st.UpdatedAt = time.Now().UTC()
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.slots[st.ServiceName] = st
+	t.writeMu.Lock()
+	prev := t.snap.Load()
+	var next map[string]RolloutSlotStatus
+	if prev != nil {
+		next = make(map[string]RolloutSlotStatus, len(*prev)+1)
+		for k, v := range *prev {
+			next[k] = v
+		}
+	} else {
+		next = make(map[string]RolloutSlotStatus, 1)
+	}
+	next[st.ServiceName] = st
+	t.snap.Store(&next)
+	t.writeMu.Unlock()
 }
 
-// GetSlotStatus retrieves the latest Blue-Green / Canary slot status for serviceName.
+// GetSlotStatus retrieves the latest Blue-Green / Canary slot status for serviceName without locking.
 func (t *RolloutSlotTracker) GetSlotStatus(serviceName string) (RolloutSlotStatus, bool) {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	st, ok := t.slots[serviceName]
+	m := t.snap.Load()
+	if m == nil {
+		return RolloutSlotStatus{}, false
+	}
+	st, ok := (*m)[serviceName]
 	return st, ok
 }

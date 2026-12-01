@@ -622,6 +622,8 @@ type Config struct {
 	ReadIndexCoalesceWindow time.Duration
 	RPCTimeout              time.Duration
 	MaxInFlightProposals    int
+	MaxProposalBatchSize    int
+	DisableProposalBatching bool
 	MaxApplyHistory         int
 	SnapshotThreshold       int
 	TrailingLogsOnSnapshot  int
@@ -653,6 +655,9 @@ func (c Config) withDefaults() Config {
 	if c.MaxInFlightProposals <= 0 {
 		c.MaxInFlightProposals = 256
 	}
+	if c.MaxProposalBatchSize <= 0 {
+		c.MaxProposalBatchSize = 64
+	}
 	if c.MaxApplyHistory <= 0 {
 		c.MaxApplyHistory = 1024
 	}
@@ -667,72 +672,91 @@ func (c Config) withDefaults() Config {
 
 // NodeStatus summarizes the live state of a Raft Node.
 type NodeStatus struct {
-	NodeID            string         `json:"node_id"`
-	Role              Role           `json:"role"`
-	Term              uint64         `json:"term"`
-	LeaderID          string         `json:"leader_id"`
-	VotedFor          string         `json:"voted_for"`
-	CommitIndex       uint64         `json:"commit_index"`
-	LastApplied       uint64         `json:"last_applied"`
-	LastLogIndex      uint64         `json:"last_log_index"`
-	LastLogTerm       uint64         `json:"last_log_term"`
-	SnapshotIndex     uint64         `json:"snapshot_index"`
-	SnapshotTerm      uint64         `json:"snapshot_term"`
-	LogLength         int            `json:"log_length"`
-	Peers             []string       `json:"peers"`
-	Learners          []string       `json:"learners,omitempty"`
-	ClusterConfig     *ClusterConfig `json:"cluster_config,omitempty"`
-	Durable           bool           `json:"durable"`
-	InFlightProposals int            `json:"in_flight_proposals"`
-	DroppedCallbacks  int64          `json:"dropped_callbacks,omitempty"`
-	StorageError      string         `json:"storage_error,omitempty"`
-	HasValidLease     bool           `json:"has_valid_lease"`
-	LeaseExpiresUnix  int64          `json:"lease_expires_unix_nano,omitempty"`
-	ReadIndexRounds   uint64         `json:"read_index_rounds,omitempty"`
+	NodeID             string         `json:"node_id"`
+	Role               Role           `json:"role"`
+	Term               uint64         `json:"term"`
+	LeaderID           string         `json:"leader_id"`
+	VotedFor           string         `json:"voted_for"`
+	CommitIndex        uint64         `json:"commit_index"`
+	LastApplied        uint64         `json:"last_applied"`
+	LastLogIndex       uint64         `json:"last_log_index"`
+	LastLogTerm        uint64         `json:"last_log_term"`
+	SnapshotIndex      uint64         `json:"snapshot_index"`
+	SnapshotTerm       uint64         `json:"snapshot_term"`
+	LogLength          int            `json:"log_length"`
+	Peers              []string       `json:"peers"`
+	Learners           []string       `json:"learners,omitempty"`
+	ClusterConfig      *ClusterConfig `json:"cluster_config,omitempty"`
+	Durable            bool           `json:"durable"`
+	InFlightProposals  int            `json:"in_flight_proposals"`
+	ProposalBatches    uint64         `json:"proposal_batches,omitempty"`
+	CoalescedProposals uint64         `json:"coalesced_proposals,omitempty"`
+	DroppedCallbacks   int64          `json:"dropped_callbacks,omitempty"`
+	StorageError       string         `json:"storage_error,omitempty"`
+	HasValidLease      bool           `json:"has_valid_lease"`
+	LeaseExpiresUnix   int64          `json:"lease_expires_unix_nano,omitempty"`
+	ReadIndexRounds    uint64         `json:"read_index_rounds,omitempty"`
+}
+
+type proposalTicket struct {
+	ctx       context.Context
+	entryType LogEntryType
+	key       string
+	cmdBytes  []byte
+	index     uint64
+	term      uint64
+	res       ApplyResult
+	err       error
+	done      chan struct{}
 }
 
 // Node is a concurrency-safe Raft consensus state machine and log replicator.
 type Node struct {
-	mu                 sync.Mutex
-	closed             bool
-	cfg                Config
-	role               Role
-	term               uint64
-	votedFor           string
-	leaderID           string
-	peers              []string
-	bootstrapCfg       ClusterConfig
-	clusterCfg         ClusterConfig
-	reconfigInProgress bool
-	pendingReadBatch   *readIndexBatch
-	readHeartbeatMu    sync.Mutex
-	readRoundCount     atomic.Uint64
-	applyNotifyCh      chan struct{}
-	log                []LogEntry // entries after snapshot.Metadata.LastIncludedIndex
-	snapshot           Snapshot
-	commitIndex        uint64
-	lastApplied        uint64
-	nextIndex          map[string]uint64
-	matchIndex         map[string]uint64
-	peerLeaseAckUnix   map[string]int64
-	peerSem            map[string]chan struct{}
-	leaseUntilUnix     int64
-	electionElapsed    int
-	heartbeatElapsed   int
-	readIndexSeq       uint64
-	inFlightProposals  int
-	sm                 StateMachine
-	defaultSM          *ReplicatedStateMachine
-	applyHistory       map[uint64]ApplyResult
-	storage            Storage
-	ownedStorage       bool
-	storageErr         error
-	closeCh            chan struct{}
-	bgWG               sync.WaitGroup
-	cbStarted          bool
-	cbCh               chan func()
-	cbWG               sync.WaitGroup
-	droppedCallbacks   atomic.Int64
+	mu                  sync.Mutex
+	closed              bool
+	cfg                 Config
+	role                Role
+	term                uint64
+	votedFor            string
+	leaderID            string
+	peers               []string
+	bootstrapCfg        ClusterConfig
+	clusterCfg          ClusterConfig
+	reconfigInProgress  bool
+	pendingReadBatch    *readIndexBatch
+	readHeartbeatMu     sync.Mutex
+	readRoundCount      atomic.Uint64
+	propBatchMu         sync.Mutex
+	propFlushRunning    bool
+	pendingProposals    []*proposalTicket
+	proposalBatches     atomic.Uint64
+	coalescedProposals  atomic.Uint64
+	applyNotifyCh       chan struct{}
+	log                 []LogEntry // entries after snapshot.Metadata.LastIncludedIndex
+	snapshot            Snapshot
+	commitIndex         uint64
+	lastApplied         uint64
+	nextIndex           map[string]uint64
+	matchIndex          map[string]uint64
+	peerLeaseAckUnix    map[string]int64
+	peerSem             map[string]chan struct{}
+	leaseUntilUnix      int64
+	electionElapsed     int
+	heartbeatElapsed    int
+	readIndexSeq        uint64
+	inFlightProposals   int
+	sm                  StateMachine
+	defaultSM           *ReplicatedStateMachine
+	applyHistory        map[uint64]ApplyResult
+	storage             Storage
+	ownedStorage        bool
+	storageErr          error
+	closeCh             chan struct{}
+	bgWG                sync.WaitGroup
+	cbStarted           bool
+	cbCh                chan func()
+	cbWG                sync.WaitGroup
+	droppedCallbacks    atomic.Int64
 }
 
 // OpenNode constructs a Raft Node and, when Config.Storage or Config.DataDir is provided,
@@ -866,28 +890,30 @@ func (n *Node) Status() NodeStatus {
 		stErr = n.storageErr.Error()
 	}
 	return NodeStatus{
-		NodeID:            n.cfg.NodeID,
-		Role:              n.role,
-		Term:              n.term,
-		LeaderID:          n.leaderID,
-		VotedFor:          n.votedFor,
-		CommitIndex:       n.commitIndex,
-		LastApplied:       n.lastApplied,
-		LastLogIndex:      n.lastLogIndexLocked(),
-		LastLogTerm:       n.lastLogTermLocked(),
-		SnapshotIndex:     n.snapshot.Metadata.LastIncludedIndex,
-		SnapshotTerm:      n.snapshot.Metadata.LastIncludedTerm,
-		LogLength:         len(n.log),
-		Peers:             append([]string(nil), n.peers...),
-		Learners:          append([]string(nil), n.clusterCfg.Learners...),
-		ClusterConfig:     n.clusterCfg.ClonePtr(),
-		Durable:           n.storage != nil,
-		InFlightProposals: n.inFlightProposals,
-		DroppedCallbacks:  n.droppedCallbacks.Load(),
-		StorageError:      stErr,
-		HasValidLease:     n.hasValidLeaseLocked(now),
-		LeaseExpiresUnix:  n.leaseUntilUnix,
-		ReadIndexRounds:   n.readRoundCount.Load(),
+		NodeID:             n.cfg.NodeID,
+		Role:               n.role,
+		Term:               n.term,
+		LeaderID:           n.leaderID,
+		VotedFor:           n.votedFor,
+		CommitIndex:        n.commitIndex,
+		LastApplied:        n.lastApplied,
+		LastLogIndex:       n.lastLogIndexLocked(),
+		LastLogTerm:        n.lastLogTermLocked(),
+		SnapshotIndex:      n.snapshot.Metadata.LastIncludedIndex,
+		SnapshotTerm:       n.snapshot.Metadata.LastIncludedTerm,
+		LogLength:          len(n.log),
+		Peers:              append([]string(nil), n.peers...),
+		Learners:           append([]string(nil), n.clusterCfg.Learners...),
+		ClusterConfig:      n.clusterCfg.ClonePtr(),
+		Durable:            n.storage != nil,
+		InFlightProposals:  n.inFlightProposals,
+		ProposalBatches:    n.proposalBatches.Load(),
+		CoalescedProposals: n.coalescedProposals.Load(),
+		DroppedCallbacks:   n.droppedCallbacks.Load(),
+		StorageError:       stErr,
+		HasValidLease:      n.hasValidLeaseLocked(now),
+		LeaseExpiresUnix:   n.leaseUntilUnix,
+		ReadIndexRounds:    n.readRoundCount.Load(),
 	}
 }
 
@@ -954,8 +980,19 @@ func (n *Node) persistLocked(saveHS bool, appendEntries []LogEntry, truncateFrom
 }
 
 func (n *Node) pruneApplyHistoryLocked(upToIndex uint64) {
+	keep := uint64(n.cfg.MaxApplyHistory)
+	if keep < 64 {
+		keep = 64
+	}
+	if uint64(n.cfg.MaxProposalBatchSize)*2 > keep {
+		keep = uint64(n.cfg.MaxProposalBatchSize) * 2
+	}
+	var cutoff uint64
+	if upToIndex > keep {
+		cutoff = upToIndex - keep
+	}
 	for idx := range n.applyHistory {
-		if idx <= upToIndex {
+		if idx <= cutoff {
 			delete(n.applyHistory, idx)
 		}
 	}
@@ -2102,8 +2139,103 @@ func (n *Node) Propose(ctx context.Context, op CommandOp) (ApplyResult, error) {
 	return n.ProposeRaw(ctx, entryType, op.Key, raw)
 }
 
+// ProposeBatch appends a slice of CommandOps to the leader's log in a single atomic binary WAL frame
+// and replicates them across a majority quorum in a single AppendEntries round.
+func (n *Node) ProposeBatch(ctx context.Context, ops []CommandOp) ([]ApplyResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(ops) == 0 {
+		return nil, nil
+	}
+
+	rawItems := make([][]byte, len(ops))
+	entryTypes := make([]LogEntryType, len(ops))
+	for i := range ops {
+		raw, err := json.Marshal(ops[i])
+		if err != nil {
+			return nil, err
+		}
+		rawItems[i] = raw
+		if strings.HasPrefix(ops[i].Op, "lock_") {
+			entryTypes[i] = EntryLock
+		} else {
+			entryTypes[i] = EntryCommand
+		}
+	}
+
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return nil, ErrNodeClosed
+	}
+	if n.storageErr != nil {
+		err := n.storageErr
+		n.mu.Unlock()
+		return nil, err
+	}
+	if n.role != RoleLeader {
+		n.mu.Unlock()
+		return nil, ErrNotLeader
+	}
+	if n.inFlightProposals+len(ops) > n.cfg.MaxInFlightProposals {
+		n.mu.Unlock()
+		return nil, ErrOverloaded
+	}
+	n.inFlightProposals += len(ops)
+	defer func() {
+		n.mu.Lock()
+		if n.inFlightProposals >= len(ops) {
+			n.inFlightProposals -= len(ops)
+		} else {
+			n.inFlightProposals = 0
+		}
+		n.mu.Unlock()
+	}()
+	n.mu.Unlock()
+
+	tickets := make([]*proposalTicket, len(ops))
+	for i := range ops {
+		tickets[i] = &proposalTicket{
+			ctx:       ctx,
+			entryType: entryTypes[i],
+			key:       ops[i].Key,
+			cmdBytes:  rawItems[i],
+		}
+	}
+	n.executeProposalWave(tickets)
+
+	results := make([]ApplyResult, len(ops))
+	var firstErr error
+	for i, t := range tickets {
+		results[i] = t.res
+		if t.err != nil && firstErr == nil {
+			firstErr = t.err
+		}
+	}
+	return results, firstErr
+}
+
+func mapApplyResultError(res ApplyResult) error {
+	if res.Error == "" {
+		return nil
+	}
+	if strings.Contains(res.Error, ErrLockHeld.Error()) {
+		return ErrLockHeld
+	}
+	if strings.Contains(res.Error, ErrStaleFencingToken.Error()) {
+		return ErrStaleFencingToken
+	}
+	return errors.New(res.Error)
+}
+
 // ProposeRaw appends raw command bytes to the leader's log and commits across a majority quorum.
-// If the entry is durably appended to the leader's log before replication times out or loses quorum,
+// Concurrent callers automatically coalesce via work-conserving leader-follower batching into a single
+// binary WAL write + fsync + quorum replication round unless Config.DisableProposalBatching is true.
+// If an entry is durably appended to the leader's log before replication times out or loses quorum,
 // ProposeRaw returns *UncertainProposalError (matching ErrProposalOutcomeUnknown and the underlying cause).
 func (n *Node) ProposeRaw(ctx context.Context, entryType LogEntryType, key string, cmdBytes []byte) (ApplyResult, error) {
 	if ctx == nil {
@@ -2132,6 +2264,10 @@ func (n *Node) ProposeRaw(ctx context.Context, entryType LogEntryType, key strin
 		return ApplyResult{}, ErrOverloaded
 	}
 	n.inFlightProposals++
+	batchDisabled := n.cfg.DisableProposalBatching
+	maxBatch := n.cfg.MaxProposalBatchSize
+	n.mu.Unlock()
+
 	defer func() {
 		n.mu.Lock()
 		if n.inFlightProposals > 0 {
@@ -2140,56 +2276,271 @@ func (n *Node) ProposeRaw(ctx context.Context, entryType LogEntryType, key strin
 		n.mu.Unlock()
 	}()
 
-	idx := n.lastLogIndexLocked() + 1
-	entryTerm := n.term
-	entry := LogEntry{
-		Index:             idx,
-		Term:              entryTerm,
-		Type:              entryType,
-		Key:               key,
-		Command:           append([]byte(nil), cmdBytes...),
-		TimestampUnixNano: time.Now().UnixNano(),
+	cmdCopy := append([]byte(nil), cmdBytes...)
+
+	if batchDisabled || maxBatch <= 1 {
+		single := &proposalTicket{
+			ctx:       ctx,
+			entryType: entryType,
+			key:       key,
+			cmdBytes:  cmdCopy,
+		}
+		n.executeProposalWave([]*proposalTicket{single})
+		return single.res, single.err
 	}
+
+	n.propBatchMu.Lock()
+	if !n.propFlushRunning {
+		// Uncontended fast path: become wave leader inline with 0 channel or goroutine allocations.
+		n.propFlushRunning = true
+		wave := n.popPendingProposalWaveLocked(maxBatch - 1)
+		n.propBatchMu.Unlock()
+
+		selfTicket := proposalTicket{
+			ctx:       ctx,
+			entryType: entryType,
+			key:       key,
+			cmdBytes:  cmdCopy,
+		}
+		var fullWave []*proposalTicket
+		if len(wave) == 0 {
+			var inlineArr [1]*proposalTicket
+			inlineArr[0] = &selfTicket
+			fullWave = inlineArr[:]
+		} else {
+			fullWave = make([]*proposalTicket, 0, 1+len(wave))
+			fullWave = append(fullWave, &selfTicket)
+			fullWave = append(fullWave, wave...)
+		}
+
+		n.executeProposalWave(fullWave)
+		for _, follower := range wave {
+			close(follower.done)
+		}
+
+		n.drainProposalWaves(maxBatch)
+		return selfTicket.res, selfTicket.err
+	}
+
+	ticket := &proposalTicket{
+		ctx:       ctx,
+		entryType: entryType,
+		key:       key,
+		cmdBytes:  cmdCopy,
+		done:      make(chan struct{}),
+	}
+	n.pendingProposals = append(n.pendingProposals, ticket)
+	n.propBatchMu.Unlock()
+
+	select {
+	case <-ticket.done:
+		return ticket.res, ticket.err
+	case <-ctx.Done():
+		// Check whether a wave has already claimed this ticket. If still unclaimed in pendingProposals,
+		// remove it cleanly before log append so pre-append cancellation causes zero side effects.
+		n.propBatchMu.Lock()
+		removed := false
+		for i, cand := range n.pendingProposals {
+			if cand == ticket {
+				copy(n.pendingProposals[i:], n.pendingProposals[i+1:])
+				n.pendingProposals[len(n.pendingProposals)-1] = nil
+				n.pendingProposals = n.pendingProposals[:len(n.pendingProposals)-1]
+				removed = true
+				break
+			}
+		}
+		n.propBatchMu.Unlock()
+		if removed {
+			return ApplyResult{}, ctx.Err()
+		}
+		<-ticket.done
+		return ticket.res, ticket.err
+	}
+}
+
+func (n *Node) popPendingProposalWaveLocked(limit int) []*proposalTicket {
+	if limit <= 0 || len(n.pendingProposals) == 0 {
+		return nil
+	}
+	var wave []*proposalTicket
+	readIdx := 0
+	for readIdx < len(n.pendingProposals) && len(wave) < limit {
+		t := n.pendingProposals[readIdx]
+		n.pendingProposals[readIdx] = nil
+		readIdx++
+		if err := t.ctx.Err(); err != nil {
+			t.err = err
+			close(t.done)
+			continue
+		}
+		wave = append(wave, t)
+	}
+	if readIdx >= len(n.pendingProposals) {
+		n.pendingProposals = n.pendingProposals[:0]
+	} else {
+		rem := len(n.pendingProposals) - readIdx
+		copy(n.pendingProposals[:rem], n.pendingProposals[readIdx:])
+		for k := rem; k < len(n.pendingProposals); k++ {
+			n.pendingProposals[k] = nil
+		}
+		n.pendingProposals = n.pendingProposals[:rem]
+	}
+	return wave
+}
+
+func (n *Node) drainProposalWaves(maxBatch int) {
+	for {
+		n.propBatchMu.Lock()
+		wave := n.popPendingProposalWaveLocked(maxBatch)
+		if len(wave) == 0 {
+			if len(n.pendingProposals) == 0 {
+				n.propFlushRunning = false
+				n.propBatchMu.Unlock()
+				return
+			}
+			n.propBatchMu.Unlock()
+			continue
+		}
+		n.propBatchMu.Unlock()
+
+		n.executeProposalWave(wave)
+		for _, t := range wave {
+			close(t.done)
+		}
+	}
+}
+
+func (n *Node) executeProposalWave(wave []*proposalTicket) {
+	if len(wave) == 0 {
+		return
+	}
+
+	failPreAppend := func(err error) {
+		for _, t := range wave {
+			if t.err == nil {
+				t.err = err
+			}
+		}
+	}
+
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		failPreAppend(ErrNodeClosed)
+		return
+	}
+	if n.storageErr != nil {
+		err := n.storageErr
+		n.mu.Unlock()
+		failPreAppend(err)
+		return
+	}
+	if n.role != RoleLeader {
+		n.mu.Unlock()
+		failPreAppend(ErrNotLeader)
+		return
+	}
+
+	nowNano := time.Now().UnixNano()
+	entryTerm := n.term
 	prevLogLen := len(n.log)
 	prevMatch := n.matchIndex[n.cfg.NodeID]
 	prevNext := n.nextIndex[n.cfg.NodeID]
-	n.log = append(n.log, entry)
-	n.matchIndex[n.cfg.NodeID] = idx
-	n.nextIndex[n.cfg.NodeID] = idx + 1
-	if err := n.persistLocked(false, []LogEntry{entry}, 0); err != nil {
-		// Pre-broadcast local storage sync failed: roll back in-memory append so commit is impossible.
+	baseIdx := n.lastLogIndexLocked()
+
+	batchEntries := make([]LogEntry, 0, len(wave))
+	activeTickets := make([]*proposalTicket, 0, len(wave))
+	for _, t := range wave {
+		if cErr := t.ctx.Err(); cErr != nil {
+			t.err = cErr
+			continue
+		}
+		baseIdx++
+		t.index = baseIdx
+		t.term = entryTerm
+		entry := LogEntry{
+			Index:             baseIdx,
+			Term:              entryTerm,
+			Type:              t.entryType,
+			Key:               t.key,
+			Command:           t.cmdBytes,
+			TimestampUnixNano: nowNano,
+		}
+		n.log = append(n.log, entry)
+		batchEntries = append(batchEntries, entry)
+		activeTickets = append(activeTickets, t)
+	}
+
+	if len(batchEntries) == 0 {
+		n.mu.Unlock()
+		return
+	}
+
+	lastIdx := batchEntries[len(batchEntries)-1].Index
+	n.matchIndex[n.cfg.NodeID] = lastIdx
+	n.nextIndex[n.cfg.NodeID] = lastIdx + 1
+
+	if err := n.persistLocked(false, batchEntries, 0); err != nil {
+		// Pre-broadcast local storage sync failed: roll back in-memory appends so commit is impossible.
 		n.log = n.log[:prevLogLen]
 		n.matchIndex[n.cfg.NodeID] = prevMatch
 		n.nextIndex[n.cfg.NodeID] = prevNext
 		n.mu.Unlock()
-		return ApplyResult{}, err
+		for _, t := range activeTickets {
+			t.err = err
+		}
+		return
 	}
 	n.mu.Unlock()
 
-	ok, err := n.broadcastRound(ctx, 0, false)
-	if err != nil {
-		return ApplyResult{}, &UncertainProposalError{Index: idx, Term: entryTerm, Cause: err}
+	if len(activeTickets) > 1 {
+		n.proposalBatches.Add(1)
+		n.coalescedProposals.Add(uint64(len(activeTickets)))
 	}
-	if !ok {
-		return ApplyResult{}, &UncertainProposalError{Index: idx, Term: entryTerm, Cause: ErrQuorumUnreachable}
+
+	roundCtx := activeTickets[0].ctx
+	var roundCancel context.CancelFunc
+	if len(activeTickets) > 1 {
+		// Keep the shared broadcast round alive until every ticket in the wave cancels or finishes.
+		var wCtx context.Context
+		wCtx, roundCancel = context.WithCancel(context.Background())
+		doneWave := make(chan struct{})
+		go func() {
+			for _, t := range activeTickets {
+				select {
+				case <-doneWave:
+					return
+				case <-t.ctx.Done():
+				}
+			}
+			roundCancel()
+		}()
+		defer func() {
+			close(doneWave)
+			roundCancel()
+		}()
+		roundCtx = wCtx
 	}
+
+	ok, bErr := n.broadcastRound(roundCtx, 0, false)
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.commitIndex < idx {
-		return ApplyResult{}, &UncertainProposalError{Index: idx, Term: entryTerm, Cause: ErrQuorumUnreachable}
-	}
-	res := n.applyHistory[idx]
-	if res.Error != "" {
-		if strings.Contains(res.Error, ErrLockHeld.Error()) {
-			return res, ErrLockHeld
+	for _, t := range activeTickets {
+		if n.commitIndex < t.index {
+			cause := bErr
+			if cErr := t.ctx.Err(); cErr != nil {
+				cause = cErr
+			} else if cause == nil || ok {
+				cause = ErrQuorumUnreachable
+			}
+			t.err = &UncertainProposalError{Index: t.index, Term: t.term, Cause: cause}
+			continue
 		}
-		if strings.Contains(res.Error, ErrStaleFencingToken.Error()) {
-			return res, ErrStaleFencingToken
-		}
-		return res, errors.New(res.Error)
+		res := n.applyHistory[t.index]
+		t.res = res
+		t.err = mapApplyResultError(res)
 	}
-	return res, nil
 }
 
 // ProposeKV proposes a replicated key-value write.

@@ -265,11 +265,18 @@ func (c *Client) GetWriter(ctx context.Context, key string, dst io.Writer) (int6
 	return written, nil
 }
 
+func extractCommandNameUpper(arg any) string {
+	if s, ok := arg.(string); ok {
+		return strings.ToUpper(s)
+	}
+	return strings.ToUpper(fmt.Sprint(arg))
+}
+
 func (c *Client) execInternal(ctx context.Context, readTimeout time.Duration, forceIdempotent bool, args ...any) (Value, error) {
 	if len(args) == 0 {
 		return Value{}, fmt.Errorf("%w: empty command", ErrProtocol)
 	}
-	cmdName := strings.ToUpper(fmt.Sprint(args[0]))
+	cmdName := extractCommandNameUpper(args[0])
 
 	var redacted []string
 	if len(c.opts.Hooks) > 0 {
@@ -444,9 +451,26 @@ func sleepWithJitter(ctx context.Context, attempt int, minB, maxB time.Duration)
 
 // CmdResult holds a single pipelined command's reply Value and error.
 type CmdResult struct {
-	Args []any
-	Val  Value
-	Err  error
+	Args     []any
+	Val      Value
+	Err      error
+	strArgs  [3]string
+	strCount uint8
+}
+
+func (r *CmdResult) hasCommand() bool {
+	return r.strCount > 0 || len(r.Args) > 0
+}
+
+func (r *CmdResult) ensureArgs() []any {
+	if len(r.Args) == 0 && r.strCount > 0 {
+		out := make([]any, r.strCount)
+		for i := uint8(0); i < r.strCount; i++ {
+			out[i] = r.strArgs[i]
+		}
+		r.Args = out
+	}
+	return r.Args
 }
 
 // String extracts the string value from CmdResult.
@@ -500,20 +524,60 @@ func (r *CmdResult) StringMap() (map[string]string, error) {
 // Pipeline batches multiple Redis commands into a single network write + flush
 // and reads all replies sequentially, dramatically multiplying throughput on high-RTT links.
 type Pipeline struct {
-	client *Client
-	cmds   []*CmdResult
+	client  *Client
+	cmds    []*CmdResult
+	ptrsBuf [64]*CmdResult
+	slab    []CmdResult
+	slabPos int
 }
 
 // Pipeline creates a new command batcher bound to c.
 // Note: Pipeline itself is meant to be built by a single goroutine and flushed via Exec(ctx).
 func (c *Client) Pipeline() *Pipeline {
-	return &Pipeline{client: c}
+	p := &Pipeline{client: c}
+	p.cmds = p.ptrsBuf[:0]
+	return p
+}
+
+func (p *Pipeline) allocResult() *CmdResult {
+	if p.slabPos >= len(p.slab) {
+		p.slab = make([]CmdResult, 16)
+		p.slabPos = 0
+	}
+	res := &p.slab[p.slabPos]
+	p.slabPos++
+	p.cmds = append(p.cmds, res)
+	return res
+}
+
+func (p *Pipeline) doStr1(a0 string) *CmdResult {
+	res := p.allocResult()
+	res.strArgs[0] = a0
+	res.strCount = 1
+	return res
+}
+
+func (p *Pipeline) doStr2(a0, a1 string) *CmdResult {
+	res := p.allocResult()
+	res.strArgs[0] = a0
+	res.strArgs[1] = a1
+	res.strCount = 2
+	return res
+}
+
+func (p *Pipeline) doStr3(a0, a1, a2 string) *CmdResult {
+	res := p.allocResult()
+	res.strArgs[0] = a0
+	res.strArgs[1] = a1
+	res.strArgs[2] = a2
+	res.strCount = 3
+	return res
 }
 
 // Do queues any command into the pipeline and returns a *CmdResult future populated after Exec.
 func (p *Pipeline) Do(args ...any) *CmdResult {
-	res := &CmdResult{Args: args}
-	p.cmds = append(p.cmds, res)
+	res := p.allocResult()
+	res.Args = args
 	return res
 }
 
@@ -524,8 +588,8 @@ func (p *Pipeline) Queue(args ...any) *Pipeline {
 }
 
 // Ergonomic typed pipeline queue helpers.
-func (p *Pipeline) Ping() *CmdResult                               { return p.Do("PING") }
-func (p *Pipeline) Get(key string) *CmdResult                      { return p.Do("GET", key) }
+func (p *Pipeline) Ping() *CmdResult          { return p.doStr1("PING") }
+func (p *Pipeline) Get(key string) *CmdResult { return p.doStr2("GET", key) }
 func (p *Pipeline) Set(key string, val any, ttl time.Duration) *CmdResult {
 	if ttl > 0 {
 		ms := ttl.Milliseconds()
@@ -534,9 +598,15 @@ func (p *Pipeline) Set(key string, val any, ttl time.Duration) *CmdResult {
 		}
 		return p.Do("SET", key, val, "PX", ms)
 	}
+	if s, ok := val.(string); ok {
+		return p.doStr3("SET", key, s)
+	}
 	return p.Do("SET", key, val)
 }
 func (p *Pipeline) Del(keys ...string) *CmdResult {
+	if len(keys) == 1 {
+		return p.doStr2("DEL", keys[0])
+	}
 	args := make([]any, 0, 1+len(keys))
 	args = append(args, "DEL")
 	for _, k := range keys {
@@ -544,16 +614,16 @@ func (p *Pipeline) Del(keys ...string) *CmdResult {
 	}
 	return p.Do(args...)
 }
-func (p *Pipeline) Incr(key string) *CmdResult              { return p.Do("INCR", key) }
-func (p *Pipeline) IncrBy(key string, n int64) *CmdResult   { return p.Do("INCRBY", key, n) }
+func (p *Pipeline) Incr(key string) *CmdResult            { return p.doStr2("INCR", key) }
+func (p *Pipeline) IncrBy(key string, n int64) *CmdResult { return p.Do("INCRBY", key, n) }
 func (p *Pipeline) HSet(key string, pairs ...any) *CmdResult {
 	args := make([]any, 0, 2+len(pairs))
 	args = append(args, "HSET", key)
 	args = append(args, pairs...)
 	return p.Do(args...)
 }
-func (p *Pipeline) HGet(key, field string) *CmdResult { return p.Do("HGET", key, field) }
-func (p *Pipeline) HGetAll(key string) *CmdResult     { return p.Do("HGETALL", key) }
+func (p *Pipeline) HGet(key, field string) *CmdResult { return p.doStr3("HGET", key, field) }
+func (p *Pipeline) HGetAll(key string) *CmdResult     { return p.doStr2("HGETALL", key) }
 func (p *Pipeline) Expire(key string, ttl time.Duration) *CmdResult {
 	ms := ttl.Milliseconds()
 	if ms < 1 {
@@ -570,6 +640,8 @@ func (p *Pipeline) Len() int {
 // Discard clears any unexecuted commands from the pipeline buffer.
 func (p *Pipeline) Discard() {
 	p.cmds = p.cmds[:0]
+	p.slab = nil
+	p.slabPos = 0
 }
 
 // Exec flushes all queued commands in a single network write, decodes every reply in order,
@@ -620,16 +692,22 @@ func (p *Pipeline) execOnConn(ctx context.Context, pc *pooledConn) ([]Value, err
 	}
 
 	for _, cmd := range p.cmds {
-		if len(cmd.Args) == 0 {
+		if !cmd.hasCommand() {
 			pc.markTainted()
 			return nil, fmt.Errorf("%w: empty command in pipeline", ErrProtocol)
 		}
-		if err := pc.wr.WriteCommand(cmd.Args...); err != nil {
+		var writeErr error
+		if len(cmd.Args) == 0 && cmd.strCount > 0 {
+			writeErr = pc.wr.WriteStringsCommand(cmd.strArgs[:cmd.strCount])
+		} else {
+			writeErr = pc.wr.WriteCommand(cmd.Args...)
+		}
+		if writeErr != nil {
 			pc.markTainted()
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}
-			return nil, err
+			return nil, writeErr
 		}
 	}
 	if err := pc.wr.Flush(); err != nil {
@@ -750,11 +828,17 @@ func (c *Client) Tx(ctx context.Context, watchKeys []string, build func(conn *Pi
 
 	// Send MULTI + all queued commands + EXEC in a single pipelined round-trip!
 	txPipe := c.Pipeline()
-	txPipe.Do("MULTI")
+	txPipe.doStr1("MULTI")
 	for _, cmd := range pipe.cmds {
-		txPipe.Do(cmd.Args...)
+		if len(cmd.Args) == 0 && cmd.strCount > 0 {
+			res := txPipe.allocResult()
+			res.strArgs = cmd.strArgs
+			res.strCount = cmd.strCount
+		} else {
+			txPipe.Do(cmd.Args...)
+		}
 	}
-	execFuture := txPipe.Do("EXEC")
+	execFuture := txPipe.doStr1("EXEC")
 
 	_, pipeErr := txPipe.execOnConn(ctx, pc)
 	if pc.isTainted() {

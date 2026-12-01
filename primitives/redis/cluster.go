@@ -615,11 +615,12 @@ func (cc *ClusterClient) Tx(ctx context.Context, watchKeys []string, build func(
 			return err
 		}
 		for _, c := range pipe.cmds {
-			if len(c.Args) == 0 {
+			cArgs := c.ensureArgs()
+			if len(cArgs) == 0 {
 				continue
 			}
-			cName := strings.ToUpper(fmt.Sprint(c.Args[0]))
-			cKeys := extractCommandKeys(cName, c.Args)
+			cName := extractCommandNameUpper(cArgs[0])
+			cKeys := extractCommandKeys(cName, cArgs)
 			for _, k := range cKeys {
 				if ClusterSlot(k) != slot {
 					return ErrCrossSlot

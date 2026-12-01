@@ -95,13 +95,55 @@ var (
 	ErrHeaderCRLFInjection = errors.New("sdspa: header value contains forbidden CR/LF characters")
 )
 
+func containsFoldASCIISDSPA(s, lowerNeedle string) bool {
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	first := lowerNeedle[0]
+	for i := 0; i <= len(s)-n; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			cj := s[i+j]
+			if cj >= 'A' && cj <= 'Z' {
+				cj += 'a' - 'A'
+			}
+			if cj != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func firstSDSPAHeader(h http.Header, canonicalKey string) string {
+	if vals := h[canonicalKey]; len(vals) > 0 {
+		return vals[0]
+	}
+	return ""
+}
+
 // IsSPARequest reports whether r was initiated by the RawGo SDSPA browser runtime.
 func IsSPARequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	return strings.TrimSpace(r.Header.Get(HeaderSPA)) != "" ||
-		strings.TrimSpace(r.Header.Get(HeaderLegacySPA)) != ""
+	return strings.TrimSpace(firstSDSPAHeader(r.Header, "X-Rawgo-Spa")) != "" ||
+		strings.TrimSpace(firstSDSPAHeader(r.Header, "X-Rawnode-Spa")) != ""
 }
 
 // IsPrefetchRequest reports whether r is a speculative SDSPA prefetch request.
@@ -109,11 +151,13 @@ func IsPrefetchRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	if strings.TrimSpace(r.Header.Get(HeaderPrefetch)) != "" {
+	if strings.TrimSpace(firstSDSPAHeader(r.Header, "X-Rawgo-Prefetch")) != "" {
 		return true
 	}
-	purpose := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Purpose")))
-	return strings.Contains(purpose, "prefetch")
+	if sp := firstSDSPAHeader(r.Header, "Sec-Purpose"); sp != "" {
+		return strings.Contains(strings.ToLower(strings.TrimSpace(sp)), "prefetch")
+	}
+	return false
 }
 
 // RequestedOutlets returns the ordered list of named outlets requested by the SDSPA client

@@ -182,6 +182,9 @@ func (s *KVStore) BumpUserSecurityEpoch(ctx context.Context, userID string) (uin
 	if uid == "" {
 		return 0, errors.New("session: userID must not be empty")
 	}
+	if s.atomicKV != nil {
+		return s.bumpUserSecurityEpochAtomic(ctx, uid)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -211,6 +214,7 @@ func (s *Session) SecurityEpoch() uint64 {
 func (s *Session) SetSecurityEpoch(epoch uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prepareWriteLocked()
 	s.data.UserSecurityEpoch = epoch
 	s.epochStampedOnAuth = false
 	s.dirty = true
@@ -340,6 +344,7 @@ type DeviceSessionInfo struct {
 func (s *Session) SetDeviceMetadata(meta DeviceMetadata) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prepareWriteLocked()
 	meta.DeviceID = strings.TrimSpace(meta.DeviceID)
 	meta.DeviceName = strings.TrimSpace(meta.DeviceName)
 	meta.Platform = strings.TrimSpace(meta.Platform)
@@ -362,6 +367,7 @@ func (s *Session) SetDeviceMetadata(meta DeviceMetadata) {
 func (s *Session) DeviceMetadata() DeviceMetadata {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureMaterializedLocked()
 	return resolveDeviceMetadata(s.data)
 }
 
@@ -698,6 +704,7 @@ func (p SessionAnomalyPolicy) Evaluate(prev, curr SessionSignals) SessionRiskDec
 func (s *Session) BaselineSignals() SessionSignals {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureMaterializedLocked()
 	meta := resolveDeviceMetadata(s.data)
 	ip := meta.LastIP
 	if ip == "" {

@@ -105,9 +105,9 @@ type EventEnvelopeMeta struct {
 // unset, ev.CoalesceKey is also populated so partition/coalesce policies share the scope.
 // If meta.OccurredAt is non-zero and ev.CreatedAt is zero, ev.CreatedAt is set to OccurredAt.
 func ApplyEnvelopeMeta(ev Event, meta EventEnvelopeMeta) Event {
-	md := cloneMetadataMap(ev.Metadata)
-	if md == nil {
-		md = make(map[string]any, 12)
+	md := make(map[string]any, len(ev.Metadata)+8)
+	for k, v := range ev.Metadata {
+		md[k] = v
 	}
 	if meta.Kind != "" {
 		md[MetaKeyKind] = string(meta.Kind)
@@ -398,15 +398,107 @@ func CloneEventSafe(ev Event) Event {
 	return ev
 }
 
+func eqFoldASCIIEvent(a, lowerB string) bool {
+	if len(a) != len(lowerB) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		c := a[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerB[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func isSingleSensitiveTokenFold(w string) bool {
+	switch len(w) {
+	case 3:
+		return eqFoldASCIIEvent(w, "ssn")
+	case 5:
+		return eqFoldASCIIEvent(w, "token")
+	case 6:
+		return eqFoldASCIIEvent(w, "passwd") || eqFoldASCIIEvent(w, "secret") ||
+			eqFoldASCIIEvent(w, "tokens") || eqFoldASCIIEvent(w, "apikey") || eqFoldASCIIEvent(w, "cookie")
+	case 7:
+		return eqFoldASCIIEvent(w, "secrets") || eqFoldASCIIEvent(w, "cookies")
+	case 8:
+		return eqFoldASCIIEvent(w, "password")
+	case 10:
+		return eqFoldASCIIEvent(w, "privatekey") || eqFoldASCIIEvent(w, "credential") || eqFoldASCIIEvent(w, "cardnumber")
+	case 11:
+		return eqFoldASCIIEvent(w, "credentials")
+	case 13:
+		return eqFoldASCIIEvent(w, "authorization")
+	default:
+		return false
+	}
+}
+
+func splitKeyTokensRawASCII(s string, dst []string) ([]string, bool) {
+	start := -1
+	var prev byte
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= 0x80 {
+			return nil, false
+		}
+		isSep := b == '_' || b == '-' || b == '.' || b == ':' || b == '/' || b == ' ' || b == '\t' || b == '\n' || b == '\r'
+		if isSep {
+			if start >= 0 {
+				dst = append(dst, s[start:i])
+				start = -1
+			}
+			prev = 0
+			continue
+		}
+		if start < 0 {
+			start = i
+		} else if b >= 'A' && b <= 'Z' && prev >= 'a' && prev <= 'z' {
+			dst = append(dst, s[start:i])
+			start = i
+		}
+		prev = b
+	}
+	if start >= 0 {
+		dst = append(dst, s[start:])
+	}
+	return dst, true
+}
+
 // IsSensitiveKey reports whether key matches built-in secret/PII field conventions:
 // password, secret, token, api_key, private_key, cookie, authorization, credential,
 // ssn, or card_number (across snake_case, kebab-case, dot.case, and camelCase).
 func IsSensitiveKey(key string) bool {
+	if len(key) < 3 {
+		return false
+	}
+	var wordsBuf [12]string
+	if words, ok := splitKeyTokensRawASCII(key, wordsBuf[:0]); ok {
+		for i, w := range words {
+			if isSingleSensitiveTokenFold(w) {
+				return true
+			}
+			if eqFoldASCIIEvent(w, "api") || eqFoldASCIIEvent(w, "private") {
+				if i+1 < len(words) && (eqFoldASCIIEvent(words[i+1], "key") || eqFoldASCIIEvent(words[i+1], "keys")) {
+					return true
+				}
+			} else if eqFoldASCIIEvent(w, "card") {
+				if i+1 < len(words) && (eqFoldASCIIEvent(words[i+1], "number") || eqFoldASCIIEvent(words[i+1], "numbers")) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
 	trimmed := strings.TrimSpace(key)
 	if trimmed == "" {
 		return false
 	}
-	var wordsBuf [12]string
 	words := splitKeyTokens(trimmed, wordsBuf[:0])
 	for i, w := range words {
 		switch w {

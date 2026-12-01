@@ -250,9 +250,23 @@ type taskItem struct {
 	phase       atomic.Uint32
 	cancelled   atomic.Bool
 	cancelCause atomic.Value // stores error
+	voidFut     *Future[struct{}]
 	onFinish    func(err error, outcome TaskOutcome, timing TaskTiming)
 	runPrev     *taskItem
 	runNext     *taskItem
+}
+
+func (ti *taskItem) finish(err error, outcome TaskOutcome, timing TaskTiming) {
+	if vf := ti.voidFut; vf != nil {
+		vf.err = err
+		vf.outcome = outcome
+		vf.timing = timing
+		close(vf.done)
+		return
+	}
+	if ti.onFinish != nil {
+		ti.onFinish(err, outcome, timing)
+	}
 }
 
 func (ti *taskItem) Deadline() (time.Time, bool) {
@@ -356,6 +370,7 @@ type Executor struct {
 
 	mu             sync.Mutex
 	state          ExecutorState
+	atomicState    atomic.Uint32
 	workersSpawned int
 	idleCount      int
 	idleHead       *workerNode
@@ -419,7 +434,7 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 	if cfg.QueueCapacity > 0 {
 		ring = make([]*taskItem, cfg.QueueCapacity)
 	}
-	return &Executor{
+	ex := &Executor{
 		name:           cfg.Name,
 		maxWorkers:     maxWorkers,
 		queueCap:       cfg.QueueCapacity,
@@ -434,7 +449,9 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 		execCtx:        execCtx,
 		execCancel:     execCancel,
 		terminatedCh:   make(chan struct{}),
-	}, nil
+	}
+	ex.atomicState.Store(uint32(StateRunning))
+	return ex, nil
 }
 
 // Name returns the executor's configured name.
@@ -459,10 +476,7 @@ func (e *Executor) Budget() *Budget {
 
 // State returns the current ExecutorState.
 func (e *Executor) State() ExecutorState {
-	e.mu.Lock()
-	st := e.state
-	e.mu.Unlock()
-	return st
+	return ExecutorState(e.atomicState.Load())
 }
 
 // PrestartWorkers explicitly starts up to n idle worker goroutines (capped at MaxWorkers).
@@ -574,6 +588,9 @@ func (e *Executor) Submit(ctx context.Context, fn TaskFunc, opts ...TaskOption) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if len(opts) == 0 {
+		return e.SubmitWithAdmission(ctx, ctx, fn)
+	}
 	tOpts := resolveTaskOptions(ctx, opts)
 	return e.SubmitWithAdmission(ctx, tOpts.ExecutionContext, fn, opts...)
 }
@@ -590,8 +607,13 @@ func (e *Executor) SubmitWithAdmission(admissionCtx, taskCtx context.Context, fn
 	if taskCtx == nil {
 		taskCtx = admissionCtx
 	}
-	tOpts := resolveTaskOptions(taskCtx, opts)
-	tOpts.ExecutionContext = taskCtx
+	var tOpts TaskOptions
+	if len(opts) == 0 {
+		tOpts = TaskOptions{Weight: 1, ExecutionContext: taskCtx}
+	} else {
+		tOpts = resolveTaskOptions(taskCtx, opts)
+		tOpts.ExecutionContext = taskCtx
+	}
 	submittedAt := time.Now()
 
 	if err := admissionCtx.Err(); err != nil {
@@ -604,7 +626,7 @@ func (e *Executor) SubmitWithAdmission(admissionCtx, taskCtx context.Context, fn
 		return nil, err
 	}
 
-	isNested := isCurrentExecutorWorker(admissionCtx, e) || isCurrentExecutorWorker(taskCtx, e)
+	isNested := isCurrentExecutorWorker(admissionCtx, e) || (taskCtx != admissionCtx && isCurrentExecutorWorker(taskCtx, e))
 	if isNested && e.nestedPolicy == NestedPolicyRejectAlways {
 		e.recordReject(tOpts, submittedAt, ErrNestedSubmissionDeadlock)
 		return nil, ErrNestedSubmissionDeadlock
@@ -696,7 +718,7 @@ func (e *Executor) tryAdmitBuiltItem(tOpts TaskOptions, submittedAt time.Time, l
 
 	// Fast path 1: hand directly to an already-idle worker.
 	if wn := e.popIdleWorkerLocked(); wn != nil {
-		item.acceptedAt = time.Now()
+		item.acceptedAt = submittedAt
 		e.mu.Unlock()
 		e.recordAccept(item)
 		wn.ch <- item
@@ -706,7 +728,7 @@ func (e *Executor) tryAdmitBuiltItem(tOpts TaskOptions, submittedAt time.Time, l
 	// Fast path 2: spawn a new worker up to maxWorkers.
 	if e.workersSpawned < e.maxWorkers {
 		e.workersSpawned++
-		item.acceptedAt = time.Now()
+		item.acceptedAt = submittedAt
 		e.mu.Unlock()
 		e.recordAccept(item)
 		go e.workerLoop(item)
@@ -715,7 +737,7 @@ func (e *Executor) tryAdmitBuiltItem(tOpts TaskOptions, submittedAt time.Time, l
 
 	// Fast path 3: enqueue in bounded ring buffer if space is available and no waiters are ahead.
 	if e.queueCap > 0 && e.qCount < e.queueCap && e.subWaitHead == nil {
-		item.acceptedAt = time.Now()
+		item.acceptedAt = submittedAt
 		e.enqueueRingLocked(item)
 		e.mu.Unlock()
 		e.recordAccept(item)
@@ -751,6 +773,9 @@ func SubmitValue[T any](e *Executor, ctx context.Context, fn ValueTaskFunc[T], o
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if len(opts) == 0 {
+		return SubmitValueWithAdmission(e, ctx, ctx, fn)
+	}
 	tOpts := resolveTaskOptions(ctx, opts)
 	return SubmitValueWithAdmission(e, ctx, tOpts.ExecutionContext, fn, opts...)
 }
@@ -767,8 +792,13 @@ func SubmitValueWithAdmission[T any](e *Executor, admissionCtx, taskCtx context.
 	if taskCtx == nil {
 		taskCtx = admissionCtx
 	}
-	tOpts := resolveTaskOptions(taskCtx, opts)
-	tOpts.ExecutionContext = taskCtx
+	var tOpts TaskOptions
+	if len(opts) == 0 {
+		tOpts = TaskOptions{Weight: 1, ExecutionContext: taskCtx}
+	} else {
+		tOpts = resolveTaskOptions(taskCtx, opts)
+		tOpts.ExecutionContext = taskCtx
+	}
 	submittedAt := time.Now()
 
 	if err := admissionCtx.Err(); err != nil {
@@ -781,7 +811,7 @@ func SubmitValueWithAdmission[T any](e *Executor, admissionCtx, taskCtx context.
 		return nil, err
 	}
 
-	isNested := isCurrentExecutorWorker(admissionCtx, e) || isCurrentExecutorWorker(taskCtx, e)
+	isNested := isCurrentExecutorWorker(admissionCtx, e) || (taskCtx != admissionCtx && isCurrentExecutorWorker(taskCtx, e))
 	if isNested && e.nestedPolicy == NestedPolicyRejectAlways {
 		e.recordReject(tOpts, submittedAt, ErrNestedSubmissionDeadlock)
 		return nil, ErrNestedSubmissionDeadlock
@@ -821,6 +851,10 @@ func SubmitValueWithAdmission[T any](e *Executor, admissionCtx, taskCtx context.
 }
 
 func (e *Executor) admitBuiltItem(admissionCtx context.Context, tOpts TaskOptions, submittedAt time.Time, isNested bool, lease *Lease, item *taskItem) error {
+	nowAccept := submittedAt
+	if e.budget != nil {
+		nowAccept = time.Now()
+	}
 	e.mu.Lock()
 	if e.state != StateRunning {
 		e.mu.Unlock()
@@ -833,7 +867,7 @@ func (e *Executor) admitBuiltItem(admissionCtx context.Context, tOpts TaskOption
 
 	// Fast path 1: hand directly to an idle worker.
 	if wn := e.popIdleWorkerLocked(); wn != nil {
-		item.acceptedAt = time.Now()
+		item.acceptedAt = nowAccept
 		e.mu.Unlock()
 		e.recordAccept(item)
 		wn.ch <- item
@@ -843,7 +877,7 @@ func (e *Executor) admitBuiltItem(admissionCtx context.Context, tOpts TaskOption
 	// Fast path 2: spawn a new worker up to maxWorkers.
 	if e.workersSpawned < e.maxWorkers {
 		e.workersSpawned++
-		item.acceptedAt = time.Now()
+		item.acceptedAt = nowAccept
 		e.mu.Unlock()
 		e.recordAccept(item)
 		go e.workerLoop(item)
@@ -852,7 +886,7 @@ func (e *Executor) admitBuiltItem(admissionCtx context.Context, tOpts TaskOption
 
 	// Fast path 3: enqueue in ring buffer if space is available and no waiters are ahead.
 	if e.queueCap > 0 && e.qCount < e.queueCap && e.subWaitHead == nil {
-		item.acceptedAt = time.Now()
+		item.acceptedAt = nowAccept
 		e.enqueueRingLocked(item)
 		e.mu.Unlock()
 		e.recordAccept(item)
@@ -1058,12 +1092,7 @@ func buildVoidTaskItem(e *Executor, tOpts TaskOptions, submittedAt time.Time, le
 		lease:       lease,
 		submittedAt: submittedAt,
 		fn:          fn,
-		onFinish: func(err error, outcome TaskOutcome, timing TaskTiming) {
-			fut.err = err
-			fut.outcome = outcome
-			fut.timing = timing
-			close(fut.done)
-		},
+		voidFut:     fut,
 	}
 	return &fut.item, fut
 }
@@ -1122,8 +1151,22 @@ func (e *Executor) workerLoop(initial *taskItem) {
 	cur := initial
 	for {
 		if cur != nil {
-			e.executeTaskItem(cur)
+			next, hasDecision := e.executeTaskItemFromWorker(cur, wn)
 			cur = nil
+			if hasDecision {
+				if next != nil {
+					cur = next
+					continue
+				}
+				// Worker was atomically parked onto e.idleHead inside the completion lock.
+				item, ok := <-wn.ch
+				if !ok || item == nil {
+					wn.ch = make(chan *taskItem, 1)
+					continue
+				}
+				cur = item
+				continue
+			}
 		}
 
 		next, keepAlive := e.acquireNextWorkOrPark(wn)
@@ -1145,6 +1188,35 @@ func (e *Executor) workerLoop(initial *taskItem) {
 			continue
 		}
 		cur = item
+	}
+}
+
+func (e *Executor) popNextWorkWhileRunningLocked() *taskItem {
+	for e.qCount > 0 {
+		item := e.dequeueRingLocked()
+		if sw := e.popValidSubmitWaiterLocked(); sw != nil {
+			sw.item.acceptedAt = time.Now()
+			e.enqueueRingLocked(sw.item)
+			sw.granted = true
+			close(sw.ready)
+		}
+		if item.phase.Load() == taskPhaseAborted {
+			continue
+		}
+		return item
+	}
+	for {
+		sw := e.popValidSubmitWaiterLocked()
+		if sw == nil {
+			return nil
+		}
+		sw.item.acceptedAt = time.Now()
+		sw.granted = true
+		close(sw.ready)
+		if sw.item.phase.Load() == taskPhaseAborted {
+			continue
+		}
+		return sw.item
 	}
 }
 
@@ -1213,10 +1285,24 @@ func (e *Executor) acquireNextWorkOrPark(wn *workerNode) (*taskItem, bool) {
 	}
 }
 
+func callTaskSafely(fn TaskFunc, runCtx context.Context, name string) (taskErr error, panicErr *PanicError) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicErr = newPanicError(name, r)
+			taskErr = panicErr
+		}
+	}()
+	return fn(runCtx), nil
+}
+
 func (e *Executor) executeTaskItem(item *taskItem) {
+	_, _ = e.executeTaskItemFromWorker(item, nil)
+}
+
+func (e *Executor) executeTaskItemFromWorker(item *taskItem, wn *workerNode) (*taskItem, bool) {
 	// If the task was aborted during an admission race before starting, skip completely.
 	if item.phase.Load() == taskPhaseAborted {
-		return
+		return nil, false
 	}
 
 	now := time.Now()
@@ -1229,14 +1315,11 @@ func (e *Executor) executeTaskItem(item *taskItem) {
 		queueWait = 0
 	}
 
-	// Check whether the task or executor was cancelled while sitting in the queue.
-	e.mu.Lock()
-	execCancelling := (e.state == StateCancelling)
-	e.mu.Unlock()
-
+	// Lock-free check whether the task or executor was cancelled while sitting in the queue.
+	execCancelling := ExecutorState(e.atomicState.Load()) == StateCancelling
 	if execCancelling || item.cancelled.Load() || item.taskCtx.Err() != nil {
 		if !item.phase.CompareAndSwap(taskPhaseQueued, taskPhaseDone) {
-			return
+			return nil, false
 		}
 		if item.lease != nil {
 			item.lease.Release()
@@ -1260,7 +1343,7 @@ func (e *Executor) executeTaskItem(item *taskItem) {
 		e.cancelledTotal.Add(1)
 		e.cancelledInQueueTotal.Add(1)
 		e.completedTotal.Add(1)
-		item.onFinish(cause, OutcomeCancelled, timing)
+		item.finish(cause, OutcomeCancelled, timing)
 		if e.hooks.OnComplete != nil {
 			e.hooks.emitComplete(TaskEvent{
 				ExecutorName: e.name,
@@ -1272,12 +1355,12 @@ func (e *Executor) executeTaskItem(item *taskItem) {
 				Timing:       timing,
 			})
 		}
-		return
+		return nil, false
 	}
 
 	// Claim task for execution.
 	if !item.phase.CompareAndSwap(taskPhaseQueued, taskPhaseRunning) {
-		return
+		return nil, false
 	}
 
 	if queueWait > 0 {
@@ -1350,22 +1433,8 @@ func (e *Executor) executeTaskItem(item *taskItem) {
 		})
 	}
 
-	var (
-		taskErr  error
-		panicErr *PanicError
-		outcome  TaskOutcome
-	)
-
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				panicErr = newPanicError(item.name, r)
-				taskErr = panicErr
-				outcome = OutcomePanicked
-			}
-		}()
-		taskErr = item.fn(runCtx)
-	}()
+	taskErr, panicErr := callTaskSafely(item.fn, runCtx, item.name)
+	var outcome TaskOutcome
 
 	if timeoutCancel != nil {
 		timeoutCancel()
@@ -1383,6 +1452,7 @@ func (e *Executor) executeTaskItem(item *taskItem) {
 	}
 
 	if panicErr != nil {
+		outcome = OutcomePanicked
 		e.panickedTotal.Add(1)
 		if e.panicPolicy == PanicRecoverAndStopExecutor {
 			e.CancelWithCause(panicErr)
@@ -1408,10 +1478,22 @@ func (e *Executor) executeTaskItem(item *taskItem) {
 	item.phase.Store(taskPhaseDone)
 	e.completedTotal.Add(1)
 
+	var (
+		nextItem    *taskItem
+		hasDecision bool
+	)
 	e.mu.Lock()
 	e.removeRunningLocked(item)
 	e.activeTasks--
-	if e.workersSpawned == 0 && e.activeTasks == 0 && e.state != StateRunning {
+	if wn != nil && e.state == StateRunning {
+		nextItem = e.popNextWorkWhileRunningLocked()
+		if nextItem == nil {
+			wn.next = e.idleHead
+			e.idleHead = wn
+			e.idleCount++
+		}
+		hasDecision = true
+	} else if e.workersSpawned == 0 && e.activeTasks == 0 && e.state != StateRunning {
 		e.transitionToTerminatedLocked()
 	}
 	e.mu.Unlock()
@@ -1426,23 +1508,26 @@ func (e *Executor) executeTaskItem(item *taskItem) {
 		ExecutionDuration: execDur,
 	}
 
-	item.onFinish(taskErr, outcome, timing)
+	item.finish(taskErr, outcome, timing)
 
-	ev := TaskEvent{
-		ExecutorName: e.name,
-		TaskID:       item.id,
-		TaskName:     item.name,
-		Weight:       item.weight,
-		Outcome:      outcome,
-		Err:          taskErr,
-		Timing:       timing,
+	if (panicErr != nil && e.hooks.OnPanic != nil) || e.hooks.OnComplete != nil {
+		ev := TaskEvent{
+			ExecutorName: e.name,
+			TaskID:       item.id,
+			TaskName:     item.name,
+			Weight:       item.weight,
+			Outcome:      outcome,
+			Err:          taskErr,
+			Timing:       timing,
+		}
+		if panicErr != nil && e.hooks.OnPanic != nil {
+			e.hooks.emitPanic(ev, panicErr)
+		}
+		if e.hooks.OnComplete != nil {
+			e.hooks.emitComplete(ev)
+		}
 	}
-	if panicErr != nil && e.hooks.OnPanic != nil {
-		e.hooks.emitPanic(ev, panicErr)
-	}
-	if e.hooks.OnComplete != nil {
-		e.hooks.emitComplete(ev)
-	}
+	return nextItem, hasDecision
 }
 
 // StopAccepting transitions the Executor from StateRunning to StateDraining:
@@ -1456,6 +1541,7 @@ func (e *Executor) StopAccepting() {
 	if e.state == StateRunning {
 		prev = e.state
 		e.state = StateDraining
+		e.atomicState.Store(uint32(StateDraining))
 		next = e.state
 		changed = true
 		e.rejectWaitingSubmittersLocked(ErrExecutorClosed)
@@ -1491,6 +1577,7 @@ func (e *Executor) CancelWithCause(cause error) {
 	if e.state != StateTerminated && e.state != StateCancelling {
 		prev = e.state
 		e.state = StateCancelling
+		e.atomicState.Store(uint32(StateCancelling))
 		next = e.state
 		changed = true
 		e.execCancel(cause)
@@ -1533,7 +1620,7 @@ func (e *Executor) CancelWithCause(cause error) {
 			e.cancelledTotal.Add(1)
 			e.cancelledInQueueTotal.Add(1)
 			e.completedTotal.Add(1)
-			item.onFinish(cause, OutcomeCancelled, timing)
+			item.finish(cause, OutcomeCancelled, timing)
 			if e.hooks.OnComplete != nil {
 				e.hooks.emitComplete(TaskEvent{
 					ExecutorName: e.name,
@@ -1641,6 +1728,7 @@ func (e *Executor) waitTermination(ctx context.Context, cancelled bool) (Shutdow
 func (e *Executor) transitionToTerminatedLocked() {
 	prev := e.state
 	e.state = StateTerminated
+	e.atomicState.Store(uint32(StateTerminated))
 	e.termOnce.Do(func() {
 		close(e.terminatedCh)
 	})
@@ -1716,7 +1804,7 @@ func (e *Executor) drainAndCancelLocked(cause error) {
 				e.cancelledTotal.Add(1)
 				e.cancelledInQueueTotal.Add(1)
 				e.completedTotal.Add(1)
-				item.onFinish(cause, OutcomeCancelled, timing)
+				item.finish(cause, OutcomeCancelled, timing)
 				if e.hooks.OnComplete != nil {
 					e.hooks.emitComplete(TaskEvent{
 						ExecutorName: e.name,

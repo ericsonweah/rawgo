@@ -241,8 +241,8 @@ type TenantFairQueueScheduler struct {
 	evictedIdleTenantsTotal   atomic.Uint64
 	virtualTimeBits           atomic.Uint64
 
-	cfg               TenantFairQueueConfig
-	defaultInvWCost   float64
+	cfg                TenantFairQueueConfig
+	defaultInvWCost    float64
 	canonicalHeaderKey string
 
 	mu               sync.Mutex
@@ -1086,6 +1086,106 @@ func writeInsufficientDeadlineShed(w http.ResponseWriter) {
 	_, _ = w.Write(shedBodyDeadlineBudget)
 }
 
+var preClosedDeadlineCh = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
+const (
+	lazyDeadlineActive   int32 = 0
+	lazyDeadlineCanceled int32 = 1
+	lazyDeadlineExceeded int32 = 2
+	lazyDeadlineParent   int32 = 3
+)
+
+// lazyDeadlineCtx attaches a request deadline without allocating a runtime time.Timer
+// unless a consumer actually calls Done(), while strictly latching the first terminal
+// error per Go's context.Context contract.
+type lazyDeadlineCtx struct {
+	parent    context.Context
+	deadline  time.Time
+	errState  atomic.Int32
+	mu        sync.Mutex
+	subCtx    context.Context
+	subCancel context.CancelFunc
+}
+
+func (d *lazyDeadlineCtx) checkAndLatchState() int32 {
+	if st := d.errState.Load(); st != lazyDeadlineActive {
+		return st
+	}
+	if d.parent.Err() != nil {
+		if d.errState.CompareAndSwap(lazyDeadlineActive, lazyDeadlineParent) {
+			return lazyDeadlineParent
+		}
+		return d.errState.Load()
+	}
+	if !time.Now().Before(d.deadline) {
+		if d.errState.CompareAndSwap(lazyDeadlineActive, lazyDeadlineExceeded) {
+			return lazyDeadlineExceeded
+		}
+		return d.errState.Load()
+	}
+	return lazyDeadlineActive
+}
+
+func (d *lazyDeadlineCtx) Deadline() (time.Time, bool) {
+	return d.deadline, true
+}
+
+func (d *lazyDeadlineCtx) Done() <-chan struct{} {
+	if d.checkAndLatchState() != lazyDeadlineActive {
+		return preClosedDeadlineCh
+	}
+	d.mu.Lock()
+	if d.subCtx != nil {
+		ch := d.subCtx.Done()
+		d.mu.Unlock()
+		return ch
+	}
+	if d.checkAndLatchState() != lazyDeadlineActive {
+		d.mu.Unlock()
+		return preClosedDeadlineCh
+	}
+	d.subCtx, d.subCancel = context.WithDeadline(d.parent, d.deadline)
+	ch := d.subCtx.Done()
+	d.mu.Unlock()
+	return ch
+}
+
+func (d *lazyDeadlineCtx) Err() error {
+	switch d.checkAndLatchState() {
+	case lazyDeadlineCanceled:
+		return context.Canceled
+	case lazyDeadlineExceeded:
+		return context.DeadlineExceeded
+	case lazyDeadlineParent:
+		if err := d.parent.Err(); err != nil {
+			return err
+		}
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+func (d *lazyDeadlineCtx) Value(key any) any {
+	return d.parent.Value(key)
+}
+
+func (d *lazyDeadlineCtx) cancel() {
+	if !d.errState.CompareAndSwap(lazyDeadlineActive, lazyDeadlineCanceled) {
+		return
+	}
+	d.mu.Lock()
+	cancel := d.subCancel
+	d.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 // WrapHTTP wraps next with inbound deadline-header parsing, MaxTimeout clamping, pre-execution
 // MinRemainingBudget shedding (504 Gateway Timeout with X-RawGo-Deadline-Shed: insufficient_budget),
 // and context.WithTimeout propagation.
@@ -1135,9 +1235,12 @@ func (c *DeadlineBudgetController) WrapHTTP(next http.Handler) http.Handler {
 		}
 
 		c.admittedTotal.Add(1)
-		ctx, cancel := context.WithTimeout(parentCtx, effective)
-		defer cancel()
-		next.ServeHTTP(w, r.WithContext(ctx))
+		dctx := &lazyDeadlineCtx{
+			parent:   parentCtx,
+			deadline: time.Now().Add(effective),
+		}
+		defer dctx.cancel()
+		next.ServeHTTP(w, r.WithContext(dctx))
 	})
 }
 

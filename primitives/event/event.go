@@ -506,42 +506,42 @@ type RecordedEvent struct {
 // BusStats summarizes lifetime and point-in-time telemetry for an Event Bus.
 // Counters are updated atomically; Stats() returns a consistent point-in-time snapshot.
 type BusStats struct {
-	PublishedTotal           uint64 `json:"published_total"`
-	DispatchedTotal          uint64 `json:"dispatched_total"`
-	ErrorsTotal              uint64 `json:"errors_total"`
-	PanicsTotal              uint64 `json:"panics_total"`
-	UnmatchedTotal           uint64 `json:"unmatched_total"`
-	AsyncQueuedTotal         uint64 `json:"async_queued_total"`
-	AsyncDroppedTotal        uint64 `json:"async_dropped_total"`
-	DeliveriesAcceptedTotal  uint64 `json:"deliveries_accepted_total"`
-	DeliveriesStartedTotal   uint64 `json:"deliveries_started_total"`
-	DeliveriesCompletedTotal uint64 `json:"deliveries_completed_total"`
-	DeliveriesFailedTotal    uint64 `json:"deliveries_failed_total"`
-	DeliveriesRejectedTotal  uint64 `json:"deliveries_rejected_total"`
-	DeliveriesDroppedTotal   uint64 `json:"deliveries_dropped_total"`
-	DeliveriesEvictedTotal   uint64 `json:"deliveries_evicted_total"`
-	DeliveriesCoalescedTotal uint64 `json:"deliveries_coalesced_total"`
-	DeliveriesCanceledTotal  uint64 `json:"deliveries_canceled_total"`
-	DeliveriesAbandonedTotal uint64 `json:"deliveries_abandoned_total"`
-	ActiveListeners          int    `json:"active_listeners"`
-	ActiveHandlers           int    `json:"active_handlers"`
-	ActiveAsyncWorkers       int    `json:"active_async_workers"`
-	QueueDepth               int    `json:"queue_depth"`
-	QueueCapacity            int    `json:"queue_capacity"`
-	QueuedBytes              int64  `json:"queued_bytes"`
-	MaxQueuedBytes           int64  `json:"max_queued_bytes"`
-	HistoryCount             int    `json:"history_count"`
-	DeadLetterCount          int    `json:"dead_letter_count"`
-	TotalDispatchDurationNs  uint64 `json:"total_dispatch_duration_ns"`
-	MaxDispatchDurationNs    uint64 `json:"max_dispatch_duration_ns"`
-	TotalQueueWaitDurationNs uint64 `json:"total_queue_wait_duration_ns"`
-	MaxQueueWaitDurationNs   uint64 `json:"max_queue_wait_duration_ns"`
-	AuditPublishedTotal      uint64 `json:"audit_published_total"`
-	AuditFailedTotal         uint64 `json:"audit_failed_total"`
+	PublishedTotal            uint64 `json:"published_total"`
+	DispatchedTotal           uint64 `json:"dispatched_total"`
+	ErrorsTotal               uint64 `json:"errors_total"`
+	PanicsTotal               uint64 `json:"panics_total"`
+	UnmatchedTotal            uint64 `json:"unmatched_total"`
+	AsyncQueuedTotal          uint64 `json:"async_queued_total"`
+	AsyncDroppedTotal         uint64 `json:"async_dropped_total"`
+	DeliveriesAcceptedTotal   uint64 `json:"deliveries_accepted_total"`
+	DeliveriesStartedTotal    uint64 `json:"deliveries_started_total"`
+	DeliveriesCompletedTotal  uint64 `json:"deliveries_completed_total"`
+	DeliveriesFailedTotal     uint64 `json:"deliveries_failed_total"`
+	DeliveriesRejectedTotal   uint64 `json:"deliveries_rejected_total"`
+	DeliveriesDroppedTotal    uint64 `json:"deliveries_dropped_total"`
+	DeliveriesEvictedTotal    uint64 `json:"deliveries_evicted_total"`
+	DeliveriesCoalescedTotal  uint64 `json:"deliveries_coalesced_total"`
+	DeliveriesCanceledTotal   uint64 `json:"deliveries_canceled_total"`
+	DeliveriesAbandonedTotal  uint64 `json:"deliveries_abandoned_total"`
+	ActiveListeners           int    `json:"active_listeners"`
+	ActiveHandlers            int    `json:"active_handlers"`
+	ActiveAsyncWorkers        int    `json:"active_async_workers"`
+	QueueDepth                int    `json:"queue_depth"`
+	QueueCapacity             int    `json:"queue_capacity"`
+	QueuedBytes               int64  `json:"queued_bytes"`
+	MaxQueuedBytes            int64  `json:"max_queued_bytes"`
+	HistoryCount              int    `json:"history_count"`
+	DeadLetterCount           int    `json:"dead_letter_count"`
+	TotalDispatchDurationNs   uint64 `json:"total_dispatch_duration_ns"`
+	MaxDispatchDurationNs     uint64 `json:"max_dispatch_duration_ns"`
+	TotalQueueWaitDurationNs  uint64 `json:"total_queue_wait_duration_ns"`
+	MaxQueueWaitDurationNs    uint64 `json:"max_queue_wait_duration_ns"`
+	AuditPublishedTotal       uint64 `json:"audit_published_total"`
+	AuditFailedTotal          uint64 `json:"audit_failed_total"`
 	OperationalPublishedTotal uint64 `json:"operational_published_total"`
-	OperationalDroppedTotal  uint64 `json:"operational_dropped_total"`
-	RealtimeAuthorizedTotal  uint64 `json:"realtime_authorized_total"`
-	RealtimeDeniedTotal      uint64 `json:"realtime_denied_total"`
+	OperationalDroppedTotal   uint64 `json:"operational_dropped_total"`
+	RealtimeAuthorizedTotal   uint64 `json:"realtime_authorized_total"`
+	RealtimeDeniedTotal       uint64 `json:"realtime_denied_total"`
 }
 
 // DispatcherConfig configures a Bus / Dispatcher instance.
@@ -851,24 +851,34 @@ func (l *listener) waitQuiescent(ctx context.Context) error {
 }
 
 type listenerSnapshot struct {
-	all         []*listener
-	byExact     map[string][]*listener
-	hasWildcard bool
-	middlewares []MiddlewareFunc
+	all               []*listener
+	byExact           map[string][]*listener
+	hasWildcard       bool
+	middlewares       []MiddlewareFunc
+	compiledSyncChain HandlerFunc
 }
 
 type dispatchCtxKey struct{}
 type inHookKey struct{}
 
+type mwDispatchState struct {
+	recordFinalEv bool
+	listenersRun  int
+	matchedCount  int
+	finalEv       Event
+}
+
 type dispatchCtx struct {
 	parent          context.Context
 	depth           int
 	activeSubID     uint64
-	isWorker        bool
 	timeout         time.Duration
-	isolatePayloads bool
 	pubAuthorizer   SubscriptionAuthorizer
+	mw              *mwDispatchState
+	isWorker        bool
+	isolatePayloads bool
 	recoverPanics   bool
+	subAssigned     bool
 }
 
 func (d *dispatchCtx) Deadline() (time.Time, bool) { return d.parent.Deadline() }
@@ -881,28 +891,15 @@ func (d *dispatchCtx) Value(key any) any {
 	return d.parent.Value(key)
 }
 
-var dispatchCtxPool = sync.Pool{
-	New: func() any {
-		return &dispatchCtx{}
-	},
-}
-
-func acquireDispatchCtx(parent context.Context, depth int, activeSubID uint64, isWorker bool, timeout time.Duration) *dispatchCtx {
-	d := dispatchCtxPool.Get().(*dispatchCtx)
-	d.parent = parent
-	d.depth = depth
-	d.activeSubID = activeSubID
-	d.isWorker = isWorker
-	d.timeout = timeout
-	return d
-}
-
-func releaseDispatchCtx(d *dispatchCtx) {
-	if d == nil {
-		return
+func newDispatchCtx(parent context.Context, depth int, activeSubID uint64, isWorker bool, timeout time.Duration) *dispatchCtx {
+	return &dispatchCtx{
+		parent:      parent,
+		depth:       depth,
+		activeSubID: activeSubID,
+		timeout:     timeout,
+		isWorker:    isWorker,
+		subAssigned: activeSubID != 0,
 	}
-	*d = dispatchCtx{}
-	dispatchCtxPool.Put(d)
 }
 
 func getDispatchCtx(ctx context.Context) *dispatchCtx {
@@ -1145,12 +1142,38 @@ func (b *Bus) rebuildSnapshotLocked() {
 		copy(mws, b.middlewares)
 	}
 
-	b.snap.Store(&listenerSnapshot{
+	ls := &listenerSnapshot{
 		all:         all,
 		byExact:     byExact,
 		hasWildcard: hasWild,
 		middlewares: mws,
-	})
+	}
+	if len(mws) > 0 {
+		chain := HandlerFunc(func(dispatchCtx context.Context, dispatchEv Event) error {
+			return b.execSyncCoreFromMiddleware(ls, dispatchCtx, dispatchEv)
+		})
+		for i := len(mws) - 1; i >= 0; i-- {
+			chain = mws[i](chain)
+		}
+		ls.compiledSyncChain = chain
+	}
+	b.snap.Store(ls)
+}
+
+func (b *Bus) execSyncCoreFromMiddleware(snap *listenerSnapshot, dispatchCtx context.Context, dispatchEv Event) error {
+	listenersRun, matchedCount, err := b.dispatchSyncCore(dispatchCtx, snap, dispatchEv, nil)
+	if d := getDispatchCtx(dispatchCtx); d != nil && d.mw != nil {
+		d.mw.listenersRun = listenersRun
+		d.mw.matchedCount = matchedCount
+		if d.mw.recordFinalEv || err != nil {
+			if b.cfg.IsolateSubscriberPayloads {
+				d.mw.finalEv = CloneEventSafe(dispatchEv)
+			} else {
+				d.mw.finalEv = dispatchEv
+			}
+		}
+	}
+	return err
 }
 
 // Use registers one or more interceptor middlewares that wrap every event dispatch on the Bus.
@@ -1186,6 +1209,101 @@ func (b *Bus) SetHistoryLimit(limit int) {
 		// existing is newest-first; store oldest-first
 		b.historyBuf[i] = existing[len(existing)-1-i]
 	}
+}
+
+// HistoryLimit returns the configured flight-recorder ring buffer capacity (0 when disabled).
+func (b *Bus) HistoryLimit() int {
+	if b == nil {
+		return 0
+	}
+	return int(b.historyLimit.Load())
+}
+
+// MiddlewareCount returns the number of registered Bus dispatch middlewares.
+func (b *Bus) MiddlewareCount() int {
+	if b == nil {
+		return 0
+	}
+	snap := b.snap.Load()
+	if snap == nil {
+		return 0
+	}
+	return len(snap.middlewares)
+}
+
+// HasPublishObserver reports in O(1) lock-free time whether an event named eventName
+// would be observed by flight-recorder history, telemetry hooks, extra middlewares
+// beyond baselineMiddlewares, or at least one matching subscriber.
+func (b *Bus) HasPublishObserver(eventName string, baselineMiddlewares int) bool {
+	if b == nil || b.closed.Load() {
+		return false
+	}
+	if b.historyLimit.Load() > 0 || b.hasHook.Load() {
+		return true
+	}
+	snap := b.snap.Load()
+	if snap == nil {
+		return false
+	}
+	if len(snap.middlewares) > baselineMiddlewares {
+		return true
+	}
+	if !snap.hasWildcard {
+		return len(snap.byExact[eventName]) > 0
+	}
+	for _, l := range snap.all {
+		if !l.removed.Load() && l.compiled.matches(eventName) {
+			return true
+		}
+	}
+	return false
+}
+
+// RecordUnmatchedFast records a synchronous unmatched event publication in O(1) zero-allocation
+// time when the caller has already verified via HasPublishObserver that no history, hooks,
+// extra middlewares, or matching subscribers observe the event.
+func (b *Bus) RecordUnmatchedFast(ctx context.Context) error {
+	if b == nil {
+		return ErrNilBus
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			b.deliveriesCanceled.Add(1)
+			return err
+		}
+	}
+	if b.closed.Load() {
+		b.deliveriesRejected.Add(1)
+		return ErrDispatcherClosed
+	}
+	b.publishedTotal.Add(1)
+	b.unmatchedTotal.Add(1)
+	return nil
+}
+
+// MatchingSubscriberCount returns the number of active subscriptions whose pattern matches eventName.
+func (b *Bus) MatchingSubscriberCount(eventName string) int {
+	if b == nil || b.closed.Load() {
+		return 0
+	}
+	clean := strings.TrimSpace(eventName)
+	if clean == "" {
+		return 0
+	}
+	snap := b.snap.Load()
+	if snap == nil {
+		return 0
+	}
+	if !snap.hasWildcard {
+		return len(snap.byExact[clean])
+	}
+	n := 0
+	for _, l := range snap.all {
+		if !l.removed.Load() && l.compiled.matches(clean) {
+			n++
+		}
+	}
+	return n
 }
 
 // Subscribe registers a listener for pattern (exact event name, "*", "**", "prefix.*", "*.suffix", or "a.*.c").
@@ -1334,10 +1452,6 @@ func (b *Bus) Publish(ctx context.Context, ev Event) error {
 		b.deliveriesRejected.Add(1)
 		return ErrMaxPublishDepthExceeded
 	}
-	dctx := acquireDispatchCtx(ctx, depth+1, prevSubID, prevWorker, prevTimeout)
-	dctx.isolatePayloads = b.cfg.IsolateSubscriberPayloads
-	defer releaseDispatchCtx(dctx)
-	ctx = dctx
 
 	if ev.ID == "" {
 		ev.ID = b.nextEventID()
@@ -1360,6 +1474,26 @@ func (b *Bus) Publish(ctx context.Context, ev Event) error {
 
 	// Fast path when no middlewares are registered
 	if len(snap.middlewares) == 0 {
+		if !snap.hasWildcard && len(snap.byExact[ev.Name]) == 0 {
+			b.unmatchedTotal.Add(1)
+			if hasHistory {
+				b.recordFlight(flightEv, 0, 0, nil)
+			}
+			if hasHooks {
+				b.emitPublishHook(ctx, PublishTelemetry{
+					EventID:   ev.ID,
+					EventName: ev.Name,
+					Async:     false,
+					Outcome:   OutcomeUnmatched,
+				})
+			}
+			return nil
+		}
+
+		dctx := newDispatchCtx(ctx, depth+1, prevSubID, prevWorker, prevTimeout)
+		dctx.isolatePayloads = b.cfg.IsolateSubscriberPayloads
+		ctx = dctx
+
 		var start time.Time
 		if hasHistory || hasHooks {
 			start = time.Now()
@@ -1400,31 +1534,28 @@ func (b *Bus) Publish(ctx context.Context, ev Event) error {
 		return err
 	}
 
-	// Middleware chain path
-	start := time.Now()
-	var listenersRun int
-	var matchedCount int
-	finalEv := flightEv
-
-	coreDispatch := func(dispatchCtx context.Context, dispatchEv Event) error {
-		if b.cfg.IsolateSubscriberPayloads {
-			finalEv = CloneEventSafe(dispatchEv)
-		} else {
-			finalEv = dispatchEv
-		}
-		var err error
-		listenersRun, matchedCount, err = b.dispatchSyncCore(dispatchCtx, snap, dispatchEv, nil)
-		return err
+	// Middleware chain path (uses pre-compiled snap.compiledSyncChain)
+	var start time.Time
+	if hasHistory || hasHooks {
+		start = time.Now()
 	}
-
-	chain := HandlerFunc(coreDispatch)
-	for i := len(snap.middlewares) - 1; i >= 0; i-- {
-		chain = snap.middlewares[i](chain)
+	mwState := &mwDispatchState{
+		recordFinalEv: hasHistory || hasHooks,
+		finalEv:       flightEv,
 	}
+	dctx := newDispatchCtx(ctx, depth+1, prevSubID, prevWorker, prevTimeout)
+	dctx.isolatePayloads = b.cfg.IsolateSubscriberPayloads
+	dctx.mw = mwState
+	ctx = dctx
 
-	err := chain(ctx, ev)
-	dur := time.Since(start)
-	b.recordDispatchLatency(dur)
+	err := snap.compiledSyncChain(ctx, ev)
+	listenersRun := mwState.listenersRun
+	matchedCount := mwState.matchedCount
+	var dur time.Duration
+	if !start.IsZero() {
+		dur = time.Since(start)
+		b.recordDispatchLatency(dur)
+	}
 	if matchedCount == 0 {
 		b.unmatchedTotal.Add(1)
 	}
@@ -1432,7 +1563,7 @@ func (b *Bus) Publish(ctx context.Context, ev Event) error {
 		b.errorsTotal.Add(1)
 	}
 	if hasHistory || err != nil {
-		b.recordFlight(finalEv, dur, listenersRun, err)
+		b.recordFlight(mwState.finalEv, dur, listenersRun, err)
 	}
 	if hasHooks {
 		outcome := OutcomeCompleted
@@ -1442,8 +1573,8 @@ func (b *Bus) Publish(ctx context.Context, ev Event) error {
 			outcome = OutcomeFailed
 		}
 		b.emitPublishHook(ctx, PublishTelemetry{
-			EventID:            finalEv.ID,
-			EventName:          finalEv.Name,
+			EventID:            mwState.finalEv.ID,
+			EventName:          mwState.finalEv.Name,
 			Async:              false,
 			Outcome:            outcome,
 			MatchedSubscribers: matchedCount,
@@ -1529,11 +1660,10 @@ func (b *Bus) publishWithReportInternal(
 	if pubOpt.HandlerTimeout > 0 {
 		prevTimeout = pubOpt.HandlerTimeout
 	}
-	dctx := acquireDispatchCtx(ctx, depth+1, prevSubID, prevWorker, prevTimeout)
+	dctx := newDispatchCtx(ctx, depth+1, prevSubID, prevWorker, prevTimeout)
 	dctx.isolatePayloads = b.cfg.IsolateSubscriberPayloads || pubOpt.IsolateSubscriberPayloads
 	dctx.pubAuthorizer = pubAuth
 	dctx.recoverPanics = recoverPanics
-	defer releaseDispatchCtx(dctx)
 	ctx = dctx
 
 	b.publishedTotal.Add(1)
@@ -1871,24 +2001,30 @@ func (b *Bus) executeListener(
 
 	var callCtx context.Context = ctx
 	var dctx *dispatchCtx
-	var prevSubID uint64
-	if d, ok := ctx.(*dispatchCtx); ok {
-		dctx = d
-		prevSubID = d.activeSubID
+	if d, ok := ctx.(*dispatchCtx); ok && (!d.subAssigned || d.activeSubID == l.id) {
 		d.activeSubID = l.id
-		defer func() { d.activeSubID = prevSubID }()
+		d.subAssigned = true
+		dctx = d
 	} else {
 		d := getDispatchCtx(ctx)
 		var depth int
 		var isWorker bool
 		var pubTimeout time.Duration
+		var isolate bool
+		var pubAuth SubscriptionAuthorizer
+		var recov bool
 		if d != nil {
 			depth = d.depth
 			isWorker = d.isWorker
 			pubTimeout = d.timeout
+			isolate = d.isolatePayloads
+			pubAuth = d.pubAuthorizer
+			recov = d.recoverPanics
 		}
-		dctx = acquireDispatchCtx(ctx, depth, l.id, isWorker, pubTimeout)
-		defer releaseDispatchCtx(dctx)
+		dctx = newDispatchCtx(ctx, depth, l.id, isWorker, pubTimeout)
+		dctx.isolatePayloads = isolate
+		dctx.pubAuthorizer = pubAuth
+		dctx.recoverPanics = recov
 		callCtx = dctx
 	}
 

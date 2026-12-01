@@ -3,8 +3,6 @@ package session
 import (
 	"bufio"
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -130,18 +128,98 @@ func redactIDPrefix(id string) string {
 // Session State, Compile-Time Generics, Typed Helpers, Flashes & CSRF
 // ============================================================================
 
+type sessionCtxCarrier struct {
+	parent context.Context
+	sess   *Session
+}
+
+func (c *sessionCtxCarrier) Deadline() (time.Time, bool) { return c.parent.Deadline() }
+func (c *sessionCtxCarrier) Done() <-chan struct{}       { return c.parent.Done() }
+func (c *sessionCtxCarrier) Err() error                  { return c.parent.Err() }
+func (c *sessionCtxCarrier) Value(key any) any {
+	if key == sessionCtxKey {
+		return c.sess
+	}
+	return c.parent.Value(key)
+}
+
 // Session represents the active request's session state.
 type Session struct {
 	mu                 sync.Mutex
 	manager            *Manager
 	data               *Data
 	base               *Data
+	inlineData         Data
+	carrier            sessionCtxCarrier
+	lazyBlank          bool
+	baseLazy           bool
+	lazyRemoteAddr     string
+	lazyClientIP       string
+	lazyUserAgent      string
 	dirty              bool
 	destroyed          bool
 	isNew              bool
 	idRotated          bool
 	epochStampedOnAuth bool
 	lastErr            error
+}
+
+func (s *Session) ensureMaterializedLocked() {
+	if !s.lazyBlank {
+		return
+	}
+	s.lazyBlank = false
+	now := s.now()
+	id, err := generateSessionID()
+	if err != nil {
+		s.lastErr = err
+	}
+	clientIP := s.lazyClientIP
+	if clientIP == "" && s.lazyRemoteAddr != "" {
+		clientIP = splitHostOnlyFast(s.lazyRemoteAddr)
+	}
+	ua := strings.TrimSpace(s.lazyUserAgent)
+	var devName string
+	if ua != "" {
+		devName = inferDeviceName(ua)
+	}
+	s.data.ID = id
+	s.data.ClientIP = clientIP
+	s.data.UserAgent = ua
+	s.data.DeviceName = devName
+	s.data.CreatedAt = now
+	s.data.LastActiveAt = now
+	s.data.allowCreate = true
+	if s.manager != nil {
+		absExp := now.Add(s.manager.absoluteLifetime)
+		s.data.AbsoluteExpiresAt = absExp
+		s.data.ExpiresAt = s.manager.computeExpiryWithCeiling(now, absExp, now)
+		s.data.policy = s.manager.concurrencyPolicy
+		s.manager.createdTotal.Add(1)
+		if s.manager.observer != nil {
+			emitCtx := s.carrier.parent
+			if emitCtx == nil {
+				emitCtx = context.Background()
+			}
+			s.manager.emit(emitCtx, Event{
+				Kind:            EventCreated,
+				SessionIDPrefix: redactIDPrefix(id),
+				ClientIP:        clientIP,
+				At:              now,
+			})
+		}
+	}
+}
+
+func (s *Session) prepareWriteLocked() {
+	if s.lazyBlank {
+		s.ensureMaterializedLocked()
+	}
+	if s.baseLazy {
+		s.base = cloneData(s.data)
+		s.data.base = s.base
+		s.baseLazy = false
+	}
 }
 
 // String returns a redacted representation of Session safe for logging.
@@ -154,6 +232,7 @@ func (s *Session) String() string {
 	if s.data == nil {
 		return "session.Session{<empty>}"
 	}
+	s.ensureMaterializedLocked()
 	return fmt.Sprintf("session.Session{ID:%q, Version:%d, UserID:%q, Dirty:%t, IsNew:%t}",
 		redactIDPrefix(s.data.ID)+"...", s.data.Version, s.data.UserID, s.dirty, s.isNew)
 }
@@ -174,6 +253,7 @@ func (s *Session) now() time.Time {
 func (s *Session) ID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureMaterializedLocked()
 	return s.data.ID
 }
 
@@ -216,6 +296,7 @@ func (s *Session) LastError() error {
 func (s *Session) CreatedAt() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureMaterializedLocked()
 	return s.data.CreatedAt
 }
 
@@ -223,6 +304,7 @@ func (s *Session) CreatedAt() time.Time {
 func (s *Session) LastActiveAt() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureMaterializedLocked()
 	return s.data.LastActiveAt
 }
 
@@ -230,6 +312,7 @@ func (s *Session) LastActiveAt() time.Time {
 func (s *Session) ExpiresAt() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureMaterializedLocked()
 	return s.data.ExpiresAt
 }
 
@@ -237,6 +320,7 @@ func (s *Session) ExpiresAt() time.Time {
 func (s *Session) AbsoluteExpiresAt() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureMaterializedLocked()
 	return s.data.AbsoluteExpiresAt
 }
 
@@ -251,6 +335,7 @@ func (s *Session) UserID() string {
 // SecurityEpoch on newly authenticated sessions, and marks the session dirty.
 func (s *Session) SetUserID(userID string) {
 	s.mu.Lock()
+	s.prepareWriteLocked()
 	prevUser := s.data.UserID
 	isNew := s.isNew
 	mgr := s.manager
@@ -273,6 +358,7 @@ func (s *Session) SetUserID(userID string) {
 		if ep, err := mgr.UserSecurityEpoch(context.Background(), userID); err == nil {
 			s.mu.Lock()
 			if s.data.UserID == userID && s.epochStampedOnAuth {
+				s.prepareWriteLocked()
 				s.data.UserSecurityEpoch = ep
 			}
 			s.mu.Unlock()
@@ -374,8 +460,9 @@ func (s *Session) checkBudgetLocked(newKey, newVal string) error {
 func (s *Session) TrySet(key, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prepareWriteLocked()
 	if s.data.Values == nil {
-		s.data.Values = make(map[string]string)
+		s.data.Values = make(map[string]string, 4)
 	}
 	if err := s.checkBudgetLocked(key, value); err != nil {
 		s.lastErr = err
@@ -405,6 +492,7 @@ func (s *Session) Pull(key string) string {
 	defer s.mu.Unlock()
 	val, ok := s.data.Values[key]
 	if ok {
+		s.prepareWriteLocked()
 		delete(s.data.Values, key)
 		s.dirty = true
 	}
@@ -416,6 +504,7 @@ func (s *Session) DeleteKey(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.data.Values[key]; ok {
+		s.prepareWriteLocked()
 		delete(s.data.Values, key)
 		s.dirty = true
 	}
@@ -427,6 +516,7 @@ func (s *Session) Forget(keys ...string) {
 	defer s.mu.Unlock()
 	for _, k := range keys {
 		if _, ok := s.data.Values[k]; ok {
+			s.prepareWriteLocked()
 			delete(s.data.Values, k)
 			s.dirty = true
 		}
@@ -438,6 +528,7 @@ func (s *Session) Forget(keys ...string) {
 func (s *Session) Clear() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prepareWriteLocked()
 	s.data.Values = make(map[string]string)
 	s.data.Flashes = nil
 	s.data.FlashBag = nil
@@ -557,8 +648,9 @@ func (s *Session) SetDuration(key string, val time.Duration) {
 func (s *Session) Increment(key string, delta int64) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prepareWriteLocked()
 	if s.data.Values == nil {
-		s.data.Values = make(map[string]string)
+		s.data.Values = make(map[string]string, 4)
 	}
 	cur, _ := strconv.ParseInt(s.data.Values[key], 10, 64)
 	next := cur + delta
@@ -644,6 +736,7 @@ func RememberTyped[T any](s *Session, key string, fn func() (T, error)) (T, erro
 func (s *Session) AddFlash(kind, message string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prepareWriteLocked()
 	s.data.Flashes = append(s.data.Flashes, FlashMessage{Kind: kind, Message: message})
 	s.dirty = true
 }
@@ -665,6 +758,7 @@ func (s *Session) PopFlashes() []FlashMessage {
 	if len(s.data.Flashes) == 0 {
 		return nil
 	}
+	s.prepareWriteLocked()
 	out := make([]FlashMessage, len(s.data.Flashes))
 	copy(out, s.data.Flashes)
 	s.data.Flashes = nil
@@ -676,6 +770,7 @@ func (s *Session) PopFlashes() []FlashMessage {
 func (s *Session) FlashValue(key, value string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prepareWriteLocked()
 	if s.data.FlashBag == nil {
 		s.data.FlashBag = make(map[string]string)
 	}
@@ -703,6 +798,7 @@ func (s *Session) PopFlashValue(key string) (string, bool) {
 	}
 	val, ok := s.data.FlashBag[key]
 	if ok {
+		s.prepareWriteLocked()
 		delete(s.data.FlashBag, key)
 		s.dirty = true
 	}
@@ -713,6 +809,7 @@ func (s *Session) PopFlashValue(key string) (string, bool) {
 func (s *Session) FlashInput(input map[string]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prepareWriteLocked()
 	s.data.OldInput = make(map[string]string, len(input))
 	for k, v := range input {
 		s.data.OldInput[k] = v
@@ -751,6 +848,7 @@ func (s *Session) PopOldInput() map[string]string {
 	if len(s.data.OldInput) == 0 {
 		return nil
 	}
+	s.prepareWriteLocked()
 	out := make(map[string]string, len(s.data.OldInput))
 	for k, v := range s.data.OldInput {
 		out[k] = v
@@ -767,6 +865,7 @@ func (s *Session) CSRFToken() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.data.CSRFSecret) != 64 {
+		s.prepareWriteLocked()
 		secret, err := generateSessionID()
 		if err != nil {
 			return ""
@@ -774,12 +873,12 @@ func (s *Session) CSRFToken() string {
 		s.data.CSRFSecret = secret
 		s.dirty = true
 	}
-	secretBytes, err := hex.DecodeString(s.data.CSRFSecret)
-	if err != nil || len(secretBytes) != 32 {
+	var secretBytes [32]byte
+	if n, err := hex.Decode(secretBytes[:], []byte(s.data.CSRFSecret)); err != nil || n != 32 {
 		return ""
 	}
 	var mask [32]byte
-	if _, err := rand.Read(mask[:]); err != nil {
+	if err := readCSPRNG32(&mask); err != nil {
 		return s.data.CSRFSecret
 	}
 	var token [64]byte
@@ -787,7 +886,9 @@ func (s *Session) CSRFToken() string {
 	for i := 0; i < 32; i++ {
 		token[32+i] = mask[i] ^ secretBytes[i]
 	}
-	return hex.EncodeToString(token[:])
+	var outHex [128]byte
+	hex.Encode(outHex[:], token[:])
+	return string(outHex[:])
 }
 
 // VerifyCSRFToken verifies a masked (128-hex-char) or raw (64-hex-char) CSRF token
@@ -800,31 +901,38 @@ func (s *Session) VerifyCSRFToken(candidate string) bool {
 	if len(secretHex) != 64 {
 		return false
 	}
-	secretBytes, err := hex.DecodeString(secretHex)
-	if err != nil || len(secretBytes) != 32 {
+	var secretBytes [32]byte
+	if n, err := hex.Decode(secretBytes[:], []byte(secretHex)); err != nil || n != 32 {
 		return false
 	}
-	candBytes, err := hex.DecodeString(strings.TrimSpace(candidate))
-	if err != nil {
-		return false
-	}
-	if len(candBytes) == 64 {
+	trimmed := strings.TrimSpace(candidate)
+	switch len(trimmed) {
+	case 128:
+		var candBytes [64]byte
+		if n, err := hex.Decode(candBytes[:], []byte(trimmed)); err != nil || n != 64 {
+			return false
+		}
 		var unmasked [32]byte
 		for i := 0; i < 32; i++ {
 			unmasked[i] = candBytes[i] ^ candBytes[32+i]
 		}
-		return subtle.ConstantTimeCompare(unmasked[:], secretBytes) == 1
+		return subtle.ConstantTimeCompare(unmasked[:], secretBytes[:]) == 1
+	case 64:
+		var candBytes [32]byte
+		if n, err := hex.Decode(candBytes[:], []byte(trimmed)); err != nil || n != 32 {
+			return false
+		}
+		return subtle.ConstantTimeCompare(candBytes[:], secretBytes[:]) == 1
+	default:
+		return false
 	}
-	if len(candBytes) == 32 {
-		return subtle.ConstantTimeCompare(candBytes, secretBytes) == 1
-	}
-	return false
 }
 
 // SetDeviceName sets a human-readable device label (e.g. "MacBook Pro · Chrome") on the session.
 func (s *Session) SetDeviceName(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prepareWriteLocked()
 	s.data.DeviceName = strings.TrimSpace(name)
 	s.dirty = true
 }
@@ -833,6 +941,7 @@ func (s *Session) SetDeviceName(name string) {
 func (s *Session) DeviceInfo() DeviceSession {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureMaterializedLocked()
 	return DeviceSession{
 		ID:           s.data.ID,
 		UserID:       s.data.UserID,
@@ -850,6 +959,7 @@ func (s *Session) DeviceInfo() DeviceSession {
 func (s *Session) MarkAuthenticatedNow() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prepareWriteLocked()
 	s.data.AuthAt = s.now()
 	s.dirty = true
 }
@@ -876,7 +986,11 @@ func (s *Session) IsRecentlyAuthenticated(maxAge time.Duration) bool {
 func (s *Session) DestroyOtherSessions(ctx context.Context) (int, error) {
 	s.mu.Lock()
 	uid := s.data.UserID
-	sid := s.data.ID
+	var sid string
+	if uid != "" {
+		s.ensureMaterializedLocked()
+		sid = s.data.ID
+	}
 	mgr := s.manager
 	s.mu.Unlock()
 	if uid == "" || mgr == nil {
@@ -891,6 +1005,7 @@ func (s *Session) DestroyOtherSessions(ctx context.Context) (int, error) {
 func (s *Session) Migrate(ctx context.Context, destroyOld bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureMaterializedLocked()
 	oldID := s.data.ID
 	if destroyOld && oldID != "" && !s.isNew && s.manager != nil && s.manager.store != nil {
 		if err := s.manager.store.Delete(ctx, oldID); err != nil {
@@ -923,15 +1038,18 @@ func (s *Session) Migrate(ctx context.Context, destroyOld bool) error {
 		}
 		s.data.ExpiresAt = s.manager.computeExpiryWithCeiling(s.data.CreatedAt, s.data.AbsoluteExpiresAt, now)
 		s.manager.regeneratedTotal.Add(1)
-		s.manager.emit(ctx, Event{
-			Kind:            EventRegenerated,
-			SessionIDPrefix: redactIDPrefix(newID),
-			UserID:          s.data.UserID,
-			ClientIP:        s.data.ClientIP,
-			At:              now,
-		})
+		if s.manager.observer != nil {
+			s.manager.emit(ctx, Event{
+				Kind:            EventRegenerated,
+				SessionIDPrefix: redactIDPrefix(newID),
+				UserID:          s.data.UserID,
+				ClientIP:        s.data.ClientIP,
+				At:              now,
+			})
+		}
 	}
 	s.base = nil
+	s.baseLazy = false
 	s.dirty = true
 	s.destroyed = false
 	s.isNew = true
@@ -963,6 +1081,7 @@ func (s *Session) RegenerateClean(ctx context.Context) error {
 func (s *Session) Reset(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureMaterializedLocked()
 	oldID := s.data.ID
 	if oldID != "" && !s.isNew && s.manager != nil && s.manager.store != nil {
 		if err := s.manager.store.Delete(ctx, oldID); err != nil {
@@ -976,16 +1095,19 @@ func (s *Session) Reset(ctx context.Context) error {
 		return err
 	}
 	now := s.now()
-	s.data = &Data{
+	clientIP := s.data.ClientIP
+	ua := s.data.UserAgent
+	devName := s.data.DeviceName
+	s.inlineData = Data{
 		ID:           newID,
-		Values:       make(map[string]string),
-		ClientIP:     s.data.ClientIP,
-		UserAgent:    s.data.UserAgent,
-		DeviceName:   s.data.DeviceName,
+		ClientIP:     clientIP,
+		UserAgent:    ua,
+		DeviceName:   devName,
 		CreatedAt:    now,
 		LastActiveAt: now,
 		allowCreate:  true,
 	}
+	s.data = &s.inlineData
 	if s.manager != nil {
 		s.data.AbsoluteExpiresAt = now.Add(s.manager.absoluteLifetime)
 		s.data.ExpiresAt = s.manager.computeExpiryWithCeiling(now, s.data.AbsoluteExpiresAt, now)
@@ -993,6 +1115,7 @@ func (s *Session) Reset(ctx context.Context) error {
 		s.manager.createdTotal.Add(1)
 	}
 	s.base = nil
+	s.baseLazy = false
 	s.dirty = true
 	s.destroyed = false
 	s.isNew = true
@@ -1006,29 +1129,34 @@ func (s *Session) Reset(ctx context.Context) error {
 func (s *Session) Destroy(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureMaterializedLocked()
 	oldID := s.data.ID
 	uid := s.data.UserID
 	ip := s.data.ClientIP
 	wasPersisted := !s.isNew || s.data.Version > 0
-	s.data.Values = make(map[string]string)
+	s.data.Values = nil
 	s.data.Flashes = nil
 	s.data.FlashBag = nil
 	s.data.OldInput = nil
 	s.data.CSRFSecret = ""
 	s.data.UserID = ""
 	s.data.UserSecurityEpoch = 0
+	s.base = nil
+	s.baseLazy = false
 	s.epochStampedOnAuth = false
 	s.destroyed = true
 	s.dirty = true
 	if s.manager != nil {
 		s.manager.destroyedTotal.Add(1)
-		s.manager.emit(ctx, Event{
-			Kind:            EventDestroyed,
-			SessionIDPrefix: redactIDPrefix(oldID),
-			UserID:          uid,
-			ClientIP:        ip,
-			At:              s.now(),
-		})
+		if s.manager.observer != nil {
+			s.manager.emit(ctx, Event{
+				Kind:            EventDestroyed,
+				SessionIDPrefix: redactIDPrefix(oldID),
+				UserID:          uid,
+				ClientIP:        ip,
+				At:              s.now(),
+			})
+		}
 		if oldID != "" && wasPersisted && s.manager.store != nil {
 			if err := s.manager.store.Delete(ctx, oldID); err != nil {
 				s.lastErr = err
@@ -1057,12 +1185,25 @@ func FromContext(ctx context.Context) *Session {
 	if ctx == nil {
 		return nil
 	}
+	if sc, ok := ctx.(*sessionCtxCarrier); ok {
+		return sc.sess
+	}
 	s, _ := ctx.Value(sessionCtxKey).(*Session)
 	return s
 }
 
 // WithSession attaches s to ctx.
 func WithSession(ctx context.Context, s *Session) context.Context {
+	if s != nil {
+		s.mu.Lock()
+		if s.carrier.sess == nil {
+			s.carrier.parent = ctx
+			s.carrier.sess = s
+			s.mu.Unlock()
+			return &s.carrier
+		}
+		s.mu.Unlock()
+	}
 	return context.WithValue(ctx, sessionCtxKey, s)
 }
 
@@ -1116,12 +1257,54 @@ type SessionStats struct {
 	AnomalyRevokesTotal uint64
 }
 
+type sessHMACKey struct {
+	ipad [64]byte
+	opad [64]byte
+}
+
+func newSessHMACKey(secret []byte) sessHMACKey {
+	var k [64]byte
+	if len(secret) > 64 {
+		sum := sha256.Sum256(secret)
+		copy(k[:], sum[:])
+	} else {
+		copy(k[:], secret)
+	}
+	var hk sessHMACKey
+	for i := 0; i < 64; i++ {
+		hk.ipad[i] = k[i] ^ 0x36
+		hk.opad[i] = k[i] ^ 0x5c
+	}
+	return hk
+}
+
+func (hk *sessHMACKey) sumString(msg string) [32]byte {
+	var innerSum [32]byte
+	if len(msg) <= 128 {
+		var innerBuf [64 + 128]byte
+		copy(innerBuf[0:64], hk.ipad[:])
+		copy(innerBuf[64:], msg)
+		innerSum = sha256.Sum256(innerBuf[:64+len(msg)])
+	} else {
+		h := sha256.New()
+		h.Write(hk.ipad[:])
+		h.Write([]byte(msg))
+		h.Sum(innerSum[:0])
+	}
+	var outerBuf [96]byte
+	copy(outerBuf[0:64], hk.opad[:])
+	copy(outerBuf[64:96], innerSum[:])
+	return sha256.Sum256(outerBuf[:])
+}
+
 // Manager coordinates session loading, cookie signing/encryption, multi-device limits,
 // client fingerprint verification, expiration, CSRF verification, and HTTP middleware.
 type Manager struct {
 	store              Store
 	secret             []byte
+	fastSecret         sessHMACKey
 	previousSecrets    [][]byte
+	fastPrevSecrets    []sessHMACKey
 	cookieCodec        *EncryptedCookieCodec
 	statelessCookie    bool
 	cookieName         string
@@ -1184,6 +1367,8 @@ func NewManager(opts Options) (*Manager, error) {
 		st.setNowFunc(nowFn)
 	case *KVStore:
 		st.nowFn = nowFn
+	case *SQLStore:
+		st.setNowFunc(nowFn)
 	}
 
 	cookieName := strings.TrimSpace(opts.CookieName)
@@ -1242,7 +1427,9 @@ func NewManager(opts Options) (*Manager, error) {
 
 	key := make([]byte, len(opts.Secret))
 	copy(key, opts.Secret)
+	fastSecret := newSessHMACKey(key)
 	var prevKeys [][]byte
+	var fastPrev []sessHMACKey
 	for _, prev := range opts.PreviousSecrets {
 		if len(prev) == 0 {
 			continue
@@ -1253,6 +1440,7 @@ func NewManager(opts Options) (*Manager, error) {
 		cp := make([]byte, len(prev))
 		copy(cp, prev)
 		prevKeys = append(prevKeys, cp)
+		fastPrev = append(fastPrev, newSessHMACKey(cp))
 	}
 
 	var codec *EncryptedCookieCodec
@@ -1268,7 +1456,9 @@ func NewManager(opts Options) (*Manager, error) {
 	return &Manager{
 		store:              store,
 		secret:             key,
+		fastSecret:         fastSecret,
 		previousSecrets:    prevKeys,
+		fastPrevSecrets:    fastPrev,
 		cookieCodec:        codec,
 		statelessCookie:    opts.StatelessCookie,
 		cookieName:         cookieName,
@@ -1453,16 +1643,32 @@ func (m *Manager) computeExpiryWithCeiling(createdAt, absCeiling, now time.Time)
 	return idleExp
 }
 
-func signCookieValueWithKey(key []byte, id string) string {
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(id))
-	var sum [32]byte
-	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(sum[:0]))
-	return id + "." + sig
+func signCookieWithFastKey(hk *sessHMACKey, id string) string {
+	sum := hk.sumString(id)
+	if len(id) == 64 {
+		var out [64 + 1 + 43]byte
+		copy(out[0:64], id)
+		out[64] = '.'
+		base64.RawURLEncoding.Encode(out[65:108], sum[:])
+		return string(out[:])
+	}
+	var sig [43]byte
+	base64.RawURLEncoding.Encode(sig[:], sum[:])
+	return id + "." + string(sig[:])
+}
+
+func verifyCookieWithFastKey(hk *sessHMACKey, id, sigB64 string) bool {
+	if len(sigB64) != 43 {
+		return false
+	}
+	sum := hk.sumString(id)
+	var expectedSig [43]byte
+	base64.RawURLEncoding.Encode(expectedSig[:], sum[:])
+	return subtle.ConstantTimeCompare([]byte(sigB64), expectedSig[:]) == 1
 }
 
 func (m *Manager) signCookieValue(id string) string {
-	return signCookieValueWithKey(m.secret, id)
+	return signCookieWithFastKey(&m.fastSecret, id)
 }
 
 func (m *Manager) verifyCookieValue(cookieVal string) (string, bool, bool) {
@@ -1474,20 +1680,36 @@ func (m *Manager) verifyCookieValue(cookieVal string) (string, bool, bool) {
 		return "", false, false
 	}
 	id := cookieVal[:dot]
+	sigB64 := cookieVal[dot+1:]
 	if !isValidHexSessionID(id) {
 		return "", false, false
 	}
-	expected := m.signCookieValue(id)
-	if subtle.ConstantTimeCompare([]byte(cookieVal), []byte(expected)) == 1 {
+	if verifyCookieWithFastKey(&m.fastSecret, id, sigB64) {
 		return id, true, true
 	}
-	for _, prevKey := range m.previousSecrets {
-		prevExpected := signCookieValueWithKey(prevKey, id)
-		if subtle.ConstantTimeCompare([]byte(cookieVal), []byte(prevExpected)) == 1 {
+	for i := range m.fastPrevSecrets {
+		if verifyCookieWithFastKey(&m.fastPrevSecrets[i], id, sigB64) {
 			return id, false, true
 		}
 	}
 	return "", false, false
+}
+
+func splitHostOnlyFast(remoteAddr string) string {
+	s := strings.TrimSpace(remoteAddr)
+	if s == "" {
+		return ""
+	}
+	if s[0] != '[' {
+		firstColon := strings.IndexByte(s, ':')
+		if firstColon > 0 && strings.IndexByte(s[firstColon+1:], ':') < 0 {
+			return s[:firstColon]
+		}
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
+		return host
+	}
+	return s
 }
 
 func (m *Manager) isTrustedProxy(rawIP string) bool {
@@ -1515,9 +1737,9 @@ func (m *Manager) extractClientIP(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	peerIP := strings.TrimSpace(r.RemoteAddr)
-	if host, _, err := net.SplitHostPort(peerIP); err == nil && host != "" {
-		peerIP = host
+	peerIP := splitHostOnlyFast(r.RemoteAddr)
+	if len(m.trustedNets) == 0 && len(m.trustedIPs) == 0 {
+		return peerIP
 	}
 	if !m.isTrustedProxy(peerIP) {
 		return peerIP
@@ -1554,32 +1776,67 @@ func ipSubnetPrefix(rawIP string) string {
 	return rawIP
 }
 
+func containsASCIIFoldSess(haystack, needleLower string) bool {
+	n := len(needleLower)
+	if n == 0 {
+		return true
+	}
+	if len(haystack) < n {
+		return false
+	}
+	first := needleLower[0]
+	limit := len(haystack) - n
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		ok := true
+		for j := 1; j < n; j++ {
+			hc := haystack[i+j]
+			if hc >= 'A' && hc <= 'Z' {
+				hc += 'a' - 'A'
+			}
+			if hc != needleLower[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
 func inferDeviceName(ua string) string {
-	uaLower := strings.ToLower(ua)
 	var osName string
 	switch {
-	case strings.Contains(uaLower, "iphone") || strings.Contains(uaLower, "ipad"):
+	case containsASCIIFoldSess(ua, "iphone") || containsASCIIFoldSess(ua, "ipad"):
 		osName = "iOS"
-	case strings.Contains(uaLower, "mac os") || strings.Contains(uaLower, "macintosh"):
+	case containsASCIIFoldSess(ua, "mac os") || containsASCIIFoldSess(ua, "macintosh"):
 		osName = "macOS"
-	case strings.Contains(uaLower, "android"):
+	case containsASCIIFoldSess(ua, "android"):
 		osName = "Android"
-	case strings.Contains(uaLower, "windows"):
+	case containsASCIIFoldSess(ua, "windows"):
 		osName = "Windows"
-	case strings.Contains(uaLower, "linux"):
+	case containsASCIIFoldSess(ua, "linux"):
 		osName = "Linux"
 	default:
 		osName = "Device"
 	}
 	var browser string
 	switch {
-	case strings.Contains(uaLower, "edg/"):
+	case containsASCIIFoldSess(ua, "edg/"):
 		browser = "Edge"
-	case strings.Contains(uaLower, "chrome/") || strings.Contains(uaLower, "crios/"):
+	case containsASCIIFoldSess(ua, "chrome/") || containsASCIIFoldSess(ua, "crios/"):
 		browser = "Chrome"
-	case strings.Contains(uaLower, "firefox/"):
+	case containsASCIIFoldSess(ua, "firefox/"):
 		browser = "Firefox"
-	case strings.Contains(uaLower, "safari/"):
+	case containsASCIIFoldSess(ua, "safari/"):
 		browser = "Safari"
 	default:
 		browser = "Client"
@@ -1616,14 +1873,16 @@ func (m *Manager) newBlankSession(r *http.Request) (*Session, error) {
 	var clientIP, ua, devName string
 	if r != nil {
 		clientIP = m.extractClientIP(r)
-		ua = strings.TrimSpace(r.UserAgent())
-		if ua != "" {
-			devName = inferDeviceName(ua)
+		if rawUA := r.Header["User-Agent"]; len(rawUA) > 0 {
+			ua = strings.TrimSpace(rawUA[0])
+			if ua != "" {
+				devName = inferDeviceName(ua)
+			}
 		}
 	}
 	absExp := now.Add(m.absoluteLifetime)
 	m.createdTotal.Add(1)
-	if r != nil {
+	if r != nil && m.observer != nil {
 		m.emit(r.Context(), Event{
 			Kind:            EventCreated,
 			SessionIDPrefix: redactIDPrefix(id),
@@ -1631,12 +1890,11 @@ func (m *Manager) newBlankSession(r *http.Request) (*Session, error) {
 			At:              now,
 		})
 	}
-	return &Session{
+	s := &Session{
 		manager: m,
 		isNew:   true,
-		data: &Data{
+		inlineData: Data{
 			ID:                id,
-			Values:            make(map[string]string),
 			ClientIP:          clientIP,
 			UserAgent:         ua,
 			DeviceName:        devName,
@@ -1647,7 +1905,60 @@ func (m *Manager) newBlankSession(r *http.Request) (*Session, error) {
 			allowCreate:       true,
 			policy:            m.concurrencyPolicy,
 		},
-	}, nil
+	}
+	s.data = &s.inlineData
+	return s, nil
+}
+
+func (m *Manager) newLazyBlankSession(r *http.Request) *Session {
+	s := &Session{
+		manager:   m,
+		lazyBlank: true,
+		isNew:     true,
+		inlineData: Data{
+			allowCreate: true,
+			policy:      m.concurrencyPolicy,
+		},
+	}
+	s.data = &s.inlineData
+	if r != nil {
+		if len(m.trustedNets) > 0 || len(m.trustedIPs) > 0 {
+			s.lazyClientIP = m.extractClientIP(r)
+		} else {
+			s.lazyRemoteAddr = r.RemoteAddr
+		}
+		if rawUA := r.Header["User-Agent"]; len(rawUA) > 0 {
+			s.lazyUserAgent = rawUA[0]
+		}
+	}
+	return s
+}
+
+func extractMatchingCookieValues(dst []string, h http.Header, name string) []string {
+	lines := h["Cookie"]
+	for _, line := range lines {
+		for len(line) > 0 {
+			var part string
+			if semi := strings.IndexByte(line, ';'); semi >= 0 {
+				part = line[:semi]
+				line = line[semi+1:]
+			} else {
+				part = line
+				line = ""
+			}
+			part = strings.TrimSpace(part)
+			if len(part) > len(name) && part[len(name)] == '=' && part[:len(name)] == name {
+				val := part[len(name)+1:]
+				if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
+					val = val[1 : len(val)-1]
+				}
+				if val != "" {
+					dst = append(dst, val)
+				}
+			}
+		}
+	}
+	return dst
 }
 
 // LoadRequest loads an existing valid session from r or initializes a fresh session.
@@ -1656,28 +1967,36 @@ func (m *Manager) newBlankSession(r *http.Request) (*Session, error) {
 // session is found. If the backing Store returns ErrStoreUnavailable, that error is
 // returned rather than silently resetting the user's session.
 func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
+	return m.loadRequestInternal(r, false)
+}
+
+func (m *Manager) loadRequestInternal(r *http.Request, allowLazyBlank bool) (*Session, error) {
 	if r == nil {
 		return m.newBlankSession(nil)
 	}
-	now := m.now()
-	var matchingCookies []*http.Cookie
-	for _, ck := range r.Cookies() {
-		if ck.Name == m.cookieName && ck.Value != "" {
-			matchingCookies = append(matchingCookies, ck)
+	var ckStack [4]string
+	matchingCookies := extractMatchingCookieValues(ckStack[:0], r.Header, m.cookieName)
+	if len(matchingCookies) == 0 {
+		if allowLazyBlank {
+			return m.newLazyBlankSession(r), nil
 		}
+		return m.newBlankSession(r)
 	}
 
-	for _, ck := range matchingCookies {
+	now := m.now()
+	for _, ckValue := range matchingCookies {
 		if m.statelessCookie && m.cookieCodec != nil {
-			data, matchedPrimary, err := m.cookieCodec.Decode(m.cookieName, ck.Value)
+			data, matchedPrimary, err := m.cookieCodec.Decode(m.cookieName, ckValue)
 			if err != nil {
 				m.invalidCookieTotal.Add(1)
-				m.emit(r.Context(), Event{
-					Kind:     EventInvalidCookie,
-					ClientIP: m.extractClientIP(r),
-					Err:      err,
-					At:       now,
-				})
+				if m.observer != nil {
+					m.emit(r.Context(), Event{
+						Kind:     EventInvalidCookie,
+						ClientIP: m.extractClientIP(r),
+						Err:      err,
+						At:       now,
+					})
+				}
 				continue
 			}
 			absCeiling := data.AbsoluteExpiresAt
@@ -1690,14 +2009,16 @@ func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
 			}
 			if !m.verifyFingerprint(data, r) {
 				m.fingerprintRejects.Add(1)
-				m.emit(r.Context(), Event{
-					Kind:            EventFingerprintRejected,
-					SessionIDPrefix: redactIDPrefix(data.ID),
-					UserID:          data.UserID,
-					ClientIP:        m.extractClientIP(r),
-					Err:             ErrSessionFingerprintMismatch,
-					At:              now,
-				})
+				if m.observer != nil {
+					m.emit(r.Context(), Event{
+						Kind:            EventFingerprintRejected,
+						SessionIDPrefix: redactIDPrefix(data.ID),
+						UserID:          data.UserID,
+						ClientIP:        m.extractClientIP(r),
+						Err:             ErrSessionFingerprintMismatch,
+						At:              now,
+					})
+				}
 				continue
 			}
 			if data.UserID != "" {
@@ -1708,48 +2029,61 @@ func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
 				if data.UserSecurityEpoch < curEpoch {
 					m.epochRejectsTotal.Add(1)
 					m.destroyedTotal.Add(1)
-					m.emit(r.Context(), Event{
-						Kind:            EventEpochRevoked,
-						SessionIDPrefix: redactIDPrefix(data.ID),
-						UserID:          data.UserID,
-						ClientIP:        m.extractClientIP(r),
-						Err:             ErrSessionEpochRevoked,
-						At:              now,
-					})
+					if m.observer != nil {
+						m.emit(r.Context(), Event{
+							Kind:            EventEpochRevoked,
+							SessionIDPrefix: redactIDPrefix(data.ID),
+							UserID:          data.UserID,
+							ClientIP:        m.extractClientIP(r),
+							Err:             ErrSessionEpochRevoked,
+							At:              now,
+						})
+					}
 					return nil, ErrSessionEpochRevoked
 				}
 			}
-			baseSnap := cloneData(data)
+			var baseSnap *Data
+			baseLazy := false
+			if !matchedPrimary {
+				baseSnap = cloneData(data)
+			} else {
+				baseLazy = true
+			}
 			data.LastActiveAt = now
 			data.ExpiresAt = m.computeExpiryWithCeiling(data.CreatedAt, absCeiling, now)
 			data.policy = m.concurrencyPolicy
 			data.base = baseSnap
 			m.loadedTotal.Add(1)
-			m.emit(r.Context(), Event{
-				Kind:            EventLoaded,
-				SessionIDPrefix: redactIDPrefix(data.ID),
-				UserID:          data.UserID,
-				ClientIP:        m.extractClientIP(r),
-				At:              now,
-			})
+			if m.observer != nil {
+				m.emit(r.Context(), Event{
+					Kind:            EventLoaded,
+					SessionIDPrefix: redactIDPrefix(data.ID),
+					UserID:          data.UserID,
+					ClientIP:        m.extractClientIP(r),
+					At:              now,
+				})
+			}
 			return &Session{
-				manager: m,
-				data:    data,
-				base:    baseSnap,
-				dirty:   !matchedPrimary,
-				isNew:   false,
+				manager:  m,
+				data:     data,
+				base:     baseSnap,
+				baseLazy: baseLazy,
+				dirty:    !matchedPrimary,
+				isNew:    false,
 			}, nil
 		}
 
-		id, matchedPrimary, ok := m.verifyCookieValue(ck.Value)
+		id, matchedPrimary, ok := m.verifyCookieValue(ckValue)
 		if !ok {
 			m.invalidCookieTotal.Add(1)
-			m.emit(r.Context(), Event{
-				Kind:     EventInvalidCookie,
-				ClientIP: m.extractClientIP(r),
-				Err:      ErrInvalidSessionID,
-				At:       now,
-			})
+			if m.observer != nil {
+				m.emit(r.Context(), Event{
+					Kind:     EventInvalidCookie,
+					ClientIP: m.extractClientIP(r),
+					Err:      ErrInvalidSessionID,
+					At:       now,
+				})
+			}
 			continue
 		}
 		if m.store == nil {
@@ -1759,13 +2093,15 @@ func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
 		if err != nil {
 			if errors.Is(err, ErrStoreUnavailable) {
 				m.storeErrorsTotal.Add(1)
-				m.emit(r.Context(), Event{
-					Kind:            EventStoreError,
-					SessionIDPrefix: redactIDPrefix(id),
-					ClientIP:        m.extractClientIP(r),
-					Err:             err,
-					At:              now,
-				})
+				if m.observer != nil {
+					m.emit(r.Context(), Event{
+						Kind:            EventStoreError,
+						SessionIDPrefix: redactIDPrefix(id),
+						ClientIP:        m.extractClientIP(r),
+						Err:             err,
+						At:              now,
+					})
+				}
 				return nil, err
 			}
 			continue
@@ -1782,14 +2118,16 @@ func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
 		if !m.verifyFingerprint(data, r) {
 			m.fingerprintRejects.Add(1)
 			_ = m.store.Delete(r.Context(), id)
-			m.emit(r.Context(), Event{
-				Kind:            EventFingerprintRejected,
-				SessionIDPrefix: redactIDPrefix(id),
-				UserID:          data.UserID,
-				ClientIP:        m.extractClientIP(r),
-				Err:             ErrSessionFingerprintMismatch,
-				At:              now,
-			})
+			if m.observer != nil {
+				m.emit(r.Context(), Event{
+					Kind:            EventFingerprintRejected,
+					SessionIDPrefix: redactIDPrefix(id),
+					UserID:          data.UserID,
+					ClientIP:        m.extractClientIP(r),
+					Err:             ErrSessionFingerprintMismatch,
+					At:              now,
+				})
+			}
 			continue
 		}
 		if data.UserID != "" {
@@ -1797,14 +2135,16 @@ func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
 			if epErr != nil {
 				if errors.Is(epErr, ErrStoreUnavailable) {
 					m.storeErrorsTotal.Add(1)
-					m.emit(r.Context(), Event{
-						Kind:            EventStoreError,
-						SessionIDPrefix: redactIDPrefix(id),
-						UserID:          data.UserID,
-						ClientIP:        m.extractClientIP(r),
-						Err:             epErr,
-						At:              now,
-					})
+					if m.observer != nil {
+						m.emit(r.Context(), Event{
+							Kind:            EventStoreError,
+							SessionIDPrefix: redactIDPrefix(id),
+							UserID:          data.UserID,
+							ClientIP:        m.extractClientIP(r),
+							Err:             epErr,
+							At:              now,
+						})
+					}
 				}
 				return nil, epErr
 			}
@@ -1812,27 +2152,37 @@ func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
 				_ = m.store.Delete(r.Context(), id)
 				m.epochRejectsTotal.Add(1)
 				m.destroyedTotal.Add(1)
-				m.emit(r.Context(), Event{
-					Kind:            EventEpochRevoked,
-					SessionIDPrefix: redactIDPrefix(id),
-					UserID:          data.UserID,
-					ClientIP:        m.extractClientIP(r),
-					Err:             ErrSessionEpochRevoked,
-					At:              now,
-				})
+				if m.observer != nil {
+					m.emit(r.Context(), Event{
+						Kind:            EventEpochRevoked,
+						SessionIDPrefix: redactIDPrefix(id),
+						UserID:          data.UserID,
+						ClientIP:        m.extractClientIP(r),
+						Err:             ErrSessionEpochRevoked,
+						At:              now,
+					})
+				}
 				return nil, ErrSessionEpochRevoked
 			}
 		}
-		baseSnap := cloneData(data)
 		prevActive := data.LastActiveAt
+		needTouchSave := !matchedPrimary
+		if m.touchInterval > 0 && now.Sub(prevActive) >= m.touchInterval {
+			needTouchSave = true
+		}
+
+		var baseSnap *Data
+		baseLazy := false
+		if needTouchSave || m.touchInterval == 0 {
+			baseSnap = cloneData(data)
+		} else {
+			baseLazy = true
+		}
 		data.LastActiveAt = now
 		data.ExpiresAt = m.computeExpiryWithCeiling(data.CreatedAt, absCeiling, now)
 		data.policy = m.concurrencyPolicy
 		data.base = baseSnap
-		needTouchSave := !matchedPrimary
-		if m.touchInterval > 0 && now.Sub(prevActive) >= m.touchInterval {
-			needTouchSave = true
-		} else if m.touchInterval == 0 {
+		if m.touchInterval == 0 {
 			if err := m.store.Save(r.Context(), data); err != nil {
 				if errors.Is(err, ErrStoreUnavailable) {
 					m.storeErrorsTotal.Add(1)
@@ -1840,26 +2190,33 @@ func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
 				}
 				continue
 			}
-			baseSnap = cloneData(data)
-			data.base = baseSnap
+			baseSnap = nil
+			data.base = nil
+			baseLazy = true
 		}
 		m.loadedTotal.Add(1)
-		m.emit(r.Context(), Event{
-			Kind:            EventLoaded,
-			SessionIDPrefix: redactIDPrefix(id),
-			UserID:          data.UserID,
-			ClientIP:        m.extractClientIP(r),
-			At:              now,
-		})
+		if m.observer != nil {
+			m.emit(r.Context(), Event{
+				Kind:            EventLoaded,
+				SessionIDPrefix: redactIDPrefix(id),
+				UserID:          data.UserID,
+				ClientIP:        m.extractClientIP(r),
+				At:              now,
+			})
+		}
 		return &Session{
-			manager: m,
-			data:    data,
-			base:    baseSnap,
-			dirty:   needTouchSave,
-			isNew:   false,
+			manager:  m,
+			data:     data,
+			base:     baseSnap,
+			baseLazy: baseLazy,
+			dirty:    needTouchSave,
+			isNew:    false,
 		}, nil
 	}
 
+	if allowLazyBlank {
+		return m.newLazyBlankSession(r), nil
+	}
 	return m.newBlankSession(r)
 }
 
@@ -1907,12 +2264,12 @@ func (m *Manager) Commit(ctx context.Context, w http.ResponseWriter, s *Session)
 		return nil
 	}
 
-	needsSetCookie := s.isNew || s.idRotated || m.statelessCookie || !s.dirty
+	s.ensureMaterializedLocked()
+
 	if headersWritten && (s.isNew || s.idRotated || m.statelessCookie) {
 		s.lastErr = ErrHeaderAlreadyWritten
 		return ErrHeaderAlreadyWritten
 	}
-	_ = needsSetCookie
 
 	now := m.now()
 
@@ -1938,14 +2295,16 @@ func (m *Manager) Commit(ctx context.Context, w http.ResponseWriter, s *Session)
 			if !headersWritten {
 				m.writeClearCookie(w)
 			}
-			m.emit(ctx, Event{
-				Kind:            EventEpochRevoked,
-				SessionIDPrefix: redactIDPrefix(s.data.ID),
-				UserID:          s.data.UserID,
-				ClientIP:        s.data.ClientIP,
-				Err:             ErrSessionEpochRevoked,
-				At:              now,
-			})
+			if m.observer != nil {
+				m.emit(ctx, Event{
+					Kind:            EventEpochRevoked,
+					SessionIDPrefix: redactIDPrefix(s.data.ID),
+					UserID:          s.data.UserID,
+					ClientIP:        s.data.ClientIP,
+					Err:             ErrSessionEpochRevoked,
+					At:              now,
+				})
+			}
 			return ErrSessionEpochRevoked
 		}
 	}
@@ -1965,6 +2324,9 @@ func (m *Manager) Commit(ctx context.Context, w http.ResponseWriter, s *Session)
 
 	var cookieValue string
 	if m.statelessCookie && m.cookieCodec != nil {
+		if s.data.Values == nil {
+			s.data.Values = map[string]string{}
+		}
 		encVal, err := m.cookieCodec.Encode(m.cookieName, s.data)
 		if err != nil {
 			s.lastErr = err
@@ -1982,24 +2344,28 @@ func (m *Manager) Commit(ctx context.Context, w http.ResponseWriter, s *Session)
 			}
 			if errors.Is(err, ErrSessionConflict) {
 				m.conflictsTotal.Add(1)
-				m.emit(ctx, Event{
-					Kind:            EventConflict,
-					SessionIDPrefix: redactIDPrefix(s.data.ID),
-					UserID:          s.data.UserID,
-					Err:             err,
-					At:              now,
-				})
+				if m.observer != nil {
+					m.emit(ctx, Event{
+						Kind:            EventConflict,
+						SessionIDPrefix: redactIDPrefix(s.data.ID),
+						UserID:          s.data.UserID,
+						Err:             err,
+						At:              now,
+					})
+				}
 				return err
 			}
 			if errors.Is(err, ErrStoreUnavailable) {
 				m.storeErrorsTotal.Add(1)
-				m.emit(ctx, Event{
-					Kind:            EventStoreError,
-					SessionIDPrefix: redactIDPrefix(s.data.ID),
-					UserID:          s.data.UserID,
-					Err:             err,
-					At:              now,
-				})
+				if m.observer != nil {
+					m.emit(ctx, Event{
+						Kind:            EventStoreError,
+						SessionIDPrefix: redactIDPrefix(s.data.ID),
+						UserID:          s.data.UserID,
+						Err:             err,
+						At:              now,
+					})
+				}
 			}
 			return err
 		}
@@ -2029,12 +2395,20 @@ func (m *Manager) Commit(ctx context.Context, w http.ResponseWriter, s *Session)
 		}
 		http.SetCookie(w, ck)
 	}
-	s.base = cloneData(s.data)
+	s.base = nil
+	s.data.base = nil
+	s.baseLazy = true
 	s.dirty = false
 	s.isNew = false
 	s.idRotated = false
 	s.epochStampedOnAuth = false
 	return nil
+}
+
+var commitWriterPool = sync.Pool{
+	New: func() any {
+		return &commitWriter{}
+	},
 }
 
 type commitWriter struct {
@@ -2089,7 +2463,7 @@ func (cw *commitWriter) Unwrap() http.ResponseWriter {
 // before response headers are sent (and persists post-header server-side updates on return).
 func (m *Manager) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sess, err := m.LoadRequest(r)
+		sess, err := m.loadRequestInternal(r, true)
 		if err != nil {
 			if errors.Is(err, ErrSessionEpochRevoked) {
 				m.writeClearCookie(w)
@@ -2108,12 +2482,14 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		ctx := WithSession(r.Context(), sess)
-		cw := &commitWriter{
-			ResponseWriter: w,
-			ctx:            ctx,
-			manager:        m,
-			session:        sess,
-		}
+		cw := commitWriterPool.Get().(*commitWriter)
+		cw.ResponseWriter = w
+		cw.ctx = ctx
+		cw.manager = m
+		cw.session = sess
+		cw.committed = false
+		cw.headersWritten = false
+
 		next.ServeHTTP(cw, r.WithContext(ctx))
 		if !cw.committed {
 			cw.committed = true
@@ -2126,6 +2502,9 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 				m.onError(cw.ResponseWriter, r, err)
 			}
 		}
+
+		*cw = commitWriter{}
+		commitWriterPool.Put(cw)
 	})
 }
 

@@ -388,14 +388,30 @@ type throttleBucket struct {
 	lastSeen    time.Time
 }
 
-// LoginThrottler implements dual-bucket rate limiting keyed independently by (IP, Account)
-// and by IP. This stops credential stuffing and single-account brute-force attacks while
-// ensuring an attacker from IP A cannot lock out a legitimate user logging in from IP B.
-type LoginThrottler struct {
-	cfg     ThrottleConfig
+const loginThrottleShards = 16
+
+type throttleTableShard struct {
 	mu      sync.Mutex
-	pairs   map[string]*throttleBucket
-	ips     map[string]*throttleBucket
+	buckets map[string]*throttleBucket
+}
+
+func fnvThrottleShard(key string) int {
+	var h uint32 = 2166136261
+	for i := 0; i < len(key); i++ {
+		h ^= uint32(key[i])
+		h *= 16777619
+	}
+	return int(h & (loginThrottleShards - 1))
+}
+
+// LoginThrottler implements dual-bucket rate limiting keyed independently by (IP, Account)
+// and by IP using 16 FNV-1a striped lock shards. This stops credential stuffing and single-account
+// brute-force attacks without global lock serialization across unrelated logins.
+type LoginThrottler struct {
+	cfg           ThrottleConfig
+	perShardMax   int
+	pairShards    [loginThrottleShards]throttleTableShard
+	ipShards      [loginThrottleShards]throttleTableShard
 }
 
 // NewLoginThrottler creates a LoginThrottler with the given configuration.
@@ -415,11 +431,19 @@ func NewLoginThrottler(cfg ThrottleConfig) *LoginThrottler {
 	if cfg.MaxEntries <= 0 {
 		cfg.MaxEntries = 65536
 	}
-	return &LoginThrottler{
-		cfg:   cfg,
-		pairs: make(map[string]*throttleBucket),
-		ips:   make(map[string]*throttleBucket),
+	perShard := (cfg.MaxEntries + loginThrottleShards - 1) / loginThrottleShards
+	if perShard < 4 {
+		perShard = 4
 	}
+	lt := &LoginThrottler{
+		cfg:         cfg,
+		perShardMax: perShard,
+	}
+	for i := 0; i < loginThrottleShards; i++ {
+		lt.pairShards[i].buckets = make(map[string]*throttleBucket)
+		lt.ipShards[i].buckets = make(map[string]*throttleBucket)
+	}
+	return lt
 }
 
 func normalizeThrottleKeys(ip, accountKey string) (normIP, pairKey string) {
@@ -435,18 +459,27 @@ func normalizeThrottleKeys(ip, accountKey string) (normIP, pairKey string) {
 // Check verifies whether an authentication attempt from ip for accountKey is currently allowed.
 func (t *LoginThrottler) Check(ip, accountKey string, now time.Time) (time.Duration, error) {
 	normIP, pairKey := normalizeThrottleKeys(ip, accountKey)
-	t.mu.Lock()
-	defer t.mu.Unlock()
 
-	if b, ok := t.pairs[pairKey]; ok {
-		if now.Before(b.lockedUntil) {
-			return b.lockedUntil.Sub(now), ErrRateLimited
-		}
+	ps := &t.pairShards[fnvThrottleShard(pairKey)]
+	ps.mu.Lock()
+	var pairWait time.Duration
+	if b, ok := ps.buckets[pairKey]; ok && now.Before(b.lockedUntil) {
+		pairWait = b.lockedUntil.Sub(now)
 	}
-	if b, ok := t.ips[normIP]; ok {
-		if now.Before(b.lockedUntil) {
-			return b.lockedUntil.Sub(now), ErrRateLimited
-		}
+	ps.mu.Unlock()
+	if pairWait > 0 {
+		return pairWait, ErrRateLimited
+	}
+
+	is := &t.ipShards[fnvThrottleShard(normIP)]
+	is.mu.Lock()
+	var ipWait time.Duration
+	if b, ok := is.buckets[normIP]; ok && now.Before(b.lockedUntil) {
+		ipWait = b.lockedUntil.Sub(now)
+	}
+	is.mu.Unlock()
+	if ipWait > 0 {
+		return ipWait, ErrRateLimited
 	}
 	return 0, nil
 }
@@ -454,15 +487,22 @@ func (t *LoginThrottler) Check(ip, accountKey string, now time.Time) (time.Durat
 // RecordFailure records a failed authentication attempt and returns ErrRateLimited if a threshold is tripped.
 func (t *LoginThrottler) RecordFailure(ip, accountKey string, now time.Time) (time.Duration, error) {
 	normIP, pairKey := normalizeThrottleKeys(ip, accountKey)
-	t.mu.Lock()
-	defer t.mu.Unlock()
 
-	if len(t.pairs) >= t.cfg.MaxEntries {
-		t.evictExpiredLocked(now)
+	ps := &t.pairShards[fnvThrottleShard(pairKey)]
+	ps.mu.Lock()
+	if len(ps.buckets) >= t.perShardMax {
+		t.evictShardLocked(ps.buckets, now)
 	}
+	pairWait := t.bumpBucketLocked(ps.buckets, pairKey, t.cfg.MaxPairFailures, now)
+	ps.mu.Unlock()
 
-	pairWait := t.bumpBucketLocked(t.pairs, pairKey, t.cfg.MaxPairFailures, now)
-	ipWait := t.bumpBucketLocked(t.ips, normIP, t.cfg.MaxIPFailures, now)
+	is := &t.ipShards[fnvThrottleShard(normIP)]
+	is.mu.Lock()
+	if len(is.buckets) >= t.perShardMax {
+		t.evictShardLocked(is.buckets, now)
+	}
+	ipWait := t.bumpBucketLocked(is.buckets, normIP, t.cfg.MaxIPFailures, now)
+	is.mu.Unlock()
 
 	wait := pairWait
 	if ipWait > wait {
@@ -477,9 +517,10 @@ func (t *LoginThrottler) RecordFailure(ip, accountKey string, now time.Time) (ti
 // RecordSuccess clears the (IP, Account) failure counter after a successful login.
 func (t *LoginThrottler) RecordSuccess(ip, accountKey string) {
 	_, pairKey := normalizeThrottleKeys(ip, accountKey)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.pairs, pairKey)
+	ps := &t.pairShards[fnvThrottleShard(pairKey)]
+	ps.mu.Lock()
+	delete(ps.buckets, pairKey)
+	ps.mu.Unlock()
 }
 
 func (t *LoginThrottler) bumpBucketLocked(table map[string]*throttleBucket, key string, limit int, now time.Time) time.Duration {
@@ -504,26 +545,24 @@ func (t *LoginThrottler) bumpBucketLocked(table map[string]*throttleBucket, key 
 	return 0
 }
 
-func (t *LoginThrottler) evictExpiredLocked(now time.Time) {
-	for k, b := range t.pairs {
+func (t *LoginThrottler) evictShardLocked(table map[string]*throttleBucket, now time.Time) {
+	for k, b := range table {
 		if now.Sub(b.lastSeen) > t.cfg.Window && !now.Before(b.lockedUntil) {
-			delete(t.pairs, k)
+			delete(table, k)
 		}
 	}
-	for k, b := range t.ips {
-		if now.Sub(b.lastSeen) > t.cfg.Window && !now.Before(b.lockedUntil) {
-			delete(t.ips, k)
-		}
-	}
-	// If still full, evict oldest entries to stay bounded.
-	if len(t.pairs) >= t.cfg.MaxEntries {
-		keys := make([]string, 0, len(t.pairs))
-		for k := range t.pairs {
+	if len(table) >= t.perShardMax {
+		keys := make([]string, 0, len(table))
+		for k := range table {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		for i := 0; i < len(keys)/4; i++ {
-			delete(t.pairs, keys[i])
+		evictN := len(keys) / 4
+		if evictN < 1 {
+			evictN = 1
+		}
+		for i := 0; i < evictN; i++ {
+			delete(table, keys[i])
 		}
 	}
 }

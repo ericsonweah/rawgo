@@ -912,6 +912,10 @@ func (s *Supervisor) runProbesLoop(ctx context.Context, inst *managedInstance, r
 			interval = 50 * time.Millisecond
 		}
 		succThresh := max(readiness.SuccessThreshold, 1)
+		readyFailThresh := readiness.FailureThreshold
+		if readyFailThresh <= 0 {
+			readyFailThresh = 3
+		}
 		consecOK := 0
 
 		for {
@@ -943,6 +947,66 @@ func (s *Supervisor) runProbesLoop(ctx context.Context, inst *managedInstance, r
 				return
 			}
 		}
+
+		// Continue continuous readiness monitoring after initial ready transition so overloaded
+		// instances shed traffic (Ready=false) without premature liveness SIGTERM restarts.
+		go func(probe ProbeSpec, checkInterval time.Duration, okThresh, ngThresh int) {
+			okRun := okThresh
+			ngRun := 0
+			for {
+				select {
+				case <-time.After(checkInterval):
+				case <-ctx.Done():
+					return
+				}
+				if err := executeProbe(ctx, probe); err == nil {
+					s.probesSucceeded.Add(1)
+					okRun++
+					ngRun = 0
+					if okRun >= okThresh {
+						inst.mu.Lock()
+						wasUnready := !inst.ready && (inst.state == StateRunning || inst.state == StateDegraded)
+						if wasUnready {
+							prev := inst.state
+							inst.ready = true
+							inst.state = StateReady
+							inst.mu.Unlock()
+							s.emitEvent(LifecycleEvent{
+								EventType:   "process.ready",
+								InstanceID:  inst.instanceID,
+								ProcessName: inst.templateName,
+								PrevState:   prev,
+								NewState:    StateReady,
+							})
+						} else {
+							inst.mu.Unlock()
+						}
+					}
+				} else {
+					s.probesFailed.Add(1)
+					ngRun++
+					okRun = 0
+					if ngRun >= ngThresh {
+						inst.mu.Lock()
+						wasReady := inst.ready && inst.state == StateReady
+						if wasReady {
+							inst.ready = false
+							inst.state = StateRunning
+							inst.mu.Unlock()
+							s.emitEvent(LifecycleEvent{
+								EventType:   "process.unready",
+								InstanceID:  inst.instanceID,
+								ProcessName: inst.templateName,
+								PrevState:   StateReady,
+								NewState:    StateRunning,
+							})
+						} else {
+							inst.mu.Unlock()
+						}
+					}
+				}
+			}
+		}(*readiness, interval, succThresh, readyFailThresh)
 	}
 
 	if liveness == nil {

@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -328,6 +329,8 @@ type BrokerOptions struct {
 	MaxDeliveryAttempts       int            `json:"max_delivery_attempts"`
 	DataDir                   string         `json:"data_dir,omitempty"`
 	SyncPolicy                SyncPolicy     `json:"sync_policy,omitempty"`
+	MaxPublishBatchSize       int            `json:"max_publish_batch_size,omitempty"`
+	DisablePublishBatching    bool           `json:"disable_publish_batching,omitempty"`
 	MaxRecordBytes            int            `json:"max_record_bytes,omitempty"`
 	MaxPartitionRecords       int            `json:"max_partition_records,omitempty"`
 	MaxPartitionBytes         int64          `json:"max_partition_bytes,omitempty"`
@@ -347,6 +350,9 @@ func (o BrokerOptions) withDefaults() BrokerOptions {
 	if o.SyncPolicy == "" {
 		o.SyncPolicy = SyncAlways
 	}
+	if o.MaxPublishBatchSize <= 0 {
+		o.MaxPublishBatchSize = 64
+	}
 	if o.MaxRecordBytes <= 0 {
 		o.MaxRecordBytes = 4 << 20
 	}
@@ -363,6 +369,14 @@ func (o BrokerOptions) withDefaults() BrokerOptions {
 		o.TransactionTimeout = 5 * time.Minute
 	}
 	return o
+}
+
+type publishTicket struct {
+	ctx  context.Context
+	req  PublishRequest
+	ack  PublishAck
+	err  error
+	done chan struct{}
 }
 
 // BrokerStats reports operational telemetry, backpressure counters, and durable WAL status.
@@ -396,6 +410,10 @@ type Broker struct {
 	notifyCh                  chan struct{}
 	onAppend                  func(Record)
 	lastRecoveredAbortedTxIDs []string
+
+	pubBatchMu       sync.Mutex
+	pubFlushRunning  bool
+	pendingPublishes []*publishTicket
 
 	publishedTotal           atomic.Int64
 	deduplicatedTotal        atomic.Int64
@@ -749,122 +767,742 @@ func (b *Broker) BeginTransaction(txID, producerID string, epoch uint64) error {
 
 // PublishContext appends a record while honoring context cancellation before committing the write.
 func (b *Broker) PublishContext(ctx context.Context, req PublishRequest) (PublishAck, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return PublishAck{}, err
-		}
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return b.Publish(req)
+	if err := ctx.Err(); err != nil {
+		return PublishAck{}, err
+	}
+	return b.publishInternal(ctx, req)
 }
 
 // Publish appends a record to a topic partition with idempotent deduplication, admission limits, and optional transaction staging.
+// On durable brokers using SyncAlways or SyncGroupCommit, concurrent Publish callers automatically coalesce into a single
+// batched binary WAL write + fsync before visibility or acknowledgement unless DisablePublishBatching is set.
 func (b *Broker) Publish(req PublishRequest) (PublishAck, error) {
+	return b.publishInternal(context.Background(), req)
+}
+
+// PublishBatch appends multiple PublishRequests in a single atomic lock + binary WAL write + fsync transition.
+func (b *Broker) PublishBatch(reqs []PublishRequest) ([]PublishAck, error) {
+	return b.PublishBatchContext(context.Background(), reqs)
+}
+
+// PublishBatchContext appends multiple PublishRequests while honoring context cancellation before committing.
+func (b *Broker) PublishBatchContext(ctx context.Context, reqs []PublishRequest) ([]PublishAck, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(reqs) == 0 {
+		return nil, nil
+	}
+	tickets := make([]*publishTicket, len(reqs))
+	for i := range reqs {
+		tickets[i] = &publishTicket{
+			ctx: ctx,
+			req: reqs[i],
+		}
+	}
+	b.executePublishWave(tickets)
+	acks := make([]PublishAck, len(reqs))
+	var firstErr error
+	for i, t := range tickets {
+		acks[i] = t.ack
+		if t.err != nil && firstErr == nil {
+			firstErr = t.err
+		}
+	}
+	return acks, firstErr
+}
+
+func fnvPartition(key string, numPartitions int) int {
+	var h uint32 = 2166136261
+	for i := 0; i < len(key); i++ {
+		h ^= uint32(key[i])
+		h *= 16777619
+	}
+	return int(h) % numPartitions
+}
+
+func (b *Broker) publishInternal(ctx context.Context, req PublishRequest) (PublishAck, error) {
 	topicName := strings.TrimSpace(req.Topic)
 	if topicName == "" {
 		return PublishAck{}, errors.New("stream: topic is required")
 	}
-
 	recBytes := recordPayloadBytes(req.Key, req.Value, req.Headers)
 	if b.opts.MaxRecordBytes > 0 && recBytes > b.opts.MaxRecordBytes {
 		b.rejectedRecordsTotal.Add(1)
 		return PublishAck{}, ErrRecordTooLarge
 	}
 
+	// Fast path when volatile, batch-unsynced, or batching explicitly disabled.
+	if b.wal == nil || !b.opts.SyncPolicy.requiresSyncPerWrite() || b.opts.DisablePublishBatching || b.opts.MaxPublishBatchSize <= 1 {
+		single := publishTicket{ctx: ctx, req: req}
+		var arr [1]*publishTicket
+		arr[0] = &single
+		b.executePublishWave(arr[:])
+		return single.ack, single.err
+	}
+
+	maxBatch := b.opts.MaxPublishBatchSize
+	b.pubBatchMu.Lock()
+	if !b.pubFlushRunning {
+		b.pubFlushRunning = true
+		followers := b.popPendingPublishesLocked(maxBatch - 1)
+		b.pubBatchMu.Unlock()
+
+		self := publishTicket{ctx: ctx, req: req}
+		var wave []*publishTicket
+		if len(followers) == 0 {
+			var arr [1]*publishTicket
+			arr[0] = &self
+			wave = arr[:]
+		} else {
+			wave = make([]*publishTicket, 0, 1+len(followers))
+			wave = append(wave, &self)
+			wave = append(wave, followers...)
+		}
+
+		b.executePublishWave(wave)
+		for _, f := range followers {
+			close(f.done)
+		}
+
+		b.drainPublishWaves(maxBatch)
+		return self.ack, self.err
+	}
+
+	ticket := &publishTicket{
+		ctx:  ctx,
+		req:  req,
+		done: make(chan struct{}),
+	}
+	b.pendingPublishes = append(b.pendingPublishes, ticket)
+	b.pubBatchMu.Unlock()
+
+	select {
+	case <-ticket.done:
+		return ticket.ack, ticket.err
+	case <-ctx.Done():
+		b.pubBatchMu.Lock()
+		removed := false
+		for i, cand := range b.pendingPublishes {
+			if cand == ticket {
+				copy(b.pendingPublishes[i:], b.pendingPublishes[i+1:])
+				b.pendingPublishes[len(b.pendingPublishes)-1] = nil
+				b.pendingPublishes = b.pendingPublishes[:len(b.pendingPublishes)-1]
+				removed = true
+				break
+			}
+		}
+		b.pubBatchMu.Unlock()
+		if removed {
+			return PublishAck{}, ctx.Err()
+		}
+		<-ticket.done
+		return ticket.ack, ticket.err
+	}
+}
+
+func (b *Broker) popPendingPublishesLocked(limit int) []*publishTicket {
+	if limit <= 0 || len(b.pendingPublishes) == 0 {
+		return nil
+	}
+	var out []*publishTicket
+	readIdx := 0
+	for readIdx < len(b.pendingPublishes) && len(out) < limit {
+		t := b.pendingPublishes[readIdx]
+		b.pendingPublishes[readIdx] = nil
+		readIdx++
+		if t.ctx != nil {
+			if cErr := t.ctx.Err(); cErr != nil {
+				t.err = cErr
+				close(t.done)
+				continue
+			}
+		}
+		out = append(out, t)
+	}
+	if readIdx >= len(b.pendingPublishes) {
+		b.pendingPublishes = b.pendingPublishes[:0]
+	} else {
+		rem := len(b.pendingPublishes) - readIdx
+		copy(b.pendingPublishes[:rem], b.pendingPublishes[readIdx:])
+		for k := rem; k < len(b.pendingPublishes); k++ {
+			b.pendingPublishes[k] = nil
+		}
+		b.pendingPublishes = b.pendingPublishes[:rem]
+	}
+	return out
+}
+
+func (b *Broker) drainPublishWaves(maxBatch int) {
+	for {
+		b.pubBatchMu.Lock()
+		wave := b.popPendingPublishesLocked(maxBatch)
+		if len(wave) == 0 {
+			if len(b.pendingPublishes) == 0 {
+				b.pubFlushRunning = false
+				b.pubBatchMu.Unlock()
+				return
+			}
+			b.pubBatchMu.Unlock()
+			continue
+		}
+		b.pubBatchMu.Unlock()
+
+		b.executePublishWave(wave)
+		for _, t := range wave {
+			close(t.done)
+		}
+	}
+}
+
+type stagedPartitionState struct {
+	headIdx    int
+	recCount   int
+	bytes      int64
+	nextOffset int64
+	pending    []Record
+}
+
+type stagedPublishOp struct {
+	ticket     *publishTicket
+	topicName  string
+	newTopic   bool
+	numParts   int
+	partIdx    int
+	dropCount  int
+	recBytes   int
+	rec        Record
+	ack        PublishAck
+	activeTx   *activeTransaction
+}
+
+func (b *Broker) executePublishWave(wave []*publishTicket) {
+	if len(wave) == 0 {
+		return
+	}
+	_ = fnv.New32a
+
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
-		return PublishAck{}, ErrBrokerClosed
+		for _, t := range wave {
+			t.err = ErrBrokerClosed
+		}
+		return
 	}
 
-	_, topicExisted := b.topics[topicName]
-	t := b.ensureTopicLocked(topicName, b.opts.DefaultPartitions)
+	nowUTC := time.Now().UTC()
 
-	// 1. Verify producer epoch & idempotent sequence deduplication before mutating state
-	var existingPS *producerState
-	if req.ProducerID != "" {
-		if ps, ok := b.producers[req.ProducerID]; ok {
-			if req.ProducerEpoch < ps.epoch {
+	// Fast single-item path avoids staging maps completely.
+	if len(wave) == 1 {
+		t := wave[0]
+		if t.ctx != nil {
+			if cErr := t.ctx.Err(); cErr != nil {
 				b.mu.Unlock()
-				return PublishAck{}, ErrFencedProducerEpoch
+				t.err = cErr
+				return
 			}
-			if req.ProducerEpoch == ps.epoch && req.SequenceNumber > 0 && ps.seenSeq != nil {
-				if prevAck, dup := ps.seenSeq[req.SequenceNumber]; dup {
+		}
+		req := t.req
+		topicName := strings.TrimSpace(req.Topic)
+		if topicName == "" {
+			b.mu.Unlock()
+			t.err = errors.New("stream: topic is required")
+			return
+		}
+		recBytes := recordPayloadBytes(req.Key, req.Value, req.Headers)
+		if b.opts.MaxRecordBytes > 0 && recBytes > b.opts.MaxRecordBytes {
+			b.mu.Unlock()
+			b.rejectedRecordsTotal.Add(1)
+			t.err = ErrRecordTooLarge
+			return
+		}
+
+		_, topicExisted := b.topics[topicName]
+		numParts := b.opts.DefaultPartitions
+		var top *Topic
+		if topicExisted {
+			top = b.topics[topicName]
+			numParts = len(top.Partitions)
+		}
+
+		var existingPS *producerState
+		if req.ProducerID != "" {
+			if ps, ok := b.producers[req.ProducerID]; ok {
+				if req.ProducerEpoch < ps.epoch {
 					b.mu.Unlock()
+					t.err = ErrFencedProducerEpoch
+					return
+				}
+				if req.ProducerEpoch == ps.epoch && req.SequenceNumber > 0 && ps.seenSeq != nil {
+					if prevAck, dup := ps.seenSeq[req.SequenceNumber]; dup {
+						b.mu.Unlock()
+						b.deduplicatedTotal.Add(1)
+						prevAck.Deduplicated = true
+						t.ack = prevAck
+						return
+					}
+				}
+				existingPS = ps
+			}
+		}
+
+		txStatus := TxStatusNone
+		var activeTx *activeTransaction
+		if req.TransactionID != "" {
+			tx, ok := b.transactions[req.TransactionID]
+			if !ok || tx.status != TxStatusInFlight {
+				b.mu.Unlock()
+				t.err = ErrTransactionNotFound
+				return
+			}
+			if req.ProducerID != "" && tx.producerID != req.ProducerID {
+				b.mu.Unlock()
+				t.err = ErrFencedProducerEpoch
+				return
+			}
+			activeTx = tx
+			txStatus = TxStatusInFlight
+		}
+
+		partIdx := 0
+		if req.Partition != nil {
+			partIdx = *req.Partition
+			if partIdx < 0 || partIdx >= numParts {
+				b.mu.Unlock()
+				t.err = ErrPartitionOutOfRange
+				return
+			}
+		} else if req.Key != "" {
+			partIdx = fnvPartition(req.Key, numParts)
+		} else if top != nil {
+			partIdx = int(top.rrCounter.Add(1)-1) % numParts
+		}
+
+		var part *Partition
+		var curCount int
+		var curBytes int64
+		var offset int64
+		if top != nil {
+			part = top.Partitions[partIdx]
+			curCount = len(part.records)
+			curBytes = part.Bytes
+			offset = part.NextOffset
+		}
+
+		if b.opts.MaxPartitionBytes > 0 && int64(recBytes) > b.opts.MaxPartitionBytes {
+			b.mu.Unlock()
+			b.rejectedRecordsTotal.Add(1)
+			t.err = ErrPartitionFull
+			return
+		}
+		dropCount := 0
+		if b.opts.MaxPartitionRecords > 0 && curCount >= b.opts.MaxPartitionRecords {
+			dropCount = curCount - b.opts.MaxPartitionRecords + 1
+		}
+		if part != nil && b.opts.MaxPartitionBytes > 0 && curBytes+int64(recBytes) > b.opts.MaxPartitionBytes && curCount > 0 {
+			var freed int64
+			idx := 0
+			for idx < curCount && (curBytes-freed+int64(recBytes)) > b.opts.MaxPartitionBytes {
+				freed += int64(recordPayloadBytes(part.records[idx].Key, part.records[idx].Value, part.records[idx].Headers))
+				idx++
+			}
+			if idx > dropCount {
+				dropCount = idx
+			}
+		}
+		if dropCount > 0 && b.opts.OverflowPolicy != OverflowDropOldest {
+			b.mu.Unlock()
+			b.rejectedRecordsTotal.Add(1)
+			t.err = ErrPartitionFull
+			return
+		}
+
+		rec := buildClonedPublishRecord(topicName, partIdx, offset, req, txStatus, nowUTC)
+
+		if b.wal != nil {
+			walBuf := streamWALBufPool.Get().(*bytes.Buffer)
+			walBuf.Reset()
+			var frameCount int64
+			if !topicExisted {
+				ctRaw, _ := json.Marshal(walCreateTopicPayload{Name: topicName, NumPartitions: numParts})
+				appendStreamFrameToBuf(walBuf, walKindCreateTopic, ctRaw)
+				frameCount++
+			}
+			pubPayload := encodePublishBinPayload(rec, dropCount)
+			if uint32(len(pubPayload)) > b.wal.maxFrameBytes {
+				streamWALBufPool.Put(walBuf)
+				b.mu.Unlock()
+				t.err = fmt.Errorf("%w: frame size %d exceeds max %d", ErrRecordTooLarge, len(pubPayload), b.wal.maxFrameBytes)
+				return
+			}
+			appendStreamFrameToBuf(walBuf, walKindPublishBin, pubPayload)
+			frameCount++
+
+			wErr := b.wal.appendRawFrames(walBuf.Bytes(), frameCount, 1)
+			streamWALBufPool.Put(walBuf)
+			if wErr != nil {
+				b.mu.Unlock()
+				t.err = wErr
+				return
+			}
+		}
+
+		if top == nil {
+			top = b.ensureTopicLocked(topicName, numParts)
+			part = top.Partitions[partIdx]
+		}
+		if dropCount > 0 {
+			part.dropHeadRecords(dropCount)
+			b.droppedOldestTotal.Add(int64(dropCount))
+		}
+		if len(part.records) == 0 {
+			part.BaseOffset = offset
+			part.sparse = false
+		}
+		part.records = append(part.records, rec)
+		part.NextOffset = offset + 1
+		part.Bytes += int64(recBytes)
+
+		ack := PublishAck{
+			Topic:         topicName,
+			Partition:     partIdx,
+			Offset:        offset,
+			TransactionID: req.TransactionID,
+		}
+		b.commitProducerSeqLocked(req, existingPS, ack)
+		if activeTx != nil {
+			activeTx.records = append(activeTx.records, txPendingRef{
+				topic:     topicName,
+				partition: partIdx,
+				offset:    offset,
+			})
+		}
+		b.publishedTotal.Add(1)
+		b.signalWaitersLocked()
+		hook := b.onAppend
+		b.mu.Unlock()
+
+		t.ack = ack
+		if hook != nil && txStatus == TxStatusNone {
+			hook(rec)
+		}
+		return
+	}
+
+	// Multi-item batch path: stage offsets & WAL frames without mutating broker state until WAL sync succeeds!
+	type partKey struct {
+		topic string
+		part  int
+	}
+	type seqKey struct {
+		prod  string
+		epoch uint64
+		seq   uint64
+	}
+
+	stagedTopics := make(map[string]int)
+	stagedRR := make(map[string]uint64)
+	stagedParts := make(map[partKey]*stagedPartitionState)
+	stagedEpochs := make(map[string]uint64)
+	stagedSeqs := make(map[seqKey]PublishAck)
+	stagedOps := make([]stagedPublishOp, 0, len(wave))
+
+	var walBuf *bytes.Buffer
+	var frameCount int64
+	if b.wal != nil {
+		walBuf = streamWALBufPool.Get().(*bytes.Buffer)
+		walBuf.Reset()
+		defer streamWALBufPool.Put(walBuf)
+	}
+
+	for _, t := range wave {
+		if t.ctx != nil {
+			if cErr := t.ctx.Err(); cErr != nil {
+				t.err = cErr
+				continue
+			}
+		}
+		req := t.req
+		topicName := strings.TrimSpace(req.Topic)
+		if topicName == "" {
+			t.err = errors.New("stream: topic is required")
+			continue
+		}
+		recBytes := recordPayloadBytes(req.Key, req.Value, req.Headers)
+		if b.opts.MaxRecordBytes > 0 && recBytes > b.opts.MaxRecordBytes {
+			b.rejectedRecordsTotal.Add(1)
+			t.err = ErrRecordTooLarge
+			continue
+		}
+
+		top, topicExisted := b.topics[topicName]
+		numParts := b.opts.DefaultPartitions
+		newTopic := false
+		if topicExisted {
+			numParts = len(top.Partitions)
+		} else if sp, seenNew := stagedTopics[topicName]; seenNew {
+			numParts = sp
+		} else {
+			newTopic = true
+		}
+
+		if req.ProducerID != "" {
+			curEpoch := uint64(0)
+			hasEpoch := false
+			if stEp, ok := stagedEpochs[req.ProducerID]; ok {
+				curEpoch = stEp
+				hasEpoch = true
+			} else if ps, ok := b.producers[req.ProducerID]; ok {
+				curEpoch = ps.epoch
+				hasEpoch = true
+			}
+			if hasEpoch && req.ProducerEpoch < curEpoch {
+				t.err = ErrFencedProducerEpoch
+				continue
+			}
+			if req.SequenceNumber > 0 {
+				sk := seqKey{prod: req.ProducerID, epoch: req.ProducerEpoch, seq: req.SequenceNumber}
+				if prevAck, dup := stagedSeqs[sk]; dup {
 					b.deduplicatedTotal.Add(1)
 					prevAck.Deduplicated = true
-					return prevAck, nil
+					t.ack = prevAck
+					continue
+				}
+				if ps, ok := b.producers[req.ProducerID]; ok && ps.epoch == req.ProducerEpoch && ps.seenSeq != nil {
+					if prevAck, dup := ps.seenSeq[req.SequenceNumber]; dup {
+						b.deduplicatedTotal.Add(1)
+						prevAck.Deduplicated = true
+						t.ack = prevAck
+						continue
+					}
 				}
 			}
-			existingPS = ps
 		}
+
+		txStatus := TxStatusNone
+		var activeTx *activeTransaction
+		if req.TransactionID != "" {
+			tx, ok := b.transactions[req.TransactionID]
+			if !ok || tx.status != TxStatusInFlight {
+				t.err = ErrTransactionNotFound
+				continue
+			}
+			if req.ProducerID != "" && tx.producerID != req.ProducerID {
+				t.err = ErrFencedProducerEpoch
+				continue
+			}
+			activeTx = tx
+			txStatus = TxStatusInFlight
+		}
+
+		partIdx := 0
+		if req.Partition != nil {
+			partIdx = *req.Partition
+			if partIdx < 0 || partIdx >= numParts {
+				t.err = ErrPartitionOutOfRange
+				continue
+			}
+		} else if req.Key != "" {
+			partIdx = fnvPartition(req.Key, numParts)
+		} else if top != nil {
+			partIdx = int(top.rrCounter.Add(1)-1) % numParts
+		} else {
+			rr := stagedRR[topicName]
+			stagedRR[topicName] = rr + 1
+			partIdx = int(rr) % numParts
+		}
+
+		if b.opts.MaxPartitionBytes > 0 && int64(recBytes) > b.opts.MaxPartitionBytes {
+			b.rejectedRecordsTotal.Add(1)
+			t.err = ErrPartitionFull
+			continue
+		}
+
+		pk := partKey{topic: topicName, part: partIdx}
+		spState, hasSP := stagedParts[pk]
+		if !hasSP {
+			spState = &stagedPartitionState{}
+			if top != nil {
+				p := top.Partitions[partIdx]
+				spState.recCount = len(p.records)
+				spState.bytes = p.Bytes
+				spState.nextOffset = p.NextOffset
+			}
+			stagedParts[pk] = spState
+		}
+
+		recAt := func(logicalIdx int) Record {
+			actual := spState.headIdx + logicalIdx
+			var baseLen int
+			if top != nil {
+				baseLen = len(top.Partitions[partIdx].records)
+			}
+			if actual < baseLen {
+				return top.Partitions[partIdx].records[actual]
+			}
+			return spState.pending[actual-baseLen]
+		}
+
+		dropCount := 0
+		if b.opts.MaxPartitionRecords > 0 && spState.recCount >= b.opts.MaxPartitionRecords {
+			dropCount = spState.recCount - b.opts.MaxPartitionRecords + 1
+		}
+		if b.opts.MaxPartitionBytes > 0 && spState.bytes+int64(recBytes) > b.opts.MaxPartitionBytes && spState.recCount > 0 {
+			var freed int64
+			idx := 0
+			for idx < spState.recCount && (spState.bytes-freed+int64(recBytes)) > b.opts.MaxPartitionBytes {
+				rOld := recAt(idx)
+				freed += int64(recordPayloadBytes(rOld.Key, rOld.Value, rOld.Headers))
+				idx++
+			}
+			if idx > dropCount {
+				dropCount = idx
+			}
+		}
+		if dropCount > 0 && b.opts.OverflowPolicy != OverflowDropOldest {
+			b.rejectedRecordsTotal.Add(1)
+			t.err = ErrPartitionFull
+			continue
+		}
+
+		offset := spState.nextOffset
+		rec := buildClonedPublishRecord(topicName, partIdx, offset, req, txStatus, nowUTC)
+
+		if walBuf != nil {
+			pubPayload := encodePublishBinPayload(rec, dropCount)
+			if uint32(len(pubPayload)) > b.wal.maxFrameBytes {
+				t.err = fmt.Errorf("%w: frame size %d exceeds max %d", ErrRecordTooLarge, len(pubPayload), b.wal.maxFrameBytes)
+				continue
+			}
+			if newTopic {
+				ctRaw, _ := json.Marshal(walCreateTopicPayload{Name: topicName, NumPartitions: numParts})
+				appendStreamFrameToBuf(walBuf, walKindCreateTopic, ctRaw)
+				frameCount++
+			}
+			appendStreamFrameToBuf(walBuf, walKindPublishBin, pubPayload)
+			frameCount++
+		}
+
+		if newTopic {
+			stagedTopics[topicName] = numParts
+		}
+		if dropCount > 0 {
+			var removedBytes int64
+			for d := 0; d < dropCount; d++ {
+				rOld := recAt(d)
+				removedBytes += int64(recordPayloadBytes(rOld.Key, rOld.Value, rOld.Headers))
+			}
+			spState.headIdx += dropCount
+			spState.recCount -= dropCount
+			spState.bytes -= removedBytes
+			if spState.bytes < 0 {
+				spState.bytes = 0
+			}
+		}
+		spState.pending = append(spState.pending, rec)
+		spState.recCount++
+		spState.bytes += int64(recBytes)
+		spState.nextOffset = offset + 1
+
+		ack := PublishAck{
+			Topic:         topicName,
+			Partition:     partIdx,
+			Offset:        offset,
+			TransactionID: req.TransactionID,
+		}
+		if req.ProducerID != "" {
+			stagedEpochs[req.ProducerID] = req.ProducerEpoch
+			if req.SequenceNumber > 0 {
+				stagedSeqs[seqKey{prod: req.ProducerID, epoch: req.ProducerEpoch, seq: req.SequenceNumber}] = ack
+			}
+		}
+
+		stagedOps = append(stagedOps, stagedPublishOp{
+			ticket:    t,
+			topicName: topicName,
+			newTopic:  newTopic,
+			numParts:  numParts,
+			partIdx:   partIdx,
+			dropCount: dropCount,
+			recBytes:  recBytes,
+			rec:       rec,
+			ack:       ack,
+			activeTx:  activeTx,
+		})
 	}
 
-	// 2. Verify active transaction if TransactionID is set
-	txStatus := TxStatusNone
-	var activeTx *activeTransaction
-	if req.TransactionID != "" {
-		tx, ok := b.transactions[req.TransactionID]
-		if !ok || tx.status != TxStatusInFlight {
-			b.mu.Unlock()
-			return PublishAck{}, ErrTransactionNotFound
-		}
-		if req.ProducerID != "" && tx.producerID != req.ProducerID {
-			b.mu.Unlock()
-			return PublishAck{}, ErrFencedProducerEpoch
-		}
-		activeTx = tx
-		txStatus = TxStatusInFlight
-	}
-
-	// 3. Choose partition
-	partIdx := 0
-	if req.Partition != nil {
-		partIdx = *req.Partition
-		if partIdx < 0 || partIdx >= len(t.Partitions) {
-			b.mu.Unlock()
-			return PublishAck{}, ErrPartitionOutOfRange
-		}
-	} else if req.Key != "" {
-		h := fnv.New32a()
-		_, _ = h.Write([]byte(req.Key))
-		partIdx = int(h.Sum32()) % len(t.Partitions)
-	} else {
-		partIdx = int(t.rrCounter.Add(1)-1) % len(t.Partitions)
-	}
-
-	part := t.Partitions[partIdx]
-
-	// 4. Enforce partition capacity & overflow policy
-	dropCount := 0
-	if b.opts.MaxPartitionRecords > 0 && len(part.records) >= b.opts.MaxPartitionRecords {
-		needed := len(part.records) - b.opts.MaxPartitionRecords + 1
-		if needed > dropCount {
-			dropCount = needed
-		}
-	}
-	if b.opts.MaxPartitionBytes > 0 && part.Bytes+int64(recBytes) > b.opts.MaxPartitionBytes && len(part.records) > 0 {
-		var freed int64
-		idx := 0
-		for idx < len(part.records) && (part.Bytes-freed+int64(recBytes)) > b.opts.MaxPartitionBytes {
-			freed += int64(recordPayloadBytes(part.records[idx].Key, part.records[idx].Value, part.records[idx].Headers))
-			idx++
-		}
-		if idx > dropCount {
-			dropCount = idx
-		}
-	}
-	if b.opts.MaxPartitionBytes > 0 && int64(recBytes) > b.opts.MaxPartitionBytes {
+	if len(stagedOps) == 0 {
 		b.mu.Unlock()
-		b.rejectedRecordsTotal.Add(1)
-		return PublishAck{}, ErrPartitionFull
-	}
-	if dropCount > 0 && b.opts.OverflowPolicy != OverflowDropOldest {
-		b.mu.Unlock()
-		b.rejectedRecordsTotal.Add(1)
-		return PublishAck{}, ErrPartitionFull
+		return
 	}
 
-	offset := part.NextOffset
+	if b.wal != nil {
+		if wErr := b.wal.appendRawFrames(walBuf.Bytes(), frameCount, len(stagedOps)); wErr != nil {
+			b.mu.Unlock()
+			for i := range stagedOps {
+				stagedOps[i].ticket.err = wErr
+			}
+			return
+		}
+	}
+
+	// Durable WAL sync succeeded: commit all staged publishes to in-memory broker state atomically!
+	var notifyHooks []Record
+	hook := b.onAppend
+	for i := range stagedOps {
+		op := &stagedOps[i]
+		top := b.ensureTopicLocked(op.topicName, op.numParts)
+		part := top.Partitions[op.partIdx]
+		if op.dropCount > 0 {
+			part.dropHeadRecords(op.dropCount)
+			b.droppedOldestTotal.Add(int64(op.dropCount))
+		}
+		if len(part.records) == 0 {
+			part.BaseOffset = op.rec.Offset
+			part.sparse = false
+		}
+		part.records = append(part.records, op.rec)
+		part.NextOffset = op.rec.Offset + 1
+		part.Bytes += int64(op.recBytes)
+
+		var existingPS *producerState
+		if op.ticket.req.ProducerID != "" {
+			existingPS = b.producers[op.ticket.req.ProducerID]
+		}
+		b.commitProducerSeqLocked(op.ticket.req, existingPS, op.ack)
+
+		if op.activeTx != nil {
+			op.activeTx.records = append(op.activeTx.records, txPendingRef{
+				topic:     op.topicName,
+				partition: op.partIdx,
+				offset:    op.rec.Offset,
+			})
+		}
+		op.ticket.ack = op.ack
+		if hook != nil && op.rec.TxStatus == TxStatusNone {
+			notifyHooks = append(notifyHooks, op.rec)
+		}
+	}
+
+	b.publishedTotal.Add(int64(len(stagedOps)))
+	b.signalWaitersLocked()
+	b.mu.Unlock()
+
+	if hook != nil {
+		for i := range notifyHooks {
+			hook(notifyHooks[i])
+		}
+	}
+}
+
+func buildClonedPublishRecord(topicName string, partIdx int, offset int64, req PublishRequest, txStatus TxStatus, nowUTC time.Time) Record {
 	var hdrs map[string]string
 	if len(req.Headers) > 0 {
 		hdrs = make(map[string]string, len(req.Headers))
@@ -876,92 +1514,40 @@ func (b *Broker) Publish(req PublishRequest) (PublishAck, error) {
 	if len(req.Value) > 0 {
 		valCopy = make([]byte, len(req.Value))
 		copy(valCopy, req.Value)
+	} else if req.Value != nil {
+		valCopy = []byte{}
 	}
-	rec := Record{
+	return Record{
 		Topic:          topicName,
 		Partition:      partIdx,
 		Offset:         offset,
 		Key:            req.Key,
 		Value:          valCopy,
 		Headers:        hdrs,
-		Timestamp:      time.Now().UTC(),
+		Timestamp:      nowUTC,
 		ProducerID:     req.ProducerID,
 		ProducerEpoch:  req.ProducerEpoch,
 		SequenceNumber: req.SequenceNumber,
 		TransactionID:  req.TransactionID,
 		TxStatus:       txStatus,
 	}
+}
 
-	// 5. Persist to WAL before acknowledging
-	if b.wal != nil {
-		if !topicExisted {
-			if err := b.wal.appendEvent(walKindCreateTopic, walCreateTopicPayload{
-				Name:          topicName,
-				NumPartitions: len(t.Partitions),
-			}); err != nil {
-				delete(b.topics, topicName)
-				b.mu.Unlock()
-				return PublishAck{}, err
-			}
-		}
-		if err := b.wal.appendEvent(walKindPublish, walPublishPayload{
-			Record:     rec,
-			DroppedOld: dropCount,
-		}); err != nil {
-			b.mu.Unlock()
-			return PublishAck{}, err
+func (b *Broker) commitProducerSeqLocked(req PublishRequest, existingPS *producerState, ack PublishAck) {
+	if req.ProducerID == "" {
+		return
+	}
+	if existingPS == nil {
+		existingPS = &producerState{epoch: req.ProducerEpoch}
+		b.producers[req.ProducerID] = existingPS
+	} else if req.ProducerEpoch > existingPS.epoch {
+		existingPS.resetEpoch(req.ProducerEpoch)
+	}
+	if req.SequenceNumber > 0 {
+		if existingPS.recordSeq(req.SequenceNumber, ack, b.opts.MaxProducerSequenceWindow) {
+			b.evictedProducerSeqsTotal.Add(1)
 		}
 	}
-
-	// 6. Commit in-memory state
-	if dropCount > 0 {
-		part.dropHeadRecords(dropCount)
-		b.droppedOldestTotal.Add(int64(dropCount))
-	}
-	if len(part.records) == 0 {
-		part.BaseOffset = offset
-		part.sparse = false
-	}
-	part.records = append(part.records, rec)
-	part.NextOffset = offset + 1
-	part.Bytes += int64(recBytes)
-
-	ack := PublishAck{
-		Topic:         topicName,
-		Partition:     partIdx,
-		Offset:        offset,
-		TransactionID: req.TransactionID,
-	}
-	if req.ProducerID != "" {
-		if existingPS == nil {
-			existingPS = &producerState{epoch: req.ProducerEpoch}
-			b.producers[req.ProducerID] = existingPS
-		} else if req.ProducerEpoch > existingPS.epoch {
-			existingPS.resetEpoch(req.ProducerEpoch)
-		}
-		if req.SequenceNumber > 0 {
-			if existingPS.recordSeq(req.SequenceNumber, ack, b.opts.MaxProducerSequenceWindow) {
-				b.evictedProducerSeqsTotal.Add(1)
-			}
-		}
-	}
-	if activeTx != nil {
-		activeTx.records = append(activeTx.records, txPendingRef{
-			topic:     topicName,
-			partition: partIdx,
-			offset:    offset,
-		})
-	}
-
-	b.publishedTotal.Add(1)
-	b.signalWaitersLocked()
-	hook := b.onAppend
-	b.mu.Unlock()
-
-	if hook != nil && txStatus == TxStatusNone {
-		hook(rec)
-	}
-	return ack, nil
 }
 
 // CommitTransaction atomically marks all records in txID as committed.
@@ -1945,10 +2531,18 @@ func (b *Broker) applyWALFrameLocked(kind byte, payload []byte) error {
 			startedAt:  ev.StartedAt,
 		}
 
-	case walKindPublish:
+	case walKindPublish, walKindPublishBin:
 		var ev walPublishPayload
-		if err := json.Unmarshal(payload, &ev); err != nil {
-			return err
+		if kind == walKindPublishBin {
+			var err error
+			ev, err = decodePublishBinPayload(payload)
+			if err != nil {
+				return err
+			}
+		} else {
+			if err := json.Unmarshal(payload, &ev); err != nil {
+				return err
+			}
 		}
 		rec := ev.Record
 		minParts := b.opts.DefaultPartitions

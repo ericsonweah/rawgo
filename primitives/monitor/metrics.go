@@ -47,12 +47,85 @@ var defaultSensitiveKeyFragments = []string{
 	"credit_card",
 }
 
-// IsSensitiveKey reports whether key matches a known credential, token, or secret identifier.
-func IsSensitiveKey(key string, extraFragments ...string) bool {
-	lower := strings.ToLower(strings.TrimSpace(key))
-	if lower == "" {
+func isPureASCIIMon(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func containsASCIIFoldMon(haystack, needleLower string) bool {
+	n := len(needleLower)
+	if n == 0 {
+		return true
+	}
+	if len(haystack) < n {
 		return false
 	}
+	first := needleLower[0]
+	limit := len(haystack) - n
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			hc := haystack[i+j]
+			if hc >= 'A' && hc <= 'Z' {
+				hc += 'a' - 'A'
+			}
+			if hc != needleLower[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPrefixASCIIFoldMon(s, prefixLower string) bool {
+	if len(s) < len(prefixLower) {
+		return false
+	}
+	for i := 0; i < len(prefixLower); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != prefixLower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// IsSensitiveKey reports whether key matches a known credential, token, or secret identifier.
+func IsSensitiveKey(key string, extraFragments ...string) bool {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return false
+	}
+	if len(extraFragments) == 0 && isPureASCIIMon(trimmed) {
+		if len(trimmed) < 3 {
+			return false
+		}
+		for _, frag := range defaultSensitiveKeyFragments {
+			if containsASCIIFoldMon(trimmed, frag) {
+				return true
+			}
+		}
+		return false
+	}
+	lower := strings.ToLower(trimmed)
 	for _, frag := range defaultSensitiveKeyFragments {
 		if strings.Contains(lower, frag) {
 			return true
@@ -92,8 +165,10 @@ func RedactMap(attrs map[string]string, extraFragments ...string) map[string]str
 
 func looksLikeSecretValue(v string) bool {
 	trimmed := strings.TrimSpace(v)
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "bearer ") || strings.HasPrefix(lower, "basic ") {
+	if len(trimmed) < 6 {
+		return false
+	}
+	if hasPrefixASCIIFoldMon(trimmed, "bearer ") || hasPrefixASCIIFoldMon(trimmed, "basic ") {
 		return true
 	}
 	if strings.HasPrefix(trimmed, "eyJ") && strings.Count(trimmed, ".") == 2 {
@@ -437,8 +512,18 @@ func (r *MetricsRegistry) Counter(name string, labels ...Labels) *Counter {
 	if len(labels) > 0 {
 		rawLabels = labels[0]
 	}
+	if len(rawLabels) <= 8 {
+		var pairStack [8]sanitizedLabelPair
+		pairs := r.extractSortedPairs(pairStack[:0], rawLabels)
+		var keyStack [256]byte
+		keyBytes := appendCanonicalLabelKey(keyStack[:0], pairs)
+		return r.counterFromPairs(cleanName, keyBytes, pairs)
+	}
 	sKey, cleanLabels := r.canonicalizeLabels(rawLabels)
+	return r.counterSlow(cleanName, sKey, cleanLabels)
+}
 
+func (r *MetricsRegistry) counterSlow(cleanName, sKey string, cleanLabels map[string]string) *Counter {
 	r.mu.RLock()
 	if bySeries, ok := r.counters[cleanName]; ok {
 		if c, exists := bySeries[sKey]; exists {
@@ -478,6 +563,80 @@ func (r *MetricsRegistry) Counter(name string, labels ...Labels) *Counter {
 	return c
 }
 
+func (r *MetricsRegistry) counterFromPairs(cleanName string, keyBytes []byte, pairs []sanitizedLabelPair) *Counter {
+	r.mu.RLock()
+	if bySeries, ok := r.counters[cleanName]; ok {
+		if c, exists := bySeries[string(keyBytes)]; exists {
+			r.mu.RUnlock()
+			return c
+		}
+	}
+	r.mu.RUnlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	bySeries, ok := r.counters[cleanName]
+	if !ok {
+		bySeries = make(map[string]*Counter)
+		r.counters[cleanName] = bySeries
+	}
+	if c, exists := bySeries[string(keyBytes)]; exists {
+		return c
+	}
+
+	if len(bySeries) >= r.cfg.MaxSeriesPerMetric || r.totalSeries >= r.cfg.MaxTotalSeries {
+		r.cardinalityOverflows.Add(1)
+		overflowKey := `__overflow__="true"`
+		if c, exists := bySeries[overflowKey]; exists {
+			return c
+		}
+		c := &Counter{labels: map[string]string{"__overflow__": "true"}}
+		bySeries[overflowKey] = c
+		r.totalSeries++
+		return c
+	}
+
+	sKey := string(keyBytes)
+	c := &Counter{labels: pairsToLabelMap(pairs)}
+	bySeries[sKey] = c
+	r.totalSeries++
+	return c
+}
+
+// Counter2 retrieves or creates a 2-label dimensional Counter without allocating a Labels map on warm hits.
+func (r *MetricsRegistry) Counter2(name, k1, v1, k2, v2 string) *Counter {
+	cleanName := sanitizeIdentifier(name)
+	if cleanName == "" {
+		cleanName = "unnamed_counter"
+	}
+	var pairStack [2]sanitizedLabelPair
+	pairs := pairStack[:0]
+	pairs = r.appendSanitizedPair(pairs, k1, v1)
+	pairs = r.appendSanitizedPair(pairs, k2, v2)
+	pairs = sortAndDedupPairs(pairs)
+	var keyStack [256]byte
+	keyBytes := appendCanonicalLabelKey(keyStack[:0], pairs)
+	return r.counterFromPairs(cleanName, keyBytes, pairs)
+}
+
+// Counter3 retrieves or creates a 3-label dimensional Counter without allocating a Labels map on warm hits.
+func (r *MetricsRegistry) Counter3(name, k1, v1, k2, v2, k3, v3 string) *Counter {
+	cleanName := sanitizeIdentifier(name)
+	if cleanName == "" {
+		cleanName = "unnamed_counter"
+	}
+	var pairStack [3]sanitizedLabelPair
+	pairs := pairStack[:0]
+	pairs = r.appendSanitizedPair(pairs, k1, v1)
+	pairs = r.appendSanitizedPair(pairs, k2, v2)
+	pairs = r.appendSanitizedPair(pairs, k3, v3)
+	pairs = sortAndDedupPairs(pairs)
+	var keyStack [256]byte
+	keyBytes := appendCanonicalLabelKey(keyStack[:0], pairs)
+	return r.counterFromPairs(cleanName, keyBytes, pairs)
+}
+
 // Gauge retrieves or creates an unlabeled Gauge, or a dimensional Gauge when labels are provided.
 func (r *MetricsRegistry) Gauge(name string, labels ...Labels) *Gauge {
 	cleanName := sanitizeIdentifier(name)
@@ -488,8 +647,18 @@ func (r *MetricsRegistry) Gauge(name string, labels ...Labels) *Gauge {
 	if len(labels) > 0 {
 		rawLabels = labels[0]
 	}
+	if len(rawLabels) <= 8 {
+		var pairStack [8]sanitizedLabelPair
+		pairs := r.extractSortedPairs(pairStack[:0], rawLabels)
+		var keyStack [256]byte
+		keyBytes := appendCanonicalLabelKey(keyStack[:0], pairs)
+		return r.gaugeFromPairs(cleanName, keyBytes, pairs)
+	}
 	sKey, cleanLabels := r.canonicalizeLabels(rawLabels)
+	return r.gaugeSlow(cleanName, sKey, cleanLabels)
+}
 
+func (r *MetricsRegistry) gaugeSlow(cleanName, sKey string, cleanLabels map[string]string) *Gauge {
 	r.mu.RLock()
 	if bySeries, ok := r.gauges[cleanName]; ok {
 		if g, exists := bySeries[sKey]; exists {
@@ -529,14 +698,78 @@ func (r *MetricsRegistry) Gauge(name string, labels ...Labels) *Gauge {
 	return g
 }
 
+func (r *MetricsRegistry) gaugeFromPairs(cleanName string, keyBytes []byte, pairs []sanitizedLabelPair) *Gauge {
+	r.mu.RLock()
+	if bySeries, ok := r.gauges[cleanName]; ok {
+		if g, exists := bySeries[string(keyBytes)]; exists {
+			r.mu.RUnlock()
+			return g
+		}
+	}
+	r.mu.RUnlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	bySeries, ok := r.gauges[cleanName]
+	if !ok {
+		bySeries = make(map[string]*Gauge)
+		r.gauges[cleanName] = bySeries
+	}
+	if g, exists := bySeries[string(keyBytes)]; exists {
+		return g
+	}
+
+	if len(bySeries) >= r.cfg.MaxSeriesPerMetric || r.totalSeries >= r.cfg.MaxTotalSeries {
+		r.cardinalityOverflows.Add(1)
+		overflowKey := `__overflow__="true"`
+		if g, exists := bySeries[overflowKey]; exists {
+			return g
+		}
+		g := &Gauge{labels: map[string]string{"__overflow__": "true"}}
+		bySeries[overflowKey] = g
+		r.totalSeries++
+		return g
+	}
+
+	sKey := string(keyBytes)
+	g := &Gauge{labels: pairsToLabelMap(pairs)}
+	bySeries[sKey] = g
+	r.totalSeries++
+	return g
+}
+
+// Gauge1 retrieves or creates a 1-label dimensional Gauge without allocating a Labels map on warm hits.
+func (r *MetricsRegistry) Gauge1(name, k1, v1 string) *Gauge {
+	cleanName := sanitizeIdentifier(name)
+	if cleanName == "" {
+		cleanName = "unnamed_gauge"
+	}
+	var pairStack [1]sanitizedLabelPair
+	pairs := r.appendSanitizedPair(pairStack[:0], k1, v1)
+	var keyStack [256]byte
+	keyBytes := appendCanonicalLabelKey(keyStack[:0], pairs)
+	return r.gaugeFromPairs(cleanName, keyBytes, pairs)
+}
+
 // Histogram retrieves or creates an unlabeled or dimensional Histogram.
 func (r *MetricsRegistry) Histogram(name string, labels Labels, bounds ...float64) *Histogram {
 	cleanName := sanitizeIdentifier(name)
 	if cleanName == "" {
 		cleanName = "unnamed_histogram"
 	}
+	if len(labels) <= 8 {
+		var pairStack [8]sanitizedLabelPair
+		pairs := r.extractSortedPairs(pairStack[:0], labels)
+		var keyStack [256]byte
+		keyBytes := appendCanonicalLabelKey(keyStack[:0], pairs)
+		return r.histogramFromPairs(cleanName, keyBytes, pairs, bounds)
+	}
 	sKey, cleanLabels := r.canonicalizeLabels(labels)
+	return r.histogramSlow(cleanName, sKey, cleanLabels, bounds)
+}
 
+func (r *MetricsRegistry) histogramSlow(cleanName, sKey string, cleanLabels map[string]string, bounds []float64) *Histogram {
 	r.mu.RLock()
 	if bySeries, ok := r.histograms[cleanName]; ok {
 		if h, exists := bySeries[sKey]; exists {
@@ -579,6 +812,68 @@ func (r *MetricsRegistry) Histogram(name string, labels Labels, bounds ...float6
 	bySeries[sKey] = h
 	r.totalSeries++
 	return h
+}
+
+func (r *MetricsRegistry) histogramFromPairs(cleanName string, keyBytes []byte, pairs []sanitizedLabelPair, bounds []float64) *Histogram {
+	r.mu.RLock()
+	if bySeries, ok := r.histograms[cleanName]; ok {
+		if h, exists := bySeries[string(keyBytes)]; exists {
+			r.mu.RUnlock()
+			return h
+		}
+	}
+	r.mu.RUnlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	bySeries, ok := r.histograms[cleanName]
+	if !ok {
+		bySeries = make(map[string]*Histogram)
+		r.histograms[cleanName] = bySeries
+	}
+	if h, exists := bySeries[string(keyBytes)]; exists {
+		return h
+	}
+
+	useBounds := bounds
+	if len(useBounds) == 0 {
+		useBounds = r.cfg.DefaultBuckets
+	}
+
+	if len(bySeries) >= r.cfg.MaxSeriesPerMetric || r.totalSeries >= r.cfg.MaxTotalSeries {
+		r.cardinalityOverflows.Add(1)
+		overflowKey := `__overflow__="true"`
+		if h, exists := bySeries[overflowKey]; exists {
+			return h
+		}
+		h := newHistogram(useBounds, map[string]string{"__overflow__": "true"})
+		bySeries[overflowKey] = h
+		r.totalSeries++
+		return h
+	}
+
+	sKey := string(keyBytes)
+	h := newHistogram(useBounds, pairsToLabelMap(pairs))
+	bySeries[sKey] = h
+	r.totalSeries++
+	return h
+}
+
+// Histogram2 retrieves or creates a 2-label dimensional Histogram without allocating a Labels map on warm hits.
+func (r *MetricsRegistry) Histogram2(name, k1, v1, k2, v2 string, bounds ...float64) *Histogram {
+	cleanName := sanitizeIdentifier(name)
+	if cleanName == "" {
+		cleanName = "unnamed_histogram"
+	}
+	var pairStack [2]sanitizedLabelPair
+	pairs := pairStack[:0]
+	pairs = r.appendSanitizedPair(pairs, k1, v1)
+	pairs = r.appendSanitizedPair(pairs, k2, v2)
+	pairs = sortAndDedupPairs(pairs)
+	var keyStack [256]byte
+	keyBytes := appendCanonicalLabelKey(keyStack[:0], pairs)
+	return r.histogramFromPairs(cleanName, keyBytes, pairs, bounds)
 }
 
 // CardinalityOverflowCount returns the total number of metric series acquisitions that were redirected
@@ -751,6 +1046,119 @@ func (r *MetricsRegistry) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(r.Snapshot())
 	})
+}
+
+type sanitizedLabelPair struct {
+	cleanKey string
+	val      string
+}
+
+func (r *MetricsRegistry) appendSanitizedPair(dst []sanitizedLabelPair, rawKey, rawVal string) []sanitizedLabelPair {
+	cleanKey := sanitizeIdentifier(rawKey)
+	if cleanKey == "" {
+		return dst
+	}
+	val := rawVal
+	if IsSensitiveKey(rawKey, r.cfg.ExtraSensitiveKeys...) || looksLikeSecretValue(val) {
+		val = RedactedMask
+	} else if len(val) > 256 {
+		val = val[:256]
+	}
+	return append(dst, sanitizedLabelPair{cleanKey: cleanKey, val: val})
+}
+
+func appendSanitizedPairDefault(dst []sanitizedLabelPair, rawKey, rawVal string) []sanitizedLabelPair {
+	cleanKey := sanitizeIdentifier(rawKey)
+	if cleanKey == "" {
+		return dst
+	}
+	val := rawVal
+	if IsSensitiveKey(rawKey) || looksLikeSecretValue(val) {
+		val = RedactedMask
+	} else if len(val) > 256 {
+		val = val[:256]
+	}
+	return append(dst, sanitizedLabelPair{cleanKey: cleanKey, val: val})
+}
+
+func sortAndDedupPairs(pairs []sanitizedLabelPair) []sanitizedLabelPair {
+	n := len(pairs)
+	if n <= 1 {
+		return pairs
+	}
+	for i := 1; i < n; i++ {
+		cur := pairs[i]
+		j := i - 1
+		for j >= 0 && pairs[j].cleanKey > cur.cleanKey {
+			pairs[j+1] = pairs[j]
+			j--
+		}
+		pairs[j+1] = cur
+	}
+	w := 0
+	for i := 0; i < n; i++ {
+		if w > 0 && pairs[w-1].cleanKey == pairs[i].cleanKey {
+			pairs[w-1] = pairs[i]
+		} else {
+			pairs[w] = pairs[i]
+			w++
+		}
+	}
+	return pairs[:w]
+}
+
+func (r *MetricsRegistry) extractSortedPairs(dst []sanitizedLabelPair, raw Labels) []sanitizedLabelPair {
+	for k, v := range raw {
+		dst = r.appendSanitizedPair(dst, k, v)
+	}
+	return sortAndDedupPairs(dst)
+}
+
+func extractSortedPairsDefault(dst []sanitizedLabelPair, raw Labels) []sanitizedLabelPair {
+	for k, v := range raw {
+		dst = appendSanitizedPairDefault(dst, k, v)
+	}
+	return sortAndDedupPairs(dst)
+}
+
+func appendEscapedPromValue(dst []byte, v string) []byte {
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case '\\':
+			dst = append(dst, '\\', '\\')
+		case '"':
+			dst = append(dst, '\\', '"')
+		case '\n':
+			dst = append(dst, '\\', 'n')
+		default:
+			dst = append(dst, v[i])
+		}
+	}
+	return dst
+}
+
+func appendCanonicalLabelKey(dst []byte, pairs []sanitizedLabelPair) []byte {
+	for i := range pairs {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		dst = append(dst, pairs[i].cleanKey...)
+		dst = append(dst, '=', '"')
+		dst = appendEscapedPromValue(dst, pairs[i].val)
+		dst = append(dst, '"')
+	}
+	return dst
+}
+
+func pairsToLabelMap(pairs []sanitizedLabelPair) map[string]string {
+	if len(pairs) == 0 {
+		return nil
+	}
+	m := make(map[string]string, len(pairs))
+	for i := range pairs {
+		m[pairs[i].cleanKey] = pairs[i].val
+	}
+	return m
 }
 
 func (r *MetricsRegistry) canonicalizeLabels(raw Labels) (string, map[string]string) {

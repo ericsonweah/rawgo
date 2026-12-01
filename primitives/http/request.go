@@ -487,8 +487,7 @@ func BindJSON(w http.ResponseWriter, r *http.Request, dst any, opts ...JSONDecod
 	}
 
 	// Ensure there is no second JSON value or trailing garbage after the root JSON value.
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
+	if _, err := dec.Token(); err != io.EOF {
 		if err == nil {
 			return &JSONError{
 				Kind:   JSONErrTrailingData,

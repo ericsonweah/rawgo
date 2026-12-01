@@ -402,6 +402,52 @@ func WithTrustedProxies(tp TrustedProxyConfig) ServerOption {
 
 type cleanupCtxKey struct{}
 type serverCtxKey struct{}
+type serverReqCtxKey struct{}
+
+type serverRequestCtx struct {
+	parent       context.Context
+	server       *Server
+	cleanup      requestCleanupRegistry
+	rc           routeContext
+	matchedLabel string
+}
+
+func (c *serverRequestCtx) Deadline() (time.Time, bool) { return c.parent.Deadline() }
+func (c *serverRequestCtx) Done() <-chan struct{}       { return c.parent.Done() }
+func (c *serverRequestCtx) Err() error                  { return c.parent.Err() }
+func (c *serverRequestCtx) Value(key any) any {
+	if key == (serverCtxKey{}) {
+		return c.server
+	}
+	if key == (cleanupCtxKey{}) {
+		return &c.cleanup
+	}
+	if key == (serverReqCtxKey{}) {
+		return c
+	}
+	if rk, ok := key.(routeCtxKey); ok && c.rc.info != nil {
+		switch rk {
+		case fastRouteCtxKey:
+			return &c.rc
+		case paramsCtxKey:
+			return c.rc.toParams()
+		case routeInfoCtxKey:
+			return *c.rc.info
+		}
+	}
+	return c.parent.Value(key)
+}
+
+func serverReqCtxFrom(ctx context.Context) *serverRequestCtx {
+	if ctx == nil {
+		return nil
+	}
+	if src, ok := ctx.(*serverRequestCtx); ok {
+		return src
+	}
+	src, _ := ctx.Value(serverReqCtxKey{}).(*serverRequestCtx)
+	return src
+}
 
 type requestCleanupRegistry struct {
 	mu  sync.Mutex
@@ -433,7 +479,12 @@ func RegisterRequestCleanup(r *http.Request, fn func() error) bool {
 	if r == nil || fn == nil {
 		return false
 	}
-	if reg, ok := r.Context().Value(cleanupCtxKey{}).(*requestCleanupRegistry); ok && reg != nil {
+	ctx := r.Context()
+	if src, ok := ctx.(*serverRequestCtx); ok {
+		src.cleanup.add(fn)
+		return true
+	}
+	if reg, ok := ctx.Value(cleanupCtxKey{}).(*requestCleanupRegistry); ok && reg != nil {
 		reg.add(fn)
 		return true
 	}
@@ -444,6 +495,9 @@ func RegisterRequestCleanup(r *http.Request, fn func() error) bool {
 func ServerFromContext(ctx context.Context) (*Server, bool) {
 	if ctx == nil {
 		return nil, false
+	}
+	if src, ok := ctx.(*serverRequestCtx); ok {
+		return src.server, src.server != nil
 	}
 	s, ok := ctx.Value(serverCtxKey{}).(*Server)
 	return s, ok && s != nil
@@ -607,18 +661,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.metrics.totalRequests.Add(1)
 	defer s.metrics.activeRequests.Add(-1)
 
-	cleanupReg := &requestCleanupRegistry{}
-	defer cleanupReg.runAll()
+	reqCtx := &serverRequestCtx{
+		parent: r.Context(),
+		server: s,
+	}
+	rec, ownedRec := acquireResponseRecorder(w)
+	// Defer pool release BEFORE cleanup.runAll() so LIFO execution runs all request
+	// cleanup callbacks (which may still read r.Body wrapped in MaxBytesReader(rec, ...))
+	// before rec is zeroed and returned to responseRecorderPool.
+	defer releaseResponseRecorder(rec, ownedRec)
+	defer reqCtx.cleanup.runAll()
 
-	ctx := context.WithValue(r.Context(), cleanupCtxKey{}, cleanupReg)
-	ctx = context.WithValue(ctx, serverCtxKey{}, s)
+	var ctx context.Context = reqCtx
 	if len(s.cfg.TrustedProxies.TrustedCIDRs) > 0 || s.cfg.TrustedProxies.TrustLoopback {
 		id := ResolveClientIdentity(r, s.cfg.TrustedProxies)
 		ctx = WithClientIdentity(ctx, id)
 	}
 	r = r.WithContext(ctx)
 
-	rec := WrapResponseWriter(w)
 	if s.cfg.MaxBodyBytes > 0 && r.Body != nil && r.Body != http.NoBody {
 		r.Body = http.MaxBytesReader(rec, r.Body, s.cfg.MaxBodyBytes)
 	}
@@ -628,16 +688,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	dur := time.Since(start)
 	status := rec.Status()
 	bytesOut := rec.BytesWritten()
+
 	var bytesIn int64
 	if r.ContentLength > 0 {
 		bytesIn = r.ContentLength
 	}
 
-	routePattern := "UNMATCHED"
-	if info, ok := MatchedRouteFromContext(r.Context()); ok && info.Pattern != "" {
-		routePattern = info.Method + " " + info.Pattern
-	} else if status != http.StatusNotFound && status != http.StatusMethodNotAllowed {
-		routePattern = r.Method + " " + r.URL.Path
+	routePattern := reqCtx.matchedLabel
+	if routePattern == "" {
+		if info, ok := MatchedRouteFromContext(r.Context()); ok && info.Pattern != "" {
+			routePattern = info.Method + " " + info.Pattern
+		} else if status != http.StatusNotFound && status != http.StatusMethodNotAllowed {
+			routePattern = r.Method + " " + r.URL.Path
+		} else {
+			routePattern = "UNMATCHED"
+		}
 	}
 
 	s.metrics.RecordRequest(routePattern, status, dur, bytesIn, bytesOut)

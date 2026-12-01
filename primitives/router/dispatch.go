@@ -149,6 +149,9 @@ func (dc *dispatchContext) toParams() Params {
 }
 
 func (dc *dispatchContext) Value(key any) any {
+	if _, ok := key.(dispatchContextLookupKey); ok {
+		return dc
+	}
 	if k, ok := key.(ctxKey); ok {
 		switch k {
 		case paramsCtxKey:
@@ -1232,17 +1235,6 @@ func invokeDispatchObserverSafely(obs func(DispatchEvent), ev DispatchEvent) {
 	obs(ev)
 }
 
-type dispatchLookupWrapper struct {
-	*dispatchContext
-}
-
-func (w dispatchLookupWrapper) Value(key any) any {
-	if self := w.dispatchContext.lookupSelf(key); self != nil {
-		return self
-	}
-	return w.dispatchContext.Value(key)
-}
-
 func attachDispatchContext[M any](
 	ctx context.Context,
 	matched *compiledDispatchRoute[M],
@@ -1262,7 +1254,7 @@ func attachDispatchContext[M any](
 		dc.inlineN = copy(dc.inline[:], kvs[:len(dc.inline)])
 		dc.overflow = append([]paramKV(nil), kvs[len(dc.inline):]...)
 	}
-	return dispatchLookupWrapper{dispatchContext: dc}
+	return dc
 }
 
 func (d *Dispatcher[M]) lookupCompiled(

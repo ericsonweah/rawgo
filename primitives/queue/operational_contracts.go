@@ -295,6 +295,9 @@ func (q *Queue) verifyJobLeaseLocked(j *Job, epoch uint64, token string) error {
 // It returns ErrLeaseLost if another worker claimed the job or the lease was revoked, or ErrJobCancelled
 // if cancellation was requested for the job.
 func (q *Queue) VerifyJobLease(jobID string, leaseEpoch uint64, leaseToken string) error {
+	if q.broker != nil {
+		return q.broker.VerifyLease(context.Background(), jobID, leaseEpoch, leaseToken)
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	j, ok := q.jobs[jobID]
@@ -309,6 +312,9 @@ func (q *Queue) VerifyJobLease(jobID string, leaseEpoch uint64, leaseToken strin
 // Resource-side mutation guards can call VerifyResourceLease immediately before applying an external mutation
 // to reject both stale retries of the same job and stale workers from a superseded job on the same resource.
 func (q *Queue) VerifyResourceLease(tenantID, resourceKey string, resourceEpoch uint64, jobID string, leaseEpoch uint64, leaseToken string) error {
+	if q.broker != nil {
+		return q.broker.VerifyLease(context.Background(), jobID, leaseEpoch, leaseToken)
+	}
 	tenantID = strings.TrimSpace(tenantID)
 	resourceKey = strings.TrimSpace(resourceKey)
 	q.mu.Lock()

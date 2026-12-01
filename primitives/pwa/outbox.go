@@ -260,11 +260,11 @@ func ValidateAndNormalizeOutboxConfig(cfg OutboxConfig) (OutboxConfig, error) {
 // OutboxCoordinator manages server-side idempotency deduplication, in-flight fencing,
 // optimistic concurrency conflict helpers, and uncertain-outcome status reconciliation.
 type OutboxCoordinator struct {
-	mu           sync.RWMutex
-	cfg          OutboxConfig
-	specsByName  map[string]OutboxOperationSpec
-	receipts     map[string]OutboxServerReceipt // key: principalScopeKey(principalID, opID)
-	order        []string
+	mu             sync.RWMutex
+	cfg            OutboxConfig
+	specsByName    map[string]OutboxOperationSpec
+	receipts       map[string]OutboxServerReceipt // key: principalScopeKey(principalID, opID)
+	order          []string
 	inflight       map[string]time.Time
 	principalFn    func(r *http.Request) string
 	onEvent        func(event DiagnosticEvent)
@@ -456,14 +456,21 @@ func findForbiddenKeyInMap(m map[string]any, forbidden map[string]bool) string {
 	return ""
 }
 
+func firstPWAHeader(h http.Header, canonicalKey string) string {
+	if vals := h[canonicalKey]; len(vals) > 0 {
+		return vals[0]
+	}
+	return ""
+}
+
 // ExtractOperationID returns the stable operation identifier from X-RawGo-Outbox-ID or X-RawGo-Idempotency-Key.
 func ExtractOperationID(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	id := strings.TrimSpace(r.Header.Get(HeaderOutboxID))
+	id := strings.TrimSpace(firstPWAHeader(r.Header, "X-Rawgo-Outbox-Id"))
 	if id == "" {
-		id = strings.TrimSpace(r.Header.Get(HeaderIdempotencyKey))
+		id = strings.TrimSpace(firstPWAHeader(r.Header, "X-Rawgo-Idempotency-Key"))
 	}
 	if len(id) > 128 || containsControlChars(id) {
 		return ""

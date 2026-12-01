@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,15 +77,22 @@ func (d *RawGoSQLDriver) Open(dsn string) (driver.Conn, error) {
 }
 
 type rawgoSQLConn struct {
-	db     *DB
-	ownsDB bool
-	inTx   bool
+	db       *DB
+	ownsDB   bool
+	inTx     bool
 	txStaged map[string]*tableData
 	txDirty  map[string]bool
 }
 
 func (c *rawgoSQLConn) Prepare(query string) (driver.Stmt, error) {
-	return &rawgoSQLStmt{conn: c, query: query}, nil
+	stmt := &rawgoSQLStmt{conn: c, query: query}
+	if tokens, err := tokenizeSQL(query); err == nil {
+		stmt.tokens = tokens
+		if len(tokens) > 0 && strings.EqualFold(tokens[0].val, "SELECT") {
+			stmt.fastSelect = tryCompileFastSelect(tokens)
+		}
+	}
+	return stmt, nil
 }
 
 func (c *rawgoSQLConn) Close() error {
@@ -125,7 +133,8 @@ func (c *rawgoSQLConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driv
 }
 
 func (c *rawgoSQLConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	vals := namedValuesToAny(args)
+	var stackArgs [8]any
+	vals := namedValuesToSlice(args, stackArgs[:0])
 	res, err := c.execInternal(ctx, query, vals)
 	if err != nil {
 		return nil, err
@@ -134,15 +143,16 @@ func (c *rawgoSQLConn) ExecContext(ctx context.Context, query string, args []dri
 }
 
 func (c *rawgoSQLConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	vals := namedValuesToAny(args)
+	var stackArgs [8]any
+	vals := namedValuesToSlice(args, stackArgs[:0])
 	qRes, err := c.queryInternal(ctx, query, vals)
 	if err != nil {
 		return nil, err
 	}
-	return &rawgoSQLRows{
-		columns: qRes.Columns,
-		rows:    qRes.Rows,
-	}, nil
+	rows := acquireSQLRows()
+	rows.columns = qRes.Columns
+	rows.rows = qRes.Rows
+	return rows, nil
 }
 
 type rawgoSQLDriverTx struct {
@@ -182,19 +192,29 @@ func (t *rawgoSQLDriverTx) Rollback() error {
 }
 
 type rawgoSQLStmt struct {
-	conn  *rawgoSQLConn
-	query string
+	conn       *rawgoSQLConn
+	query      string
+	tokens     []sqlToken
+	fastSelect *sqlFastSelectPlan
 }
 
 func (s *rawgoSQLStmt) Close() error  { return nil }
 func (s *rawgoSQLStmt) NumInput() int { return -1 }
 
 func (s *rawgoSQLStmt) Exec(args []driver.Value) (driver.Result, error) {
-	vals := make([]any, len(args))
-	for i, v := range args {
-		vals[i] = v
+	var stackArgs [8]any
+	vals := driverValuesToSlice(args, stackArgs[:0])
+	res, err := s.conn.execTokens(context.Background(), s.query, s.tokens, vals)
+	if err != nil {
+		return nil, err
 	}
-	res, err := s.conn.execInternal(context.Background(), s.query, vals)
+	return driver.RowsAffected(res.RowsAffected), nil
+}
+
+func (s *rawgoSQLStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	var stackArgs [8]any
+	vals := namedValuesToSlice(args, stackArgs[:0])
+	res, err := s.conn.execTokens(ctx, s.query, s.tokens, vals)
 	if err != nil {
 		return nil, err
 	}
@@ -202,30 +222,109 @@ func (s *rawgoSQLStmt) Exec(args []driver.Value) (driver.Result, error) {
 }
 
 func (s *rawgoSQLStmt) Query(args []driver.Value) (driver.Rows, error) {
-	vals := make([]any, len(args))
-	for i, v := range args {
-		vals[i] = v
+	var stackArgs [8]any
+	vals := driverValuesToSlice(args, stackArgs[:0])
+	return s.queryWithVals(context.Background(), vals)
+}
+
+func (s *rawgoSQLStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	var stackArgs [8]any
+	vals := namedValuesToSlice(args, stackArgs[:0])
+	return s.queryWithVals(ctx, vals)
+}
+
+func (s *rawgoSQLStmt) queryWithVals(ctx context.Context, vals []any) (driver.Rows, error) {
+	if s.fastSelect != nil {
+		observe := s.conn.db.hasObservers()
+		var start time.Time
+		if observe {
+			start = time.Now()
+		}
+		slab, numRows, err := s.fastSelect.execToSlab(ctx, s.conn, vals)
+		if observe {
+			meta := map[string]any{
+				"command_tag": fmt.Sprintf("SELECT %d", numRows),
+				"row_count":   numRows,
+				"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
+			}
+			if err != nil {
+				meta["error"] = err.Error()
+			}
+			s.conn.db.emitEvent(ctx, "store.sql.queried", meta)
+		}
+		if err != nil {
+			return nil, err
+		}
+		rows := acquireSQLRows()
+		rows.columns = s.fastSelect.columns
+		rows.slab = slab
+		rows.stride = len(s.fastSelect.columns)
+		rows.numRows = numRows
+		return rows, nil
 	}
-	qRes, err := s.conn.queryInternal(context.Background(), s.query, vals)
+	qRes, err := s.conn.queryTokens(ctx, s.query, s.tokens, vals)
 	if err != nil {
 		return nil, err
 	}
-	return &rawgoSQLRows{
-		columns: qRes.Columns,
-		rows:    qRes.Rows,
-	}, nil
+	rows := acquireSQLRows()
+	rows.columns = qRes.Columns
+	rows.rows = qRes.Rows
+	return rows, nil
+}
+
+var sqlRowsPool = sync.Pool{
+	New: func() any {
+		return &rawgoSQLRows{}
+	},
+}
+
+func acquireSQLRows() *rawgoSQLRows {
+	return sqlRowsPool.Get().(*rawgoSQLRows)
 }
 
 type rawgoSQLRows struct {
 	columns []string
 	rows    [][]any
+	slab    []any
+	stride  int
+	numRows int
 	cursor  int
 }
 
 func (r *rawgoSQLRows) Columns() []string { return r.columns }
-func (r *rawgoSQLRows) Close() error      { return nil }
+
+func (r *rawgoSQLRows) Close() error {
+	r.columns = nil
+	r.rows = nil
+	r.slab = nil
+	r.stride = 0
+	r.numRows = 0
+	r.cursor = 0
+	sqlRowsPool.Put(r)
+	return nil
+}
 
 func (r *rawgoSQLRows) Next(dest []driver.Value) error {
+	if r.slab != nil || r.stride > 0 {
+		if r.cursor >= r.numRows {
+			return io.EOF
+		}
+		base := r.cursor * r.stride
+		r.cursor++
+		limit := r.stride
+		if len(dest) < limit {
+			limit = len(dest)
+		}
+		for i := 0; i < limit; i++ {
+			switch v := r.slab[base+i].(type) {
+			case int:
+				dest[i] = int64(v)
+			default:
+				dest[i] = v
+			}
+		}
+		return nil
+	}
 	if r.cursor >= len(r.rows) {
 		return io.EOF
 	}
@@ -243,9 +342,48 @@ func (r *rawgoSQLRows) Next(dest []driver.Value) error {
 }
 
 func namedValuesToAny(args []driver.NamedValue) []any {
+	if len(args) == 0 {
+		return nil
+	}
 	out := make([]any, len(args))
-	for i, a := range args {
-		out[i] = a.Value
+	for i := range args {
+		out[i] = args[i].Value
+	}
+	return out
+}
+
+func namedValuesToSlice(args []driver.NamedValue, dst []any) []any {
+	if len(args) == 0 {
+		return nil
+	}
+	if len(args) <= cap(dst) {
+		out := dst[:len(args)]
+		for i := range args {
+			out[i] = args[i].Value
+		}
+		return out
+	}
+	out := make([]any, len(args))
+	for i := range args {
+		out[i] = args[i].Value
+	}
+	return out
+}
+
+func driverValuesToSlice(args []driver.Value, dst []any) []any {
+	if len(args) == 0 {
+		return nil
+	}
+	if len(args) <= cap(dst) {
+		out := dst[:len(args)]
+		for i, v := range args {
+			out[i] = v
+		}
+		return out
+	}
+	out := make([]any, len(args))
+	for i, v := range args {
+		out[i] = v
 	}
 	return out
 }
@@ -521,24 +659,35 @@ func (p *sqlParser) parseValue() (any, error) {
 	}
 }
 
-func (c *rawgoSQLConn) execInternal(ctx context.Context, query string, args []any) (res SQLExecResult, err error) {
-	start := time.Now()
-	defer func() {
-		if c.db != nil && res.CommandTag != "" && res.CommandTag != "EMPTY" {
-			meta := map[string]any{
-				"command_tag":   res.CommandTag,
-				"rows_affected": res.RowsAffected,
-				"duration_ms":   float64(time.Since(start).Microseconds()) / 1000.0,
+func (c *rawgoSQLConn) execInternal(ctx context.Context, query string, args []any) (SQLExecResult, error) {
+	return c.execTokens(ctx, query, nil, args)
+}
+
+func (c *rawgoSQLConn) execTokens(ctx context.Context, query string, preTokens []sqlToken, args []any) (res SQLExecResult, err error) {
+	observe := c.db.hasObservers()
+	var start time.Time
+	if observe {
+		start = time.Now()
+		defer func() {
+			if res.CommandTag != "" && res.CommandTag != "EMPTY" {
+				meta := map[string]any{
+					"command_tag":   res.CommandTag,
+					"rows_affected": res.RowsAffected,
+					"duration_ms":   float64(time.Since(start).Microseconds()) / 1000.0,
+				}
+				if err != nil {
+					meta["error"] = err.Error()
+				}
+				c.db.emitEvent(ctx, "store.sql.executed", meta)
 			}
-			if err != nil {
-				meta["error"] = err.Error()
-			}
-			c.db.emitEvent(ctx, "store.sql.executed", meta)
+		}()
+	}
+	tokens := preTokens
+	if tokens == nil {
+		tokens, err = tokenizeSQL(query)
+		if err != nil {
+			return SQLExecResult{}, err
 		}
-	}()
-	tokens, err := tokenizeSQL(query)
-	if err != nil {
-		return SQLExecResult{}, err
 	}
 	p := &sqlParser{tokens: tokens, args: args}
 	first := strings.ToUpper(p.peek().val)
@@ -573,24 +722,35 @@ func (c *rawgoSQLConn) execInternal(ctx context.Context, query string, args []an
 	}
 }
 
-func (c *rawgoSQLConn) queryInternal(ctx context.Context, query string, args []any) (qRes SQLQueryResult, err error) {
-	start := time.Now()
-	defer func() {
-		if c.db != nil && qRes.CommandTag != "" {
-			meta := map[string]any{
-				"command_tag": qRes.CommandTag,
-				"row_count":   len(qRes.Rows),
-				"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
+func (c *rawgoSQLConn) queryInternal(ctx context.Context, query string, args []any) (SQLQueryResult, error) {
+	return c.queryTokens(ctx, query, nil, args)
+}
+
+func (c *rawgoSQLConn) queryTokens(ctx context.Context, query string, preTokens []sqlToken, args []any) (qRes SQLQueryResult, err error) {
+	observe := c.db.hasObservers()
+	var start time.Time
+	if observe {
+		start = time.Now()
+		defer func() {
+			if qRes.CommandTag != "" {
+				meta := map[string]any{
+					"command_tag": qRes.CommandTag,
+					"row_count":   len(qRes.Rows),
+					"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
+				}
+				if err != nil {
+					meta["error"] = err.Error()
+				}
+				c.db.emitEvent(ctx, "store.sql.queried", meta)
 			}
-			if err != nil {
-				meta["error"] = err.Error()
-			}
-			c.db.emitEvent(ctx, "store.sql.queried", meta)
+		}()
+	}
+	tokens := preTokens
+	if tokens == nil {
+		tokens, err = tokenizeSQL(query)
+		if err != nil {
+			return SQLQueryResult{}, err
 		}
-	}()
-	tokens, err := tokenizeSQL(query)
-	if err != nil {
-		return SQLQueryResult{}, err
 	}
 	p := &sqlParser{tokens: tokens, args: args}
 	first := strings.ToUpper(p.peek().val)
@@ -599,6 +759,31 @@ func (c *rawgoSQLConn) queryInternal(ctx context.Context, query string, args []a
 	case "EXPLAIN":
 		return c.execExplain(ctx, p)
 	case "SELECT":
+		if fast := tryCompileFastSelect(tokens); fast != nil {
+			slab, numRows, ferr := fast.execToSlab(ctx, c, args)
+			if ferr != nil {
+				return SQLQueryResult{}, ferr
+			}
+			nCols := len(fast.columns)
+			var rows [][]any
+			if numRows > 0 && nCols > 0 {
+				rows = make([][]any, numRows)
+				for i := 0; i < numRows; i++ {
+					rows[i] = slab[i*nCols : (i+1)*nCols : (i+1)*nCols]
+				}
+			}
+			tag := "SELECT"
+			if observe {
+				tag = fmt.Sprintf("SELECT %d", numRows)
+			} else {
+				tag = formatSelectTag(numRows)
+			}
+			return SQLQueryResult{
+				Columns:    fast.columns,
+				Rows:       rows,
+				CommandTag: tag,
+			}, nil
+		}
 		return c.execSelect(ctx, p)
 	case "INSERT":
 		_, qRes, err := c.execInsert(ctx, p)
@@ -620,7 +805,7 @@ func (c *rawgoSQLConn) queryInternal(ctx context.Context, query string, args []a
 		})
 		return SQLQueryResult{Columns: []string{"table_name"}, Rows: rows, CommandTag: "SHOW"}, nil
 	default:
-		res, err := c.execInternal(ctx, query, args)
+		res, err := c.execTokens(ctx, query, tokens, args)
 		if err != nil {
 			return SQLQueryResult{}, err
 		}
@@ -979,12 +1164,12 @@ func (c *rawgoSQLConn) execDelete(ctx context.Context, p *sqlParser) (SQLExecRes
 }
 
 type sqlSelectItem struct {
-	isStar   bool
-	aggFunc  string // COUNT, SUM, AVG, MIN, MAX
-	exprCol  string
-	alias    string
-	literal  any
-	hasLit   bool
+	isStar  bool
+	aggFunc string // COUNT, SUM, AVG, MIN, MAX
+	exprCol string
+	alias   string
+	literal any
+	hasLit  bool
 }
 
 type sqlJoinSpec struct {
@@ -1606,4 +1791,892 @@ func sortedBaseRecordKeys(r Record) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+func formatSelectTag(n int) string {
+	switch n {
+	case 0:
+		return "SELECT 0"
+	case 1:
+		return "SELECT 1"
+	case 20:
+		return "SELECT 20"
+	default:
+		var b [24]byte
+		out := append(b[:0], "SELECT "...)
+		out = strconv.AppendInt(out, int64(n), 10)
+		return string(out)
+	}
+}
+
+type sqlFastVal struct {
+	paramIdx int // 1-based; 0 means literal
+	lit      any
+}
+
+func (v sqlFastVal) eval(args []any) (any, error) {
+	if v.paramIdx <= 0 {
+		return v.lit, nil
+	}
+	idx := v.paramIdx - 1
+	if idx < 0 || idx >= len(args) {
+		return nil, fmt.Errorf("store/sql: missing parameter $%d (have %d args)", v.paramIdx, len(args))
+	}
+	return args[idx], nil
+}
+
+type sqlFastProjItem struct {
+	exprCol string
+	bareCol string
+	literal any
+	hasLit  bool
+}
+
+type sqlFastOrderItem struct {
+	exprCol  string
+	bareCol  string
+	desc     bool
+	hasConst bool
+}
+
+type sqlFastWhereKind uint8
+
+const (
+	fastWhereAnd sqlFastWhereKind = iota + 1
+	fastWhereOr
+	fastWhereCmp
+	fastWhereIn
+)
+
+type sqlFastWhereNode struct {
+	kind    sqlFastWhereKind
+	left    *sqlFastWhereNode
+	right   *sqlFastWhereNode
+	exprCol string
+	bareCol string
+	op      string
+	negate  bool
+	val     sqlFastVal
+	inVals  []sqlFastVal
+}
+
+type sqlFastEqSpec struct {
+	bareCol string
+	val     sqlFastVal
+}
+
+type sqlFastSelectPlan struct {
+	baseTable  string
+	baseAlias  string
+	columns    []string
+	items      []sqlFastProjItem
+	whereRoot  *sqlFastWhereNode
+	topEqs     []sqlFastEqSpec
+	orderSpecs []sqlFastOrderItem
+	hasLimit   bool
+	limitVal   sqlFastVal
+	hasOffset  bool
+	offsetVal  sqlFastVal
+}
+
+func parseFastVal(p *sqlParser) (sqlFastVal, bool) {
+	tok := p.next()
+	switch tok.typ {
+	case sqlTokParam:
+		if tok.param <= 0 {
+			return sqlFastVal{}, false
+		}
+		return sqlFastVal{paramIdx: tok.param}, true
+	case sqlTokString:
+		return sqlFastVal{lit: tok.val}, true
+	case sqlTokNumber:
+		if strings.Contains(tok.val, ".") {
+			fv, err := strconv.ParseFloat(tok.val, 64)
+			if err != nil {
+				return sqlFastVal{}, false
+			}
+			return sqlFastVal{lit: fv}, true
+		}
+		iv, err := strconv.Atoi(tok.val)
+		if err != nil {
+			return sqlFastVal{}, false
+		}
+		return sqlFastVal{lit: iv}, true
+	case sqlTokIdent:
+		switch strings.ToUpper(tok.val) {
+		case "NULL":
+			return sqlFastVal{lit: nil}, true
+		case "TRUE":
+			return sqlFastVal{lit: true}, true
+		case "FALSE":
+			return sqlFastVal{lit: false}, true
+		default:
+			return sqlFastVal{lit: tok.val}, true
+		}
+	default:
+		return sqlFastVal{}, false
+	}
+}
+
+func parseFastPrimaryWhere(p *sqlParser) (*sqlFastWhereNode, bool) {
+	if p.matchSymbol("(") {
+		inner, ok := parseFastOrWhere(p)
+		if !ok || !p.matchSymbol(")") {
+			return nil, false
+		}
+		return inner, true
+	}
+	colTok := p.next()
+	if colTok.typ != sqlTokIdent || colTok.val == "" {
+		return nil, false
+	}
+	col := colTok.val
+	if p.peek().typ == sqlTokSymbol && p.peek().val == "(" {
+		// Aggregate in WHERE/HAVING -> fall back to general executor
+		return nil, false
+	}
+	bare := bareColumnName(col)
+
+	if p.matchKeyword("IS") {
+		isNot := p.matchKeyword("NOT")
+		if !p.matchKeyword("NULL") {
+			return nil, false
+		}
+		op := "IS NULL"
+		if isNot {
+			op = "IS NOT NULL"
+		}
+		return &sqlFastWhereNode{
+			kind:    fastWhereCmp,
+			exprCol: col,
+			bareCol: bare,
+			op:      op,
+		}, true
+	}
+
+	isNot := p.matchKeyword("NOT")
+	if p.matchKeyword("IN") {
+		if !p.matchSymbol("(") {
+			return nil, false
+		}
+		var vals []sqlFastVal
+		for p.peek().typ != sqlTokEOF && !p.matchSymbol(")") {
+			fv, ok := parseFastVal(p)
+			if !ok {
+				return nil, false
+			}
+			vals = append(vals, fv)
+			_ = p.matchSymbol(",")
+		}
+		op := "IN"
+		if isNot {
+			op = "NOT IN"
+		}
+		return &sqlFastWhereNode{
+			kind:    fastWhereIn,
+			exprCol: col,
+			bareCol: bare,
+			op:      op,
+			inVals:  vals,
+		}, true
+	}
+
+	if p.matchKeyword("LIKE") || p.matchKeyword("ILIKE") {
+		fv, ok := parseFastVal(p)
+		if !ok {
+			return nil, false
+		}
+		return &sqlFastWhereNode{
+			kind:    fastWhereCmp,
+			exprCol: col,
+			bareCol: bare,
+			op:      "LIKE",
+			negate:  isNot,
+			val:     fv,
+		}, true
+	}
+	if isNot {
+		return nil, false
+	}
+
+	opTok := p.next()
+	if opTok.typ != sqlTokSymbol {
+		return nil, false
+	}
+	fv, ok := parseFastVal(p)
+	if !ok {
+		return nil, false
+	}
+	return &sqlFastWhereNode{
+		kind:    fastWhereCmp,
+		exprCol: col,
+		bareCol: bare,
+		op:      opTok.val,
+		val:     fv,
+	}, true
+}
+
+func parseFastAndWhere(p *sqlParser) (*sqlFastWhereNode, bool) {
+	left, ok := parseFastPrimaryWhere(p)
+	if !ok {
+		return nil, false
+	}
+	for p.matchKeyword("AND") {
+		right, okR := parseFastPrimaryWhere(p)
+		if !okR {
+			return nil, false
+		}
+		left = &sqlFastWhereNode{kind: fastWhereAnd, left: left, right: right}
+	}
+	return left, true
+}
+
+func parseFastOrWhere(p *sqlParser) (*sqlFastWhereNode, bool) {
+	left, ok := parseFastAndWhere(p)
+	if !ok {
+		return nil, false
+	}
+	for p.matchKeyword("OR") {
+		right, okR := parseFastAndWhere(p)
+		if !okR {
+			return nil, false
+		}
+		left = &sqlFastWhereNode{kind: fastWhereOr, left: left, right: right}
+	}
+	return left, true
+}
+
+func hasValidSingleTableQualifier(col, baseTable, baseAlias string) bool {
+	dot := strings.IndexByte(col, '.')
+	if dot == -1 {
+		return true
+	}
+	if dot == 0 || dot == len(col)-1 || strings.LastIndexByte(col, '.') != dot {
+		return false
+	}
+	prefix := col[:dot]
+	return strings.EqualFold(prefix, baseTable) || strings.EqualFold(prefix, baseAlias)
+}
+
+func validateFastWhereQualifiers(node *sqlFastWhereNode, baseTable, baseAlias string) bool {
+	if node == nil {
+		return true
+	}
+	if node.kind == fastWhereAnd || node.kind == fastWhereOr {
+		return validateFastWhereQualifiers(node.left, baseTable, baseAlias) &&
+			validateFastWhereQualifiers(node.right, baseTable, baseAlias)
+	}
+	return hasValidSingleTableQualifier(node.exprCol, baseTable, baseAlias)
+}
+
+func collectTopLevelEqs(node *sqlFastWhereNode, dst []sqlFastEqSpec) []sqlFastEqSpec {
+	if node == nil {
+		return dst
+	}
+	if node.kind == fastWhereAnd {
+		dst = collectTopLevelEqs(node.left, dst)
+		return collectTopLevelEqs(node.right, dst)
+	}
+	if node.kind == fastWhereCmp && (node.op == "=" || node.op == "==") && !node.negate {
+		dst = append(dst, sqlFastEqSpec{bareCol: node.bareCol, val: node.val})
+	}
+	return dst
+}
+
+func tryCompileFastSelect(tokens []sqlToken) *sqlFastSelectPlan {
+	p := &sqlParser{tokens: tokens}
+	if !p.matchKeyword("SELECT") {
+		return nil
+	}
+	if p.matchKeyword("DISTINCT") {
+		return nil
+	}
+
+	var items []sqlFastProjItem
+	var cols []string
+	for p.peek().typ != sqlTokEOF && !strings.EqualFold(p.peek().val, "FROM") && p.peek().val != ";" {
+		if p.peek().typ == sqlTokSymbol && p.peek().val == "*" {
+			return nil
+		}
+		if p.peek().typ == sqlTokNumber || p.peek().typ == sqlTokString {
+			fv, ok := parseFastVal(p)
+			if !ok || fv.paramIdx > 0 {
+				return nil
+			}
+			alias := fmt.Sprint(fv.lit)
+			if p.matchKeyword("AS") {
+				alias = p.next().val
+			}
+			items = append(items, sqlFastProjItem{literal: fv.lit, hasLit: true})
+			cols = append(cols, alias)
+		} else if p.peek().typ == sqlTokIdent {
+			ident := p.next().val
+			if p.peek().typ == sqlTokSymbol && p.peek().val == "(" {
+				// Aggregate function -> fall back to general executor
+				return nil
+			}
+			bare := bareColumnName(ident)
+			alias := bare
+			if p.matchKeyword("AS") {
+				alias = p.next().val
+			} else if p.peek().typ == sqlTokIdent && !isSelectClauseKeyword(p.peek().val) {
+				alias = p.next().val
+			}
+			items = append(items, sqlFastProjItem{exprCol: ident, bareCol: bare})
+			cols = append(cols, alias)
+		} else {
+			return nil
+		}
+		if !p.matchSymbol(",") {
+			break
+		}
+	}
+	if len(items) == 0 || !p.matchKeyword("FROM") {
+		return nil
+	}
+
+	baseTable := p.next().val
+	if baseTable == "" {
+		return nil
+	}
+	baseAlias := baseTable
+	if p.matchKeyword("AS") {
+		baseAlias = p.next().val
+	} else if p.peek().typ == sqlTokIdent && !isSelectClauseKeyword(p.peek().val) {
+		baseAlias = p.next().val
+	}
+
+	// Reject JOINs for fast single-table plan
+	nextUpper := strings.ToUpper(p.peek().val)
+	if nextUpper == "JOIN" || nextUpper == "INNER" || nextUpper == "LEFT" {
+		return nil
+	}
+
+	aliasMap := make(map[string]sqlFastProjItem, len(items))
+	for i := range items {
+		if !items[i].hasLit && !hasValidSingleTableQualifier(items[i].exprCol, baseTable, baseAlias) {
+			return nil
+		}
+		if cols[i] != "" {
+			aliasMap[strings.ToLower(cols[i])] = items[i]
+		}
+	}
+
+	plan := &sqlFastSelectPlan{
+		baseTable: baseTable,
+		baseAlias: baseAlias,
+		columns:   cols,
+		items:     items,
+	}
+
+	if p.matchKeyword("WHERE") {
+		wRoot, ok := parseFastOrWhere(p)
+		if !ok || !validateFastWhereQualifiers(wRoot, baseTable, baseAlias) {
+			return nil
+		}
+		plan.whereRoot = wRoot
+		plan.topEqs = collectTopLevelEqs(wRoot, nil)
+	}
+
+	if strings.EqualFold(p.peek().val, "GROUP") || strings.EqualFold(p.peek().val, "HAVING") {
+		return nil
+	}
+
+	if p.matchKeyword("ORDER") {
+		if !p.matchKeyword("BY") {
+			return nil
+		}
+		for p.peek().typ != sqlTokEOF && !isSelectClauseKeyword(p.peek().val) && p.peek().val != ";" {
+			col := p.next().val
+			if col == "" || !hasValidSingleTableQualifier(col, baseTable, baseAlias) {
+				return nil
+			}
+			desc := false
+			if p.matchKeyword("DESC") {
+				desc = true
+			} else {
+				_ = p.matchKeyword("ASC")
+			}
+			ordItem := sqlFastOrderItem{
+				exprCol: col,
+				bareCol: bareColumnName(col),
+				desc:    desc,
+			}
+			if !strings.Contains(col, ".") {
+				if projIt, okAlias := aliasMap[strings.ToLower(col)]; okAlias {
+					if projIt.hasLit {
+						ordItem.hasConst = true
+					} else {
+						ordItem.exprCol = projIt.exprCol
+						ordItem.bareCol = projIt.bareCol
+					}
+				}
+			}
+			plan.orderSpecs = append(plan.orderSpecs, ordItem)
+			if !p.matchSymbol(",") {
+				break
+			}
+		}
+	}
+
+	if p.matchKeyword("LIMIT") {
+		lv, ok := parseFastVal(p)
+		if !ok {
+			return nil
+		}
+		plan.hasLimit = true
+		plan.limitVal = lv
+	}
+
+	if p.matchKeyword("OFFSET") {
+		ov, ok := parseFastVal(p)
+		if !ok {
+			return nil
+		}
+		plan.hasOffset = true
+		plan.offsetVal = ov
+	}
+
+	_ = p.matchSymbol(";")
+	if p.peek().typ != sqlTokEOF {
+		return nil
+	}
+	return plan
+}
+
+func resolveFastCol(r Record, exprCol, bareCol string) any {
+	if v, ok := r[bareCol]; ok {
+		return v
+	}
+	if exprCol != bareCol {
+		if v, ok := r[exprCol]; ok {
+			return v
+		}
+	}
+	for k, v := range r {
+		if strings.EqualFold(k, bareCol) || strings.EqualFold(k, exprCol) {
+			return v
+		}
+	}
+	return nil
+}
+
+func (n *sqlFastWhereNode) eval(r Record, args []any) (bool, error) {
+	switch n.kind {
+	case fastWhereAnd:
+		okL, err := n.left.eval(r, args)
+		if err != nil || !okL {
+			return false, err
+		}
+		return n.right.eval(r, args)
+	case fastWhereOr:
+		okL, err := n.left.eval(r, args)
+		if err != nil {
+			return false, err
+		}
+		if okL {
+			return true, nil
+		}
+		return n.right.eval(r, args)
+	case fastWhereIn:
+		vals := make([]any, len(n.inVals))
+		for i := range n.inVals {
+			v, err := n.inVals[i].eval(args)
+			if err != nil {
+				return false, err
+			}
+			vals[i] = v
+		}
+		return evaluateComparison(resolveFastCol(r, n.exprCol, n.bareCol), n.op, vals), nil
+	case fastWhereCmp:
+		actual := resolveFastCol(r, n.exprCol, n.bareCol)
+		if n.op == "IS NULL" {
+			return isExplicitNullValue(actual), nil
+		}
+		if n.op == "IS NOT NULL" {
+			return !isExplicitNullValue(actual), nil
+		}
+		expected, err := n.val.eval(args)
+		if err != nil {
+			return false, err
+		}
+		matched := evaluateComparison(actual, n.op, expected)
+		if n.negate {
+			return !matched, nil
+		}
+		return matched, nil
+	default:
+		return false, nil
+	}
+}
+
+func exactIndexKeyFromVal(v any) (string, bool) {
+	if v == nil {
+		return "", false
+	}
+	switch tv := v.(type) {
+	case string:
+		if strings.IndexByte(tv, '.') != -1 {
+			// Avoid missing numeric coercion like "100.0" vs 100
+			if _, err := strconv.ParseFloat(strings.TrimSpace(tv), 64); err == nil {
+				return "", false
+			}
+		}
+		return tv, true
+	case int:
+		return strconv.Itoa(tv), true
+	case int64:
+		return strconv.FormatInt(tv, 10), true
+	case uint64:
+		return strconv.FormatUint(tv, 10), true
+	case uint:
+		return strconv.FormatUint(uint64(tv), 10), true
+	default:
+		return "", false
+	}
+}
+
+func compareSQLOrderValues(vi, vj any) int {
+	if si, okI := vi.(string); okI {
+		if sj, okJ := vj.(string); okJ && (!looksPossiblyNumericString(si) || !looksPossiblyNumericString(sj)) {
+			if si < sj {
+				return -1
+			}
+			if si > sj {
+				return 1
+			}
+			return 0
+		}
+	}
+	if ii, okI := tryExactSignedInt64(vi); okI {
+		if ij, okJ := tryExactSignedInt64(vj); okJ {
+			if ii < ij {
+				return -1
+			}
+			if ii > ij {
+				return 1
+			}
+			return 0
+		}
+	}
+	if fi, okI := tryExactNumericFloat(vi); okI {
+		if fj, okJ := tryExactNumericFloat(vj); okJ {
+			if fi < fj {
+				return -1
+			}
+			if fi > fj {
+				return 1
+			}
+			return 0
+		}
+	}
+	if fmt.Sprint(vi) == fmt.Sprint(vj) {
+		return 0
+	}
+	if evaluateComparison(vi, "<", vj) {
+		return -1
+	}
+	return 1
+}
+
+func recordIDStringFast(r Record) string {
+	if v, ok := r["id"]; ok {
+		if s, okS := v.(string); okS {
+			return s
+		}
+		if v != nil {
+			return fmt.Sprint(v)
+		}
+	}
+	return ""
+}
+
+func compareFastRecords(a, b Record, specs []sqlFastOrderItem) int {
+	for i := range specs {
+		sp := &specs[i]
+		if sp.hasConst {
+			continue
+		}
+		cmp := compareSQLOrderValues(resolveFastCol(a, sp.exprCol, sp.bareCol), resolveFastCol(b, sp.exprCol, sp.bareCol))
+		if cmp != 0 {
+			if sp.desc {
+				return -cmp
+			}
+			return cmp
+		}
+	}
+	idA := recordIDStringFast(a)
+	idB := recordIDStringFast(b)
+	if idA < idB {
+		return -1
+	}
+	if idA > idB {
+		return 1
+	}
+	return 0
+}
+
+func selectTopKFastRecords(src []Record, k int, specs []sqlFastOrderItem, dst []Record) []Record {
+	heap := dst[:k]
+	copy(heap, src[:k])
+	siftDown := func(root, n int) {
+		for {
+			largest := root
+			l := 2*root + 1
+			r := l + 1
+			if l < n && compareFastRecords(heap[l], heap[largest], specs) > 0 {
+				largest = l
+			}
+			if r < n && compareFastRecords(heap[r], heap[largest], specs) > 0 {
+				largest = r
+			}
+			if largest == root {
+				return
+			}
+			heap[root], heap[largest] = heap[largest], heap[root]
+			root = largest
+		}
+	}
+	for i := k/2 - 1; i >= 0; i-- {
+		siftDown(i, k)
+	}
+	for i := k; i < len(src); i++ {
+		cand := src[i]
+		if compareFastRecords(cand, heap[0], specs) < 0 {
+			heap[0] = cand
+			siftDown(0, k)
+		}
+	}
+	slices.SortFunc(heap, func(a, b Record) int {
+		return compareFastRecords(a, b, specs)
+	})
+	return heap
+}
+
+func (plan *sqlFastSelectPlan) lookupReadTable(ctx context.Context, c *rawgoSQLConn) (*tableData, bool, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+	}
+	if c.inTx {
+		td, ok := c.txStaged[plan.baseTable]
+		if !ok {
+			return nil, false, ErrTableNotFound
+		}
+		return td, true, nil
+	}
+	if activeTx := TxFromContext(ctx); activeTx != nil && activeTx.db == c.db {
+		td, ok := activeTx.tables[plan.baseTable]
+		if !ok {
+			return nil, false, ErrTableNotFound
+		}
+		return td, !activeTx.readOnly, nil
+	}
+	c.db.mu.RLock()
+	if c.db.closed {
+		c.db.mu.RUnlock()
+		return nil, false, ErrClosed
+	}
+	readTables := c.db.currentReadableTablesLocked()
+	td, ok := readTables[plan.baseTable]
+	c.db.mu.RUnlock()
+	if !ok {
+		return nil, false, ErrTableNotFound
+	}
+	return td, false, nil
+}
+
+func (plan *sqlFastSelectPlan) execToSlab(ctx context.Context, c *rawgoSQLConn, args []any) ([]any, int, error) {
+	limit := 0
+	if plan.hasLimit {
+		lv, err := plan.limitVal.eval(args)
+		if err != nil {
+			return nil, 0, err
+		}
+		limit = intFromAny(lv)
+	}
+	offset := 0
+	if plan.hasOffset {
+		ov, err := plan.offsetVal.eval(args)
+		if err != nil {
+			return nil, 0, err
+		}
+		offset = intFromAny(ov)
+	}
+
+	td, mutable, err := plan.lookupReadTable(ctx, c)
+	if err != nil {
+		return nil, 0, err
+	}
+	indexes := td.ensureIndexes(mutable)
+
+	var stackEqSets [4]map[string]bool
+	var extraSets []map[string]bool
+	if len(plan.topEqs) <= len(stackEqSets) {
+		extraSets = stackEqSets[:0]
+	}
+
+	hasPK := false
+	var pkKey string
+	var bestIDSet map[string]bool
+
+	for i := range plan.topEqs {
+		eq := &plan.topEqs[i]
+		val, verr := eq.val.eval(args)
+		if verr != nil {
+			return nil, 0, verr
+		}
+		idxKey, okKey := exactIndexKeyFromVal(val)
+		if !okKey {
+			continue
+		}
+		if eq.bareCol == "id" {
+			if hasPK && pkKey != idxKey {
+				return nil, 0, nil
+			}
+			hasPK = true
+			pkKey = idxKey
+			continue
+		}
+		if colIdx, isIndexed := indexes[eq.bareCol]; isIndexed {
+			idSet := colIdx[idxKey]
+			if len(idSet) == 0 {
+				return nil, 0, nil
+			}
+			if bestIDSet == nil {
+				bestIDSet = idSet
+			} else if len(idSet) < len(bestIDSet) {
+				extraSets = append(extraSets, bestIDSet)
+				bestIDSet = idSet
+			} else {
+				extraSets = append(extraSets, idSet)
+			}
+		}
+	}
+
+	var stackMatched [32]Record
+	var matched []Record
+
+	if hasPK {
+		if rec, exists := td.Records[pkKey]; exists {
+			ok, werr := true, error(nil)
+			if plan.whereRoot != nil {
+				ok, werr = plan.whereRoot.eval(rec, args)
+				if werr != nil {
+					return nil, 0, werr
+				}
+			}
+			if ok {
+				matched = stackMatched[:1]
+				matched[0] = rec
+			}
+		}
+	} else if bestIDSet != nil {
+		if len(bestIDSet) <= len(stackMatched) {
+			matched = stackMatched[:0]
+		} else {
+			matched = make([]Record, 0, len(bestIDSet))
+		}
+		for id := range bestIDSet {
+			inAll := true
+			for _, otherSet := range extraSets {
+				if !otherSet[id] {
+					inAll = false
+					break
+				}
+			}
+			if !inAll {
+				continue
+			}
+			rec, exists := td.Records[id]
+			if !exists {
+				continue
+			}
+			if plan.whereRoot != nil {
+				ok, werr := plan.whereRoot.eval(rec, args)
+				if werr != nil {
+					return nil, 0, werr
+				}
+				if !ok {
+					continue
+				}
+			}
+			matched = append(matched, rec)
+		}
+	} else {
+		if len(td.Records) <= len(stackMatched) {
+			matched = stackMatched[:0]
+		} else {
+			matched = make([]Record, 0, len(td.Records))
+		}
+		for _, rec := range td.Records {
+			if plan.whereRoot != nil {
+				ok, werr := plan.whereRoot.eval(rec, args)
+				if werr != nil {
+					return nil, 0, werr
+				}
+				if !ok {
+					continue
+				}
+			}
+			matched = append(matched, rec)
+		}
+	}
+
+	if len(matched) == 0 {
+		return nil, 0, nil
+	}
+
+	if len(matched) > 1 {
+		if offset >= 0 && limit > 0 {
+			k := offset + limit
+			if k > 0 && k <= 128 && len(matched) > 2*k {
+				var heapStack [32]Record
+				var heapBuf []Record
+				if k <= len(heapStack) {
+					heapBuf = heapStack[:k]
+				} else {
+					heapBuf = make([]Record, k)
+				}
+				matched = selectTopKFastRecords(matched, k, plan.orderSpecs, heapBuf)
+			} else {
+				slices.SortFunc(matched, func(a, b Record) int {
+					return compareFastRecords(a, b, plan.orderSpecs)
+				})
+			}
+		} else {
+			slices.SortFunc(matched, func(a, b Record) int {
+				return compareFastRecords(a, b, plan.orderSpecs)
+			})
+		}
+	}
+
+	if offset > 0 {
+		if offset >= len(matched) {
+			return nil, 0, nil
+		}
+		matched = matched[offset:]
+	}
+	if limit > 0 && len(matched) > limit {
+		matched = matched[:limit]
+	}
+
+	numRows := len(matched)
+	numCols := len(plan.items)
+	slab := make([]any, numRows*numCols)
+	pos := 0
+	for i := 0; i < numRows; i++ {
+		rec := matched[i]
+		for j := 0; j < numCols; j++ {
+			it := &plan.items[j]
+			if it.hasLit {
+				slab[pos] = cloneValue(it.literal)
+			} else {
+				slab[pos] = cloneValue(resolveFastCol(rec, it.exprCol, it.bareCol))
+			}
+			pos++
+		}
+	}
+	return slab, numRows, nil
 }

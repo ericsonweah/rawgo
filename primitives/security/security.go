@@ -230,10 +230,79 @@ type TokenClaims struct {
 	Metadata  map[string]string `json:"meta,omitempty"`
 }
 
+type fastHMACKey struct {
+	ipad [64]byte
+	opad [64]byte
+}
+
+func newFastHMACKey(key []byte) fastHMACKey {
+	var k [64]byte
+	if len(key) > 64 {
+		sum := sha256.Sum256(key)
+		copy(k[:], sum[:])
+	} else {
+		copy(k[:], key)
+	}
+	var fk fastHMACKey
+	for i := 0; i < 64; i++ {
+		fk.ipad[i] = k[i] ^ 0x36
+		fk.opad[i] = k[i] ^ 0x5c
+	}
+	return fk
+}
+
+func (fk *fastHMACKey) sumBytes(msg []byte) [32]byte {
+	var innerSum [32]byte
+	if len(msg) <= 256 {
+		var innerBuf [64 + 256]byte
+		copy(innerBuf[0:64], fk.ipad[:])
+		copy(innerBuf[64:], msg)
+		innerSum = sha256.Sum256(innerBuf[:64+len(msg)])
+	} else {
+		h := sha256.New()
+		h.Write(fk.ipad[:])
+		h.Write(msg)
+		h.Sum(innerSum[:0])
+	}
+	var outerBuf [96]byte
+	copy(outerBuf[0:64], fk.opad[:])
+	copy(outerBuf[64:96], innerSum[:])
+	return sha256.Sum256(outerBuf[:])
+}
+
+func (fk *fastHMACKey) sumString(msg string) [32]byte {
+	var innerSum [32]byte
+	if len(msg) <= 256 {
+		var innerBuf [64 + 256]byte
+		copy(innerBuf[0:64], fk.ipad[:])
+		copy(innerBuf[64:], msg)
+		innerSum = sha256.Sum256(innerBuf[:64+len(msg)])
+	} else {
+		h := sha256.New()
+		h.Write(fk.ipad[:])
+		h.Write([]byte(msg))
+		h.Sum(innerSum[:0])
+	}
+	var outerBuf [96]byte
+	copy(outerBuf[0:64], fk.opad[:])
+	copy(outerBuf[64:96], innerSum[:])
+	return sha256.Sum256(outerBuf[:])
+}
+
+func (fk *fastHMACKey) verifyString(msg string, sig []byte) bool {
+	if len(sig) != 32 {
+		return false
+	}
+	expected := fk.sumString(msg)
+	return subtle.ConstantTimeCompare(sig, expected[:]) == 1
+}
+
 // TokenSigner signs and verifies compact HMAC-SHA256 tokens with optional keyring rotation.
 type TokenSigner struct {
-	key       []byte
-	fallbacks [][]byte
+	key           []byte
+	fastKey       fastHMACKey
+	fallbacks     [][]byte
+	fastFallbacks []fastHMACKey
 }
 
 // NewTokenSigner creates a TokenSigner using secret (must be at least 16 bytes).
@@ -242,7 +311,7 @@ func NewTokenSigner(secret []byte) (*TokenSigner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &TokenSigner{key: derived}, nil
+	return &TokenSigner{key: derived, fastKey: newFastHMACKey(derived)}, nil
 }
 
 // NewTokenSignerRing creates a TokenSigner that signs with primarySecret and verifies
@@ -261,6 +330,7 @@ func NewTokenSignerRing(primarySecret []byte, previousSecrets ...[]byte) (*Token
 			return nil, fmt.Errorf("security: invalid fallback secret in TokenSignerRing: %w", err)
 		}
 		primary.fallbacks = append(primary.fallbacks, derived)
+		primary.fastFallbacks = append(primary.fastFallbacks, newFastHMACKey(derived))
 	}
 	return primary, nil
 }
@@ -281,56 +351,161 @@ func (ts *TokenSigner) Sign(subject string, ttl time.Duration, metadata map[stri
 	if err != nil {
 		return "", err
 	}
-	payloadB64 := base64.RawURLEncoding.EncodeToString(payloadJSON)
-	mac := hmac.New(sha256.New, ts.key)
-	mac.Write([]byte(payloadB64))
-	sigB64 := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	return payloadB64 + "." + sigB64, nil
+	pLen := base64.RawURLEncoding.EncodedLen(len(payloadJSON))
+	const sigLen = 43 // base64url(32 bytes)
+	buf := make([]byte, pLen+1+sigLen)
+	base64.RawURLEncoding.Encode(buf[:pLen], payloadJSON)
+	buf[pLen] = '.'
+	mac := ts.fastKey.sumBytes(buf[:pLen])
+	base64.RawURLEncoding.Encode(buf[pLen+1:], mac[:])
+	return string(buf), nil
+}
+
+func parseSimpleTokenClaimsFast(b []byte) (TokenClaims, bool) {
+	// Fast zero-reflection parser for canonical {"sub":"...","iat":123,"exp":456}
+	// without metadata or JSON backslash escapes. Any non-matching shape falls back to json.Unmarshal.
+	const pfx = `{"sub":"`
+	if len(b) < len(pfx)+18 || string(b[:len(pfx)]) != pfx || b[len(b)-1] != '}' {
+		return TokenClaims{}, false
+	}
+	i := len(pfx)
+	subStart := i
+	for i < len(b) {
+		c := b[i]
+		if c == '\\' || c < 0x20 {
+			return TokenClaims{}, false
+		}
+		if c == '"' {
+			break
+		}
+		i++
+	}
+	if i >= len(b) {
+		return TokenClaims{}, false
+	}
+	sub := string(b[subStart:i])
+	i++ // skip '"'
+	const mid1 = `,"iat":`
+	if i+len(mid1) >= len(b) || string(b[i:i+len(mid1)]) != mid1 {
+		return TokenClaims{}, false
+	}
+	i += len(mid1)
+	iat, nextI, ok := parseSignedInt64ASCII(b, i)
+	if !ok {
+		return TokenClaims{}, false
+	}
+	i = nextI
+	const mid2 = `,"exp":`
+	if i+len(mid2) >= len(b) || string(b[i:i+len(mid2)]) != mid2 {
+		return TokenClaims{}, false
+	}
+	i += len(mid2)
+	exp, nextI, ok := parseSignedInt64ASCII(b, i)
+	if !ok || nextI != len(b)-1 {
+		return TokenClaims{}, false
+	}
+	return TokenClaims{Subject: sub, IssuedAt: iat, ExpiresAt: exp}, true
+}
+
+func parseSignedInt64ASCII(b []byte, idx int) (int64, int, bool) {
+	if idx >= len(b) {
+		return 0, idx, false
+	}
+	neg := false
+	if b[idx] == '-' {
+		neg = true
+		idx++
+	}
+	start := idx
+	var u uint64
+	for idx < len(b) {
+		c := b[idx]
+		if c < '0' || c > '9' {
+			break
+		}
+		d := uint64(c - '0')
+		if u > (1<<63-1)/10 {
+			return 0, idx, false
+		}
+		u = u*10 + d
+		idx++
+	}
+	if idx == start {
+		return 0, idx, false
+	}
+	if neg {
+		return -int64(u), idx, true
+	}
+	return int64(u), idx, true
 }
 
 // Verify checks the HMAC signature (against the primary or fallback keys) and expiration of token.
 func (ts *TokenSigner) Verify(token string) (*TokenClaims, error) {
+	claims, err := ts.VerifyClaims(token)
+	if err != nil {
+		return nil, err
+	}
+	return &claims, nil
+}
+
+// VerifyClaims verifies token identically to Verify while returning TokenClaims by value
+// on the stack with zero heap allocations for simple subject/expiration tokens.
+func (ts *TokenSigner) VerifyClaims(token string) (TokenClaims, error) {
 	dot := strings.IndexByte(token, '.')
 	if dot <= 0 || dot == len(token)-1 {
-		return nil, ErrInvalidToken
+		return TokenClaims{}, ErrInvalidToken
 	}
 	payloadB64 := token[:dot]
 	sigB64 := token[dot+1:]
-	sig, err := base64.RawURLEncoding.DecodeString(sigB64)
-	if err != nil {
-		return nil, ErrInvalidToken
+	if len(sigB64) != 43 {
+		return TokenClaims{}, ErrInvalidToken
 	}
-	matched := verifyHMACKey(ts.key, payloadB64, sig)
+	var sigB64Bytes [43]byte
+	copy(sigB64Bytes[:], sigB64)
+	var sigBuf [36]byte
+	nSig, err := base64.RawURLEncoding.Decode(sigBuf[:], sigB64Bytes[:])
+	if err != nil || nSig != 32 {
+		return TokenClaims{}, ErrInvalidToken
+	}
+	sig := sigBuf[:32]
+	matched := ts.fastKey.verifyString(payloadB64, sig)
 	if !matched {
-		for _, fb := range ts.fallbacks {
-			if verifyHMACKey(fb, payloadB64, sig) {
+		for i := range ts.fastFallbacks {
+			if ts.fastFallbacks[i].verifyString(payloadB64, sig) {
 				matched = true
 				break
 			}
 		}
 	}
 	if !matched {
-		return nil, ErrInvalidToken
+		return TokenClaims{}, ErrInvalidToken
 	}
-	payloadJSON, err := base64.RawURLEncoding.DecodeString(payloadB64)
-	if err != nil {
-		return nil, ErrInvalidToken
+	var payloadStack [512]byte
+	var payloadJSON []byte
+	if len(payloadB64) <= 512 && base64.RawURLEncoding.DecodedLen(len(payloadB64)) <= len(payloadStack) {
+		var payloadB64Stack [512]byte
+		copy(payloadB64Stack[:len(payloadB64)], payloadB64)
+		nDec, err := base64.RawURLEncoding.Decode(payloadStack[:], payloadB64Stack[:len(payloadB64)])
+		if err != nil {
+			return TokenClaims{}, ErrInvalidToken
+		}
+		payloadJSON = payloadStack[:nDec]
+	} else {
+		payloadJSON, err = base64.RawURLEncoding.DecodeString(payloadB64)
+		if err != nil {
+			return TokenClaims{}, ErrInvalidToken
+		}
 	}
 	var claims TokenClaims
-	if err := json.Unmarshal(payloadJSON, &claims); err != nil {
-		return nil, ErrInvalidToken
+	if fastClaims, ok := parseSimpleTokenClaimsFast(payloadJSON); ok {
+		claims = fastClaims
+	} else if err := json.Unmarshal(payloadJSON, &claims); err != nil {
+		return TokenClaims{}, ErrInvalidToken
 	}
 	if time.Now().UTC().Unix() > claims.ExpiresAt {
-		return nil, ErrInvalidToken
+		return TokenClaims{}, ErrInvalidToken
 	}
-	return &claims, nil
-}
-
-func verifyHMACKey(key []byte, payloadB64 string, sig []byte) bool {
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(payloadB64))
-	expected := mac.Sum(nil)
-	return subtle.ConstantTimeCompare(sig, expected) == 1
+	return claims, nil
 }
 
 // TOTPManager implements RFC 6238 Time-Based One-Time Passwords (TOTP) with clock-skew
@@ -712,6 +887,7 @@ type CSRFOptions struct {
 // and enforces Fetch Metadata (Sec-Fetch-Site) and Origin boundaries on state-changing requests.
 type CSRFProtector struct {
 	key               []byte
+	fastKey           fastHMACKey
 	cookieName        string
 	formField         string
 	headerName        string
@@ -757,6 +933,7 @@ func NewCSRFProtector(opts CSRFOptions) (*CSRFProtector, error) {
 	}
 	return &CSRFProtector{
 		key:               key,
+		fastKey:           newFastHMACKey(key),
 		cookieName:        cookieName,
 		formField:         formField,
 		headerName:        headerName,
@@ -770,43 +947,114 @@ func NewCSRFProtector(opts CSRFOptions) (*CSRFProtector, error) {
 }
 
 func (c *CSRFProtector) issueToken() (string, error) {
-	nonce := make([]byte, 16)
-	if _, err := rand.Read(nonce); err != nil {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", err
 	}
-	nonceB64 := base64.RawURLEncoding.EncodeToString(nonce)
-	sig := c.signNonce(nonceB64)
-	return nonceB64 + "." + sig, nil
+	// 16 bytes -> 22 base64url chars + '.' + 43 base64url chars = 66 bytes
+	var out [66]byte
+	base64.RawURLEncoding.Encode(out[0:22], nonce[:])
+	out[22] = '.'
+	sum := c.fastKey.sumBytes(out[0:22])
+	base64.RawURLEncoding.Encode(out[23:66], sum[:])
+	return string(out[:]), nil
 }
 
 func (c *CSRFProtector) signNonce(nonceB64 string) string {
-	mac := hmac.New(sha256.New, c.key)
-	mac.Write([]byte(nonceB64))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	sum := c.fastKey.sumString(nonceB64)
+	var out [43]byte
+	base64.RawURLEncoding.Encode(out[:], sum[:])
+	return string(out[:])
 }
 
 func (c *CSRFProtector) validSignedToken(token string) bool {
 	dot := strings.IndexByte(token, '.')
-	if dot <= 0 || dot == len(token)-1 {
+	if dot <= 0 || len(token)-dot-1 != 43 {
 		return false
 	}
-	nonceB64 := token[:dot]
-	sigB64 := token[dot+1:]
-	expected := c.signNonce(nonceB64)
-	return subtle.ConstantTimeCompare([]byte(sigB64), []byte(expected)) == 1
+	sum := c.fastKey.sumString(token[:dot])
+	var expected [43]byte
+	base64.RawURLEncoding.Encode(expected[:], sum[:])
+	return subtle.ConstantTimeCompare([]byte(token[dot+1:]), expected[:]) == 1
+}
+
+func (c *CSRFProtector) validSignedTokenBytes(tok []byte) bool {
+	dot := -1
+	for i := 0; i < len(tok); i++ {
+		if tok[i] == '.' {
+			dot = i
+			break
+		}
+	}
+	if dot <= 0 || len(tok)-dot-1 != 43 {
+		return false
+	}
+	sum := c.fastKey.sumBytes(tok[:dot])
+	var expected [43]byte
+	base64.RawURLEncoding.Encode(expected[:], sum[:])
+	return subtle.ConstantTimeCompare(tok[dot+1:], expected[:]) == 1
+}
+
+func unmaskCSRFInto(dst []byte, padScratch, xorScratch []byte, token string) ([]byte, bool) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, false
+	}
+	if !strings.HasPrefix(token, "m1.") {
+		if len(token) <= len(dst) {
+			n := copy(dst, token)
+			return dst[:n], true
+		}
+		return []byte(token), true
+	}
+	rest := token[3:]
+	dot := strings.IndexByte(rest, '.')
+	if dot <= 0 || dot == len(rest)-1 {
+		return nil, false
+	}
+	padB64 := rest[:dot]
+	xorB64 := rest[dot+1:]
+	if len(padB64) != len(xorB64) {
+		return nil, false
+	}
+	maxDec := base64.RawURLEncoding.DecodedLen(len(padB64))
+	if maxDec <= 0 || maxDec > 512 {
+		return nil, false
+	}
+	if maxDec <= len(padScratch) && maxDec <= len(xorScratch) && maxDec <= len(dst) {
+		n1, err1 := base64.RawURLEncoding.Decode(padScratch[:maxDec], []byte(padB64))
+		n2, err2 := base64.RawURLEncoding.Decode(xorScratch[:maxDec], []byte(xorB64))
+		if err1 != nil || err2 != nil || n1 == 0 || n1 != n2 {
+			return nil, false
+		}
+		for i := 0; i < n1; i++ {
+			dst[i] = padScratch[i] ^ xorScratch[i]
+		}
+		return dst[:n1], true
+	}
+	pad, err1 := base64.RawURLEncoding.DecodeString(padB64)
+	xored, err2 := base64.RawURLEncoding.DecodeString(xorB64)
+	if err1 != nil || err2 != nil || len(pad) == 0 || len(pad) > 512 || len(pad) != len(xored) {
+		return nil, false
+	}
+	for i := range pad {
+		pad[i] ^= xored[i]
+	}
+	return pad, true
 }
 
 // VerifyTokens validates a submitted token (raw or BREACH-masked) against cookieToken in constant time.
 func (c *CSRFProtector) VerifyTokens(cookieToken, submittedToken string) bool {
-	unmaskedCookie := UnmaskCSRFToken(cookieToken)
-	unmaskedSubmitted := UnmaskCSRFToken(submittedToken)
-	if unmaskedCookie == "" || unmaskedSubmitted == "" {
+	var cBuf, sBuf, padScratch, xorScratch [128]byte
+	unmaskedCookie, ok1 := unmaskCSRFInto(cBuf[:], padScratch[:], xorScratch[:], cookieToken)
+	unmaskedSubmitted, ok2 := unmaskCSRFInto(sBuf[:], padScratch[:], xorScratch[:], submittedToken)
+	if !ok1 || !ok2 || len(unmaskedCookie) == 0 || len(unmaskedSubmitted) == 0 {
 		return false
 	}
-	if !c.validSignedToken(unmaskedCookie) || !c.validSignedToken(unmaskedSubmitted) {
+	if !c.validSignedTokenBytes(unmaskedCookie) || !c.validSignedTokenBytes(unmaskedSubmitted) {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(unmaskedSubmitted), []byte(unmaskedCookie)) == 1
+	return subtle.ConstantTimeCompare(unmaskedSubmitted, unmaskedCookie) == 1
 }
 
 func (c *CSRFProtector) isAllowedOrigin(r *http.Request, origin string) bool {
@@ -842,12 +1090,37 @@ func (c *CSRFProtector) reject(w http.ResponseWriter, r *http.Request, reason st
 	c.errorHandler(w, r, ErrCSRFInvalid)
 }
 
+func extractCookieValueSec(h http.Header, name string) (string, bool) {
+	lines := h["Cookie"]
+	for _, line := range lines {
+		for len(line) > 0 {
+			var part string
+			if semi := strings.IndexByte(line, ';'); semi >= 0 {
+				part = line[:semi]
+				line = line[semi+1:]
+			} else {
+				part = line
+				line = ""
+			}
+			part = strings.TrimSpace(part)
+			if len(part) > len(name) && part[len(name)] == '=' && part[:len(name)] == name {
+				val := part[len(name)+1:]
+				if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
+					val = val[1 : len(val)-1]
+				}
+				return val, true
+			}
+		}
+	}
+	return "", false
+}
+
 // Middleware returns an http.Handler middleware enforcing CSRF protection on unsafe methods.
 func (c *CSRFProtector) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var cookieToken string
-		if ck, err := r.Cookie(c.cookieName); err == nil && c.validSignedToken(ck.Value) {
-			cookieToken = ck.Value
+		if rawCk, ok := extractCookieValueSec(r.Header, c.cookieName); ok && c.validSignedToken(rawCk) {
+			cookieToken = rawCk
 		}
 		if cookieToken == "" {
 			var err error
@@ -975,47 +1248,90 @@ func SecurityHeadersMiddleware(opts SecurityHeadersOptions) func(http.Handler) h
 		}
 	}
 
+	// Fast compact path when CSP nonce, HSTS, ReportOnly, and COOP/CORP/COEP are all disabled (default MVC config).
+	if !opts.EnableCSPNonce && !opts.ReportOnly && hstsValue == "" &&
+		opts.CrossOriginOpenerPolicy == "" && opts.CrossOriginResourcePolicy == "" && opts.CrossOriginEmbedderPolicy == "" {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var slots [5]string
+				slots[0] = "nosniff"
+				slots[1] = frame
+				slots[2] = ref
+				slots[3] = perm
+				slots[4] = baseCSP
+				h := w.Header()
+				h["X-Content-Type-Options"] = slots[0:1:1]
+				h["X-Frame-Options"] = slots[1:2:2]
+				h["Referrer-Policy"] = slots[2:3:3]
+				h["Permissions-Policy"] = slots[3:4:4]
+				h["Content-Security-Policy"] = slots[4:5:5]
+				next.ServeHTTP(w, r)
+			})
+		}
+	}
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			h := w.Header()
-			activeCSP := baseCSP
+			var slots [11]string
+			slots[0] = "nosniff"
+			slots[1] = frame
+			slots[2] = ref
+			slots[3] = perm
 
 			if opts.EnableCSPNonce {
-				nonceBytes := make([]byte, 16)
-				if _, err := rand.Read(nonceBytes); err == nil {
-					nonce := base64.RawStdEncoding.EncodeToString(nonceBytes)
+				activeCSP := baseCSP
+				var nonceBytes [16]byte
+				if _, err := rand.Read(nonceBytes[:]); err == nil {
+					var nonceBuf [22]byte
+					base64.RawStdEncoding.Encode(nonceBuf[:], nonceBytes[:])
+					nonce := string(nonceBuf[:])
 					r = r.WithContext(WithCSPNonce(r.Context(), nonce))
 					if strings.Contains(activeCSP, "script-src ") {
 						activeCSP = strings.Replace(activeCSP, "script-src ", "script-src 'nonce-"+nonce+"' ", 1)
 					} else {
 						activeCSP += "; script-src 'nonce-" + nonce + "'"
 					}
-					if h.Get("Cache-Control") == "" {
-						h.Set("Cache-Control", "no-store")
+					if len(h["Cache-Control"]) == 0 {
+						slots[4] = "no-store"
+						h["Cache-Control"] = slots[4:5:5]
 					}
 				}
+				slots[5] = activeCSP
+				if opts.ReportOnly {
+					slots[6] = activeCSP
+					h["Content-Security-Policy-Report-Only"] = slots[6:7:7]
+				}
+				h["Content-Security-Policy"] = slots[5:6:6]
+			} else {
+				slots[5] = baseCSP
+				if opts.ReportOnly {
+					slots[6] = baseCSP
+					h["Content-Security-Policy-Report-Only"] = slots[6:7:7]
+				}
+				h["Content-Security-Policy"] = slots[5:6:6]
 			}
 
-			if opts.ReportOnly {
-				h.Set("Content-Security-Policy-Report-Only", activeCSP)
-			}
-			h.Set("Content-Security-Policy", activeCSP)
-			h.Set("X-Content-Type-Options", "nosniff")
-			h.Set("X-Frame-Options", frame)
-			h.Set("Referrer-Policy", ref)
-			h.Set("Permissions-Policy", perm)
+			h["X-Content-Type-Options"] = slots[0:1:1]
+			h["X-Frame-Options"] = slots[1:2:2]
+			h["Referrer-Policy"] = slots[2:3:3]
+			h["Permissions-Policy"] = slots[3:4:4]
 
 			if hstsValue != "" && (opts.ForceHSTS || r.TLS != nil || (r.URL != nil && strings.EqualFold(r.URL.Scheme, "https"))) {
-				h.Set("Strict-Transport-Security", hstsValue)
+				slots[7] = hstsValue
+				h["Strict-Transport-Security"] = slots[7:8:8]
 			}
 			if opts.CrossOriginOpenerPolicy != "" {
-				h.Set("Cross-Origin-Opener-Policy", opts.CrossOriginOpenerPolicy)
+				slots[8] = opts.CrossOriginOpenerPolicy
+				h["Cross-Origin-Opener-Policy"] = slots[8:9:9]
 			}
 			if opts.CrossOriginResourcePolicy != "" {
-				h.Set("Cross-Origin-Resource-Policy", opts.CrossOriginResourcePolicy)
+				slots[9] = opts.CrossOriginResourcePolicy
+				h["Cross-Origin-Resource-Policy"] = slots[9:10:10]
 			}
 			if opts.CrossOriginEmbedderPolicy != "" {
-				h.Set("Cross-Origin-Embedder-Policy", opts.CrossOriginEmbedderPolicy)
+				slots[10] = opts.CrossOriginEmbedderPolicy
+				h["Cross-Origin-Embedder-Policy"] = slots[10:11:11]
 			}
 
 			next.ServeHTTP(w, r)
@@ -1025,11 +1341,11 @@ func SecurityHeadersMiddleware(opts SecurityHeadersOptions) func(http.Handler) h
 
 // RateLimiter implements a bounded token-bucket / fixed-window rate limiter per client key.
 type RateLimiter struct {
-	mu          sync.Mutex
-	buckets     map[string]*rateBucket
-	limit       int
-	window      time.Duration
-	maxTracked  int
+	mu           sync.Mutex
+	buckets      map[string]*rateBucket
+	limit        int
+	window       time.Duration
+	maxTracked   int
 	keyExtractor func(r *http.Request) string
 }
 

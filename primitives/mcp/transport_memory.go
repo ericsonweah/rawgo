@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"context"
+	"errors"
 	"io"
 	"sync"
 )
@@ -129,4 +131,45 @@ func (mp *MemoryPipe) Close() error {
 	mp.tx.closeWriter()
 	mp.rx.closeReader()
 	return nil
+}
+
+// ConnectMemory connects a new MCP Client directly to srv over an in-memory duplex pipe pair
+// and returns the initialized Client alongside an idempotent cleanup function that drains the
+// server loop without leaking goroutines.
+func ConnectMemory(ctx context.Context, srv *Server, cfg ...ClientConfig) (*Client, func() error, error) {
+	if srv == nil {
+		return nil, nil, errors.New("mcp: server must not be nil")
+	}
+	clientPipe, serverPipe := NewMemoryPipePair()
+	serveCtx, serveCancel := context.WithCancel(context.Background())
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = srv.ServeIO(serveCtx, serverPipe, serverPipe)
+	}()
+
+	client, err := DialIO(ctx, clientPipe, clientPipe, cfg...)
+	if err != nil {
+		_ = clientPipe.Close()
+		_ = serverPipe.Close()
+		serveCancel()
+		wg.Wait()
+		return nil, nil, err
+	}
+
+	var once sync.Once
+	cleanup := func() error {
+		var closeErr error
+		once.Do(func() {
+			closeErr = client.Close()
+			_ = clientPipe.Close()
+			_ = serverPipe.Close()
+			serveCancel()
+			wg.Wait()
+		})
+		return closeErr
+	}
+	return client, cleanup, nil
 }

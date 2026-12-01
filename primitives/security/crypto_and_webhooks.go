@@ -103,7 +103,8 @@ func (s *NonceStore) Len() int {
 
 // WebhookSigner generates timestamped HMAC-SHA256 webhook signatures.
 type WebhookSigner struct {
-	secret []byte
+	secret  []byte
+	fastKey fastHMACKey
 }
 
 // NewWebhookSigner creates a WebhookSigner. Secrets shorter than 16 bytes are rejected.
@@ -113,7 +114,7 @@ func NewWebhookSigner(secret []byte) (*WebhookSigner, error) {
 	}
 	cp := make([]byte, len(secret))
 	copy(cp, secret)
-	return &WebhookSigner{secret: cp}, nil
+	return &WebhookSigner{secret: cp, fastKey: newFastHMACKey(cp)}, nil
 }
 
 // SignPayload produces a signature header value of the form "t=<unix>,v1=<hex>".
@@ -124,29 +125,83 @@ func (s *WebhookSigner) SignPayload(ts time.Time, payload []byte) string {
 // SignPayloadWithID produces a signature header value including an optional delivery ID:
 // "id=<id>,t=<unix>,v1=<hex>" (or "t=<unix>,v1=<hex>" when id is empty).
 func (s *WebhookSigner) SignPayloadWithID(id string, ts time.Time, payload []byte) string {
-	unixStr := strconv.FormatInt(ts.Unix(), 10)
-	mac := computeWebhookMAC(s.secret, id, unixStr, payload)
-	sigHex := hex.EncodeToString(mac)
+	var tsBuf [24]byte
+	unixStr := string(strconv.AppendInt(tsBuf[:0], ts.Unix(), 10))
+	mac := computeWebhookFastMAC(&s.fastKey, id, unixStr, payload)
+	var sigHexBuf [64]byte
+	hex.Encode(sigHexBuf[:], mac[:])
 	if id != "" {
-		return fmt.Sprintf("id=%s,t=%s,v1=%s", id, unixStr, sigHex)
+		var out strings.Builder
+		out.Grow(3 + len(id) + 3 + len(unixStr) + 4 + 64)
+		out.WriteString("id=")
+		out.WriteString(id)
+		out.WriteString(",t=")
+		out.WriteString(unixStr)
+		out.WriteString(",v1=")
+		out.Write(sigHexBuf[:])
+		return out.String()
 	}
-	return fmt.Sprintf("t=%s,v1=%s", unixStr, sigHex)
+	var out [2 + 24 + 4 + 64]byte
+	b := append(out[:0], "t="...)
+	b = append(b, unixStr...)
+	b = append(b, ",v1="...)
+	b = append(b, sigHexBuf[:]...)
+	return string(b)
 }
 
-func computeWebhookMAC(secret []byte, id, unixStr string, payload []byte) []byte {
-	h := hmac.New(sha256.New, secret)
-	h.Write([]byte("rawgo.webhook.v1:"))
+func computeWebhookFastMAC(fk *fastHMACKey, id, unixStr string, payload []byte) [32]byte {
+	const prefix = "rawgo.webhook.v1:"
+	totalMsg := len(prefix) + len(unixStr) + 1 + len(payload)
 	if id != "" {
-		h.Write([]byte(id))
-		h.Write([]byte("."))
+		totalMsg += len(id) + 1
 	}
-	h.Write([]byte(unixStr))
-	h.Write([]byte("."))
-	h.Write(payload)
-	return h.Sum(nil)
+	var innerSum [32]byte
+	if totalMsg <= 384 {
+		var innerBuf [64 + 384]byte
+		copy(innerBuf[0:64], fk.ipad[:])
+		n := 64
+		n += copy(innerBuf[n:], prefix)
+		if id != "" {
+			n += copy(innerBuf[n:], id)
+			innerBuf[n] = '.'
+			n++
+		}
+		n += copy(innerBuf[n:], unixStr)
+		innerBuf[n] = '.'
+		n++
+		n += copy(innerBuf[n:], payload)
+		innerSum = sha256.Sum256(innerBuf[:n])
+	} else {
+		h := sha256.New()
+		h.Write(fk.ipad[:])
+		h.Write([]byte(prefix))
+		if id != "" {
+			h.Write([]byte(id))
+			h.Write([]byte("."))
+		}
+		h.Write([]byte(unixStr))
+		h.Write([]byte("."))
+		h.Write(payload)
+		h.Sum(innerSum[:0])
+	}
+	var outerBuf [96]byte
+	copy(outerBuf[0:64], fk.opad[:])
+	copy(outerBuf[64:96], innerSum[:])
+	return sha256.Sum256(outerBuf[:])
 }
 
 // WebhookVerifierOptions configures webhook signature verification, key rotation, and replay defense.
+type WebhookVerifier struct {
+	secrets         [][]byte
+	fastKeys        []fastHMACKey
+	tolerance       time.Duration
+	maxBodyBytes    int64
+	signatureHeader string
+	nonceStore      *NonceStore
+	nowFunc         func() time.Time
+	auditor         *SecurityAuditor
+}
+
 type WebhookVerifierOptions struct {
 	Secrets         [][]byte
 	Tolerance       time.Duration
@@ -157,23 +212,13 @@ type WebhookVerifierOptions struct {
 	Auditor         *SecurityAuditor
 }
 
-// WebhookVerifier validates incoming webhook signatures across active and rotated secrets.
-type WebhookVerifier struct {
-	secrets         [][]byte
-	tolerance       time.Duration
-	maxBodyBytes    int64
-	signatureHeader string
-	nonceStore      *NonceStore
-	nowFunc         func() time.Time
-	auditor         *SecurityAuditor
-}
-
 // NewWebhookVerifier constructs a WebhookVerifier with key rotation and replay protection.
 func NewWebhookVerifier(opts WebhookVerifierOptions) (*WebhookVerifier, error) {
 	if len(opts.Secrets) == 0 {
 		return nil, fmt.Errorf("%w: at least one webhook secret is required", ErrInvalidConfiguration)
 	}
 	copied := make([][]byte, 0, len(opts.Secrets))
+	fastKeys := make([]fastHMACKey, 0, len(opts.Secrets))
 	for i, sec := range opts.Secrets {
 		if len(sec) < 16 {
 			return nil, fmt.Errorf("%w: webhook secret at index %d must be at least 16 bytes", ErrInvalidConfiguration, i)
@@ -181,6 +226,7 @@ func NewWebhookVerifier(opts WebhookVerifierOptions) (*WebhookVerifier, error) {
 		cp := make([]byte, len(sec))
 		copy(cp, sec)
 		copied = append(copied, cp)
+		fastKeys = append(fastKeys, newFastHMACKey(cp))
 	}
 	if opts.Tolerance <= 0 {
 		opts.Tolerance = 5 * time.Minute
@@ -197,6 +243,7 @@ func NewWebhookVerifier(opts WebhookVerifierOptions) (*WebhookVerifier, error) {
 	}
 	return &WebhookVerifier{
 		secrets:         copied,
+		fastKeys:        fastKeys,
 		tolerance:       opts.Tolerance,
 		maxBodyBytes:    opts.MaxBodyBytes,
 		signatureHeader: opts.SignatureHeader,
@@ -214,10 +261,20 @@ func (v *WebhookVerifier) VerifyHeaderAndPayload(headerVal string, payload []byt
 	}
 
 	var idStr, tsStr string
-	var v1Sigs [][]byte
+	var v1Stack [4][32]byte
+	var v1Count int
+	var v1Overflow [][32]byte
 
-	parts := strings.Split(headerVal, ",")
-	for _, part := range parts {
+	rem := headerVal
+	for len(rem) > 0 {
+		var part string
+		if comma := strings.IndexByte(rem, ','); comma >= 0 {
+			part = rem[:comma]
+			rem = rem[comma+1:]
+		} else {
+			part = rem
+			rem = ""
+		}
 		part = strings.TrimSpace(part)
 		k, val, ok := strings.Cut(part, "=")
 		if !ok {
@@ -231,14 +288,21 @@ func (v *WebhookVerifier) VerifyHeaderAndPayload(headerVal string, payload []byt
 		case "t":
 			tsStr = val
 		case "v1":
-			decoded, err := hex.DecodeString(val)
-			if err == nil && len(decoded) == sha256.Size {
-				v1Sigs = append(v1Sigs, decoded)
+			if len(val) == 64 {
+				var sig [32]byte
+				if n, err := hex.Decode(sig[:], []byte(val)); err == nil && n == sha256.Size {
+					if v1Count < len(v1Stack) {
+						v1Stack[v1Count] = sig
+						v1Count++
+					} else {
+						v1Overflow = append(v1Overflow, sig)
+					}
+				}
 			}
 		}
 	}
 
-	if tsStr == "" || len(v1Sigs) == 0 {
+	if tsStr == "" || (v1Count == 0 && len(v1Overflow) == 0) {
 		return ErrWebhookSignatureFailed
 	}
 
@@ -258,14 +322,23 @@ func (v *WebhookVerifier) VerifyHeaderAndPayload(headerVal string, payload []byt
 	}
 
 	matched := false
-	var matchedSigHex string
-	for _, secret := range v.secrets {
-		expected := computeWebhookMAC(secret, idStr, tsStr, payload)
-		for _, candidate := range v1Sigs {
-			if subtle.ConstantTimeCompare(expected, candidate) == 1 {
+	var matchedSig [32]byte
+	for i := range v.fastKeys {
+		expected := computeWebhookFastMAC(&v.fastKeys[i], idStr, tsStr, payload)
+		for j := 0; j < v1Count; j++ {
+			if subtle.ConstantTimeCompare(expected[:], v1Stack[j][:]) == 1 {
 				matched = true
-				matchedSigHex = hex.EncodeToString(candidate)
+				matchedSig = v1Stack[j]
 				break
+			}
+		}
+		if !matched {
+			for j := range v1Overflow {
+				if subtle.ConstantTimeCompare(expected[:], v1Overflow[j][:]) == 1 {
+					matched = true
+					matchedSig = v1Overflow[j]
+					break
+				}
 			}
 		}
 		if matched {
@@ -278,7 +351,9 @@ func (v *WebhookVerifier) VerifyHeaderAndPayload(headerVal string, payload []byt
 	}
 
 	if v.nonceStore != nil {
-		replayKey := "wh:" + idStr + ":" + tsStr + ":" + matchedSigHex
+		var sigHex [64]byte
+		hex.Encode(sigHex[:], matchedSig[:])
+		replayKey := "wh:" + idStr + ":" + tsStr + ":" + string(sigHex[:])
 		if !v.nonceStore.ConsumeOnce(replayKey, 2*v.tolerance) {
 			return ErrNonceReplayed
 		}

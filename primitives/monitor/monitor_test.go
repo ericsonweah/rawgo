@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -539,3 +540,33 @@ func TestGorillaTimeSeriesRingBufferEWMAZScoreHoltWintersAnomalyAndDeclarativeSL
 	}
 }
 
+func TestMonitorHTTPMiddlewareSharedHeaderSliceNoRace(t *testing.T) {
+	mon := New(Config{ServiceName: "mon-race"})
+	mw := mon.HTTPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	sharedTP := []string{"00-0102030405060708090a0b0c0d0e0f10-0102030405060708-01"}[:1:1]
+	sharedReqID := []string{"preset-req-id"}[:1:1]
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				rec := httptest.NewRecorder()
+				rec.Header()["Traceparent"] = sharedTP
+				rec.Header()["X-Request-Id"] = sharedReqID
+				req := httptest.NewRequest(http.MethodGet, "/items/42", nil)
+				mw.ServeHTTP(rec, req)
+			}
+		}()
+	}
+	wg.Wait()
+	if sharedTP[0] != "00-0102030405060708090a0b0c0d0e0f10-0102030405060708-01" {
+		t.Fatalf("shared Traceparent header slice was mutated in place: %q", sharedTP[0])
+	}
+	if sharedReqID[0] != "preset-req-id" {
+		t.Fatalf("shared X-Request-Id header slice was mutated in place: %q", sharedReqID[0])
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -525,30 +526,32 @@ func (sc *SecretCipher) Decrypt(encoded string, associatedData string) ([]byte, 
 // MemoryStore is a thread-safe, in-memory implementation of Store suitable for
 // standalone applications, integration tests, and single-node deployments.
 type MemoryStore struct {
-	mu          sync.RWMutex
-	accounts    map[string]*Account
-	byEmail     map[string]string // "tenant|email" -> accountID
-	byUsername  map[string]string // "tenant|username" -> accountID
-	byExternal  map[string]string // "tenant|providerKey" -> accountID
-	challenges  map[string]*ChallengeRecord
-	apiKeys     map[string]*APIKeyRecord
-	rememberMap map[string]*RememberSeriesRecord
-	passkeys    map[string]*PasskeyRecord
-	oauthLinks  map[string]*OAuthLinkRecord
+	mu            sync.RWMutex
+	accounts      map[string]*Account
+	byEmail       map[string]string // "tenant|email" -> accountID
+	byUsername    map[string]string // "tenant|username" -> accountID
+	byExternal    map[string]string // "tenant|providerKey" -> accountID
+	challenges    map[string]*ChallengeRecord
+	apiKeys       map[string]*APIKeyRecord
+	apiKeyTouches map[string]*atomic.Int64
+	rememberMap   map[string]*RememberSeriesRecord
+	passkeys      map[string]*PasskeyRecord
+	oauthLinks    map[string]*OAuthLinkRecord
 }
 
 // NewMemoryStore creates an initialized MemoryStore.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		accounts:    make(map[string]*Account),
-		byEmail:     make(map[string]string),
-		byUsername:  make(map[string]string),
-		byExternal:  make(map[string]string),
-		challenges:  make(map[string]*ChallengeRecord),
-		apiKeys:     make(map[string]*APIKeyRecord),
-		rememberMap: make(map[string]*RememberSeriesRecord),
-		passkeys:    make(map[string]*PasskeyRecord),
-		oauthLinks:  make(map[string]*OAuthLinkRecord),
+		accounts:      make(map[string]*Account),
+		byEmail:       make(map[string]string),
+		byUsername:    make(map[string]string),
+		byExternal:    make(map[string]string),
+		challenges:    make(map[string]*ChallengeRecord),
+		apiKeys:       make(map[string]*APIKeyRecord),
+		apiKeyTouches: make(map[string]*atomic.Int64),
+		rememberMap:   make(map[string]*RememberSeriesRecord),
+		passkeys:      make(map[string]*PasskeyRecord),
+		oauthLinks:    make(map[string]*OAuthLinkRecord),
 	}
 }
 
@@ -942,7 +945,13 @@ func (s *MemoryStore) SaveAPIKey(ctx context.Context, rec *APIKeyRecord) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.apiKeys[rec.ID] = rec.Clone()
+	cp := rec.Clone()
+	s.apiKeys[rec.ID] = cp
+	touch := &atomic.Int64{}
+	if !cp.LastUsedAt.IsZero() {
+		touch.Store(cp.LastUsedAt.UTC().UnixNano())
+	}
+	s.apiKeyTouches[rec.ID] = touch
 	return nil
 }
 
@@ -952,18 +961,39 @@ func (s *MemoryStore) GetAPIKeyByID(ctx context.Context, id string) (*APIKeyReco
 		return nil, err
 	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	rec, ok := s.apiKeys[id]
+	touch := s.apiKeyTouches[id]
+	var cp *APIKeyRecord
+	if ok {
+		cp = rec.Clone()
+	}
+	s.mu.RUnlock()
 	if !ok {
 		return nil, ErrTokenInvalid
 	}
-	return rec.Clone(), nil
+	if touch != nil {
+		if ns := touch.Load(); ns > 0 {
+			cp.LastUsedAt = time.Unix(0, ns).UTC()
+		}
+	}
+	return cp, nil
 }
 
-// TouchAPIKey updates LastUsedAt for an API key.
+// TouchAPIKey updates LastUsedAt for an API key using an RLock + atomic Int64 store (zero write-lock serialization).
 func (s *MemoryStore) TouchAPIKey(ctx context.Context, id string, usedAt time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	s.mu.RLock()
+	_, ok := s.apiKeys[id]
+	touch := s.apiKeyTouches[id]
+	s.mu.RUnlock()
+	if !ok {
+		return ErrTokenInvalid
+	}
+	if touch != nil {
+		touch.Store(usedAt.UTC().UnixNano())
+		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1017,9 +1047,15 @@ func (s *MemoryStore) ListAccountAPIKeys(ctx context.Context, accountID string) 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []*APIKeyRecord
-	for _, rec := range s.apiKeys {
+	for id, rec := range s.apiKeys {
 		if rec.AccountID == accountID {
-			out = append(out, rec.Clone())
+			cp := rec.Clone()
+			if touch := s.apiKeyTouches[id]; touch != nil {
+				if ns := touch.Load(); ns > 0 {
+					cp.LastUsedAt = time.Unix(0, ns).UTC()
+				}
+			}
+			out = append(out, cp)
 		}
 	}
 	return out, nil

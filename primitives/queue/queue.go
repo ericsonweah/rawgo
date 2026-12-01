@@ -382,6 +382,7 @@ type StorageFaultInjector func(op StorageFaultOp, payload []byte) error
 
 // Options configures a Queue instance.
 type Options struct {
+	Broker                        DistributedBroker
 	StoragePath                   string
 	LegacyFullSnapshotPersistence bool
 	CompactionThreshold           int
@@ -557,6 +558,7 @@ type inFlightHandlerTrack struct {
 // Queue manages job submission, priority ordering, durable persistence, chains, batches, middlewares, and worker execution.
 type Queue struct {
 	mu                       sync.Mutex
+	broker                   DistributedBroker
 	storagePath              string
 	canonicalStoragePath     string
 	legacyFullSnapshot       bool
@@ -888,7 +890,12 @@ func New(opts Options) (*Queue, error) {
 		}
 	}
 
+	if opts.Broker != nil {
+		opts.StoragePath = ""
+	}
+
 	q := &Queue{
+		broker:                   opts.Broker,
 		storagePath:              opts.StoragePath,
 		legacyFullSnapshot:       opts.LegacyFullSnapshotPersistence,
 		compactionThreshold:      compactionThreshold,
@@ -1904,6 +1911,9 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 		return Job{}, err
 	}
 	q.invokeEnqueueHook(ctx, &job)
+	if q.broker != nil {
+		return q.enqueueViaBroker(ctx, job)
+	}
 	var (
 		cloned  Job
 		ticket  persistTicket
@@ -2246,6 +2256,10 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 
 // Get retrieves a job by ID.
 func (q *Queue) Get(id string) (Job, bool) {
+	if q.broker != nil {
+		j, ok, err := q.broker.GetJob(context.Background(), id)
+		return j, err == nil && ok
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	j, ok := q.jobs[id]
@@ -2320,6 +2334,10 @@ func (q *Queue) touchJobWithLease(jobID string, leaseEpoch uint64, leaseToken st
 
 // List returns all jobs (optionally filtered by status), newest first.
 func (q *Queue) List(statusFilter JobStatus) []Job {
+	if q.broker != nil {
+		out, _ := q.broker.ListJobs(context.Background(), statusFilter)
+		return out
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	out := make([]Job, 0, len(q.order))
@@ -2362,6 +2380,9 @@ func (q *Queue) ProcessNext(ctx context.Context) (bool, error) {
 // (or any non-paused queue if queues is empty).
 // Ordering: Priority DESC -> RunAt ASC -> Seq ASC (with optional starvation promotion and priority fairness quantum).
 func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bool, error) {
+	if q.broker != nil {
+		return q.processNextViaBroker(ctx, queues...)
+	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -3462,6 +3483,21 @@ func (q *Queue) RetryJob(ctx context.Context, jobID string) (Job, error) {
 	if err := ctx.Err(); err != nil {
 		return Job{}, err
 	}
+	if q.broker != nil {
+		cloned, err := q.broker.ReplayJob(ctx, jobID)
+		if err == nil {
+			select {
+			case q.wakeCh <- struct{}{}:
+			default:
+			}
+			q.emitEvent(ctx, "queue.job.replayed", map[string]any{
+				"job_id":       cloned.ID,
+				"job_type":     cloned.Type,
+				"replay_count": cloned.ReplayCount,
+			})
+		}
+		return cloned, err
+	}
 	q.mu.Lock()
 	j, ok := q.jobs[jobID]
 	if !ok {
@@ -4109,6 +4145,9 @@ func (q *Queue) AcceptStolenJobs(ctx context.Context, jobs ...Job) ([]Job, error
 
 // Stats returns a Horizon-style QueueStats snapshot across all jobs and named queues.
 func (q *Queue) Stats() QueueStats {
+	if q.broker != nil {
+		return q.statsViaBroker()
+	}
 	now := time.Now().UTC()
 	q.mu.Lock()
 	st := QueueStats{

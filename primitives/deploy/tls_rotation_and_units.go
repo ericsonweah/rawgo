@@ -63,6 +63,8 @@ type activeCertBundle struct {
 	clientCAs       *x509.CertPool
 	defaultTLS13Cfg *tls.Config
 	snapshot        CertRotationSnapshot
+	sniExact        map[string]*tls.Certificate
+	sniWildcard     map[string]*tls.Certificate // ".example.com" -> *.example.com cert
 }
 
 type derivedTLSConfig struct {
@@ -182,10 +184,14 @@ func (r *DynamicCertRotator) ReloadFromPEM(certPEM, keyPEM, clientCAPEM []byte) 
 			clientCAs: clientPool,
 			snapshot:  snap,
 		}
+		if prev != nil {
+			bundle.sniExact = prev.sniExact
+			bundle.sniWildcard = prev.sniWildcard
+		}
 		defaultCfg := &tls.Config{
 			MinVersion: tls.VersionTLS13,
-			GetCertificate: func(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
-				return &bundle.tlsCert, nil
+			GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				return bundle.selectCert(hello), nil
 			},
 		}
 		if clientPool != nil {
@@ -219,13 +225,111 @@ func (r *DynamicCertRotator) ReloadFromFiles(certPath, keyPath, clientCAPath str
 	return r.ReloadFromPEM(certBytes, keyBytes, caBytes)
 }
 
+func (b *activeCertBundle) selectCert(hello *tls.ClientHelloInfo) *tls.Certificate {
+	if hello != nil && hello.ServerName != "" && (len(b.sniExact) > 0 || len(b.sniWildcard) > 0) {
+		sni := hello.ServerName
+		// Fast case-sensitive check first (TLS SNI is almost always lowercase DNS); normalize only on uppercase byte.
+		for i := 0; i < len(sni); i++ {
+			if sni[i] >= 'A' && sni[i] <= 'Z' {
+				sni = strings.ToLower(sni)
+				break
+			}
+		}
+		if len(b.sniExact) > 0 {
+			if c, ok := b.sniExact[sni]; ok {
+				return c
+			}
+		}
+		if len(b.sniWildcard) > 0 {
+			if dot := strings.IndexByte(sni, '.'); dot > 0 {
+				if c, ok := b.sniWildcard[sni[dot:]]; ok {
+					return c
+				}
+			}
+		}
+	}
+	return &b.tlsCert
+}
+
+// RegisterSNICertPEM atomically registers an SNI-specific X.509 certificate for exact hostnames or single-label
+// wildcards (such as "*.rawgo.dev") without locking or interrupting in-flight TLS handshakes.
+func (r *DynamicCertRotator) RegisterSNICertPEM(patterns []string, certPEM, keyPEM []byte) error {
+	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return fmt.Errorf("deploy: invalid SNI TLS keypair: %w", err)
+	}
+	if len(tlsCert.Certificate) == 0 {
+		return errors.New("deploy: SNI TLS certificate chain is empty")
+	}
+	leaf, err := x509.ParseCertificate(tlsCert.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("deploy: parse SNI leaf X.509 certificate: %w", err)
+	}
+	tlsCert.Leaf = leaf
+	if time.Now().UTC().After(leaf.NotAfter) {
+		return fmt.Errorf("%w: SNI subject %q expired", ErrExpiredCertificate, leaf.Subject.CommonName)
+	}
+	names := patterns
+	if len(names) == 0 {
+		names = leaf.DNSNames
+	}
+	for {
+		prev := r.active.Load()
+		if prev == nil {
+			return ErrNoCertificateLoaded
+		}
+		exact := make(map[string]*tls.Certificate, len(prev.sniExact)+len(names))
+		for k, v := range prev.sniExact {
+			exact[k] = v
+		}
+		wild := make(map[string]*tls.Certificate, len(prev.sniWildcard)+len(names))
+		for k, v := range prev.sniWildcard {
+			wild[k] = v
+		}
+		certPtr := &tlsCert
+		for _, rawName := range names {
+			n := strings.ToLower(strings.TrimSpace(rawName))
+			if n == "" {
+				continue
+			}
+			if strings.HasPrefix(n, "*.") && len(n) > 2 {
+				wild[n[1:]] = certPtr // ".example.com"
+			} else {
+				exact[n] = certPtr
+			}
+		}
+		nextBundle := &activeCertBundle{
+			tlsCert:     prev.tlsCert,
+			leaf:        prev.leaf,
+			clientCAs:   prev.clientCAs,
+			snapshot:    prev.snapshot,
+			sniExact:    exact,
+			sniWildcard: wild,
+		}
+		defaultCfg := &tls.Config{
+			MinVersion: tls.VersionTLS13,
+			GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				return nextBundle.selectCert(hello), nil
+			},
+		}
+		if prev.clientCAs != nil {
+			defaultCfg.ClientCAs = prev.clientCAs
+			defaultCfg.ClientAuth = tls.RequireAndVerifyClientCert
+		}
+		nextBundle.defaultTLS13Cfg = defaultCfg
+		if r.active.CompareAndSwap(prev, nextBundle) {
+			return nil
+		}
+	}
+}
+
 // GetCertificate implements the lock-free tls.Config.GetCertificate callback with zero mutex locks and zero heap allocations.
-func (r *DynamicCertRotator) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+func (r *DynamicCertRotator) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	b := r.active.Load()
 	if b == nil {
 		return nil, ErrNoCertificateLoaded
 	}
-	return &b.tlsCert, nil
+	return b.selectCert(hello), nil
 }
 
 // GetConfigForClient implements the lock-free tls.Config.GetConfigForClient callback over the active TLS 1.3 bundle.

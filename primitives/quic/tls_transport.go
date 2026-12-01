@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,17 +52,20 @@ type unackedPacket struct {
 
 // Stream represents a bidirectional or unidirectional RFC 9000 QUIC stream.
 type Stream struct {
-	id         uint64
-	conn       *Conn
-	uni        bool
-	localInit  bool
-	mu         sync.Mutex
-	cond       *sync.Cond
-	reasm      StreamBuffer
-	writeOff   uint64
-	writeClosed bool
-	readEOF    bool
-	closedErr  error
+	id            uint64
+	conn          *Conn
+	uni           bool
+	localInit     bool
+	mu            sync.Mutex
+	cond          *sync.Cond
+	reasm         StreamBuffer
+	writeOff      uint64
+	writeClosed   bool
+	readEOF       bool
+	closedErr     error
+	readDeadline  time.Time
+	writeDeadline time.Time
+	readTimer     *time.Timer
 }
 
 // StreamID returns the 62-bit RFC 9000 stream identifier.
@@ -83,6 +86,55 @@ func newStream(id uint64, conn *Conn) *Stream {
 	return st
 }
 
+func (s *Stream) isFullyDoneLocked() bool {
+	if s.uni {
+		if s.localInit {
+			return s.writeClosed
+		}
+		return s.readEOF
+	}
+	return s.readEOF && s.writeClosed
+}
+
+// SetReadDeadline sets the deadline for future and pending Read calls on the QUIC stream.
+func (s *Stream) SetReadDeadline(t time.Time) error {
+	s.mu.Lock()
+	s.readDeadline = t
+	if s.readTimer != nil {
+		s.readTimer.Stop()
+		s.readTimer = nil
+	}
+	if !t.IsZero() {
+		d := time.Until(t)
+		if d <= 0 {
+			s.cond.Broadcast()
+		} else {
+			s.readTimer = time.AfterFunc(d, func() {
+				s.mu.Lock()
+				s.cond.Broadcast()
+				s.mu.Unlock()
+			})
+		}
+	}
+	s.cond.Broadcast()
+	s.mu.Unlock()
+	return nil
+}
+
+// SetWriteDeadline sets the deadline for future Write calls on the QUIC stream.
+func (s *Stream) SetWriteDeadline(t time.Time) error {
+	s.mu.Lock()
+	s.writeDeadline = t
+	s.mu.Unlock()
+	return nil
+}
+
+// SetDeadline sets both read and write deadlines on the QUIC stream.
+func (s *Stream) SetDeadline(t time.Time) error {
+	_ = s.SetReadDeadline(t)
+	return s.SetWriteDeadline(t)
+}
+
 func (s *Stream) onFrame(sf StreamFrame) {
 	s.mu.Lock()
 	s.reasm.Push(sf)
@@ -95,6 +147,10 @@ func (s *Stream) abort(err error) {
 	if s.closedErr == nil {
 		s.closedErr = err
 	}
+	if s.readTimer != nil {
+		s.readTimer.Stop()
+		s.readTimer = nil
+	}
 	s.cond.Broadcast()
 	s.mu.Unlock()
 }
@@ -105,23 +161,39 @@ func (s *Stream) Read(p []byte) (int, error) {
 		return 0, errors.New("quic: cannot read from locally-initiated unidirectional stream")
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	for {
 		if s.reasm.ready.Len() > 0 {
 			n, _ := s.reasm.ready.Read(p)
 			if s.reasm.hasFin && s.reasm.nextOffset >= s.reasm.finOffset && s.reasm.ready.Len() == 0 {
 				s.readEOF = true
+				done := s.isFullyDoneLocked()
+				s.mu.Unlock()
+				if done {
+					s.conn.retireStream(s.id)
+				}
 				return n, io.EOF
 			}
+			s.mu.Unlock()
 			return n, nil
 		}
 		if s.reasm.hasFin && s.reasm.nextOffset >= s.reasm.finOffset {
 			s.readEOF = true
+			done := s.isFullyDoneLocked()
+			s.mu.Unlock()
+			if done {
+				s.conn.retireStream(s.id)
+			}
 			return 0, io.EOF
 		}
 		if s.closedErr != nil {
-			return 0, s.closedErr
+			err := s.closedErr
+			s.mu.Unlock()
+			return 0, err
+		}
+		if !s.readDeadline.IsZero() && !time.Now().Before(s.readDeadline) {
+			s.mu.Unlock()
+			return 0, os.ErrDeadlineExceeded
 		}
 		s.cond.Wait()
 	}
@@ -142,8 +214,16 @@ func (s *Stream) Write(p []byte) (int, error) {
 		s.mu.Unlock()
 		return 0, err
 	}
+	if !s.writeDeadline.IsZero() && !time.Now().Before(s.writeDeadline) {
+		s.mu.Unlock()
+		return 0, os.ErrDeadlineExceeded
+	}
 	total := 0
 	for len(p) > 0 {
+		if !s.writeDeadline.IsZero() && !time.Now().Before(s.writeDeadline) {
+			s.mu.Unlock()
+			return total, os.ErrDeadlineExceeded
+		}
 		chunk := p
 		if len(chunk) > maxQUICPayloadChunk {
 			chunk = p[:maxQUICPayloadChunk]
@@ -181,9 +261,10 @@ func (s *Stream) CloseWrite() error {
 	}
 	s.writeClosed = true
 	off := s.writeOff
+	done := s.isFullyDoneLocked()
 	s.mu.Unlock()
 
-	return s.conn.sendAppFrames([]WireFrame{{
+	err := s.conn.sendAppFrames([]WireFrame{{
 		Type: wireFrameStreamBase,
 		Stream: &StreamFrame{
 			StreamID: s.id,
@@ -191,6 +272,10 @@ func (s *Stream) CloseWrite() error {
 			Fin:      true,
 		},
 	}}, true)
+	if done {
+		s.conn.retireStream(s.id)
+	}
+	return err
 }
 
 // Close closes the local send direction with FIN.
@@ -237,6 +322,7 @@ type Conn struct {
 	hasPeerTransportP bool
 	maxDatagramMTU    int
 	wtClientRouter    *wtSessionRouter
+	onClose           func()
 
 	closedCh chan struct{}
 	closed   atomic.Bool
@@ -656,6 +742,12 @@ func (c *Conn) getOrAcceptStreamLocked(id uint64) *Stream {
 	return st
 }
 
+func (c *Conn) retireStream(id uint64) {
+	c.mu.Lock()
+	delete(c.streams, id)
+	c.mu.Unlock()
+}
+
 func (c *Conn) abortAllLocked(err error) {
 	if c.closed.Swap(true) {
 		return
@@ -667,11 +759,16 @@ func (c *Conn) abortAllLocked(err error) {
 	}
 	close(c.closedCh)
 	_ = c.qconn.Close()
-	for _, st := range c.streams {
+	for id, st := range c.streams {
 		st.abort(err)
+		delete(c.streams, id)
 	}
 	if c.ownsPC && c.pc != nil {
 		_ = c.pc.Close()
+	}
+	if onClose := c.onClose; onClose != nil {
+		c.onClose = nil
+		onClose()
 	}
 }
 
@@ -815,11 +912,25 @@ type Listener struct {
 	ownsPC   bool
 	tlsCfg   *tls.Config
 	mu       sync.Mutex
-	conns    map[string]*Conn // hex(localCID) -> *Conn
-	origMap  map[string]*Conn // hex(clientInitialDCID) -> *Conn
+	conns    map[string]*Conn // string(localCID) -> *Conn
+	origMap  map[string]*Conn // string(clientInitialDCID) -> *Conn
 	acceptCh chan *Conn
 	closedCh chan struct{}
 	closed   atomic.Bool
+}
+
+func (l *Listener) removeConn(serverKey, origKey string, conn *Conn) {
+	if l.closed.Load() {
+		return
+	}
+	l.mu.Lock()
+	if l.conns[serverKey] == conn {
+		delete(l.conns, serverKey)
+	}
+	if l.origMap[origKey] == conn {
+		delete(l.origMap, origKey)
+	}
+	l.mu.Unlock()
 }
 
 // ListenAddr binds a UDP socket on addr and starts an RFC 9000/9001 TLS 1.3 QUIC Listener.
@@ -879,12 +990,11 @@ func (l *Listener) HandleDatagram(pkt []byte, addr net.Addr) {
 	if err != nil {
 		return
 	}
-	dcidHex := hex.EncodeToString(dcid)
 
 	l.mu.Lock()
-	conn := l.conns[dcidHex]
+	conn := l.conns[string(dcid)]
 	if conn == nil && isLong {
-		conn = l.origMap[dcidHex]
+		conn = l.origMap[string(dcid)]
 	}
 	if conn == nil {
 		if !isLong || longType != 0x00 || len(pkt) < MinInitialPacketSize {
@@ -893,15 +1003,19 @@ func (l *Listener) HandleDatagram(pkt []byte, addr net.Addr) {
 		}
 		var serverCID [defaultConnIDLen]byte
 		_, _ = rand.Read(serverCID[:])
-		serverHex := hex.EncodeToString(serverCID[:])
+		serverKey := string(serverCID[:])
+		origKey := string(dcid)
 		var createErr error
 		conn, createErr = newQUICConn(false, l.pc, false, addr, serverCID[:], scid, dcid, l.tlsCfg)
 		if createErr != nil {
 			l.mu.Unlock()
 			return
 		}
-		l.conns[serverHex] = conn
-		l.origMap[dcidHex] = conn
+		conn.onClose = func() {
+			l.removeConn(serverKey, origKey, conn)
+		}
+		l.conns[serverKey] = conn
+		l.origMap[origKey] = conn
 		l.mu.Unlock()
 
 		if err := conn.startTLS(context.Background()); err != nil {
@@ -909,22 +1023,29 @@ func (l *Listener) HandleDatagram(pkt []byte, addr net.Addr) {
 			return
 		}
 		conn.handleDatagram(pkt, addr)
-		go func(c *Conn) {
+		go func(c *Conn, orig string) {
 			select {
 			case <-c.HandshakeComplete():
 				c.mu.Lock()
 				hsErr := c.handshakeErr
 				c.mu.Unlock()
-				if hsErr == nil {
-					select {
-					case l.acceptCh <- c:
-					case <-l.closedCh:
-						_ = c.Close()
-					}
+				if hsErr != nil {
+					_ = c.Close()
+					return
+				}
+				l.mu.Lock()
+				if l.origMap[orig] == c {
+					delete(l.origMap, orig)
+				}
+				l.mu.Unlock()
+				select {
+				case l.acceptCh <- c:
+				case <-l.closedCh:
+					_ = c.Close()
 				}
 			case <-l.closedCh:
 			}
-		}(conn)
+		}(conn, origKey)
 		return
 	}
 	l.mu.Unlock()
@@ -958,6 +1079,8 @@ func (l *Listener) Close() error {
 	for _, c := range l.conns {
 		conns = append(conns, c)
 	}
+	l.conns = make(map[string]*Conn)
+	l.origMap = make(map[string]*Conn)
 	l.mu.Unlock()
 	for _, c := range conns {
 		_ = c.Close()

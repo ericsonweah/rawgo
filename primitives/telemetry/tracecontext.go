@@ -5,11 +5,13 @@ package telemetry
 
 import (
 	"context"
-	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	mathrandv2 "math/rand/v2"
 	"net/http"
+	"net/textproto"
 	"strings"
 )
 
@@ -56,6 +58,7 @@ type SpanContext struct {
 	NodeID       string `json:"node_id,omitempty"`
 	ServiceName  string `json:"service_name,omitempty"`
 	Remote       bool   `json:"remote,omitempty"`
+	cachedTP     string
 }
 
 // IsValid reports whether both TraceID (32 hex) and SpanID (16 hex) are valid and non-zero.
@@ -68,11 +71,32 @@ func (sc SpanContext) IsSampled() bool {
 	if len(sc.TraceFlags) != 2 {
 		return true
 	}
-	b, err := hex.DecodeString(sc.TraceFlags)
-	if err != nil || len(b) != 1 {
+	if !isLowerHex(sc.TraceFlags) && !isHexASCII(sc.TraceFlags) {
 		return false
 	}
-	return (b[0] & 0x01) == 0x01
+	lo := sc.TraceFlags[1]
+	var nib byte
+	switch {
+	case lo >= '0' && lo <= '9':
+		nib = lo - '0'
+	case lo >= 'a' && lo <= 'f':
+		nib = lo - 'a' + 10
+	case lo >= 'A' && lo <= 'F':
+		nib = lo - 'A' + 10
+	default:
+		return false
+	}
+	return (nib & 0x01) == 0x01
+}
+
+func isHexASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
 // Traceparent formats the SpanContext as a canonical W3C traceparent string ("00-<trace_id>-<span_id>-<flags>").
@@ -80,69 +104,132 @@ func (sc SpanContext) Traceparent() string {
 	return FormatTraceparent(sc)
 }
 
-// NewTraceID generates a cryptographically random 16-byte (32-hex) W3C TraceID.
+// NewTraceID generates a random 16-byte (32-hex) W3C TraceID using Go's runtime per-M ChaCha8 generator.
 func NewTraceID() string {
+	u0 := mathrandv2.Uint64()
+	u1 := mathrandv2.Uint64()
+	if u0 == 0 && u1 == 0 {
+		u1 = 1
+	}
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "0102030405060708090a0b0c0d0e0f10"
-	}
-	id := hex.EncodeToString(b[:])
-	if id == zeroTraceID {
-		b[15] = 1
-		id = hex.EncodeToString(b[:])
-	}
-	return id
+	binary.LittleEndian.PutUint64(b[0:8], u0)
+	binary.LittleEndian.PutUint64(b[8:16], u1)
+	var dst [32]byte
+	hex.Encode(dst[:], b[:])
+	return string(dst[:])
 }
 
-// NewSpanID generates a cryptographically random 8-byte (16-hex) W3C SpanID.
+// NewSpanID generates a random 8-byte (16-hex) W3C SpanID using Go's runtime per-M ChaCha8 generator.
 func NewSpanID() string {
+	u0 := mathrandv2.Uint64()
+	if u0 == 0 {
+		u0 = 1
+	}
 	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "0102030405060708"
+	binary.LittleEndian.PutUint64(b[:], u0)
+	var dst [16]byte
+	hex.Encode(dst[:], b[:])
+	return string(dst[:])
+}
+
+func newRootTraceparentAndIDs(flags string) (tp, traceID, spanID string) {
+	if len(flags) != 2 || !isLowerHex(flags) {
+		flags = FlagSampled
 	}
-	id := hex.EncodeToString(b[:])
-	if id == zeroSpanID {
-		b[7] = 1
-		id = hex.EncodeToString(b[:])
+	u0 := mathrandv2.Uint64()
+	u1 := mathrandv2.Uint64()
+	if u0 == 0 && u1 == 0 {
+		u1 = 1
 	}
-	return id
+	s0 := mathrandv2.Uint64()
+	if s0 == 0 {
+		s0 = 1
+	}
+	var raw [24]byte
+	binary.LittleEndian.PutUint64(raw[0:8], u0)
+	binary.LittleEndian.PutUint64(raw[8:16], u1)
+	binary.LittleEndian.PutUint64(raw[16:24], s0)
+
+	var buf [55]byte
+	buf[0] = '0'
+	buf[1] = '0'
+	buf[2] = '-'
+	hex.Encode(buf[3:35], raw[0:16])
+	buf[35] = '-'
+	hex.Encode(buf[36:52], raw[16:24])
+	buf[52] = '-'
+	buf[53] = flags[0]
+	buf[54] = flags[1]
+	tp = string(buf[:])
+	return tp, tp[3:35], tp[36:52]
+}
+
+func newChildTraceparentAndSpanID(traceID, flags string) (tp, spanID string) {
+	if len(flags) != 2 || !isLowerHex(flags) {
+		flags = FlagSampled
+	}
+	s0 := mathrandv2.Uint64()
+	if s0 == 0 {
+		s0 = 1
+	}
+	var raw [8]byte
+	binary.LittleEndian.PutUint64(raw[:], s0)
+	var buf [55]byte
+	buf[0] = '0'
+	buf[1] = '0'
+	buf[2] = '-'
+	copy(buf[3:35], traceID)
+	buf[35] = '-'
+	hex.Encode(buf[36:52], raw[:])
+	buf[52] = '-'
+	buf[53] = flags[0]
+	buf[54] = flags[1]
+	tp = string(buf[:])
+	return tp, tp[36:52]
 }
 
 // ParseTraceparent parses and validates a W3C Trace Context traceparent header:
 // "00-<32-lowercase-hex-trace-id>-<16-lowercase-hex-span-id>-<2-lowercase-hex-flags>".
 func ParseTraceparent(raw string) (SpanContext, error) {
 	s := strings.TrimSpace(raw)
-	if s == "" {
+	if len(s) < 55 {
 		return SpanContext{}, ErrInvalidTraceparent
 	}
-	parts := strings.Split(s, "-")
-	if len(parts) < 4 {
+	if s[2] != '-' || s[35] != '-' || s[52] != '-' {
 		return SpanContext{}, ErrInvalidTraceparent
 	}
-	ver := parts[0]
-	if len(ver) != 2 || !isLowerHex(ver) || ver == "ff" {
+	ver := s[0:2]
+	if !isLowerHex(ver) || ver == "ff" {
 		return SpanContext{}, fmt.Errorf("%w: unsupported version %q", ErrInvalidTraceparent, ver)
 	}
-	if ver == TraceContextVersion && len(parts) != 4 {
+	if ver == TraceContextVersion && len(s) != 55 {
 		return SpanContext{}, fmt.Errorf("%w: version 00 requires exactly 4 fields", ErrInvalidTraceparent)
 	}
-	traceID := parts[1]
-	spanID := parts[2]
-	flags := parts[3]
+	if len(s) > 55 && s[55] != '-' {
+		return SpanContext{}, ErrInvalidTraceparent
+	}
+	traceID := s[3:35]
+	spanID := s[36:52]
+	flags := s[53:55]
 	if !isValidTraceID(traceID) {
 		return SpanContext{}, fmt.Errorf("%w: invalid trace-id %q", ErrInvalidTraceparent, traceID)
 	}
 	if !isValidSpanID(spanID) {
 		return SpanContext{}, fmt.Errorf("%w: invalid parent-id %q", ErrInvalidTraceparent, spanID)
 	}
-	if len(flags) != 2 || !isLowerHex(flags) {
+	if !isLowerHex(flags) {
 		return SpanContext{}, fmt.Errorf("%w: invalid trace-flags %q", ErrInvalidTraceparent, flags)
+	}
+	var cached string
+	if len(s) == 55 && ver == TraceContextVersion {
+		cached = s
 	}
 	return SpanContext{
 		TraceID:    traceID,
 		SpanID:     spanID,
 		TraceFlags: flags,
 		Remote:     true,
+		cachedTP:   cached,
 	}, nil
 }
 
@@ -155,7 +242,22 @@ func FormatTraceparent(sc SpanContext) string {
 	if len(flags) != 2 || !isLowerHex(flags) {
 		flags = FlagSampled
 	}
-	return fmt.Sprintf("%s-%s-%s-%s", TraceContextVersion, sc.TraceID, sc.SpanID, flags)
+	if len(sc.cachedTP) == 55 &&
+		sc.cachedTP[3:35] == sc.TraceID &&
+		sc.cachedTP[36:52] == sc.SpanID &&
+		sc.cachedTP[53:55] == flags {
+		return sc.cachedTP
+	}
+	var buf [55]byte
+	buf[0] = '0'
+	buf[1] = '0'
+	buf[2] = '-'
+	copy(buf[3:35], sc.TraceID)
+	buf[35] = '-'
+	copy(buf[36:52], sc.SpanID)
+	buf[52] = '-'
+	copy(buf[53:55], flags)
+	return string(buf[:])
 }
 
 // TraceStateEntry represents a single vendor key=value pair in a W3C tracestate header.
@@ -232,6 +334,12 @@ func UpsertTracestate(raw, key, value string) string {
 	if key == "" || value == "" {
 		return raw
 	}
+	if raw == "" {
+		return key + "=" + value
+	}
+	if len(raw) == len(key)+1+len(value) && strings.HasPrefix(raw, key) && raw[len(key)] == '=' && strings.HasSuffix(raw, value) {
+		return raw
+	}
 	existing, _ := ParseTracestate(raw)
 	out := make([]TraceStateEntry, 0, len(existing)+1)
 	out = append(out, TraceStateEntry{Key: key, Value: value})
@@ -274,12 +382,119 @@ type Carrier interface {
 // HTTPCarrier adapts net/http.Header to Carrier.
 type HTTPCarrier http.Header
 
-// Get retrieves a header value case-insensitively.
+func equalFoldASCII(a, lowerB string) bool {
+	if len(a) != len(lowerB) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		c := a[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerB[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func firstNonEmptyCarrierSlice(vals []string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func (c HTTPCarrier) lookupFold(lowerKey string) string {
+	for k, vals := range c {
+		if len(vals) > 0 && equalFoldASCII(k, lowerKey) {
+			if v := firstNonEmptyCarrierSlice(vals); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+// Get retrieves a header value case-insensitively (including non-canonical raw http.Header map keys
+// and multi-element slices with leading empty values).
 func (c HTTPCarrier) Get(key string) string {
-	if c == nil {
+	if len(c) == 0 {
 		return ""
 	}
-	return http.Header(c).Get(key)
+	switch key {
+	case HeaderTraceparent, "Traceparent":
+		if v := firstNonEmptyCarrierSlice(c["Traceparent"]); v != "" {
+			return v
+		}
+		if v := firstNonEmptyCarrierSlice(c["traceparent"]); v != "" {
+			return v
+		}
+		return c.lookupFold("traceparent")
+	case HeaderTracestate, "Tracestate":
+		if v := firstNonEmptyCarrierSlice(c["Tracestate"]); v != "" {
+			return v
+		}
+		if v := firstNonEmptyCarrierSlice(c["tracestate"]); v != "" {
+			return v
+		}
+		return c.lookupFold("tracestate")
+	case HeaderTraceID, "X-Trace-Id":
+		if v := firstNonEmptyCarrierSlice(c["X-Trace-Id"]); v != "" {
+			return v
+		}
+		if v := firstNonEmptyCarrierSlice(c["X-Trace-ID"]); v != "" {
+			return v
+		}
+		if v := firstNonEmptyCarrierSlice(c["x-trace-id"]); v != "" {
+			return v
+		}
+		return c.lookupFold("x-trace-id")
+	case HeaderSpanID, "X-Span-Id":
+		if v := firstNonEmptyCarrierSlice(c["X-Span-Id"]); v != "" {
+			return v
+		}
+		if v := firstNonEmptyCarrierSlice(c["X-Span-ID"]); v != "" {
+			return v
+		}
+		if v := firstNonEmptyCarrierSlice(c["x-span-id"]); v != "" {
+			return v
+		}
+		return c.lookupFold("x-span-id")
+	case HeaderNodeID, "X-Node-Id":
+		if v := firstNonEmptyCarrierSlice(c["X-Node-Id"]); v != "" {
+			return v
+		}
+		if v := firstNonEmptyCarrierSlice(c["X-Node-ID"]); v != "" {
+			return v
+		}
+		if v := firstNonEmptyCarrierSlice(c["x-node-id"]); v != "" {
+			return v
+		}
+		return c.lookupFold("x-node-id")
+	case "trace_id":
+		if v := firstNonEmptyCarrierSlice(c["Trace_id"]); v != "" {
+			return v
+		}
+		if v := firstNonEmptyCarrierSlice(c["trace_id"]); v != "" {
+			return v
+		}
+		return c.lookupFold("trace_id")
+	case "origin_node_id":
+		if v := firstNonEmptyCarrierSlice(c["Origin_node_id"]); v != "" {
+			return v
+		}
+		if v := firstNonEmptyCarrierSlice(c["origin_node_id"]); v != "" {
+			return v
+		}
+		return c.lookupFold("origin_node_id")
+	}
+	if v := firstNonEmptyCarrierSlice(c[textproto.CanonicalMIMEHeaderKey(key)]); v != "" {
+		return v
+	}
+	return c.lookupFold(strings.ToLower(key))
 }
 
 // Set sets a header value.
@@ -287,10 +502,30 @@ func (c HTTPCarrier) Set(key, value string) {
 	if c == nil {
 		return
 	}
+	switch key {
+	case HeaderTraceparent, "Traceparent":
+		s := []string{value}
+		c["Traceparent"] = s
+		c["traceparent"] = s
+		return
+	case HeaderTracestate, "Tracestate":
+		s := []string{value}
+		c["Tracestate"] = s
+		c["tracestate"] = s
+		return
+	case HeaderTraceID, "X-Trace-Id":
+		c["X-Trace-Id"] = []string{value}
+		return
+	case HeaderSpanID, "X-Span-Id":
+		c["X-Span-Id"] = []string{value}
+		return
+	case HeaderNodeID, "X-Node-Id":
+		c["X-Node-Id"] = []string{value}
+		return
+	}
 	if strings.EqualFold(key, HeaderTraceparent) || strings.EqualFold(key, HeaderTracestate) {
-		// Preserve lowercase W3C header keys as well as canonical HTTP access.
 		http.Header(c).Set(key, value)
-		c[ strings.ToLower(key) ] = []string{value}
+		c[strings.ToLower(key)] = []string{value}
 		return
 	}
 	http.Header(c).Set(key, value)
@@ -431,6 +666,27 @@ func ContextWithSpanContext(ctx context.Context, sc SpanContext) context.Context
 	return context.WithValue(ctx, spanContextKey{}, sc)
 }
 
+type spanCarrierContext struct {
+	context.Context
+	span *Span
+}
+
+func (c *spanCarrierContext) Value(key any) any {
+	switch key {
+	case activeSpanKey{}:
+		return c.span
+	case activeTracerKey{}:
+		if c.span != nil && c.span.tracer != nil {
+			return c.span.tracer
+		}
+	case spanContextKey{}:
+		if c.span != nil {
+			return c.span.SpanContext()
+		}
+	}
+	return c.Context.Value(key)
+}
+
 // ContextWithSpan attaches an active *Span (and its SpanContext and Tracer) to ctx.
 func ContextWithSpan(ctx context.Context, span *Span) context.Context {
 	if ctx == nil {
@@ -439,17 +695,21 @@ func ContextWithSpan(ctx context.Context, span *Span) context.Context {
 	if span == nil {
 		return ctx
 	}
-	if span.tracer != nil {
-		ctx = ContextWithTracer(ctx, span.tracer)
+	if span.carrier.Context == nil {
+		span.carrier.Context = ctx
+		span.carrier.span = span
+		return &span.carrier
 	}
-	ctx = context.WithValue(ctx, activeSpanKey{}, span)
-	return context.WithValue(ctx, spanContextKey{}, span.SpanContext())
+	return &spanCarrierContext{Context: ctx, span: span}
 }
 
 // SpanFromContext returns the active *Span stored in ctx, or nil if none is active.
 func SpanFromContext(ctx context.Context) *Span {
 	if ctx == nil {
 		return nil
+	}
+	if sc, ok := ctx.(*spanCarrierContext); ok {
+		return sc.span
 	}
 	if sp, ok := ctx.Value(activeSpanKey{}).(*Span); ok {
 		return sp

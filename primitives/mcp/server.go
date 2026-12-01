@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Sentinel errors for MCP server operations.
@@ -177,15 +178,26 @@ type TemplateReader func(ctx context.Context, cc *CallContext, uri string, param
 // PromptHandler renders an MCP prompt template with validated string arguments.
 type PromptHandler func(ctx context.Context, cc *CallContext, args map[string]string) (*GetPromptResult, error)
 
+// Default server batching and concurrency limits.
+const (
+	DefaultMaxBatchSize            = 128
+	DefaultMaxConcurrentBatchCalls = 16
+)
+
 // ServerConfig configures an MCP Server instance.
 type ServerConfig struct {
-	Name                 string
-	Version              string
-	Instructions         string
-	PageSize             int
-	MaxMessageBytes      int
-	SubscriberBufferSize int
-	AllowUninitialized   bool
+	Name                    string
+	Version                 string
+	Instructions            string
+	PageSize                int
+	MaxMessageBytes         int
+	MaxBatchSize            int
+	MaxConcurrentBatchCalls int
+	MaxConcurrentToolCalls  int           // Optional server-wide tools/call concurrency bulkhead (<= 0 means unlimited).
+	FailFastOnToolBulkhead  bool          // When true, immediately return CodeServerBusy (-32005) if MaxConcurrentToolCalls is full.
+	DefaultToolTimeout      time.Duration // Optional per-tools/call deadline applied when > 0.
+	SubscriberBufferSize    int
+	AllowUninitialized      bool
 }
 
 type registeredTool struct {
@@ -227,6 +239,9 @@ type Server struct {
 	sessions map[string]*serverSession
 	sessSeq  atomic.Uint64
 
+	toolSem       chan struct{}
+	inFlightTools atomic.Int64
+
 	subReg   *SubscriptionRegistry
 	capMu    sync.RWMutex
 	capGuard *CapabilityGuard
@@ -243,14 +258,27 @@ func NewServer(cfg ServerConfig) *Server {
 	if cfg.MaxMessageBytes <= 0 {
 		cfg.MaxMessageBytes = DefaultMaxMessageBytes
 	}
+	var toolSem chan struct{}
+	if cfg.MaxConcurrentToolCalls > 0 {
+		toolSem = make(chan struct{}, cfg.MaxConcurrentToolCalls)
+	}
 	return &Server{
 		cfg:       cfg,
 		tools:     make(map[string]registeredTool),
 		resources: make(map[string]registeredResource),
 		prompts:   make(map[string]registeredPrompt),
 		sessions:  make(map[string]*serverSession),
+		toolSem:   toolSem,
 		subReg:    newSubscriptionRegistry(cfg.SubscriberBufferSize),
 	}
+}
+
+// InFlightToolCalls returns the live count of currently executing tools/call handlers.
+func (s *Server) InFlightToolCalls() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.inFlightTools.Load()
 }
 
 // MaxMessageBytes returns the server's configured maximum JSON-RPC payload size.
@@ -259,6 +287,61 @@ func (s *Server) MaxMessageBytes() int {
 		return DefaultMaxMessageBytes
 	}
 	return s.cfg.MaxMessageBytes
+}
+
+// MaxBatchSize returns the server's configured maximum JSON-RPC batch length.
+func (s *Server) MaxBatchSize() int {
+	if s.cfg.MaxBatchSize <= 0 {
+		return DefaultMaxBatchSize
+	}
+	return s.cfg.MaxBatchSize
+}
+
+// MaxConcurrentBatchCalls returns the server's bounded concurrency limit per JSON-RPC batch.
+func (s *Server) MaxConcurrentBatchCalls() int {
+	if s.cfg.MaxConcurrentBatchCalls <= 0 {
+		return DefaultMaxConcurrentBatchCalls
+	}
+	return s.cfg.MaxConcurrentBatchCalls
+}
+
+// RegisteredTools returns a snapshot of all registered tools in registration order.
+func (s *Server) RegisteredTools() []Tool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Tool, 0, len(s.toolOrder))
+	for _, name := range s.toolOrder {
+		if rt, ok := s.tools[name]; ok {
+			out = append(out, rt.tool)
+		}
+	}
+	return out
+}
+
+// RegisteredResources returns a snapshot of all registered static resources in registration order.
+func (s *Server) RegisteredResources() []Resource {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Resource, 0, len(s.resourceOrder))
+	for _, uri := range s.resourceOrder {
+		if rr, ok := s.resources[uri]; ok {
+			out = append(out, rr.resource)
+		}
+	}
+	return out
+}
+
+// RegisteredPrompts returns a snapshot of all registered prompts in registration order.
+func (s *Server) RegisteredPrompts() []Prompt {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Prompt, 0, len(s.promptOrder))
+	for _, name := range s.promptOrder {
+		if rp, ok := s.prompts[name]; ok {
+			out = append(out, rp.prompt)
+		}
+	}
+	return out
 }
 
 // RegisterTool registers or replaces a dynamic/map-based tool on s.
@@ -1037,9 +1120,35 @@ func (ss *serverSession) dispatchMethod(ctx context.Context, cc *CallContext, re
 		}
 		cc.rawArgs = trimmedArgs
 
-		res, err := rt.handler(ctx, cc, argsMap)
+		if srv.toolSem != nil {
+			if srv.cfg.FailFastOnToolBulkhead {
+				select {
+				case srv.toolSem <- struct{}{}:
+				default:
+					return nil, NewError(CodeServerBusy, ErrToolConcurrencyLimit.Error())
+				}
+			} else {
+				select {
+				case srv.toolSem <- struct{}{}:
+				case <-ctx.Done():
+					return nil, NewError(CodeInternalError, ctx.Err().Error())
+				}
+			}
+			defer func() { <-srv.toolSem }()
+		}
+		srv.inFlightTools.Add(1)
+		defer srv.inFlightTools.Add(-1)
+
+		toolCtx := ctx
+		var cancelTool context.CancelFunc
+		if srv.cfg.DefaultToolTimeout > 0 {
+			toolCtx, cancelTool = context.WithTimeout(ctx, srv.cfg.DefaultToolTimeout)
+			defer cancelTool()
+		}
+
+		res, err := rt.handler(toolCtx, cc, argsMap)
 		if err != nil {
-			if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			if toolCtx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 				return nil, NewError(CodeInternalError, err.Error())
 			}
 			var rpcErr *Error

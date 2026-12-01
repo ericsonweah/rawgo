@@ -1,5 +1,11 @@
 # Changelog — `rawgo-scheduler`
 
+## `v0.2.0`
+
+- Added distributed multi-node `KVLeaseCoordinator` (`AtomicLeaseKV` CAS) and vendor-neutral `*database/sql.DB` `SQLLeaseCoordinator` (`SQLDialectQuestion` `?` and `SQLDialectDollar` `$1`) with `WithOwner`, `ForcePreempt`, `CurrentEpoch`, and cross-process `ValidateFencingToken` alongside `MemoryLeaseCoordinator`, `FileLeaseCoordinator`, and `FencedTaskGuard`.
+- Added business-day / holiday exclusion calendars (`HolidayCalendar` with fixed dates, annual holidays, weekday exclusions, and `HolidaySkip` / `HolidayNextBusinessDay` / `HolidayPrevBusinessDay`) and dependent schedule DAG trigger chains (`TriggerAfterSuccessOf`, `OnSuccessTrigger`, `RegisterDependency`).
+- Added `LeasedCronDispatcher` and `ValidateAndPreviewCron`.
+
 ## `v0.1.0` (2026-11-06)
 
 - Initial release of `github.com/ericsonweah/rawgo/primitives/scheduler` as a standalone, zero-third-party-dependency RawGo scheduling primitive.

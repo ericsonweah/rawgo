@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -301,14 +302,14 @@ func TestInspectorHubLiveQueriesTimeTravelOutboxAgentsFlamegraphAndConsole(t *te
 	// 5. Record W3C Distributed Trace Spans & Flamegraph
 	t0 := time.Now().UTC().Add(-20 * time.Millisecond)
 	hub.RecordSpan(observe.InspectorSpan{
-		TraceID:     "4bf92f3577b34da6a3ce929d0e0e4736",
-		SpanID:      "rootspan00000001",
-		Name:        "HTTP POST /api/invoices/pay",
-		Transport:   "http",
-		StartTime:   t0,
-		EndTime:     t0.Add(18 * time.Millisecond),
-		DurationMs:  18.0,
-		Status:      "OK",
+		TraceID:    "4bf92f3577b34da6a3ce929d0e0e4736",
+		SpanID:     "rootspan00000001",
+		Name:       "HTTP POST /api/invoices/pay",
+		Transport:  "http",
+		StartTime:  t0,
+		EndTime:    t0.Add(18 * time.Millisecond),
+		DurationMs: 18.0,
+		Status:     "OK",
 	})
 	trRec := hub.RecordSpan(observe.InspectorSpan{
 		TraceID:      "4bf92f3577b34da6a3ce929d0e0e4736",
@@ -333,7 +334,7 @@ func TestInspectorHubLiveQueriesTimeTravelOutboxAgentsFlamegraphAndConsole(t *te
 
 	// Verify real-time subscriber received all events
 	receivedCategories := make(map[string]int)
-	drainLoop:
+drainLoop:
 	for {
 		select {
 		case ev := <-ch:
@@ -664,5 +665,132 @@ func BenchmarkObserveLoggerFullRing4096(b *testing.B) {
 	}
 }
 
+func TestInspectorHubRecordSpanLazyAndCycleSafety(t *testing.T) {
+	hub := observe.NewInspectorHub(observe.InspectorConfig{
+		ServiceName: "lazy-test",
+		MaxTraces:   3,
+	})
+	now := time.Now().UTC()
+	lazyRec := hub.RecordSpanLazy(observe.InspectorSpan{
+		TraceID:      "lazy-trace-1",
+		SpanID:       "span-root",
+		Name:         "GET /health",
+		StartTime:    now,
+		DurationMs:   2.5,
+		ParentSpanID: "span-root", // self-cycle safety check
+	})
+	if lazyRec.FlamegraphSVG != "" {
+		t.Fatalf("expected lazy span without subscribers to defer SVG generation")
+	}
+	resolved, ok := hub.TraceByID("lazy-trace-1")
+	if !ok || !strings.Contains(resolved.FlamegraphSVG, "<svg") || resolved.SpanCount != 1 {
+		t.Fatalf("expected TraceByID to materialize SVG lazily, got ok=%v svgLen=%d spans=%d", ok, len(resolved.FlamegraphSVG), resolved.SpanCount)
+	}
 
+	// Verify ring eviction under RecordSpanLazy preserves MaxTraces=3.
+	for i := 2; i <= 5; i++ {
+		hub.RecordSpanLazy(observe.InspectorSpan{
+			TraceID:    "lazy-trace-" + string(rune('0'+i)),
+			SpanID:     "s1",
+			Name:       "work",
+			StartTime:  now,
+			DurationMs: 1.0,
+		})
+	}
+	snap := hub.Snapshot()
+	if len(snap.Traces) != 3 {
+		t.Fatalf("expected 3 bounded traces after eviction, got %d", len(snap.Traces))
+	}
+	for _, tr := range snap.Traces {
+		if !strings.Contains(tr.FlamegraphSVG, "<svg") {
+			t.Fatalf("expected Snapshot trace %q to contain rendered SVG", tr.TraceID)
+		}
+	}
 
+	// Verify active subscribers receive rendered SVG immediately on RecordSpanLazy.
+	cancel, ch := hub.Subscribe(4)
+	defer cancel()
+	subRec := hub.RecordSpanLazy(observe.InspectorSpan{
+		TraceID:    "lazy-trace-sub",
+		SpanID:     "sub-1",
+		Name:       "POST /orders",
+		StartTime:  now,
+		DurationMs: 3.0,
+	})
+	if !strings.Contains(subRec.FlamegraphSVG, "<svg") {
+		t.Fatalf("expected RecordSpanLazy with active subscriber to render SVG")
+	}
+	select {
+	case ev := <-ch:
+		if ev.Trace == nil || !strings.Contains(ev.Trace.FlamegraphSVG, "<svg") {
+			t.Fatalf("expected broadcast trace event with SVG, got %+v", ev.Trace)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for subscriber trace event")
+	}
+}
+
+func TestInspectorHubStoreOnlyUpdateConcurrentSnapshotNoRace(t *testing.T) {
+	hub := observe.NewInspectorHub(observe.InspectorConfig{
+		ServiceName: "race-check",
+		MaxTraces:   16,
+	})
+	now := time.Now().UTC()
+	hub.RecordSpanStoreOnly(observe.InspectorSpan{
+		TraceID:    "trace-concurrent-1",
+		SpanID:     "span-1",
+		Name:       "GET /v1/items",
+		StartTime:  now,
+		DurationMs: 1.0,
+	})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 250; i++ {
+			hub.RecordSpanStoreOnly(observe.InspectorSpan{
+				TraceID:    "trace-concurrent-1",
+				SpanID:     "span-1",
+				Name:       "GET /v1/items",
+				StartTime:  now,
+				DurationMs: float64(i + 1),
+			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 250; i++ {
+			snap := hub.Snapshot()
+			for _, tr := range snap.Traces {
+				for _, sp := range tr.Spans {
+					if sp.Name == "" || sp.DurationMs < 0 {
+						t.Errorf("invalid span in concurrent snapshot: %+v", sp)
+					}
+				}
+			}
+		}
+	}()
+	wg.Wait()
+}
+
+func TestObserveHTTPMiddlewareRejectsMalformedContextCorrelationID(t *testing.T) {
+	mw := observe.HTTPMiddleware(nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cid := observe.CorrelationIDFromContext(r.Context())
+		if strings.ContainsAny(cid, "\r\n\t ") || len(cid) > 64 {
+			t.Errorf("malformed correlation ID propagated in context: %q", cid)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, bad := range []string{"evil\r\nX-Injected: 1", strings.Repeat("x", 90), "has space"} {
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		req = req.WithContext(observe.WithCorrelationID(req.Context(), bad))
+		rec := httptest.NewRecorder()
+		mw.ServeHTTP(rec, req)
+		got := rec.Header().Get("X-Request-ID")
+		if got == "" || got == bad || strings.ContainsAny(got, "\r\n\t ") || len(got) > 64 {
+			t.Fatalf("expected sanitized generated X-Request-ID for malformed context input %q, got %q", bad, got)
+		}
+	}
+}

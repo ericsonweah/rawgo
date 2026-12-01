@@ -51,7 +51,9 @@ In durable mode (`Options.StoragePath != ""`), `rawgo-queue` provides an **at-le
 
 ## 3. Durability, Crash Model & Deployment Topology
 
-- **Supported Topology**: Single-process / single-writer embedded local filesystem store enforced via `syscall.Flock(LOCK_EX | LOCK_NB)` on `<StoragePath>.lock` plus an in-process writer registry (`ErrStorageLocked`). Network filesystems (NFS/SMB) without coherent POSIX flock/`fsync` semantics and multi-host shared-file writers are unsupported.
+- **Supported Topologies**:
+  - **Embedded Local WAL (`Options.StoragePath != ""`)**: Single-process / single-writer embedded local filesystem store enforced via `syscall.Flock(LOCK_EX | LOCK_NB)` on `<StoragePath>.lock` plus an in-process writer registry (`ErrStorageLocked`). Network filesystems (NFS/SMB) without coherent POSIX flock/`fsync` semantics and multi-host shared-file writers are unsupported.
+  - **Multi-Node / Separate-Worker Distributed Broker (`Options.Broker != nil`)**: Multiple `Queue` producer and worker instances across separate OS processes or hosts share a **`SQLBroker`** (`*database/sql.DB` with `SQLDialectQuestion` `?` or `SQLDialectDollar` `$1`) or **`KVBroker`** (`AtomicQueueKV` compare-and-swap + sets, e.g. `mvc.NewRedisQueueBroker` over Redis `WATCH`/`MULTI`/`EXEC`) with fenced `(LeaseEpoch, LeaseToken, LeaseExpiresAt)` ownership, `VerifyLease(ctx)`, producer `IdempotencyKey` + active `DedupKey` enforcement, automatic expired-lease crash recovery, and Dead-Letter Queue (`ReplayDeadLetter`) replay.
 - **Process-Crash vs. Physical Power-Loss Boundary**:
   - **Process Crash (`SIGKILL` / panic / OS process exit)**: Once `File.Write` and `File.Sync` complete, data resides in the OS kernel buffer cache / disk and survives process termination (verified by subprocess `SIGKILL` tests in `operational_contracts_test.go`).
   - **Physical Power Loss**: Durability across sudden host power loss additionally depends on the underlying storage hardware and OS filesystem honoring `fsync` write-cache flush barriers and parent-directory `fsync` after atomic snapshot rename.

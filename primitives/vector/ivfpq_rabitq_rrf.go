@@ -1484,7 +1484,7 @@ func (idx *Index) SearchFiltered(query []float32, topK int, efSearch int, filter
 	if currNode == nil {
 		return nil, nil
 	}
-	currSim := ComputeSimilarity(idx.opts.Metric, query, currNode.effectiveVector())
+	currSim := currNode.similarityTo(idx.opts.Metric, query)
 	for l := idx.maxLayer; l > 0; l-- {
 		changed := true
 		for changed {
@@ -1498,7 +1498,7 @@ func (idx *Index) SearchFiltered(query []float32, topK int, efSearch int, filter
 				if nb == nil {
 					continue
 				}
-				sim := ComputeSimilarity(idx.opts.Metric, query, nb.effectiveVector())
+				sim := nb.similarityTo(idx.opts.Metric, query)
 				if sim > currSim {
 					currSim = sim
 					currID = nbID
@@ -1515,7 +1515,7 @@ func (idx *Index) SearchFiltered(query []float32, topK int, efSearch int, filter
 
 	admitNode := func(id string, n *hnswNode) {
 		visited[id] = true
-		sim := ComputeSimilarity(idx.opts.Metric, query, n.effectiveVector())
+		sim := n.similarityTo(idx.opts.Metric, query)
 		frontier.push(Hit{ID: id, Score: sim})
 		navBeam.push(candidateItem{id: id, score: sim})
 		if filter == nil || filter(id, n.Metadata) {

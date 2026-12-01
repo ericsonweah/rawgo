@@ -272,10 +272,26 @@ func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	// Fast path: check in-memory certificate cache BEFORE allocating a context.WithTimeout timer!
+	cleanDom := normalizeDomainKey(domain)
+	if err := m.cfg.HostPolicy(ctx, cleanDom); err != nil {
+		m.policyRejects.Add(1)
+		return nil, err
+	}
+	now := m.nowFn()
+	m.memMu.RLock()
+	cached := m.memCerts[cleanDom]
+	m.memMu.RUnlock()
+	if cached != nil && certUsableAt(cached, now, m.cfg.RenewBefore/4) {
+		m.cacheHits.Add(1)
+		return cached, nil
+	}
+
 	issueCtx, cancel := context.WithTimeout(ctx, m.cfg.IssueTimeout)
 	defer cancel()
 
-	return m.GetOrIssue(issueCtx, domain)
+	return m.GetOrIssue(issueCtx, cleanDom)
 }
 
 // GetOrIssue returns a valid non-expired certificate for domain or issues a fresh one via singleflight.
@@ -383,7 +399,12 @@ func (m *Manager) issueSingleflight(ctx context.Context, domain string, isRenew 
 		m.sfMu.Unlock()
 	}()
 
-	bundle, err := m.client.ObtainCertificate(ctx, []string{domain}, m.cfg.PreferredChallenge, m.challenges, m.cfg.DNS01Provider)
+	// Detach singleflight leader from the first caller's ClientHello cancellation so one dropped
+	// browser connection does not abort ACME issuance for all coalesced TLS handshakes!
+	leaderCtx, cancelLeader := context.WithTimeout(context.WithoutCancel(ctx), m.cfg.IssueTimeout)
+	defer cancelLeader()
+
+	bundle, err := m.client.ObtainCertificate(leaderCtx, []string{domain}, m.cfg.PreferredChallenge, m.challenges, m.cfg.DNS01Provider)
 	if err != nil {
 		m.issueFailures.Add(1)
 		call.err = err

@@ -43,9 +43,9 @@ type Params map[string]string
 type routeCtxKey int
 
 const (
-	paramsCtxKey      routeCtxKey = 1
-	routeInfoCtxKey   routeCtxKey = 2
-	fastRouteCtxKey   routeCtxKey = 3
+	paramsCtxKey    routeCtxKey = 1
+	routeInfoCtxKey routeCtxKey = 2
+	fastRouteCtxKey routeCtxKey = 3
 )
 
 type paramKV struct {
@@ -206,6 +206,7 @@ type routeEntry struct {
 type compiledRoute struct {
 	entry         *routeEntry
 	info          RouteInfo
+	fullLabel     string
 	chained       http.Handler
 	trailingSlash bool
 	host          *hostMatcher
@@ -791,6 +792,7 @@ func (rt *Router) compileLocked() (*compiledSnapshot, error) {
 		cr := &compiledRoute{
 			entry:         e,
 			info:          info,
+			fullLabel:     e.method + " " + e.pattern,
 			chained:       chained,
 			trailingSlash: e.trailingSlash,
 			host:          e.host,
@@ -1067,8 +1069,27 @@ func (rt *Router) dispatchMatched(w http.ResponseWriter, r *http.Request, cr *co
 		}
 	}
 	if !rt.opts.DisableContextParams {
+		rCtx := r.Context()
+		if src, ok := rCtx.(*serverRequestCtx); ok && src.rc.info == nil {
+			src.matchedLabel = cr.fullLabel
+			src.rc.defaults = cr.defaults
+			src.rc.info = &cr.info
+			for i := range kvs {
+				if src.rc.inlineN < len(src.rc.inline) {
+					src.rc.inline[src.rc.inlineN] = kvs[i]
+					src.rc.inlineN++
+				} else {
+					src.rc.overflow = append(src.rc.overflow, kvs[i])
+				}
+			}
+			cr.chained.ServeHTTP(w, r)
+			return
+		}
+		if src := serverReqCtxFrom(rCtx); src != nil {
+			src.matchedLabel = cr.fullLabel
+		}
 		rc := &routeContext{
-			Context:  r.Context(),
+			Context:  rCtx,
 			defaults: cr.defaults,
 			info:     &cr.info,
 		}
@@ -1081,6 +1102,8 @@ func (rt *Router) dispatchMatched(w http.ResponseWriter, r *http.Request, cr *co
 			}
 		}
 		r = r.WithContext(rc)
+	} else if src := serverReqCtxFrom(r.Context()); src != nil {
+		src.matchedLabel = cr.fullLabel
 	}
 	cr.chained.ServeHTTP(w, r)
 }

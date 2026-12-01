@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"sort"
 	"strconv"
@@ -922,9 +923,19 @@ func recordToStructValueWithDB(rec Record, meta *modelMeta, db *DB) reflect.Valu
 	return elem
 }
 
+var (
+	reflectedTimeType     = reflect.TypeOf(time.Time{})
+	reflectedGeoPointType = reflect.TypeOf(GeoPoint{})
+	ormTimeParseLayouts   = [...]string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"}
+)
+
 func isExplicitNullValue(v any) bool {
 	if v == nil {
 		return true
+	}
+	switch v.(type) {
+	case string, int, int64, float64, bool, uint, uint64, int32, float32, time.Time, GeoPoint:
+		return false
 	}
 	rv := reflect.ValueOf(v)
 	return rv.Kind() == reflect.Pointer && rv.IsNil()
@@ -934,7 +945,100 @@ func assignReflectedValue(target reflect.Value, raw any) {
 	if !target.CanSet() || isExplicitNullValue(raw) {
 		return
 	}
-	if target.Kind() == reflect.Pointer {
+	switch target.Kind() {
+	case reflect.String:
+		if s, ok := raw.(string); ok {
+			target.SetString(s)
+		} else {
+			target.SetString(fmt.Sprint(raw))
+		}
+		return
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		switch tv := raw.(type) {
+		case int:
+			target.SetInt(int64(tv))
+		case int64:
+			target.SetInt(tv)
+		case float64:
+			target.SetInt(int64(tv))
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(tv), 10, 64); err == nil {
+				target.SetInt(n)
+			}
+		default:
+			if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(raw)), 10, 64); err == nil {
+				target.SetInt(n)
+			}
+		}
+		return
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		switch tv := raw.(type) {
+		case uint64:
+			target.SetUint(tv)
+		case uint:
+			target.SetUint(uint64(tv))
+		case int:
+			if tv >= 0 {
+				target.SetUint(uint64(tv))
+			}
+		case int64:
+			if tv >= 0 {
+				target.SetUint(uint64(tv))
+			}
+		default:
+			if u, err := strconv.ParseUint(strings.TrimSpace(fmt.Sprint(raw)), 10, 64); err == nil {
+				target.SetUint(u)
+			}
+		}
+		return
+	case reflect.Float32, reflect.Float64:
+		switch tv := raw.(type) {
+		case float64:
+			target.SetFloat(tv)
+		case float32:
+			target.SetFloat(float64(tv))
+		case int:
+			target.SetFloat(float64(tv))
+		case int64:
+			target.SetFloat(float64(tv))
+		default:
+			if f, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(raw)), 64); err == nil {
+				target.SetFloat(f)
+			}
+		}
+		return
+	case reflect.Bool:
+		switch tv := raw.(type) {
+		case bool:
+			target.SetBool(tv)
+		default:
+			if b, err := strconv.ParseBool(strings.TrimSpace(fmt.Sprint(raw))); err == nil {
+				target.SetBool(b)
+			}
+		}
+		return
+	case reflect.Pointer:
+		if s, ok := raw.(string); ok {
+			trimmed := strings.TrimSpace(s)
+			if trimmed == "<nil>" {
+				target.Set(reflect.Zero(target.Type()))
+				return
+			}
+			elemType := target.Type().Elem()
+			if trimmed == "" && elemType.Kind() != reflect.String {
+				target.Set(reflect.Zero(target.Type()))
+				return
+			}
+			if elemType.Kind() == reflect.String {
+				cp := s
+				target.Set(reflect.ValueOf(&cp))
+				return
+			}
+			elemPtr := reflect.New(elemType)
+			assignReflectedValue(elemPtr.Elem(), raw)
+			target.Set(elemPtr)
+			return
+		}
 		str := strings.TrimSpace(fmt.Sprint(raw))
 		if str == "<nil>" {
 			target.Set(reflect.Zero(target.Type()))
@@ -948,78 +1052,37 @@ func assignReflectedValue(target reflect.Value, raw any) {
 		assignReflectedValue(elemPtr.Elem(), raw)
 		target.Set(elemPtr)
 		return
-	}
-
-	if target.Type() == reflect.TypeOf(time.Time{}) {
-		switch tv := raw.(type) {
-		case time.Time:
-			target.Set(reflect.ValueOf(tv.UTC()))
-		case string:
-			if tv != "" {
-				for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
-					if parsed, err := time.Parse(layout, tv); err == nil {
-						target.Set(reflect.ValueOf(parsed.UTC()))
-						return
+	case reflect.Struct:
+		tt := target.Type()
+		if tt == reflectedTimeType {
+			switch tv := raw.(type) {
+			case time.Time:
+				target.Set(reflect.ValueOf(tv.UTC()))
+			case string:
+				if tv != "" {
+					for i := range ormTimeParseLayouts {
+						if parsed, err := time.Parse(ormTimeParseLayouts[i], tv); err == nil {
+							target.Set(reflect.ValueOf(parsed.UTC()))
+							return
+						}
 					}
 				}
 			}
+			return
 		}
-		return
-	}
-	if target.Type() == reflect.TypeOf(GeoPoint{}) {
-		if pt, ok := ParseGeoPoint(raw); ok {
-			target.Set(reflect.ValueOf(pt))
+		if tt == reflectedGeoPointType {
+			if pt, ok := ParseGeoPoint(raw); ok {
+				target.Set(reflect.ValueOf(pt))
+			}
+			return
 		}
-		return
 	}
 
-	switch target.Kind() {
-	case reflect.String:
-		target.SetString(fmt.Sprint(raw))
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		switch tv := raw.(type) {
-		case int:
-			target.SetInt(int64(tv))
-		case int64:
-			target.SetInt(tv)
-		case float64:
-			target.SetInt(int64(tv))
-		default:
-			if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(raw)), 10, 64); err == nil {
-				target.SetInt(n)
-			}
-		}
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		if u, err := strconv.ParseUint(strings.TrimSpace(fmt.Sprint(raw)), 10, 64); err == nil {
-			target.SetUint(u)
-		}
-	case reflect.Float32, reflect.Float64:
-		switch tv := raw.(type) {
-		case float64:
-			target.SetFloat(tv)
-		case int:
-			target.SetFloat(float64(tv))
-		default:
-			if f, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(raw)), 64); err == nil {
-				target.SetFloat(f)
-			}
-		}
-	case reflect.Bool:
-		switch tv := raw.(type) {
-		case bool:
-			target.SetBool(tv)
-		default:
-			if b, err := strconv.ParseBool(strings.TrimSpace(fmt.Sprint(raw))); err == nil {
-				target.SetBool(b)
-			}
-		}
-	default:
-		rv := reflect.ValueOf(raw)
-		if rv.IsValid() && rv.Type().AssignableTo(target.Type()) {
-			target.Set(rv)
-		} else if rv.IsValid() && rv.Type().ConvertibleTo(target.Type()) {
-			target.Set(rv.Convert(target.Type()))
-		}
+	rv := reflect.ValueOf(raw)
+	if rv.IsValid() && rv.Type().AssignableTo(target.Type()) {
+		target.Set(rv)
+	} else if rv.IsValid() && rv.Type().ConvertibleTo(target.Type()) {
+		target.Set(rv.Convert(target.Type()))
 	}
 }
 
@@ -1591,16 +1654,21 @@ func (mq *ModelQuery[T]) isTimeTravel() bool {
 }
 
 func (mq *ModelQuery[T]) runRead(ctx context.Context, fn func(tx *Tx) error) error {
-	start := time.Now().UTC()
+	db := mq.effectiveDB()
+	observe := db.hasObservers()
+	var start time.Time
+	if observe {
+		start = time.Now().UTC()
+	}
 	var err error
 	if mq.isTimeTravel() {
-		err = mq.effectiveDB().WithHistoricalReadTx(ctx, mq.asOfTx, mq.asOfTime, fn)
+		err = db.WithHistoricalReadTx(ctx, mq.asOfTx, mq.asOfTime, fn)
 	} else if mq.tx != nil {
 		err = runWithBoundTxContext(mq.tx, ctx, fn)
 	} else {
-		err = mq.effectiveDB().WithReadTx(ctx, fn)
+		err = db.WithReadTx(ctx, fn)
 	}
-	if db := mq.effectiveDB(); db != nil {
+	if observe {
 		end := time.Now().UTC()
 		meta := mq.buildObserverMeta(ctx, "select", start, end, err, true)
 		db.emitEvent(ctx, "store.eloquent.query", meta)
@@ -1612,7 +1680,12 @@ func (mq *ModelQuery[T]) runWrite(ctx context.Context, fn func(tx *Tx) error) er
 	if mq.isTimeTravel() {
 		return ErrTimeTravelReadOnly
 	}
-	start := time.Now().UTC()
+	db := mq.effectiveDB()
+	observe := db.hasObservers()
+	var start time.Time
+	if observe {
+		start = time.Now().UTC()
+	}
 	var err error
 	if mq.tx != nil {
 		if mq.tx.readOnly {
@@ -1621,9 +1694,9 @@ func (mq *ModelQuery[T]) runWrite(ctx context.Context, fn func(tx *Tx) error) er
 			err = runWithBoundTxContext(mq.tx, ctx, fn)
 		}
 	} else {
-		err = mq.effectiveDB().WithTx(ctx, fn)
+		err = db.WithTx(ctx, fn)
 	}
-	if db := mq.effectiveDB(); db != nil {
+	if observe {
 		end := time.Now().UTC()
 		meta := mq.buildObserverMeta(ctx, "write", start, end, err, false)
 		db.emitEvent(ctx, "store.eloquent.query", meta)
@@ -1757,6 +1830,84 @@ func (mq *ModelQuery[T]) isPartialProjection() bool {
 		}
 	}
 	return false
+}
+
+func (mq *ModelQuery[T]) hydrateRecordsIntoSlice(items []T, recs []Record, db *DB) {
+	if len(recs) == 0 || mq.meta == nil {
+		return
+	}
+	pkCol := mq.primaryKeyColumn()
+	partial := mq.isPartialProjection()
+	tClean := strings.TrimSpace(mq.table)
+
+	if partial {
+		selected := make(map[string]bool, len(mq.selectCols)+1)
+		selected[pkCol] = true
+		for _, c := range mq.selectCols {
+			selected[c] = true
+		}
+		// Pre-resolve active field subset once for all rows
+		activeFields := make([]*fieldMeta, 0, len(mq.selectCols)+1)
+		for _, fm := range mq.meta.Fields {
+			if selected[fm.Column] || fm.IsPrimary {
+				activeFields = append(activeFields, fm)
+			}
+		}
+		if db != nil && tClean != "" {
+			db.eloquentMu.Lock()
+			if db.partialModelIDs == nil {
+				db.partialModelIDs = make(map[string]bool, len(recs))
+			}
+			for _, rec := range recs {
+				if id := strings.TrimSpace(rec.String(pkCol)); id != "" {
+					db.partialModelIDs[partialModelKey(tClean, id)] = true
+				}
+			}
+			db.eloquentMu.Unlock()
+		}
+		itemsVal := reflect.ValueOf(items)
+		hasRLS := mq.meta.RLSField != nil
+		for i, rec := range recs {
+			elem := itemsVal.Index(i)
+			rowTenant := ""
+			if hasRLS && rec != nil {
+				rowTenant = strings.TrimSpace(rec.String(mq.meta.RLSField.Column))
+			}
+			for _, fm := range activeFields {
+				raw, ok := rec[fm.Column]
+				if !ok || raw == nil {
+					continue
+				}
+				fv := elem.FieldByIndex(fm.Index)
+				if fm.Cast != "" {
+					decodeCastValueWithTenant(fv, raw, fm, mq.meta.TableName, rowTenant, db)
+					continue
+				}
+				assignReflectedValue(fv, raw)
+			}
+		}
+		return
+	}
+
+	if db != nil && tClean != "" {
+		db.eloquentMu.RLock()
+		hasPartials := len(db.partialModelIDs) > 0
+		db.eloquentMu.RUnlock()
+		if hasPartials {
+			db.eloquentMu.Lock()
+			for _, rec := range recs {
+				if id := strings.TrimSpace(rec.String(pkCol)); id != "" {
+					delete(db.partialModelIDs, partialModelKey(tClean, id))
+				}
+			}
+			db.eloquentMu.Unlock()
+		}
+	}
+
+	itemsVal := reflect.ValueOf(items)
+	for i, rec := range recs {
+		populateStructFieldsFromRecordWithDB(itemsVal.Index(i), rec, mq.meta, db)
+	}
 }
 
 func (mq *ModelQuery[T]) hydrateSingleRecord(rec Record, db *DB) T {
@@ -2603,9 +2754,7 @@ func (mq *ModelQuery[T]) Get(ctx context.Context) ([]T, error) {
 	}
 	db := mq.effectiveDB()
 	items := make([]T, len(recs))
-	for i, r := range recs {
-		items[i] = mq.hydrateSingleRecord(r, db)
-	}
+	mq.hydrateRecordsIntoSlice(items, recs, db)
 	if len(items) > 0 {
 		if err := mq.hydrateRelationsCountsAndObservers(ctx, items, recs); err != nil {
 			return nil, err
@@ -2666,9 +2815,7 @@ func (mq *ModelQuery[T]) Paginate(ctx context.Context, page, perPage int) (Model
 
 	db := mq.effectiveDB()
 	items := make([]T, len(pageRecs))
-	for i, r := range pageRecs {
-		items[i] = mq.hydrateSingleRecord(r, db)
-	}
+	mq.hydrateRecordsIntoSlice(items, pageRecs, db)
 	if len(items) > 0 {
 		if err := mq.hydrateRelationsCountsAndObservers(ctx, items, pageRecs); err != nil {
 			return ModelPageResult[T]{}, err
@@ -2703,10 +2850,159 @@ func (mq *ModelQuery[T]) eagerLoadAll(ctx context.Context, items []T, parentRecs
 	})
 }
 
+func looksPossiblyNumericString(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	c := s[0]
+	return (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == ' '
+}
+
+const maxExactFloat53Int = 1 << 53
+
+func tryExactSignedInt64(v any) (int64, bool) {
+	switch tv := v.(type) {
+	case int:
+		return int64(tv), true
+	case int64:
+		return tv, true
+	case int32:
+		return int64(tv), true
+	case int16:
+		return int64(tv), true
+	case int8:
+		return int64(tv), true
+	case uint:
+		if uint64(tv) <= math.MaxInt64 {
+			return int64(tv), true
+		}
+	case uint64:
+		if tv <= math.MaxInt64 {
+			return int64(tv), true
+		}
+	case uint32:
+		return int64(tv), true
+	case uint16:
+		return int64(tv), true
+	case uint8:
+		return int64(tv), true
+	}
+	return 0, false
+}
+
+func tryExactNumericFloat(v any) (float64, bool) {
+	switch tv := v.(type) {
+	case int:
+		if tv >= -maxExactFloat53Int && tv <= maxExactFloat53Int {
+			return float64(tv), true
+		}
+	case int64:
+		if tv >= -maxExactFloat53Int && tv <= maxExactFloat53Int {
+			return float64(tv), true
+		}
+	case float64:
+		return tv, true
+	case float32:
+		return float64(tv), true
+	case int32:
+		return float64(tv), true
+	case int16:
+		return float64(tv), true
+	case int8:
+		return float64(tv), true
+	case uint:
+		if uint64(tv) <= maxExactFloat53Int {
+			return float64(tv), true
+		}
+	case uint64:
+		if tv <= maxExactFloat53Int {
+			return float64(tv), true
+		}
+	case uint32:
+		return float64(tv), true
+	case uint16:
+		return float64(tv), true
+	case uint8:
+		return float64(tv), true
+	}
+	return 0, false
+}
+
 func evaluateComparison(rawActual any, op string, rawExpected any) bool {
+	switch op {
+	case "IS NULL":
+		return isExplicitNullValue(rawActual)
+	case "IS NOT NULL":
+		return !isExplicitNullValue(rawActual)
+	}
+
+	// Fast path for non-numeric string comparisons (IDs, codes, statuses, tenants)
+	if sa, okA := rawActual.(string); okA {
+		if se, okE := rawExpected.(string); okE && (!looksPossiblyNumericString(sa) || !looksPossiblyNumericString(se)) {
+			switch op {
+			case "=", "==":
+				return sa == se
+			case "!=", "<>":
+				return sa != se
+			case "<":
+				return sa < se
+			case "<=":
+				return sa <= se
+			case ">":
+				return sa > se
+			case ">=":
+				return sa >= se
+			}
+		}
+	}
+
+	// Fast path for exact 64-bit integer comparisons (preserving full precision above 2^53)
+	if ai, okA := tryExactSignedInt64(rawActual); okA {
+		if ei, okE := tryExactSignedInt64(rawExpected); okE {
+			switch op {
+			case "=", "==":
+				return ai == ei
+			case "!=", "<>":
+				return ai != ei
+			case "<":
+				return ai < ei
+			case "<=":
+				return ai <= ei
+			case ">":
+				return ai > ei
+			case ">=":
+				return ai >= ei
+			}
+		}
+	}
+
+	// Fast path for native numeric comparisons without fmt.Sprint / ParseFloat
+	if af, okA := tryExactNumericFloat(rawActual); okA {
+		if ef, okE := tryExactNumericFloat(rawExpected); okE {
+			switch op {
+			case "=", "==":
+				return af == ef
+			case "!=", "<>":
+				return af != ef
+			case "<":
+				return af < ef
+			case "<=":
+				return af <= ef
+			case ">":
+				return af > ef
+			case ">=":
+				return af >= ef
+			}
+		}
+	}
+
 	actualStr := ""
 	if !isExplicitNullValue(rawActual) {
-		actualStr = fmt.Sprint(rawActual)
+		if s, ok := rawActual.(string); ok {
+			actualStr = s
+		} else {
+			actualStr = fmt.Sprint(rawActual)
+		}
 	}
 	switch op {
 	case "IS NULL":

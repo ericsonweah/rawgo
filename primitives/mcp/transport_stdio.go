@@ -16,8 +16,14 @@ type lineReadResult struct {
 	err  error
 }
 
+var stdioFramePool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
+
 // ServeIO serves newline-delimited JSON-RPC 2.0 MCP traffic over an arbitrary
-// io.Reader / io.Writer pair (such as os.Stdin / os.Stdout or a MemoryPipe).
+// io.Reader / io.Writer pair (such as os.Stdin / io.Stdout or a MemoryPipe).
 func ServeIO(ctx context.Context, srv *Server, in io.Reader, out io.Writer) error {
 	if srv == nil {
 		return errors.New("mcp: server must not be nil")
@@ -37,20 +43,28 @@ func (s *Server) ServeIO(ctx context.Context, in io.Reader, out io.Writer) error
 		if len(raw) > maxBytes {
 			return ErrMessageTooLarge
 		}
+		buf := stdioFramePool.Get().(*bytes.Buffer)
+		buf.Reset()
+		defer func() {
+			if buf.Cap() <= 64*1024 {
+				stdioFramePool.Put(buf)
+			}
+		}()
+
 		// Ensure single-line framing by compacting if raw contains literal newlines.
 		if bytes.IndexByte(raw, '\n') != -1 || bytes.IndexByte(raw, '\r') != -1 {
-			var compact bytes.Buffer
-			if err := json.Compact(&compact, raw); err == nil {
-				raw = compact.Bytes()
+			if err := json.Compact(buf, raw); err != nil {
+				buf.Reset()
+				_, _ = buf.Write(raw)
 			}
+		} else {
+			_, _ = buf.Write(raw)
 		}
-		frame := make([]byte, len(raw)+1)
-		copy(frame, raw)
-		frame[len(raw)] = '\n'
+		_ = buf.WriteByte('\n')
 
 		writeMu.Lock()
-		defer writeMu.Unlock()
-		_, err := out.Write(frame)
+		_, err := out.Write(buf.Bytes())
+		writeMu.Unlock()
 		return err
 	}
 
@@ -196,32 +210,84 @@ func readLoop(in io.Reader, maxBytes int, out chan<- lineReadResult, stop <-chan
 }
 
 func executeServerBatch(ctx context.Context, sess *serverSession, items []decodedItem, auth *AuthInfo) []*Response {
+	maxBatch := DefaultMaxBatchSize
+	maxConc := DefaultMaxConcurrentBatchCalls
+	if sess != nil && sess.server != nil {
+		maxBatch = sess.server.MaxBatchSize()
+		maxConc = sess.server.MaxConcurrentBatchCalls()
+	}
+	if len(items) > maxBatch {
+		return []*Response{
+			NewErrorResponse(NullID(), NewError(CodeInvalidRequest, fmt.Sprintf("mcp: json-rpc batch size %d exceeds maximum %d", len(items), maxBatch))),
+		}
+	}
+
 	type slot struct {
 		resp *Response
 	}
 	slots := make([]slot, len(items))
-	var wg sync.WaitGroup
-
-	for i, item := range items {
-		switch item.kind {
-		case kindInvalid:
-			slots[i].resp = item.errRsp
-		case kindNotification:
-			sess.handleNotification(item.notif)
-		case kindResponse:
-			sess.deliverResponse(item.resp)
-		case kindRequest:
-			wg.Add(1)
-			go func(idx int, r *Request) {
-				defer wg.Done()
-				resp, cancelled := sess.handleRequest(ctx, r, auth)
-				if !cancelled && resp != nil {
-					slots[idx].resp = resp
-				}
-			}(i, item.req)
+	reqCount := 0
+	for _, item := range items {
+		if item.kind == kindRequest {
+			reqCount++
 		}
 	}
-	wg.Wait()
+
+	// Fast serial path when batch contains at most 1 request or concurrency limit is 1.
+	if reqCount <= 1 || maxConc <= 1 {
+		for i, item := range items {
+			switch item.kind {
+			case kindInvalid:
+				slots[i].resp = item.errRsp
+			case kindNotification:
+				sess.handleNotification(item.notif)
+			case kindResponse:
+				sess.deliverResponse(item.resp)
+			case kindRequest:
+				resp, cancelled := sess.handleRequest(ctx, item.req, auth)
+				if !cancelled && resp != nil {
+					slots[i].resp = resp
+				}
+			}
+		}
+	} else {
+		limit := maxConc
+		if reqCount < limit {
+			limit = reqCount
+		}
+		sem := make(chan struct{}, limit)
+		var wg sync.WaitGroup
+
+		for i, item := range items {
+			switch item.kind {
+			case kindInvalid:
+				slots[i].resp = item.errRsp
+			case kindNotification:
+				sess.handleNotification(item.notif)
+			case kindResponse:
+				sess.deliverResponse(item.resp)
+			case kindRequest:
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					slots[i].resp = NewErrorResponse(item.req.ID, NewError(CodeInternalError, ctx.Err().Error()))
+					continue
+				}
+				wg.Add(1)
+				go func(idx int, r *Request) {
+					defer func() {
+						<-sem
+						wg.Done()
+					}()
+					resp, cancelled := sess.handleRequest(ctx, r, auth)
+					if !cancelled && resp != nil {
+						slots[idx].resp = resp
+					}
+				}(i, item.req)
+			}
+		}
+		wg.Wait()
+	}
 
 	responses := make([]*Response, 0, len(items))
 	for _, s := range slots {

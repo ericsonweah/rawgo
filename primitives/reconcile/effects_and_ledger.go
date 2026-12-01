@@ -275,6 +275,7 @@ type FileEffectLedgerOptions struct {
 	MaxCompletedRecords int
 	CompactionThreshold int
 	StrictTornTail      bool
+	NoSync              bool // Optional: skip per-batch fsync for ephemeral/test workloads (default false = full fsync durability)
 }
 
 type walFrame struct {
@@ -294,8 +295,13 @@ type walSnapshot struct {
 
 var inProcessLedgerLocks sync.Map // map[string]struct{}
 
+type ledgerCommitWaiter struct {
+	raw  []byte
+	done chan error
+}
+
 // FileEffectLedger persists operation intents and confirmations to a CRC32-verified NDJSON
-// write-ahead log protected by an exclusive OS file lock (`syscall.Flock`).
+// write-ahead log protected by an exclusive OS file lock (`syscall.Flock`) and leader-follower group commit.
 // On process restart after a crash between RecordBegin and RecordUpdate, Recover transitions
 // interrupted in_flight effects to EffectStatusUncertain so they are never blindly re-executed.
 type FileEffectLedger struct {
@@ -308,7 +314,12 @@ type FileEffectLedger struct {
 	opsSinceCompact     int
 	compactionThreshold int
 	strictTornTail      bool
+	noSync              bool
 	mem                 *MemoryEffectLedger
+	pendingBeginKeys    map[Key]struct{}
+	syncing             bool
+	waiters             []*ledgerCommitWaiter
+	batchBuf            bytes.Buffer
 	closed              bool
 }
 
@@ -352,7 +363,9 @@ func OpenFileEffectLedger(opts FileEffectLedgerOptions) (*FileEffectLedger, erro
 		lockFile:            lf,
 		compactionThreshold: compThresh,
 		strictTornTail:      opts.StrictTornTail,
+		noSync:              opts.NoSync,
 		mem:                 NewMemoryEffectLedger(opts.MaxCompletedRecords),
+		pendingBeginKeys:    make(map[Key]struct{}),
 	}
 
 	if err := ledger.replayAndOpenLocked(); err != nil {
@@ -495,33 +508,152 @@ func (l *FileEffectLedger) replayAndOpenLocked() error {
 	return nil
 }
 
+func encodeWALFrameLine(op string, seq uint64, rec *EffectRecord, key *Key, snap *walSnapshot) ([]byte, error) {
+	var recRaw, keyRaw, snapRaw json.RawMessage
+	var err error
+	if rec != nil {
+		if recRaw, err = json.Marshal(rec); err != nil {
+			return nil, err
+		}
+	}
+	if key != nil {
+		if keyRaw, err = json.Marshal(key); err != nil {
+			return nil, err
+		}
+	}
+	if snap != nil {
+		if snapRaw, err = json.Marshal(snap); err != nil {
+			return nil, err
+		}
+	}
+	crcPayload := struct {
+		V    int             `json:"v"`
+		Seq  uint64          `json:"seq"`
+		Op   string          `json:"op"`
+		Rec  json.RawMessage `json:"record,omitempty"`
+		Key  json.RawMessage `json:"key,omitempty"`
+		Snap json.RawMessage `json:"snap,omitempty"`
+	}{
+		V:    1,
+		Seq:  seq,
+		Op:   op,
+		Rec:  recRaw,
+		Key:  keyRaw,
+		Snap: snapRaw,
+	}
+	crcBytes, err := json.Marshal(crcPayload)
+	if err != nil {
+		return nil, err
+	}
+	crc := crc32.ChecksumIEEE(crcBytes)
+
+	framePayload := struct {
+		V    int             `json:"v"`
+		Seq  uint64          `json:"seq"`
+		Op   string          `json:"op"`
+		CRC  uint32          `json:"crc"`
+		Rec  json.RawMessage `json:"record,omitempty"`
+		Key  json.RawMessage `json:"key,omitempty"`
+		Snap json.RawMessage `json:"snap,omitempty"`
+	}{
+		V:    1,
+		Seq:  seq,
+		Op:   op,
+		CRC:  crc,
+		Rec:  recRaw,
+		Key:  keyRaw,
+		Snap: snapRaw,
+	}
+	raw, err := json.Marshal(framePayload)
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
+func (l *FileEffectLedger) appendFrameGroupCommit(op string, rec *EffectRecord, key *Key) error {
+	l.mu.Lock()
+	if l.closed || l.file == nil {
+		l.mu.Unlock()
+		return errors.New("reconcile: file effect ledger is closed")
+	}
+	l.seq++
+	nextSeq := l.seq
+	raw, err := encodeWALFrameLine(op, nextSeq, rec, key, nil)
+	if err != nil {
+		l.mu.Unlock()
+		return err
+	}
+	w := &ledgerCommitWaiter{
+		raw:  raw,
+		done: make(chan error, 1),
+	}
+	l.waiters = append(l.waiters, w)
+	if l.syncing {
+		l.mu.Unlock()
+		return <-w.done
+	}
+	l.syncing = true
+	l.driveGroupCommitLocked()
+	return <-w.done
+}
+
+func (l *FileEffectLedger) driveGroupCommitLocked() {
+	for len(l.waiters) > 0 {
+		batch := l.waiters
+		l.waiters = nil
+
+		l.batchBuf.Reset()
+		for _, w := range batch {
+			_, _ = l.batchBuf.Write(w.raw)
+		}
+		f := l.file
+		noSync := l.noSync
+		payload := append([]byte(nil), l.batchBuf.Bytes()...)
+		l.mu.Unlock()
+
+		var ioErr error
+		if f == nil {
+			ioErr = errors.New("reconcile: file effect ledger is closed")
+		} else {
+			if _, wErr := f.Write(payload); wErr != nil {
+				ioErr = wErr
+			} else if !noSync {
+				ioErr = f.Sync()
+			}
+		}
+
+		l.mu.Lock()
+		if ioErr == nil {
+			l.opsSinceCompact += len(batch)
+			if l.opsSinceCompact >= l.compactionThreshold && len(l.waiters) == 0 && !l.closed {
+				_ = l.compactLocked()
+			}
+		}
+		for _, w := range batch {
+			w.done <- ioErr
+		}
+	}
+	l.syncing = false
+	l.mu.Unlock()
+}
+
 func (l *FileEffectLedger) appendFrameLocked(op string, rec *EffectRecord, key *Key) error {
 	if l.closed || l.file == nil {
 		return errors.New("reconcile: file effect ledger is closed")
 	}
 	nextSeq := l.seq + 1
-	crc, err := computeFrameCRC(op, nextSeq, rec, key, nil)
+	raw, err := encodeWALFrameLine(op, nextSeq, rec, key, nil)
 	if err != nil {
 		return err
 	}
-	frame := walFrame{
-		Version: 1,
-		Seq:     nextSeq,
-		Op:      op,
-		CRC:     crc,
-		Record:  rec,
-		Key:     key,
-	}
-	raw, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
 	if _, err := l.file.Write(raw); err != nil {
 		return err
 	}
-	if err := l.file.Sync(); err != nil {
-		return err
+	if !l.noSync {
+		if err := l.file.Sync(); err != nil {
+			return err
+		}
 	}
 	l.seq = nextSeq
 	l.opsSinceCompact++
@@ -552,22 +684,10 @@ func (l *FileEffectLedger) compactLocked() error {
 	})
 
 	nextSeq := l.seq + 1
-	crc, err := computeFrameCRC("snapshot", nextSeq, nil, nil, snap)
+	raw, err := encodeWALFrameLine("snapshot", nextSeq, nil, nil, snap)
 	if err != nil {
 		return err
 	}
-	frame := walFrame{
-		Version: 1,
-		Seq:     nextSeq,
-		Op:      "snapshot",
-		CRC:     crc,
-		Snap:    snap,
-	}
-	raw, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
 
 	tmpPath := l.path + ".tmp"
 	tf, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
@@ -617,13 +737,26 @@ func (l *FileEffectLedger) RecordBegin(ctx context.Context, rec EffectRecord) er
 		return err
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if existing, ok := l.mem.GetActiveOrUncertain(rec.Key); ok && existing.Status.IsBlockingUncertainty() {
+		l.mu.Unlock()
 		return &UncertainEffectError{Record: existing}
 	}
+	if _, inflight := l.pendingBeginKeys[rec.Key]; inflight {
+		l.mu.Unlock()
+		return &UncertainEffectError{Record: EffectRecord{Key: rec.Key, Status: EffectStatusInFlight}}
+	}
+	l.pendingBeginKeys[rec.Key] = struct{}{}
+	l.mu.Unlock()
+
+	defer func() {
+		l.mu.Lock()
+		delete(l.pendingBeginKeys, rec.Key)
+		l.mu.Unlock()
+	}()
+
 	rec.Status = EffectStatusInFlight
 	cp := rec.Clone()
-	if err := l.appendFrameLocked("record", &cp, nil); err != nil {
+	if err := l.appendFrameGroupCommit("record", &cp, nil); err != nil {
 		return err
 	}
 	return l.mem.RecordBegin(ctx, cp)
@@ -634,10 +767,8 @@ func (l *FileEffectLedger) RecordUpdate(ctx context.Context, rec EffectRecord) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	cp := rec.Clone()
-	if err := l.appendFrameLocked("record", &cp, nil); err != nil {
+	if err := l.appendFrameGroupCommit("record", &cp, nil); err != nil {
 		return err
 	}
 	return l.mem.RecordUpdate(ctx, cp)
@@ -658,10 +789,8 @@ func (l *FileEffectLedger) DeleteKey(ctx context.Context, key Key) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	k := key
-	if err := l.appendFrameLocked("delete_key", nil, &k); err != nil {
+	if err := l.appendFrameGroupCommit("delete_key", nil, &k); err != nil {
 		return err
 	}
 	return l.mem.DeleteKey(ctx, key)

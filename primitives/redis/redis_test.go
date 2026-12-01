@@ -412,15 +412,15 @@ func generateLoopbackTLSConfigs(t *testing.T) (*tls.Config, *tls.Config) {
 		t.Fatalf("ecdsa: %v", err)
 	}
 	tmpl := x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "127.0.0.1"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		DNSNames:     []string{"localhost"},
-		IsCA:         true,
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:              []string{"localhost"},
+		IsCA:                  true,
 		BasicConstraintsValid: true,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
@@ -1135,4 +1135,30 @@ func TestNoGoroutineLeakAfterFullLifecycle(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("goroutine leak detected: before=%d after=%d", before, runtime.NumGoroutine())
+}
+
+func TestReaderReadCommandPreservesExactWireCase(t *testing.T) {
+	raw := "" +
+		"*2\r\n$3\r\nget\r\n$5\r\nmykey\r\n" +
+		"*2\r\n$3\r\nGET\r\n$5\r\nmykey\r\n" +
+		"*3\r\n$5\r\nlpush\r\n$4\r\nlist\r\n$1\r\na\r\n" +
+		"*2\r\n$3\r\nGeT\r\n$1\r\nx\r\n"
+	rd := NewReader(strings.NewReader(raw))
+
+	c1, err := rd.ReadCommand()
+	if err != nil || len(c1) != 2 || c1[0] != "get" || c1[1] != "mykey" {
+		t.Fatalf("ReadCommand 1 got %v (%v), want [get mykey]", c1, err)
+	}
+	c2, err := rd.ReadCommand()
+	if err != nil || len(c2) != 2 || c2[0] != "GET" || c2[1] != "mykey" {
+		t.Fatalf("ReadCommand 2 got %v (%v), want [GET mykey]", c2, err)
+	}
+	c3, err := rd.ReadCommand()
+	if err != nil || len(c3) != 3 || c3[0] != "lpush" || c3[1] != "list" || c3[2] != "a" {
+		t.Fatalf("ReadCommand 3 got %v (%v), want [lpush list a]", c3, err)
+	}
+	c4, err := rd.ReadCommand()
+	if err != nil || len(c4) != 2 || c4[0] != "GeT" || c4[1] != "x" {
+		t.Fatalf("ReadCommand 4 got %v (%v), want [GeT x]", c4, err)
+	}
 }

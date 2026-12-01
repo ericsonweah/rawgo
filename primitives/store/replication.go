@@ -171,6 +171,11 @@ func VerifyReplicationSnapshot(snap ReplicationSnapshot) error {
 // WALReplicationHandler handles a locally committed WALReplicationFrame.
 type WALReplicationHandler func(ctx context.Context, frame WALReplicationFrame)
 
+type walRepSub struct {
+	fn       WALReplicationHandler
+	readOnly bool
+}
+
 // WALReplicationHub manages real-time WAL frame subscriptions and a bounded
 // in-memory ring buffer of recent WALReplicationFrames for replica catch-up.
 type WALReplicationHub struct {
@@ -179,7 +184,7 @@ type WALReplicationHub struct {
 	retention int
 	history   []WALReplicationFrame
 	nextSubID uint64
-	subs      map[uint64]WALReplicationHandler
+	subs      map[uint64]walRepSub
 	dedupMu   sync.Mutex
 	seenEvent map[string]time.Time
 }
@@ -192,7 +197,7 @@ func NewWALReplicationHub(db *DB, retention int) *WALReplicationHub {
 	return &WALReplicationHub{
 		db:        db,
 		retention: retention,
-		subs:      make(map[uint64]WALReplicationHandler),
+		subs:      make(map[uint64]walRepSub),
 		seenEvent: make(map[string]time.Time),
 	}
 }
@@ -226,32 +231,59 @@ func (h *WALReplicationHub) PublishLocal(ctx context.Context, frame WALReplicati
 	if h == nil {
 		return
 	}
-	cloned := cloneWALReplicationFrame(frame)
-	h.mu.Lock()
-	h.history = append(h.history, cloned)
-	if len(h.history) > h.retention {
-		h.history = h.history[len(h.history)-h.retention:]
+	h.publishLocalOwned(ctx, cloneWALReplicationFrame(frame))
+}
+
+func (h *WALReplicationHub) publishLocalOwned(ctx context.Context, ownedFrame WALReplicationFrame) {
+	if h == nil {
+		return
 	}
-	handlers := make([]WALReplicationHandler, 0, len(h.subs))
-	for _, fn := range h.subs {
-		handlers = append(handlers, fn)
+	var stackSubs [4]walRepSub
+	handlers := stackSubs[:0]
+
+	h.mu.Lock()
+	if len(h.history) >= h.retention {
+		copy(h.history, h.history[1:])
+		h.history[len(h.history)-1] = ownedFrame
+	} else {
+		if h.history == nil {
+			h.history = make([]WALReplicationFrame, 0, min(h.retention, 64))
+		}
+		h.history = append(h.history, ownedFrame)
+	}
+	for _, s := range h.subs {
+		handlers = append(handlers, s)
 	}
 	h.mu.Unlock()
 
-	for _, fn := range handlers {
-		fn(ctx, cloneWALReplicationFrame(cloned))
+	for _, s := range handlers {
+		if s.readOnly {
+			s.fn(ctx, ownedFrame)
+		} else {
+			s.fn(ctx, cloneWALReplicationFrame(ownedFrame))
+		}
 	}
 }
 
 // Subscribe registers fn to receive all subsequent locally committed WALReplicationFrames.
 func (h *WALReplicationHub) Subscribe(fn WALReplicationHandler) (string, func()) {
+	return h.subscribeInternal(fn, false)
+}
+
+// SubscribeReadOnly registers a read-only WALReplicationHandler that promises not to mutate
+// the received WALReplicationFrame or its nested maps/slices, avoiding deep-cloning per subscriber.
+func (h *WALReplicationHub) SubscribeReadOnly(fn WALReplicationHandler) (string, func()) {
+	return h.subscribeInternal(fn, true)
+}
+
+func (h *WALReplicationHub) subscribeInternal(fn WALReplicationHandler, readOnly bool) (string, func()) {
 	if h == nil || fn == nil {
 		return "", func() {}
 	}
 	h.mu.Lock()
 	h.nextSubID++
 	id := h.nextSubID
-	h.subs[id] = fn
+	h.subs[id] = walRepSub{fn: fn, readOnly: readOnly}
 	h.mu.Unlock()
 
 	subID := fmt.Sprintf("wal-sub-%d", id)
@@ -580,18 +612,23 @@ func (db *DB) ExportReplicationSnapshot() (ReplicationSnapshot, error) {
 	if db.closed {
 		return ReplicationSnapshot{}, ErrClosed
 	}
-	repTables := make(map[string]*ReplicatedTableData, len(db.tables))
-	for tName, td := range db.tables {
+	srcTables := db.currentReadableTablesLocked()
+	repTables := make(map[string]*ReplicatedTableData, len(srcTables))
+	for tName, td := range srcTables {
 		repTables[tName] = tableDataToReplicated(td)
+	}
+	lastTx := db.syncedTxID
+	if lastTx == 0 {
+		lastTx = db.lastTxID
 	}
 	watermarks := make(map[string]uint64, len(db.peerWatermarks))
 	for k, v := range db.peerWatermarks {
 		watermarks[k] = v
 	}
-	if db.nodeID != "" && db.lastTxID > watermarks[db.nodeID] {
-		watermarks[db.nodeID] = db.lastTxID
+	if db.nodeID != "" && lastTx > watermarks[db.nodeID] {
+		watermarks[db.nodeID] = lastTx
 	}
-	sum, err := ComputeSnapshotChecksum(db.lastTxID, repTables)
+	sum, err := ComputeSnapshotChecksum(lastTx, repTables)
 	if err != nil {
 		return ReplicationSnapshot{}, err
 	}
@@ -599,7 +636,7 @@ func (db *DB) ExportReplicationSnapshot() (ReplicationSnapshot, error) {
 		NodeID:         db.nodeID,
 		Term:           db.replicationTerm,
 		FencingToken:   db.fencingToken,
-		LastTxID:       db.lastTxID,
+		LastTxID:       lastTx,
 		PeerWatermarks: watermarks,
 		CapturedAt:     time.Now().UTC(),
 		Tables:         repTables,
@@ -621,6 +658,9 @@ func (db *DB) ApplyReplicationSnapshot(ctx context.Context, snap ReplicationSnap
 	}
 
 	var derivedEvents []ModelEvent
+	db.waitGroupCommitIdle()
+	db.walIOMu.Lock()
+	defer db.walIOMu.Unlock()
 	err := func() error {
 		db.mu.Lock()
 		defer db.mu.Unlock()
@@ -663,6 +703,8 @@ func (db *DB) ApplyReplicationSnapshot(ctx context.Context, snap ReplicationSnap
 		if snap.LastTxID > db.lastTxID {
 			db.lastTxID = snap.LastTxID
 		}
+		db.syncedTables = db.tables
+		db.syncedTxID = db.lastTxID
 		if db.lastTxID > 0 {
 			db.recordMVCCCommitLocked(db.lastTxID, snap.CapturedAt, prevTables, newTables, nil)
 		}
@@ -713,6 +755,10 @@ func (db *DB) ApplyWALFrame(ctx context.Context, frame WALReplicationFrame) (boo
 	var derivedEvents []ModelEvent
 	var applied bool
 
+	db.waitGroupCommitIdle()
+	db.walIOMu.Lock()
+	defer db.walIOMu.Unlock()
+
 	err := func() error {
 		db.mu.Lock()
 		defer db.mu.Unlock()
@@ -746,13 +792,17 @@ func (db *DB) ApplyWALFrame(ctx context.Context, frame WALReplicationFrame) (boo
 		for k, v := range db.tables {
 			prevTables[k] = v
 		}
+		nextTables := make(map[string]*tableData, len(db.tables)+len(frame.Tables))
+		for k, v := range db.tables {
+			nextTables[k] = v
+		}
 		changedTables := make(map[string]*tableData, len(frame.Tables))
 		for tName, repTD := range frame.Tables {
-			oldTD := db.tables[tName]
+			oldTD := nextTables[tName]
 			if repTD == nil {
 				evs := db.diffTableRecordsToModelEventsLocked(tName, oldTD, nil, frame.NodeID, frame.TxID, frame.CommittedAt)
 				derivedEvents = append(derivedEvents, evs...)
-				delete(db.tables, tName)
+				delete(nextTables, tName)
 				changedTables[tName] = nil
 				continue
 			}
@@ -772,7 +822,7 @@ func (db *DB) ApplyWALFrame(ctx context.Context, frame WALReplicationFrame) (boo
 			}
 			evs := db.diffTableRecordsToModelEventsLocked(tName, oldTD, nextTD, frame.NodeID, frame.TxID, frame.CommittedAt)
 			derivedEvents = append(derivedEvents, evs...)
-			db.tables[tName] = nextTD
+			nextTables[tName] = nextTD
 			changedTables[tName] = nextTD
 		}
 
@@ -781,7 +831,10 @@ func (db *DB) ApplyWALFrame(ctx context.Context, frame WALReplicationFrame) (boo
 		} else {
 			db.lastTxID++
 		}
-		db.recordMVCCCommitLocked(db.lastTxID, frame.CommittedAt, prevTables, db.tables, nil)
+		db.recordMVCCCommitLocked(db.lastTxID, frame.CommittedAt, prevTables, nextTables, nil)
+		db.tables = nextTables
+		db.syncedTables = nextTables
+		db.syncedTxID = db.lastTxID
 		if frame.Term > db.replicationTerm {
 			db.replicationTerm = frame.Term
 		}
@@ -792,16 +845,12 @@ func (db *DB) ApplyWALFrame(ctx context.Context, frame WALReplicationFrame) (boo
 			db.peerWatermarks[frame.NodeID] = frame.TxID
 		}
 
-		wf := walFrame{
-			TxID:        frame.TxID,
-			CommittedAt: frame.CommittedAt,
-			Tables:      changedTables,
-			Checksum:    frame.Checksum,
-		}
-		if line, mErr := json.Marshal(wf); mErr == nil && db.walFile != nil {
-			line = append(line, '\n')
-			_, _ = db.walFile.Write(line)
-			_ = db.walFile.Sync()
+		if db.walFile != nil {
+			if bp, bErr := encodeBinaryWALFrame(frame.TxID, frame.CommittedAt, changedTables); bErr == nil {
+				_, _ = db.walFile.Write(*bp)
+				putWALBuf(bp)
+				_ = db.walFile.Sync()
+			}
 		}
 		applied = true
 		return db.writeCheckpointLocked()

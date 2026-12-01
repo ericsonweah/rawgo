@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -192,8 +193,34 @@ func classifyHTTPError(provider string, resp *http.Response, body []byte, secret
 	}
 }
 
+var sseResponseBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
+
+func writeSSEEventBytes(w io.Writer, flush func(), event string, data []byte) error {
+	buf := sseResponseBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.Grow(len(event) + len(data) + 16)
+	_, _ = buf.WriteString("event: ")
+	_, _ = buf.WriteString(event)
+	_, _ = buf.WriteString("\ndata: ")
+	_, _ = buf.Write(data)
+	_, _ = buf.WriteString("\n\n")
+	_, err := w.Write(buf.Bytes())
+	if buf.Cap() <= 64*1024 {
+		sseResponseBufPool.Put(buf)
+	}
+	if err == nil && flush != nil {
+		flush()
+	}
+	return err
+}
+
 // WriteSSEResponse streams a Stream directly to an http.ResponseWriter using standard
-// text/event-stream framing (`event: <type>\ndata: <json>\n\n`), flushing after every delta.
+// text/event-stream framing (`event: <type>\ndata: <json>\n\n`), flushing after every delta
+// through standard ResponseWriter middleware wrappers via http.ResponseController.
 func WriteSSEResponse(w http.ResponseWriter, r *http.Request, stream Stream) error {
 	defer func() { _ = stream.Close() }()
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -202,7 +229,15 @@ func WriteSSEResponse(w http.ResponseWriter, r *http.Request, stream Stream) err
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	flusher, _ := w.(http.Flusher)
+	rc := http.NewResponseController(w)
+	directFlusher, _ := w.(http.Flusher)
+	flush := func() {
+		if err := rc.Flush(); err != nil && directFlusher != nil {
+			directFlusher.Flush()
+		}
+	}
+	flush()
+
 	for {
 		if r != nil && r.Context().Err() != nil {
 			return r.Context().Err()
@@ -210,26 +245,19 @@ func WriteSSEResponse(w http.ResponseWriter, r *http.Request, stream Stream) err
 		ev, err := stream.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				_, _ = fmt.Fprint(w, "event: done\ndata: [DONE]\n\n")
-				if flusher != nil {
-					flusher.Flush()
-				}
+				_ = writeSSEEventBytes(w, flush, "done", []byte("[DONE]"))
 				return nil
 			}
 			errJSON, _ := json.Marshal(map[string]any{"error": err.Error()})
-			_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(errJSON))
-			if flusher != nil {
-				flusher.Flush()
-			}
+			_ = writeSSEEventBytes(w, flush, "error", errJSON)
 			return err
 		}
 		raw, err := json.Marshal(ev)
 		if err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, string(raw))
-		if flusher != nil {
-			flusher.Flush()
+		if wErr := writeSSEEventBytes(w, flush, string(ev.Type), raw); wErr != nil {
+			return wErr
 		}
 	}
 }

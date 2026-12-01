@@ -2,12 +2,12 @@ package monitor
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,6 +21,7 @@ type monitorCtxKey int
 const (
 	ctxKeyCorrelationID monitorCtxKey = iota + 1
 	ctxKeyTraceContext
+	ctxKeyTraceContextPtr
 	ctxKeyActiveSpan
 )
 
@@ -52,6 +53,7 @@ type TraceContext struct {
 	Flags        string `json:"flags"`
 	TraceState   string `json:"tracestate,omitempty"`
 	Sampled      bool   `json:"sampled"`
+	cachedTP     string
 }
 
 // Traceparent renders the W3C traceparent header ("00-<32hex>-<16hex>-<2hex>").
@@ -64,7 +66,75 @@ func (tc TraceContext) Traceparent() string {
 			flags = "00"
 		}
 	}
+	if len(tc.cachedTP) == 55 &&
+		tc.cachedTP[3:35] == tc.TraceID &&
+		tc.cachedTP[36:52] == tc.SpanID &&
+		tc.cachedTP[53:55] == flags {
+		return tc.cachedTP
+	}
+	if len(tc.TraceID) == 32 && len(tc.SpanID) == 16 {
+		var buf [55]byte
+		buf[0] = '0'
+		buf[1] = '0'
+		buf[2] = '-'
+		copy(buf[3:35], tc.TraceID)
+		buf[35] = '-'
+		copy(buf[36:52], tc.SpanID)
+		buf[52] = '-'
+		buf[53] = flags[0]
+		buf[54] = flags[1]
+		return string(buf[:])
+	}
 	return "00-" + tc.TraceID + "-" + tc.SpanID + "-" + flags
+}
+
+func newMonitorRootTP(flags string) (tp, traceID, spanID string) {
+	u0 := mathrand.Uint64()
+	u1 := mathrand.Uint64()
+	u2 := mathrand.Uint64()
+	if u0 == 0 && u1 == 0 {
+		u1 = 1
+	}
+	if u2 == 0 {
+		u2 = 1
+	}
+	var raw [24]byte
+	binary.LittleEndian.PutUint64(raw[0:8], u0)
+	binary.LittleEndian.PutUint64(raw[8:16], u1)
+	binary.LittleEndian.PutUint64(raw[16:24], u2)
+	var buf [55]byte
+	buf[0] = '0'
+	buf[1] = '0'
+	buf[2] = '-'
+	hex.Encode(buf[3:35], raw[0:16])
+	buf[35] = '-'
+	hex.Encode(buf[36:52], raw[16:24])
+	buf[52] = '-'
+	buf[53] = flags[0]
+	buf[54] = flags[1]
+	tp = string(buf[:])
+	return tp, tp[3:35], tp[36:52]
+}
+
+func newMonitorChildTP(traceID, flags string) (tp, spanID string) {
+	u0 := mathrand.Uint64()
+	if u0 == 0 {
+		u0 = 1
+	}
+	var raw [8]byte
+	binary.LittleEndian.PutUint64(raw[:], u0)
+	var buf [55]byte
+	buf[0] = '0'
+	buf[1] = '0'
+	buf[2] = '-'
+	copy(buf[3:35], traceID)
+	buf[35] = '-'
+	hex.Encode(buf[36:52], raw[:])
+	buf[52] = '-'
+	buf[53] = flags[0]
+	buf[54] = flags[1]
+	tp = string(buf[:])
+	return tp, tp[36:52]
 }
 
 // NewTraceContext creates a root W3C TraceContext.
@@ -73,60 +143,84 @@ func NewTraceContext(sampled bool) TraceContext {
 	if sampled {
 		flags = "01"
 	}
+	tp, traceID, spanID := newMonitorRootTP(flags)
 	return TraceContext{
-		TraceID: NewTraceID(),
-		SpanID:  NewSpanID(),
-		Flags:   flags,
-		Sampled: sampled,
+		TraceID:  traceID,
+		SpanID:   spanID,
+		Flags:    flags,
+		Sampled:  sampled,
+		cachedTP: tp,
 	}
+}
+
+func newTraceAndSpanID() (string, string) {
+	_, traceID, spanID := newMonitorRootTP("01")
+	return traceID, spanID
 }
 
 // NewTraceID generates a 16-byte (32-char lowercase hex) identifier.
 func NewTraceID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		binary.LittleEndian.PutUint64(b[:8], uint64(time.Now().UnixNano()))
-		binary.LittleEndian.PutUint64(b[8:], uint64(time.Now().UnixNano()^0x5a5a5a5a5a5a5a5a))
+	u0 := mathrand.Uint64()
+	u1 := mathrand.Uint64()
+	if u0 == 0 && u1 == 0 {
+		u1 = 1
 	}
-	return hex.EncodeToString(b[:])
+	var b [16]byte
+	binary.LittleEndian.PutUint64(b[0:8], u0)
+	binary.LittleEndian.PutUint64(b[8:16], u1)
+	var dst [32]byte
+	hex.Encode(dst[:], b[:])
+	return string(dst[:])
 }
 
 // NewSpanID generates an 8-byte (16-char lowercase hex) identifier.
 func NewSpanID() string {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		binary.LittleEndian.PutUint64(b[:], uint64(time.Now().UnixNano()))
+	u0 := mathrand.Uint64()
+	if u0 == 0 {
+		u0 = 1
 	}
-	return hex.EncodeToString(b[:])
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], u0)
+	var dst [16]byte
+	hex.Encode(dst[:], b[:])
+	return string(dst[:])
+}
+
+func parseIncomingTraceparentFields(header string) (traceID, parentSpanID, flags string, sampled, ok bool) {
+	h := strings.TrimSpace(header)
+	if len(h) != 55 || h[0] != '0' || h[1] != '0' || h[2] != '-' || h[35] != '-' || h[52] != '-' {
+		return "", "", "", false, false
+	}
+	traceID = h[3:35]
+	parentSpanID = h[36:52]
+	flags = h[53:55]
+	if !isLowerHexNonZero(traceID) || !isLowerHexNonZero(parentSpanID) || !isLowerHex(flags) {
+		return "", "", "", false, false
+	}
+	var lowNibble byte
+	c := flags[1]
+	if c >= '0' && c <= '9' {
+		lowNibble = c - '0'
+	} else {
+		lowNibble = c - 'a' + 10
+	}
+	return traceID, parentSpanID, flags, (lowNibble & 0x01) == 1, true
 }
 
 // ParseTraceparent validates an incoming W3C traceparent header and creates a child SpanID.
 func ParseTraceparent(header string) (TraceContext, bool) {
-	parts := strings.Split(strings.TrimSpace(header), "-")
-	if len(parts) != 4 || parts[0] != "00" {
+	traceID, parentSpanID, flags, sampled, ok := parseIncomingTraceparentFields(header)
+	if !ok {
 		return TraceContext{}, false
 	}
-	traceID, parentSpanID, flags := parts[1], parts[2], parts[3]
-	if len(traceID) != 32 || !isLowerHexNonZero(traceID) {
-		return TraceContext{}, false
-	}
-	if len(parentSpanID) != 16 || !isLowerHexNonZero(parentSpanID) {
-		return TraceContext{}, false
-	}
-	if len(flags) != 2 || !isLowerHex(flags) {
-		return TraceContext{}, false
-	}
-	flagByte, err := strconv.ParseUint(flags, 16, 8)
-	if err != nil {
-		return TraceContext{}, false
-	}
-	sampled := (flagByte & 0x01) == 1
+	tp, spanID := newMonitorChildTP(traceID, flags)
 	return TraceContext{
 		TraceID:      traceID,
-		SpanID:       NewSpanID(),
+		SpanID:       spanID,
 		ParentSpanID: parentSpanID,
 		Flags:        flags,
 		Sampled:      sampled,
+		cachedTP:     tp,
 	}, true
 }
 
@@ -151,6 +245,12 @@ func TraceContextFromContext(ctx context.Context) (TraceContext, bool) {
 	if ctx == nil {
 		return TraceContext{}, false
 	}
+	if sc, ok := ctx.(*spanCarrierCtx); ok && sc.span != nil {
+		return sc.span.tc, sc.span.tc.TraceID != ""
+	}
+	if tcp, ok := ctx.Value(ctxKeyTraceContextPtr).(*TraceContext); ok && tcp != nil {
+		return *tcp, tcp.TraceID != ""
+	}
 	tc, ok := ctx.Value(ctxKeyTraceContext).(TraceContext)
 	return tc, ok && tc.TraceID != ""
 }
@@ -164,6 +264,9 @@ func WithCorrelationID(ctx context.Context, id string) context.Context {
 func CorrelationIDFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return ""
+	}
+	if sc, ok := ctx.(*spanCarrierCtx); ok {
+		return sc.corrID
 	}
 	if id, ok := ctx.Value(ctxKeyCorrelationID).(string); ok {
 		return id
@@ -271,6 +374,35 @@ type SpanSnapshot struct {
 	Slow         bool              `json:"slow"`
 }
 
+type spanCarrierCtx struct {
+	parent context.Context
+	span   *Span
+	corrID string
+}
+
+func (c *spanCarrierCtx) Deadline() (time.Time, bool) { return c.parent.Deadline() }
+func (c *spanCarrierCtx) Done() <-chan struct{}       { return c.parent.Done() }
+func (c *spanCarrierCtx) Err() error                  { return c.parent.Err() }
+func (c *spanCarrierCtx) Value(key any) any {
+	switch key {
+	case ctxKeyActiveSpan:
+		return c.span
+	case ctxKeyTraceContextPtr:
+		if c.span != nil {
+			return &c.span.tc
+		}
+	case ctxKeyTraceContext:
+		if c.span != nil {
+			return c.span.tc
+		}
+	case ctxKeyCorrelationID:
+		if c.corrID != "" {
+			return c.corrID
+		}
+	}
+	return c.parent.Value(key)
+}
+
 // Span represents an active execution span in a trace.
 type Span struct {
 	mu           sync.Mutex
@@ -286,6 +418,7 @@ type Span struct {
 	attrs        map[string]string
 	events       []SpanEvent
 	ended        bool
+	carrier      spanCarrierCtx
 }
 
 // TraceContext returns the span's W3C TraceContext.
@@ -364,7 +497,7 @@ func (s *Span) End() SpanSnapshot {
 	}
 	s.mu.Lock()
 	if s.ended {
-		snap := s.snapshotLocked()
+		snap := s.snapshotLocked(true)
 		s.mu.Unlock()
 		return snap
 	}
@@ -373,7 +506,7 @@ func (s *Span) End() SpanSnapshot {
 	if s.status == SpanStatusUnset {
 		s.status = SpanStatusOK
 	}
-	snap := s.snapshotLocked()
+	snap := s.snapshotLocked(true)
 	s.mu.Unlock()
 
 	if s.tracer != nil {
@@ -382,14 +515,60 @@ func (s *Span) End() SpanSnapshot {
 	return snap
 }
 
-func (s *Span) snapshotLocked() SpanSnapshot {
+func (s *Span) setTrustedHTTPStatusCode(statusStr string) {
+	if s == nil || !s.tc.Sampled {
+		return
+	}
+	s.mu.Lock()
+	if !s.ended {
+		if s.attrs == nil {
+			s.attrs = make(map[string]string, 3)
+		}
+		s.attrs["http.status_code"] = statusStr
+	}
+	s.mu.Unlock()
+}
+
+func (s *Span) endDiscard() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.ended {
+		s.mu.Unlock()
+		return
+	}
+	s.ended = true
+	s.endTime = time.Now().UTC()
+	if s.status == SpanStatusUnset {
+		s.status = SpanStatusOK
+	}
+	cloneAttrs := s.tracer != nil && s.tracer.onCompleted != nil
+	snap := s.snapshotLocked(cloneAttrs)
+	s.mu.Unlock()
+
+	if s.tracer != nil {
+		s.tracer.recordCompletedSpan(snap, s.tc.Sampled)
+	}
+}
+
+func (s *Span) snapshotLocked(cloneAttrs bool) SpanSnapshot {
 	durMs := float64(s.endTime.Sub(s.startTime).Microseconds()) / 1000.0
 	var slowThreshold float64 = 250.0
 	if s.tracer != nil && s.tracer.slowThreshold > 0 {
 		slowThreshold = float64(s.tracer.slowThreshold.Microseconds()) / 1000.0
 	}
-	eventsCopy := make([]SpanEvent, len(s.events))
-	copy(eventsCopy, s.events)
+	var eventsCopy []SpanEvent
+	if len(s.events) > 0 {
+		eventsCopy = make([]SpanEvent, len(s.events))
+		copy(eventsCopy, s.events)
+	}
+	var attrs map[string]string
+	if cloneAttrs {
+		attrs = cloneStringMap(s.attrs)
+	} else {
+		attrs = s.attrs
+	}
 	return SpanSnapshot{
 		TraceID:      s.tc.TraceID,
 		SpanID:       s.tc.SpanID,
@@ -402,7 +581,7 @@ func (s *Span) snapshotLocked() SpanSnapshot {
 		Status:       s.status,
 		ErrorClass:   s.errorClass,
 		ErrorMessage: s.errorMessage,
-		Attributes:   cloneStringMap(s.attrs),
+		Attributes:   attrs,
 		Events:       eventsCopy,
 		Slow:         durMs >= slowThreshold,
 	}
@@ -425,7 +604,11 @@ type Tracer struct {
 	maxSlow       int
 	slowThreshold time.Duration
 	recentSpans   []SpanSnapshot
+	recentHead    int
+	recentCount   int
 	slowSpans     []SpanSnapshot
+	slowHead      int
+	slowCount     int
 	totalStarted  atomic.Int64
 	totalSampled  atomic.Int64
 	totalSlow     atomic.Int64
@@ -456,8 +639,8 @@ func NewTracer(cfg ...TracerConfig) *Tracer {
 		maxRecent:     c.MaxRecentSpans,
 		maxSlow:       c.MaxSlowSpans,
 		slowThreshold: c.SlowOperationThreshold,
-		recentSpans:   make([]SpanSnapshot, 0, c.MaxRecentSpans),
-		slowSpans:     make([]SpanSnapshot, 0, c.MaxSlowSpans),
+		recentSpans:   make([]SpanSnapshot, c.MaxRecentSpans),
+		slowSpans:     make([]SpanSnapshot, c.MaxSlowSpans),
 		onCompleted:   c.OnSpanCompleted,
 	}
 }
@@ -473,6 +656,7 @@ func (t *Tracer) StartSpan(ctx context.Context, operation string, kind SpanKind,
 	t.totalStarted.Add(1)
 
 	parentTC, hasParent := TraceContextFromContext(ctx)
+	corrID := CorrelationIDFromContext(ctx)
 	var tc TraceContext
 	if hasParent {
 		sampled := t.sampler.ShouldSample(parentTC.TraceID, operation, true, parentTC.Sampled)
@@ -489,9 +673,12 @@ func (t *Tracer) StartSpan(ctx context.Context, operation string, kind SpanKind,
 			Sampled:      sampled,
 		}
 	} else {
-		traceID := NewTraceID()
-		if corrID := CorrelationIDFromContext(ctx); len(corrID) == 32 && isLowerHexNonZero(corrID) {
+		var traceID, spanID string
+		if len(corrID) == 32 && isLowerHexNonZero(corrID) {
 			traceID = corrID
+			spanID = NewSpanID()
+		} else {
+			traceID, spanID = newTraceAndSpanID()
 		}
 		sampled := t.sampler.ShouldSample(traceID, operation, false, false)
 		flags := "00"
@@ -500,7 +687,7 @@ func (t *Tracer) StartSpan(ctx context.Context, operation string, kind SpanKind,
 		}
 		tc = TraceContext{
 			TraceID: traceID,
-			SpanID:  NewSpanID(),
+			SpanID:  spanID,
 			Flags:   flags,
 			Sampled: sampled,
 		}
@@ -515,6 +702,9 @@ func (t *Tracer) StartSpan(ctx context.Context, operation string, kind SpanKind,
 		redactedAttrs = RedactMap(initialAttrs[0])
 	}
 
+	if corrID == "" {
+		corrID = tc.TraceID
+	}
 	span := &Span{
 		tracer:    t,
 		tc:        tc,
@@ -524,19 +714,141 @@ func (t *Tracer) StartSpan(ctx context.Context, operation string, kind SpanKind,
 		status:    SpanStatusUnset,
 		attrs:     redactedAttrs,
 	}
-
-	ctx = WithTraceContext(ctx, tc)
-	if CorrelationIDFromContext(ctx) == "" {
-		ctx = WithCorrelationID(ctx, tc.TraceID)
+	span.carrier = spanCarrierCtx{
+		parent: ctx,
+		span:   span,
+		corrID: corrID,
 	}
-	ctx = context.WithValue(ctx, ctxKeyActiveSpan, span)
-	return ctx, span
+	return &span.carrier, span
+}
+
+func (t *Tracer) startSpanFast2(
+	parentCtx context.Context,
+	corrID string,
+	parentTC TraceContext,
+	hasParent bool,
+	operation string,
+	kind SpanKind,
+	k1, v1, k2, v2 string,
+) (context.Context, *Span) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	t.totalStarted.Add(1)
+
+	var tc TraceContext
+	if hasParent {
+		sampled := t.sampler.ShouldSample(parentTC.TraceID, operation, true, parentTC.Sampled)
+		flags := "00"
+		if sampled {
+			flags = "01"
+		}
+		tp, spanID := newMonitorChildTP(parentTC.TraceID, flags)
+		tc = TraceContext{
+			TraceID:      parentTC.TraceID,
+			SpanID:       spanID,
+			ParentSpanID: parentTC.SpanID,
+			Flags:        flags,
+			TraceState:   parentTC.TraceState,
+			Sampled:      sampled,
+			cachedTP:     tp,
+		}
+	} else {
+		var traceID, spanID, tp string
+		if len(corrID) == 32 && isLowerHexNonZero(corrID) {
+			traceID = corrID
+			sampled := t.sampler.ShouldSample(traceID, operation, false, false)
+			flags := "00"
+			if sampled {
+				flags = "01"
+			}
+			tp, spanID = newMonitorChildTP(traceID, flags)
+			tc = TraceContext{
+				TraceID:  traceID,
+				SpanID:   spanID,
+				Flags:    flags,
+				Sampled:  sampled,
+				cachedTP: tp,
+			}
+		} else {
+			tp, traceID, spanID = newMonitorRootTP("01")
+			sampled := t.sampler.ShouldSample(traceID, operation, false, false)
+			flags := "01"
+			if !sampled {
+				flags = "00"
+				tp = ""
+			}
+			tc = TraceContext{
+				TraceID:  traceID,
+				SpanID:   spanID,
+				Flags:    flags,
+				Sampled:  sampled,
+				cachedTP: tp,
+			}
+		}
+	}
+
+	var attrs map[string]string
+	if tc.Sampled {
+		t.totalSampled.Add(1)
+		attrs = make(map[string]string, 3)
+		if k1 == "http.method" && k2 == "http.route" {
+			attrs["http.method"] = v1
+			if looksLikeSecretValue(v2) {
+				attrs["http.route"] = RedactedMask
+			} else if len(v2) > 256 {
+				attrs["http.route"] = v2[:256]
+			} else {
+				attrs["http.route"] = v2
+			}
+		} else {
+			putSanitizedSpanAttr(attrs, k1, v1)
+			putSanitizedSpanAttr(attrs, k2, v2)
+		}
+	}
+
+	if corrID == "" {
+		corrID = tc.TraceID
+	}
+	span := &Span{
+		tracer:    t,
+		tc:        tc,
+		operation: operation,
+		kind:      kind,
+		startTime: time.Now().UTC(),
+		status:    SpanStatusUnset,
+		attrs:     attrs,
+	}
+	span.carrier = spanCarrierCtx{
+		parent: parentCtx,
+		span:   span,
+		corrID: corrID,
+	}
+	return &span.carrier, span
+}
+
+func putSanitizedSpanAttr(dst map[string]string, rawKey, val string) {
+	cleanKey := sanitizeIdentifier(rawKey)
+	if cleanKey == "" {
+		return
+	}
+	if IsSensitiveKey(rawKey) || looksLikeSecretValue(val) {
+		dst[cleanKey] = RedactedMask
+		return
+	}
+	if len(val) > 256 {
+		val = val[:256]
+	}
+	dst[cleanKey] = val
 }
 
 // ActiveSpanFromContext returns the active *Span stored in ctx if present.
 func ActiveSpanFromContext(ctx context.Context) (*Span, bool) {
 	if ctx == nil {
 		return nil, false
+	}
+	if sc, ok := ctx.(*spanCarrierCtx); ok && sc.span != nil {
+		return sc.span, true
 	}
 	s, ok := ctx.Value(ctxKeyActiveSpan).(*Span)
 	return s, ok && s != nil
@@ -551,20 +863,22 @@ func (t *Tracer) recordCompletedSpan(snap SpanSnapshot, sampled bool) {
 	}
 	if sampled || snap.Slow || snap.Status == SpanStatusError {
 		t.mu.Lock()
-		if sampled {
-			if len(t.recentSpans) >= t.maxRecent {
-				copy(t.recentSpans, t.recentSpans[1:])
-				t.recentSpans[len(t.recentSpans)-1] = snap
+		if sampled && t.maxRecent > 0 {
+			if t.recentCount < t.maxRecent {
+				t.recentSpans[(t.recentHead+t.recentCount)%t.maxRecent] = snap
+				t.recentCount++
 			} else {
-				t.recentSpans = append(t.recentSpans, snap)
+				t.recentSpans[t.recentHead] = snap
+				t.recentHead = (t.recentHead + 1) % t.maxRecent
 			}
 		}
-		if snap.Slow {
-			if len(t.slowSpans) >= t.maxSlow {
-				copy(t.slowSpans, t.slowSpans[1:])
-				t.slowSpans[len(t.slowSpans)-1] = snap
+		if snap.Slow && t.maxSlow > 0 {
+			if t.slowCount < t.maxSlow {
+				t.slowSpans[(t.slowHead+t.slowCount)%t.maxSlow] = snap
+				t.slowCount++
 			} else {
-				t.slowSpans = append(t.slowSpans, snap)
+				t.slowSpans[t.slowHead] = snap
+				t.slowHead = (t.slowHead + 1) % t.maxSlow
 			}
 		}
 		t.mu.Unlock()
@@ -578,12 +892,17 @@ func (t *Tracer) recordCompletedSpan(snap SpanSnapshot, sampled bool) {
 func (t *Tracer) RecentSpans(limit int) []SpanSnapshot {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	n := len(t.recentSpans)
+	n := t.recentCount
 	if limit <= 0 || limit > n {
 		limit = n
 	}
 	out := make([]SpanSnapshot, limit)
-	copy(out, t.recentSpans[n-limit:])
+	start := (t.recentHead + n - limit) % max(1, t.maxRecent)
+	for i := 0; i < limit; i++ {
+		s := t.recentSpans[(start+i)%t.maxRecent]
+		s.Attributes = cloneStringMap(s.Attributes)
+		out[i] = s
+	}
 	return out
 }
 
@@ -591,13 +910,34 @@ func (t *Tracer) RecentSpans(limit int) []SpanSnapshot {
 func (t *Tracer) SlowSpans(limit int) []SpanSnapshot {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	n := len(t.slowSpans)
+	n := t.slowCount
 	if limit <= 0 || limit > n {
 		limit = n
 	}
 	out := make([]SpanSnapshot, limit)
-	copy(out, t.slowSpans[n-limit:])
+	start := (t.slowHead + n - limit) % max(1, t.maxSlow)
+	for i := 0; i < limit; i++ {
+		s := t.slowSpans[(start+i)%t.maxSlow]
+		s.Attributes = cloneStringMap(s.Attributes)
+		out[i] = s
+	}
 	return out
+}
+
+func classifyDynamicRouteSegment(seg string) string {
+	if seg == "" {
+		return ""
+	}
+	if isDigitsSegment(seg) {
+		return ":id"
+	}
+	if isUUIDSegment(seg) {
+		return ":uuid"
+	}
+	if len(seg) >= 16 && isHexSegment(seg) {
+		return ":token"
+	}
+	return ""
 }
 
 // NormalizeRoutePath replaces dynamic path segments (numeric IDs, UUIDs, long hex tokens)
@@ -606,27 +946,47 @@ func NormalizeRoutePath(rawPath string) string {
 	if rawPath == "" || rawPath == "/" {
 		return "/"
 	}
-	parts := strings.Split(rawPath, "/")
-	changed := false
-	for i, seg := range parts {
-		if seg == "" {
-			continue
+	n := len(rawPath)
+	start := 0
+	for start <= n {
+		end := strings.IndexByte(rawPath[start:], '/')
+		hasSlash := end >= 0
+		if hasSlash {
+			end += start
+		} else {
+			end = n
 		}
-		if isDigitsSegment(seg) {
-			parts[i] = ":id"
-			changed = true
-		} else if isUUIDSegment(seg) {
-			parts[i] = ":uuid"
-			changed = true
-		} else if len(seg) >= 16 && isHexSegment(seg) {
-			parts[i] = ":token"
-			changed = true
+		seg := rawPath[start:end]
+		if repl := classifyDynamicRouteSegment(seg); repl != "" {
+			var b strings.Builder
+			b.Grow(n + 8)
+			b.WriteString(rawPath[:start])
+			b.WriteString(repl)
+			for hasSlash {
+				b.WriteByte('/')
+				start = end + 1
+				nextSlash := strings.IndexByte(rawPath[start:], '/')
+				hasSlash = nextSlash >= 0
+				if hasSlash {
+					end = start + nextSlash
+				} else {
+					end = n
+				}
+				remSeg := rawPath[start:end]
+				if remRepl := classifyDynamicRouteSegment(remSeg); remRepl != "" {
+					b.WriteString(remRepl)
+				} else {
+					b.WriteString(remSeg)
+				}
+			}
+			return b.String()
 		}
+		if !hasSlash {
+			break
+		}
+		start = end + 1
 	}
-	if !changed {
-		return rawPath
-	}
-	return strings.Join(parts, "/")
+	return rawPath
 }
 
 func isDigitsSegment(s string) bool {

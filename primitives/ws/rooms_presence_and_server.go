@@ -519,14 +519,17 @@ func (s *Session) startWriter() {
 			item := s.queue[0]
 			s.queue[0] = outboundItem{}
 			s.queue = s.queue[1:]
+			if len(s.queue) == 0 && cap(s.queue) <= 256 {
+				s.queue = s.queue[:0]
+			}
 			s.queuedBytes -= int64(len(item.data))
 			s.queueMu.Unlock()
 
 			var err error
 			if item.op == OpcodeText {
-				err = s.conn.WriteText(s.ctx, string(item.data))
+				err = s.conn.WriteMessage(s.ctx, MessageText, item.data)
 			} else {
-				err = s.conn.WriteBinary(s.ctx, item.data)
+				err = s.conn.WriteMessage(s.ctx, MessageBinary, item.data)
 			}
 			if err != nil {
 				_ = s.Close(CloseGoingAway, "write error")
@@ -939,6 +942,33 @@ func (h *Hub) PublishToRoom(ctx context.Context, sender *Session, namespace, roo
 	}
 	h.mu.RUnlock()
 
+	if len(targets) == 0 {
+		return 0, 0, nil
+	}
+	// Encode once when fanning out to multiple subscribers sharing the same *JSONCodec!
+	if len(targets) > 1 {
+		if _, isJSON := targets[0].codec.(*JSONCodec); isJSON {
+			op, raw, encErr := targets[0].codec.Encode(env)
+			if encErr != nil {
+				return 0, len(targets), encErr
+			}
+			for _, sub := range targets {
+				var sendErr error
+				if _, subJSON := sub.codec.(*JSONCodec); subJSON {
+					sendErr = sub.enqueueRaw(op, raw)
+				} else {
+					sendErr = sub.SendEnvelope(env)
+				}
+				if sendErr != nil {
+					dropped++
+				} else {
+					delivered++
+				}
+			}
+			return delivered, dropped, nil
+		}
+	}
+
 	for _, sub := range targets {
 		if sendErr := sub.SendEnvelope(env); sendErr != nil {
 			dropped++
@@ -959,6 +989,27 @@ func (h *Hub) Broadcast(namespace string, env Envelope) (delivered int, dropped 
 		}
 	}
 	h.mu.RUnlock()
+
+	if len(targets) > 1 {
+		if _, isJSON := targets[0].codec.(*JSONCodec); isJSON {
+			if op, raw, encErr := targets[0].codec.Encode(env); encErr == nil {
+				for _, s := range targets {
+					var sendErr error
+					if _, sJSON := s.codec.(*JSONCodec); sJSON {
+						sendErr = s.enqueueRaw(op, raw)
+					} else {
+						sendErr = s.SendEnvelope(env)
+					}
+					if sendErr != nil {
+						dropped++
+					} else {
+						delivered++
+					}
+				}
+				return delivered, dropped
+			}
+		}
+	}
 
 	for _, s := range targets {
 		if err := s.SendEnvelope(env); err != nil {
@@ -1026,6 +1077,7 @@ type ServerConfig struct {
 	MaxOutboundBytes        int64
 	SlowConsumerPolicy      SlowConsumerPolicy
 	MaxPendingRPC           int
+	MaxConcurrentHandlers   int
 	MaxSubscriptionsPerConn int
 	MaxSubscribersPerRoom   int
 	HeartbeatInterval       time.Duration
@@ -1053,6 +1105,7 @@ func DefaultServerConfig() ServerConfig {
 		MaxOutboundBytes:        4 * 1024 * 1024, // 4 MiB
 		SlowConsumerPolicy:      SlowConsumerDisconnect,
 		MaxPendingRPC:           256,
+		MaxConcurrentHandlers:   2048,
 		MaxSubscriptionsPerConn: 64,
 		MaxSubscribersPerRoom:   10000,
 		HeartbeatInterval:       25 * time.Second,
@@ -1074,6 +1127,7 @@ type Server struct {
 	metrics       serverMetrics
 	sessionSeq    atomic.Uint64
 	shuttingDown  atomic.Bool
+	handlerSem    chan struct{}
 
 	ipMu          sync.Mutex
 	connsPerIP    map[string]int
@@ -1100,6 +1154,9 @@ func NewServer(cfg ServerConfig, router *Router) *Server {
 	if cfg.MaxPendingRPC <= 0 {
 		cfg.MaxPendingRPC = 256
 	}
+	if cfg.MaxConcurrentHandlers <= 0 {
+		cfg.MaxConcurrentHandlers = 2048
+	}
 	if cfg.ShutdownDrainTimeout <= 0 {
 		cfg.ShutdownDrainTimeout = 10 * time.Second
 	}
@@ -1109,6 +1166,7 @@ func NewServer(cfg ServerConfig, router *Router) *Server {
 		upgrader:   cfg.Upgrader,
 		router:     router,
 		hub:        hub,
+		handlerSem: make(chan struct{}, cfg.MaxConcurrentHandlers),
 		connsPerIP: make(map[string]int),
 	}
 	hub.server = srv
@@ -1611,8 +1669,18 @@ func (s *Server) handleTextFrame(sess *Session, data []byte) {
 }
 
 func (s *Server) execAsync(sess *Session, reqID string, fn func(ctx context.Context)) {
+	if s.handlerSem != nil {
+		select {
+		case s.handlerSem <- struct{}{}:
+		case <-sess.ctx.Done():
+			return
+		}
+	}
 	sess.inFlightWG.Add(1)
 	go func() {
+		if s.handlerSem != nil {
+			defer func() { <-s.handlerSem }()
+		}
 		defer sess.inFlightWG.Done()
 		baseCtx := sess.ctx
 		var cancel context.CancelFunc
@@ -1662,12 +1730,17 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.boundAddr = ln.Addr().String()
 	s.httpMu.Unlock()
 
+	serveDone := make(chan struct{})
+	defer close(serveDone)
 	if ctx != nil {
 		go func() {
-			<-ctx.Done()
-			shutCtx, cancel := context.WithTimeout(context.Background(), s.cfg.ShutdownDrainTimeout)
-			defer cancel()
-			_ = s.Shutdown(shutCtx)
+			select {
+			case <-ctx.Done():
+				shutCtx, cancel := context.WithTimeout(context.Background(), s.cfg.ShutdownDrainTimeout)
+				defer cancel()
+				_ = s.Shutdown(shutCtx)
+			case <-serveDone:
+			}
 		}()
 	}
 

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -318,5 +319,53 @@ func TestKeyringRotationTOTPPKCEAndAsymmetricJWS(t *testing.T) {
 	}
 	if _, err := security.VerifyJWSWithPublicKey(ecJWS+"x", &ecPriv.PublicKey); !errors.Is(err, security.ErrInvalidToken) {
 		t.Errorf("expected tampered ES256 JWS to fail with ErrInvalidToken, got %v", err)
+	}
+}
+
+func TestSecurityHeadersAndCORSDownstreamHeaderSliceMutationIsolation(t *testing.T) {
+	secMW := security.SecurityHeadersMiddleware(security.SecurityHeadersOptions{
+		FrameOptions: "DENY",
+		ForceHSTS:    true,
+	})
+	corsPol, err := security.NewCORSPolicy(security.CORSOptions{
+		AllowedOrigins: []string{"https://app.example.com"},
+		AllowedMethods: []string{"GET", "POST"},
+	})
+	if err != nil {
+		t.Fatalf("NewCORSPolicy: %v", err)
+	}
+
+	mutatingHandler := corsPol.Middleware(secMW(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Downstream middleware mutating header slice slot [0] in-place must never poison global/policy slices or race!
+		w.Header()["X-Frame-Options"][0] = "ALLOWALL"
+		w.Header()["Vary"][0] = "Origin, Accept-Encoding"
+		w.WriteHeader(http.StatusOK)
+	})))
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				req := httptest.NewRequest(http.MethodGet, "/api/data", nil)
+				req.Header.Set("Origin", "https://app.example.com")
+				rec := httptest.NewRecorder()
+				mutatingHandler.ServeHTTP(rec, req)
+			}
+		}()
+	}
+	wg.Wait()
+
+	cleanHandler := corsPol.Middleware(secMW(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})))
+	cleanRec := httptest.NewRecorder()
+	cleanHandler.ServeHTTP(cleanRec, httptest.NewRequest(http.MethodGet, "/api/data", nil))
+	if got := cleanRec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("global/middleware X-Frame-Options slice was poisoned: got %q, want DENY", got)
+	}
+	if got := cleanRec.Header().Get("Vary"); got != "Origin" {
+		t.Fatalf("global CORS Vary slice was poisoned: got %q, want Origin", got)
 	}
 }

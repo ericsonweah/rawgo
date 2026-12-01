@@ -140,15 +140,15 @@ func generateTestCert(t *testing.T, commonName string) ([]byte, []byte) {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject:      pkix.Name{CommonName: commonName},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		DNSNames:     []string{"localhost", commonName},
-		IsCA:         true,
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: commonName},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:              []string{"localhost", commonName},
+		IsCA:                  true,
 		BasicConstraintsValid: true,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
@@ -1000,5 +1000,55 @@ func TestSSEShutdownCompressionUpgradesProxyAndObservability(t *testing.T) {
 	proxyH.ServeHTTP(proxyRec, proxyReq)
 	if proxyRec.Code != http.StatusOK || !strings.Contains(proxyRec.Body.String(), "/v1/backends") {
 		t.Fatalf("unexpected reverse proxy response: %d %q", proxyRec.Code, proxyRec.Body.String())
+	}
+}
+
+func TestHTTPSharedHeaderSliceIsolationAndCleanupOrder(t *testing.T) {
+	srv, err := New(WithMaxBodyBytes(32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Router().Use(SecurityHeadersMiddleware())
+	srv.Router().Post("/echo", func(w http.ResponseWriter, r *http.Request) {
+		RegisterRequestCleanup(r, func() error {
+			_, _ = io.Copy(io.Discard, r.Body)
+			return nil
+		})
+		_ = JSON(w, http.StatusOK, map[string]bool{"ok": true})
+		// Mutate slice element [0] in place after helper/middleware wrote headers
+		w.Header()["X-Frame-Options"][0] = "MUTATED"
+		w.Header()["Content-Type"][0] = "text/custom"
+	})
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 80; i++ {
+				req := httptest.NewRequest(http.MethodPost, "/echo", strings.NewReader(strings.Repeat("x", 128)))
+				rec := httptest.NewRecorder()
+				srv.ServeHTTP(rec, req)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Verify subsequent clean JSON + SecurityHeadersMiddleware responses were NOT poisoned!
+	srvClean, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvClean.Router().Use(SecurityHeadersMiddleware())
+	srvClean.Router().Get("/clean", func(w http.ResponseWriter, _ *http.Request) {
+		_ = JSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	cleanRec := httptest.NewRecorder()
+	srvClean.ServeHTTP(cleanRec, httptest.NewRequest(http.MethodGet, "/clean", nil))
+	if got := cleanRec.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+		t.Fatalf("JSON Content-Type global slice was poisoned: got %q", got)
+	}
+	if got := cleanRec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("SecurityHeadersMiddleware X-Frame-Options slice was poisoned: got %q", got)
 	}
 }

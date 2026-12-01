@@ -25,13 +25,52 @@ func SchemaFor[T any]() (map[string]any, error) {
 	return SchemaFromType(t)
 }
 
-// SchemaFromType derives a JSON Schema map from reflect.Type t.
+var schemaCache sync.Map // map[reflect.Type]map[string]any
+
+func cloneSchemaValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		return cloneSchemaMap(tv)
+	case []string:
+		return slices.Clone(tv)
+	case []any:
+		out := make([]any, len(tv))
+		for i, elem := range tv {
+			out[i] = cloneSchemaValue(elem)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func cloneSchemaMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = cloneSchemaValue(v)
+	}
+	return out
+}
+
+// SchemaFromType derives a JSON Schema map from reflect.Type t, caching reflection metadata
+// across repeated calls while returning an isolated mutable map copy.
 func SchemaFromType(t reflect.Type) (map[string]any, error) {
 	if t == nil {
 		return nil, ErrInvalidRequest
 	}
+	if cached, ok := schemaCache.Load(t); ok {
+		return cloneSchemaMap(cached.(map[string]any)), nil
+	}
 	seen := make(map[reflect.Type]bool)
-	return buildTypeSchema(t, seen)
+	built, err := buildTypeSchema(t, seen)
+	if err != nil {
+		return nil, err
+	}
+	schemaCache.Store(t, built)
+	return cloneSchemaMap(built), nil
 }
 
 func buildTypeSchema(t reflect.Type, seen map[reflect.Type]bool) (map[string]any, error) {
@@ -425,17 +464,19 @@ func stripMarkdownJSONFence(raw string) string {
 // ToolHandler executes a model-invoked function tool and returns a JSON-serializable result.
 type ToolHandler func(ctx context.Context, args json.RawMessage) (any, error)
 
-// ToolRegistry binds ToolSpec declarations to Go ToolHandler functions.
+// ToolRegistry binds ToolSpec declarations to Go ToolHandler functions and optional approval policies.
 type ToolRegistry struct {
 	mu       sync.RWMutex
 	specs    []ToolSpec
 	handlers map[string]ToolHandler
+	policies map[string]ToolApprovalPolicy
 }
 
-// NewToolRegistry creates an empty ToolRegistry.
+// NewToolRegistry creates an empty ToolRegistry with zero global state.
 func NewToolRegistry() *ToolRegistry {
 	return &ToolRegistry{
 		handlers: make(map[string]ToolHandler),
+		policies: make(map[string]ToolApprovalPolicy),
 	}
 }
 
@@ -461,8 +502,10 @@ func (r *ToolRegistry) Specs() []ToolSpec {
 
 // ToolLoopOptions bounds automatic multi-turn function tool execution.
 type ToolLoopOptions struct {
-	MaxTurns       int
-	PerToolTimeout time.Duration
+	MaxTurns        int
+	PerToolTimeout  time.Duration
+	MaxConcurrency  int           // Bounded parallel tool fan-out per turn (defaults to min(len(calls), 8); set 1 for serial)
+	DeadlineReserve time.Duration // Minimum parent ctx deadline budget reserved for final model synthesis
 }
 
 // RunToolLoop executes req and automatically dispatches model-requested ToolCalls against registry
@@ -527,10 +570,12 @@ func RunToolLoop(ctx context.Context, client *Client, req *Request, registry *To
 			return resp, nil
 		}
 
-		for _, tc := range resp.ToolCalls {
-			resStep := executeSingleToolSafely(ctx, registry, tc, perToolTimeout)
-			steps = append(steps, resStep)
-		}
+		batchSteps := registry.ExecuteBatch(ctx, resp.ToolCalls, BatchToolOptions{
+			MaxConcurrency:  opts.MaxConcurrency,
+			PerToolTimeout:  perToolTimeout,
+			DeadlineReserve: opts.DeadlineReserve,
+		})
+		steps = append(steps, batchSteps...)
 	}
 	return nil, ErrToolLoopMaxTurns
 }

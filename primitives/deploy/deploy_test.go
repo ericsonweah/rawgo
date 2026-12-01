@@ -1,6 +1,11 @@
 package deploy
 
 import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -119,5 +124,167 @@ func TestOCILayerStoreRootFSAssemblyAndCanarySLORollback(t *testing.T) {
 	}
 	if len(shiftHistory) != 3 {
 		t.Fatalf("expected 3 traffic shift hook invocations (10%% -> 50%% -> 0%% rollback), got %d", len(shiftHistory))
+	}
+}
+
+func TestOCIRootFSHardeningWhiteoutsQuotasAndCLI(t *testing.T) {
+	storeDir := t.TempDir()
+	store, err := NewLayerStore(storeDir)
+	if err != nil {
+		t.Fatalf("NewLayerStore: %v", err)
+	}
+
+	// 1. Sibling-prefix path escape check (`root` vs `../root-evil/pwn`)
+	parent := t.TempDir()
+	rootDir := filepath.Join(parent, "root")
+	siblingDir := filepath.Join(parent, "root-evil")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatalf("mkdir root: %v", err)
+	}
+	if err := os.MkdirAll(siblingDir, 0o755); err != nil {
+		t.Fatalf("mkdir sibling: %v", err)
+	}
+	realRoot, err := filepath.EvalSymlinks(rootDir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	if _, err := verifyContainedNoSymlinkPath(realRoot, "../root-evil/pwn"); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("expected sibling-prefix traversal to fail with ErrPathEscape, got %v", err)
+	}
+
+	// 2. Reject symlink tar entries and tar traversal headers
+	symlinkBlob := buildSeedTarGzip(
+		[]tar.Header{{Name: "etc/passwd-sym", Linkname: "/etc/passwd", Mode: 0o777, Typeflag: tar.TypeSymlink}},
+		nil,
+	)
+	symDigest, err := store.PutBlob(symlinkBlob)
+	if err != nil {
+		t.Fatalf("PutBlob symlink: %v", err)
+	}
+	if _, err := store.ExtractLayerToMap(symDigest); !errors.Is(err, ErrUnsafeTarEntry) {
+		t.Fatalf("expected ErrUnsafeTarEntry on symlink header, got %v", err)
+	}
+
+	escapeBlob := buildSeedTarGzip(
+		[]tar.Header{{Name: "app/../../root-evil/pwn", Mode: 0o644, Typeflag: tar.TypeReg}},
+		[][]byte{[]byte("escaped")},
+	)
+	escDigest, err := store.PutBlob(escapeBlob)
+	if err != nil {
+		t.Fatalf("PutBlob escape: %v", err)
+	}
+	if _, err := store.ExtractLayerToMap(escDigest); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("expected ErrPathEscape on .. segment, got %v", err)
+	}
+
+	// 3. Enforce non-truncating per-file & cumulative unpacked byte quotas
+	store.SetExtractionQuotas(1024, 1536, 16)
+	oversizeBlob := buildSeedTarGzip(
+		[]tar.Header{
+			{Name: "a.bin", Mode: 0o644, Typeflag: tar.TypeReg},
+			{Name: "b.bin", Mode: 0o644, Typeflag: tar.TypeReg},
+		},
+		[][]byte{bytes.Repeat([]byte("A"), 900), bytes.Repeat([]byte("B"), 900)},
+	)
+	overDigest, err := store.PutBlob(oversizeBlob)
+	if err != nil {
+		t.Fatalf("PutBlob oversize: %v", err)
+	}
+	if _, err := store.ExtractLayerToMap(overDigest); !errors.Is(err, ErrLayerQuotaExceeded) {
+		t.Fatalf("expected ErrLayerQuotaExceeded on cumulative limit, got %v", err)
+	}
+	store.SetExtractionQuotas(DefaultMaxLayerFileBytes, DefaultMaxLayerTotalBytes, DefaultMaxLayerEntries)
+
+	// 4. OCI Whiteouts (.wh.<name> and .wh..wh..opq) across stacked streaming layers
+	baseDesc, err := store.BuildLayerFromFiles(map[string][]byte{
+		"etc/keep.conf":   []byte("v1"),
+		"etc/remove.conf": []byte("secret"),
+		"var/cache/a.dat": []byte("old-a"),
+		"var/cache/b.dat": []byte("old-b"),
+	}, nil)
+	if err != nil {
+		t.Fatalf("BuildLayerFromFiles base: %v", err)
+	}
+	upperDesc, err := store.BuildLayerFromFiles(map[string][]byte{
+		"etc/.wh.remove.conf":     nil,
+		"var/cache/.wh..wh..opq":  nil,
+		"var/cache/fresh.dat":     []byte("new-c"),
+	}, nil)
+	if err != nil {
+		t.Fatalf("BuildLayerFromFiles upper: %v", err)
+	}
+	if _, _, err := store.BuildManifest("rawgo/whiteout:v1", OCIImageConfig{}, []OCIDescriptor{baseDesc, upperDesc}, nil); err != nil {
+		t.Fatalf("BuildManifest whiteout: %v", err)
+	}
+
+	assembledDir := filepath.Join(t.TempDir(), "assembled")
+	files, err := store.AssembleRootFS("rawgo/whiteout:v1", assembledDir)
+	if err != nil {
+		t.Fatalf("AssembleRootFS whiteout: %v", err)
+	}
+	if len(files) != 2 || files[0] != "etc/keep.conf" || files[1] != "var/cache/fresh.dat" {
+		t.Fatalf("unexpected post-whiteout active files: %v", files)
+	}
+	if _, err := os.Stat(filepath.Join(assembledDir, "etc", "remove.conf")); !os.IsNotExist(err) {
+		t.Fatalf("expected etc/remove.conf removed by .wh. whiteout")
+	}
+	if _, err := os.Stat(filepath.Join(assembledDir, "var", "cache", "a.dat")); !os.IsNotExist(err) {
+		t.Fatalf("expected var/cache/a.dat removed by .wh..wh..opq opaque whiteout")
+	}
+
+	// 5. CLI subcommands: self-test, verify-bundle, canary-sim
+	var out, errOut bytes.Buffer
+	if code := RunCLI(context.Background(), []string{"self-test", "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("RunCLI self-test failed code=%d stderr=%s", code, errOut.String())
+	}
+	var stRep DeploySelfTestReport
+	if err := json.Unmarshal(out.Bytes(), &stRep); err != nil || !stRep.OK || !stRep.CanaryRolledBack {
+		t.Fatalf("unexpected self-test report: %+v err=%v", stRep, err)
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := RunCLI(context.Background(), []string{"verify-bundle", "--dir", storeDir, "--tag", "rawgo/whiteout:v1", "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("RunCLI verify-bundle failed code=%d stderr=%s", code, errOut.String())
+	}
+	var vbRep BundleVerifyReport
+	if err := json.Unmarshal(out.Bytes(), &vbRep); err != nil || !vbRep.OK || vbRep.VerifiedBlobs < 3 {
+		t.Fatalf("unexpected verify-bundle report: %+v err=%v", vbRep, err)
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := RunCLI(context.Background(), []string{"canary-sim", "--scenario", "latency", "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("RunCLI canary-sim failed code=%d stderr=%s", code, errOut.String())
+	}
+	var csRep CanarySimReport
+	if err := json.Unmarshal(out.Bytes(), &csRep); err != nil || csRep.FinalState != CanarySplitStateRolledBackLatency {
+		t.Fatalf("unexpected canary-sim latency report: %+v err=%v", csRep, err)
+	}
+}
+
+func BenchmarkAssembleRootFSStreaming(b *testing.B) {
+	store, err := NewLayerStore(b.TempDir())
+	if err != nil {
+		b.Fatalf("NewLayerStore: %v", err)
+	}
+	layer, err := store.BuildLayerFromFiles(map[string][]byte{
+		"bin/service":  bytes.Repeat([]byte("X"), 16*1024),
+		"etc/app.json": []byte(`{"env":"prod","workers":8}`),
+	}, nil)
+	if err != nil {
+		b.Fatalf("BuildLayerFromFiles: %v", err)
+	}
+	if _, _, err := store.BuildManifest("bench:v1", OCIImageConfig{}, []OCIDescriptor{layer}, nil); err != nil {
+		b.Fatalf("BuildManifest: %v", err)
+	}
+	targetBase := b.TempDir()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		dir := filepath.Join(targetBase, "slot")
+		if _, err := store.AssembleRootFS("bench:v1", dir); err != nil {
+			b.Fatalf("AssembleRootFS: %v", err)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -78,34 +79,40 @@ type ChaosDecision struct {
 
 // ChaosEvent records a triggered fault in the engine's deterministic audit trail.
 type ChaosEvent struct {
-	Sequence     uint64         `json:"sequence"`
-	RuleID       string         `json:"rule_id,omitempty"`
-	FaultType    ChaosFaultType `json:"fault_type"`
-	Protocol     string         `json:"protocol"`
-	SourceNode   string         `json:"source_node,omitempty"`
-	TargetNode   string         `json:"target_node,omitempty"`
-	Route        string         `json:"route,omitempty"`
-	DelayMs      int64          `json:"delay_ms,omitempty"`
-	ClockSkewMs  int64          `json:"clock_skew_ms,omitempty"`
-	Reason       string         `json:"reason"`
-	OccurredAt   time.Time      `json:"occurred_at"`
+	Sequence    uint64         `json:"sequence"`
+	RuleID      string         `json:"rule_id,omitempty"`
+	FaultType   ChaosFaultType `json:"fault_type"`
+	Protocol    string         `json:"protocol"`
+	SourceNode  string         `json:"source_node,omitempty"`
+	TargetNode  string         `json:"target_node,omitempty"`
+	Route       string         `json:"route,omitempty"`
+	DelayMs     int64          `json:"delay_ms,omitempty"`
+	ClockSkewMs int64          `json:"clock_skew_ms,omitempty"`
+	Reason      string         `json:"reason"`
+	OccurredAt  time.Time      `json:"occurred_at"`
 }
 
 // ChaosEngine coordinates deterministic fault injection, network partitions, and clock skew across protocols.
 type ChaosEngine struct {
-	mu             sync.Mutex
-	seed           uint64
-	rngState       uint64
-	stepCount      uint64
-	rules          map[string]ChaosRule
-	ruleOrder      []string
-	isolatedNodes  map[string]bool
-	partitionLinks map[string]bool // "src->dst"
-	nodeClockSkews map[string]time.Duration
-	baseClock      func() time.Time
-	events         []ChaosEvent
-	maxEvents      int
-	pauseSleep     bool // When true, records Delay in ChaosDecision without sleeping wall-clock time
+	mu              sync.Mutex
+	seed            uint64
+	rngState        uint64
+	stepCount       uint64
+	rules           map[string]ChaosRule
+	ruleOrder       []string
+	isolatedNodes   map[string]bool
+	partitionLinks  map[string]bool // "src->dst"
+	nodeClockSkews  map[string]time.Duration
+	baseClock       func() time.Time
+	events          []ChaosEvent
+	maxEvents       int
+	pauseSleep      bool // When true, records Delay in ChaosDecision without sleeping wall-clock time
+	hasActiveFaults atomic.Bool
+}
+
+func (ce *ChaosEngine) refreshActiveLocked() {
+	active := len(ce.rules) > 0 || len(ce.isolatedNodes) > 0 || len(ce.partitionLinks) > 0 || len(ce.nodeClockSkews) > 0
+	ce.hasActiveFaults.Store(active)
 }
 
 // NewChaosEngine creates a new ChaosEngine initialized with a deterministic schedule seed.
@@ -175,6 +182,7 @@ func (ce *ChaosEngine) AddRule(rule ChaosRule) ChaosRule {
 		sort.Strings(ce.ruleOrder)
 	}
 	ce.rules[id] = rule
+	ce.refreshActiveLocked()
 	return rule
 }
 
@@ -194,6 +202,7 @@ func (ce *ChaosEngine) RemoveRule(id string) bool {
 		}
 	}
 	ce.ruleOrder = filtered
+	ce.refreshActiveLocked()
 	return true
 }
 
@@ -206,6 +215,7 @@ func (ce *ChaosEngine) ClearRules() {
 	ce.isolatedNodes = make(map[string]bool)
 	ce.partitionLinks = make(map[string]bool)
 	ce.nodeClockSkews = make(map[string]time.Duration)
+	ce.hasActiveFaults.Store(false)
 }
 
 // ListRules returns all registered ChaosRules in deterministic ID order.
@@ -224,6 +234,7 @@ func (ce *ChaosEngine) IsolateNode(nodeID string) {
 	ce.mu.Lock()
 	defer ce.mu.Unlock()
 	ce.isolatedNodes[strings.TrimSpace(nodeID)] = true
+	ce.hasActiveFaults.Store(true)
 }
 
 // HealNode removes a full-node partition on nodeID.
@@ -231,6 +242,7 @@ func (ce *ChaosEngine) HealNode(nodeID string) {
 	ce.mu.Lock()
 	defer ce.mu.Unlock()
 	delete(ce.isolatedNodes, strings.TrimSpace(nodeID))
+	ce.refreshActiveLocked()
 }
 
 // PartitionLink severs communication between sourceNode and targetNode. If asymmetric is false, both directions are severed.
@@ -246,6 +258,7 @@ func (ce *ChaosEngine) PartitionLink(sourceNode, targetNode string, asymmetric b
 	if !asymmetric {
 		ce.partitionLinks[t+"->"+s] = true
 	}
+	ce.hasActiveFaults.Store(true)
 }
 
 // HealLink restores communication between sourceNode and targetNode in both directions.
@@ -256,6 +269,7 @@ func (ce *ChaosEngine) HealLink(sourceNode, targetNode string) {
 	t := strings.TrimSpace(targetNode)
 	delete(ce.partitionLinks, s+"->"+t)
 	delete(ce.partitionLinks, t+"->"+s)
+	ce.refreshActiveLocked()
 }
 
 // IsPartitioned reports whether traffic from sourceNode to targetNode is blocked by the partition matrix.
@@ -287,9 +301,11 @@ func (ce *ChaosEngine) SetNodeClockSkew(nodeID string, skew time.Duration) {
 	clean := strings.TrimSpace(nodeID)
 	if skew == 0 {
 		delete(ce.nodeClockSkews, clean)
+		ce.refreshActiveLocked()
 		return
 	}
 	ce.nodeClockSkews[clean] = skew
+	ce.hasActiveFaults.Store(true)
 }
 
 // NowForNode returns the simulated UTC time for nodeID incorporating any active node clock skew.
@@ -494,16 +510,27 @@ func (ce *ChaosEngine) InterceptTransport(ctx context.Context, protocol, sourceN
 	return payload, dec, nil
 }
 
+func firstChaosHeader(h http.Header, canonicalKey string) string {
+	if vals := h[canonicalKey]; len(vals) > 0 {
+		return vals[0]
+	}
+	return ""
+}
+
 // HTTPMiddleware wraps an http.Handler with programmable fault injection (partitions, packet loss, latency, clock skew, and HTTP status faults).
 func (ce *ChaosEngine) HTTPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !ce.hasActiveFaults.Load() {
+			next.ServeHTTP(w, r)
+			return
+		}
 		// Never block the chaos control plane itself so operators can heal partitions over HTTP!
 		if strings.HasPrefix(r.URL.Path, "/chaos/") || strings.HasPrefix(r.URL.Path, "/_rawgo/") {
 			next.ServeHTTP(w, r)
 			return
 		}
-		srcNode := strings.TrimSpace(r.Header.Get("X-RawGo-Source-Node"))
-		dstNode := strings.TrimSpace(r.Header.Get("X-RawGo-Target-Node"))
+		srcNode := strings.TrimSpace(firstChaosHeader(r.Header, "X-Rawgo-Source-Node"))
+		dstNode := strings.TrimSpace(firstChaosHeader(r.Header, "X-Rawgo-Target-Node"))
 		dec := ce.Evaluate(r.Context(), ChaosProbe{
 			Protocol:   "http",
 			SourceNode: srcNode,

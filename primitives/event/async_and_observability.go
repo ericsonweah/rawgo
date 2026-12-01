@@ -610,8 +610,7 @@ func (b *Bus) processAsyncTask(task asyncDeliveryTask) {
 		depth = d.depth
 		pubTimeout = d.timeout
 	}
-	workerCtx := acquireDispatchCtx(task.ctx, depth, l.id, true, pubTimeout)
-	defer releaseDispatchCtx(workerCtx)
+	workerCtx := newDispatchCtx(task.ctx, depth, l.id, true, pubTimeout)
 
 	hErr, panicked, dur, skipped := b.executeListener(workerCtx, l, task.ev, queueWait, hasHooks)
 	if skipped {
@@ -1677,32 +1676,32 @@ func (b *Bus) Stats() BusStats {
 	}
 
 	return BusStats{
-		PublishedTotal:           b.publishedTotal.Load(),
-		DispatchedTotal:          b.dispatchedTotal.Load(),
-		ErrorsTotal:              b.errorsTotal.Load(),
-		PanicsTotal:              b.panicsTotal.Load(),
-		UnmatchedTotal:           b.unmatchedTotal.Load(),
-		AsyncQueuedTotal:         b.asyncQueuedTotal.Load(),
-		AsyncDroppedTotal:        b.asyncDroppedTotal.Load(),
-		DeliveriesAcceptedTotal:  b.deliveriesAccepted.Load(),
-		DeliveriesStartedTotal:   b.deliveriesStarted.Load(),
-		DeliveriesCompletedTotal: b.deliveriesCompleted.Load(),
-		DeliveriesFailedTotal:    b.deliveriesFailed.Load(),
-		DeliveriesRejectedTotal:  b.deliveriesRejected.Load(),
-		DeliveriesDroppedTotal:   b.deliveriesDropped.Load(),
-		DeliveriesEvictedTotal:   b.deliveriesEvicted.Load(),
-		DeliveriesCoalescedTotal: b.deliveriesCoalesced.Load(),
-		DeliveriesCanceledTotal:  b.deliveriesCanceled.Load(),
-		DeliveriesAbandonedTotal: b.deliveriesAbandoned.Load(),
-		ActiveListeners:          activeListeners,
-		ActiveHandlers:           int(b.activeHandlers.Load()),
-		ActiveAsyncWorkers:       int(b.asyncWorkersLeft.Load()),
-		QueueDepth:               qDepth,
-		QueueCapacity:            qCap,
-		QueuedBytes:              qBytes,
-		MaxQueuedBytes:           qMaxBytes,
-		HistoryCount:             histCount,
-		DeadLetterCount:          dlCount,
+		PublishedTotal:            b.publishedTotal.Load(),
+		DispatchedTotal:           b.dispatchedTotal.Load(),
+		ErrorsTotal:               b.errorsTotal.Load(),
+		PanicsTotal:               b.panicsTotal.Load(),
+		UnmatchedTotal:            b.unmatchedTotal.Load(),
+		AsyncQueuedTotal:          b.asyncQueuedTotal.Load(),
+		AsyncDroppedTotal:         b.asyncDroppedTotal.Load(),
+		DeliveriesAcceptedTotal:   b.deliveriesAccepted.Load(),
+		DeliveriesStartedTotal:    b.deliveriesStarted.Load(),
+		DeliveriesCompletedTotal:  b.deliveriesCompleted.Load(),
+		DeliveriesFailedTotal:     b.deliveriesFailed.Load(),
+		DeliveriesRejectedTotal:   b.deliveriesRejected.Load(),
+		DeliveriesDroppedTotal:    b.deliveriesDropped.Load(),
+		DeliveriesEvictedTotal:    b.deliveriesEvicted.Load(),
+		DeliveriesCoalescedTotal:  b.deliveriesCoalesced.Load(),
+		DeliveriesCanceledTotal:   b.deliveriesCanceled.Load(),
+		DeliveriesAbandonedTotal:  b.deliveriesAbandoned.Load(),
+		ActiveListeners:           activeListeners,
+		ActiveHandlers:            int(b.activeHandlers.Load()),
+		ActiveAsyncWorkers:        int(b.asyncWorkersLeft.Load()),
+		QueueDepth:                qDepth,
+		QueueCapacity:             qCap,
+		QueuedBytes:               qBytes,
+		MaxQueuedBytes:            qMaxBytes,
+		HistoryCount:              histCount,
+		DeadLetterCount:           dlCount,
 		TotalDispatchDurationNs:   b.totalDispatchDurationNs.Load(),
 		MaxDispatchDurationNs:     b.maxDispatchDurationNs.Load(),
 		TotalQueueWaitDurationNs:  b.totalQueueWaitNs.Load(),

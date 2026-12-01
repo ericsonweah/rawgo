@@ -63,10 +63,10 @@ func (s StatusCode) otlpEnum() int {
 
 // SpanEvent represents a timestamped structured annotation within a Span.
 type SpanEvent struct {
-	Name          string         `json:"name"`
-	Timestamp     time.Time      `json:"timestamp"`
-	TimeUnixNano  int64          `json:"time_unix_nano"`
-	Attributes    map[string]any `json:"attributes,omitempty"`
+	Name         string         `json:"name"`
+	Timestamp    time.Time      `json:"timestamp"`
+	TimeUnixNano int64          `json:"time_unix_nano"`
+	Attributes   map[string]any `json:"attributes,omitempty"`
 }
 
 // SpanLink connects a span to another causally related trace/span (e.g. fan-in batch or async trigger).
@@ -152,6 +152,7 @@ type StartConfig struct {
 	ServiceName string
 	StartTime   time.Time
 	Attributes  map[string]any
+	AttrCap     int
 	Links       []SpanLink
 	NewRoot     bool
 }
@@ -232,10 +233,12 @@ func WithNewRoot() StartOption {
 
 // Span represents an active, mutable distributed trace span.
 type Span struct {
-	mu     sync.Mutex
-	tracer *Tracer
-	data   SpanData
-	ended  bool
+	mu       sync.Mutex
+	tracer   *Tracer
+	data     SpanData
+	cachedTP string
+	ended    bool
+	carrier  spanCarrierContext
 }
 
 // SpanContext returns the W3C SpanContext for this Span.
@@ -243,8 +246,6 @@ func (s *Span) SpanContext() SpanContext {
 	if s == nil {
 		return SpanContext{}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	return SpanContext{
 		TraceID:      s.data.TraceID,
 		SpanID:       s.data.SpanID,
@@ -253,6 +254,7 @@ func (s *Span) SpanContext() SpanContext {
 		TraceState:   s.data.TraceState,
 		NodeID:       s.data.NodeID,
 		ServiceName:  s.data.ServiceName,
+		cachedTP:     s.cachedTP,
 	}
 }
 
@@ -292,20 +294,105 @@ func (s *Span) SetTransport(transport string) {
 	s.mu.Unlock()
 }
 
+var (
+	boxedEmptyStr any = ""
+	boxedGET      any = "GET"
+	boxedPOST     any = "POST"
+	boxedPUT      any = "PUT"
+	boxedDELETE   any = "DELETE"
+	boxedPATCH    any = "PATCH"
+	boxedHEAD     any = "HEAD"
+	boxedOPTIONS  any = "OPTIONS"
+	boxedSmallInt [1024]any
+)
+
+func init() {
+	for i := range boxedSmallInt {
+		boxedSmallInt[i] = i
+	}
+}
+
+func boxStringValue(v string) any {
+	switch v {
+	case "":
+		return boxedEmptyStr
+	case "GET":
+		return boxedGET
+	case "POST":
+		return boxedPOST
+	case "PUT":
+		return boxedPUT
+	case "DELETE":
+		return boxedDELETE
+	case "PATCH":
+		return boxedPATCH
+	case "HEAD":
+		return boxedHEAD
+	case "OPTIONS":
+		return boxedOPTIONS
+	default:
+		return v
+	}
+}
+
+func boxIntValue(v int) any {
+	if v >= 0 && v < len(boxedSmallInt) {
+		return boxedSmallInt[v]
+	}
+	return v
+}
+
 // SetAttribute sets a single key-value attribute on the Span (subject to automatic secret redaction).
 func (s *Span) SetAttribute(key string, value any) {
 	if s == nil || key == "" {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ended {
+	if !s.ended {
+		if s.data.Attributes == nil {
+			s.data.Attributes = make(map[string]any, 4)
+		}
+		s.data.Attributes[key] = s.redactValue(key, value)
+	}
+	s.mu.Unlock()
+}
+
+// SetAttributeString sets a string attribute on the Span without interface-boxing common string values at the call site.
+func (s *Span) SetAttributeString(key, value string) {
+	if s == nil || key == "" {
 		return
 	}
-	if s.data.Attributes == nil {
-		s.data.Attributes = make(map[string]any)
+	s.mu.Lock()
+	if !s.ended {
+		if s.data.Attributes == nil {
+			s.data.Attributes = make(map[string]any, 4)
+		}
+		if (s.tracer != nil && s.tracer.shouldRedact(key)) || isDefaultSensitiveKey(key) {
+			s.data.Attributes[key] = "[REDACTED]"
+		} else {
+			s.data.Attributes[key] = boxStringValue(value)
+		}
 	}
-	s.data.Attributes[key] = s.redactValue(key, value)
+	s.mu.Unlock()
+}
+
+// SetAttributeInt sets an int attribute on the Span using pre-boxed static integers for 0..1023 (e.g. HTTP status codes).
+func (s *Span) SetAttributeInt(key string, value int) {
+	if s == nil || key == "" {
+		return
+	}
+	s.mu.Lock()
+	if !s.ended {
+		if s.data.Attributes == nil {
+			s.data.Attributes = make(map[string]any, 4)
+		}
+		if (s.tracer != nil && s.tracer.shouldRedact(key)) || isDefaultSensitiveKey(key) {
+			s.data.Attributes[key] = "[REDACTED]"
+		} else {
+			s.data.Attributes[key] = boxIntValue(value)
+		}
+	}
+	s.mu.Unlock()
 }
 
 // SetAttributes sets multiple key-value attributes on the Span.
@@ -427,7 +514,7 @@ func (s *Span) EndWithTime(endTime time.Time) {
 	if s.data.Status == "" || s.data.Status == StatusUnset {
 		s.data.Status = StatusOK
 	}
-	snapshot := s.data.Clone()
+	snapshot := s.data
 	tracer := s.tracer
 	s.mu.Unlock()
 
@@ -456,9 +543,50 @@ func (s *Span) redactValue(key string, val any) any {
 	return val
 }
 
+var defaultSensitiveTelemetryKeys = []string{
+	"password", "passwd", "secret", "token", "api_key", "apikey", "authorization", "cookie", "set-cookie", "private_key",
+}
+
+func asciiLowerTrimIfNeeded(s string) string {
+	start := 0
+	for start < len(s) && s[start] <= ' ' {
+		start++
+	}
+	end := len(s)
+	for end > start && s[end-1] <= ' ' {
+		end--
+	}
+	sub := s[start:end]
+	hasUpper := false
+	for i := 0; i < len(sub); i++ {
+		c := sub[i]
+		if c >= 0x80 {
+			return strings.ToLower(strings.TrimSpace(s))
+		}
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if !hasUpper {
+		return sub
+	}
+	return strings.ToLower(sub)
+}
+
 func isDefaultSensitiveKey(key string) bool {
-	lower := strings.ToLower(strings.TrimSpace(key))
-	for _, secret := range []string{"password", "passwd", "secret", "token", "api_key", "apikey", "authorization", "cookie", "set-cookie", "private_key"} {
+	switch key {
+	case "http.method", "http.path", "http.remote_addr", "http.user_agent",
+		"http.route", "http.route_name", "http.status_code", "http.response_bytes",
+		"rpc.transport", "rpc.route", "rpc.status_code", "peer.address",
+		"db.system", "db.operation", "db.table", "db.time_travel",
+		"messaging.system", "messaging.destination", "job.id", "job.type", "job.attempt", "job.origin_node_id":
+		return false
+	}
+	lower := asciiLowerTrimIfNeeded(key)
+	if len(lower) < 5 {
+		return false
+	}
+	for _, secret := range defaultSensitiveTelemetryKeys {
 		if strings.Contains(lower, secret) {
 			return true
 		}
@@ -470,12 +598,21 @@ func isDefaultSensitiveKey(key string) bool {
 // Tracer Configuration, Ring Buffer Storage, Subscriptions & OTLP Export
 // =============================================================================
 
+// TailSamplingConfig configures bounded tail-aware span retention on a Tracer.
+type TailSamplingConfig struct {
+	Enabled            bool
+	BaseSampleRate     float64       // 0.0..1.0 deterministic FNV-1a trace sample fraction
+	AlwaysSampleErrors bool          // Always retain StatusError traces
+	SlowThreshold      time.Duration // Always retain spans/traces >= SlowThreshold
+}
+
 // TracerConfig configures a Tracer instance.
 type TracerConfig struct {
-	ServiceName string
-	NodeID      string
-	MaxSpans    int
-	RedactKeys  []string
+	ServiceName  string
+	NodeID       string
+	MaxSpans     int
+	RedactKeys   []string
+	TailSampling TailSamplingConfig
 }
 
 // DefaultTracerConfig returns sensible defaults for a Tracer.
@@ -495,57 +632,73 @@ func DefaultTracerConfig(serviceName, nodeID string) TracerConfig {
 
 // TraceSummary provides a high-level overview of a distributed trace for trace list endpoints.
 type TraceSummary struct {
-	TraceID         string    `json:"trace_id"`
-	RootSpanID      string    `json:"root_span_id"`
-	RootName        string    `json:"root_name"`
-	RootService     string    `json:"root_service"`
-	RootNodeID      string    `json:"root_node_id"`
-	RootTransport   string    `json:"root_transport"`
-	StartTime       time.Time `json:"start_time"`
-	EndTime         time.Time `json:"end_time"`
-	DurationMs      float64   `json:"duration_ms"`
-	SpanCount       int       `json:"span_count"`
-	ErrorCount      int       `json:"error_count"`
-	Nodes           []string  `json:"nodes"`
-	Transports      []string  `json:"transports"`
-	CrossNodeHops   int       `json:"cross_node_hops"`
-	Status          StatusCode `json:"status"`
+	TraceID       string     `json:"trace_id"`
+	RootSpanID    string     `json:"root_span_id"`
+	RootName      string     `json:"root_name"`
+	RootService   string     `json:"root_service"`
+	RootNodeID    string     `json:"root_node_id"`
+	RootTransport string     `json:"root_transport"`
+	StartTime     time.Time  `json:"start_time"`
+	EndTime       time.Time  `json:"end_time"`
+	DurationMs    float64    `json:"duration_ms"`
+	SpanCount     int        `json:"span_count"`
+	ErrorCount    int        `json:"error_count"`
+	Nodes         []string   `json:"nodes"`
+	Transports    []string   `json:"transports"`
+	CrossNodeHops int        `json:"cross_node_hops"`
+	Status        StatusCode `json:"status"`
 }
 
 // TracerStats reports live telemetry collector statistics.
 type TracerStats struct {
-	ServiceName        string   `json:"service_name"`
-	NodeID             string   `json:"node_id"`
-	StoredSpans        int      `json:"stored_spans"`
-	StoredTraces       int      `json:"stored_traces"`
-	TotalSpansStarted  uint64   `json:"total_spans_started"`
-	TotalSpansEnded    uint64   `json:"total_spans_ended"`
-	RemoteSpansIngested uint64  `json:"remote_spans_ingested"`
-	ActiveSubscribers  int      `json:"active_subscribers"`
-	KnownNodes         []string `json:"known_nodes"`
-	KnownTransports    []string `json:"known_transports"`
+	ServiceName         string   `json:"service_name"`
+	NodeID              string   `json:"node_id"`
+	StoredSpans         int      `json:"stored_spans"`
+	StoredTraces        int      `json:"stored_traces"`
+	TotalSpansStarted   uint64   `json:"total_spans_started"`
+	TotalSpansEnded     uint64   `json:"total_spans_ended"`
+	RemoteSpansIngested uint64   `json:"remote_spans_ingested"`
+	TailDroppedSpans    uint64   `json:"tail_dropped_spans"`
+	ActiveSubscribers   int      `json:"active_subscribers"`
+	KnownNodes          []string `json:"known_nodes"`
+	KnownTransports     []string `json:"known_transports"`
+}
+
+type spanIDKey struct {
+	traceID string
+	spanID  string
+}
+
+type spanSubscriber struct {
+	fn    func(SpanData)
+	clone bool
 }
 
 // Tracer is a concurrency-safe, OpenTelemetry-compatible distributed tracer, span store,
 // waterfall builder, and cluster flamegraph aggregator.
 type Tracer struct {
-	cfg        TracerConfig
-	redactMap  map[string]bool
+	cfg       TracerConfig
+	redactMap map[string]bool
 
-	mu         sync.RWMutex
-	spans      []SpanData
-	byKey      map[string]int      // "traceID:spanID" -> index in spans
-	byTrace    map[string][]string // traceID -> ordered list of "traceID:spanID"
-	traceOrder []string            // chronological traceIDs
+	mu            sync.RWMutex
+	defaultNodeTS string
+	spans         []SpanData
+	baseOffset    int
+	byKey          map[spanIDKey]int      // {traceID, spanID} -> baseOffset + index in spans
+	byTrace        map[string][]spanIDKey // traceID -> ordered list of {traceID, spanID}
+	retainedTraces map[string]bool        // traceID -> promoted by error or SlowThreshold
+	traceOrder     []string               // chronological traceIDs
+	freeTraceKeys  [][]spanIDKey          // recycled []spanIDKey backing slices
 
 	subMu       sync.RWMutex
 	nextSubID   int
-	subscribers map[int]func(SpanData)
-	localHooks  map[int]func(SpanData)
+	subscribers map[int]spanSubscriber
+	localHooks  map[int]spanSubscriber
 
-	spansStarted  atomic.Uint64
-	spansEnded    atomic.Uint64
+	spansStarted   atomic.Uint64
+	spansEnded     atomic.Uint64
 	remoteIngested atomic.Uint64
+	tailDropped    atomic.Uint64
 }
 
 // NewTracer creates a new Tracer with the given configuration.
@@ -564,13 +717,15 @@ func NewTracer(cfg TracerConfig) *Tracer {
 		rm[strings.ToLower(strings.TrimSpace(k))] = true
 	}
 	return &Tracer{
-		cfg:         cfg,
-		redactMap:   rm,
-		spans:       make([]SpanData, 0, 256),
-		byKey:       make(map[string]int),
-		byTrace:     make(map[string][]string),
-		subscribers: make(map[int]func(SpanData)),
-		localHooks:  make(map[int]func(SpanData)),
+		cfg:            cfg,
+		redactMap:      rm,
+		defaultNodeTS:  "rawgo_node=" + strings.TrimSpace(cfg.NodeID),
+		spans:          make([]SpanData, 0, 256),
+		byKey:          make(map[spanIDKey]int, 256),
+		byTrace:        make(map[string][]spanIDKey, 128),
+		retainedTraces: make(map[string]bool, 64),
+		subscribers:    make(map[int]spanSubscriber),
+		localHooks:     make(map[int]spanSubscriber),
 	}
 }
 
@@ -597,8 +752,10 @@ func (t *Tracer) SetNodeID(nodeID string) {
 	if t == nil || strings.TrimSpace(nodeID) == "" {
 		return
 	}
+	clean := strings.TrimSpace(nodeID)
 	t.mu.Lock()
-	t.cfg.NodeID = strings.TrimSpace(nodeID)
+	t.cfg.NodeID = clean
+	t.defaultNodeTS = "rawgo_node=" + clean
 	t.mu.Unlock()
 }
 
@@ -606,20 +763,25 @@ func (t *Tracer) shouldRedact(key string) bool {
 	if len(t.redactMap) == 0 {
 		return false
 	}
-	return t.redactMap[strings.ToLower(strings.TrimSpace(key))]
+	return t.redactMap[asciiLowerTrimIfNeeded(key)]
 }
 
 // Start creates a new Span as a child of the active SpanContext in ctx (unless WithNewRoot() is passed)
 // and returns a new context.Context containing the active Span.
 func (t *Tracer) Start(ctx context.Context, name string, opts ...StartOption) (context.Context, *Span) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	var scfg StartConfig
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&scfg)
 		}
+	}
+	return t.StartWithConfig(ctx, name, scfg)
+}
+
+// StartWithConfig creates a new Span from a stack-allocated StartConfig without functional option closure allocations.
+func (t *Tracer) StartWithConfig(ctx context.Context, name string, scfg StartConfig) (context.Context, *Span) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	startTime := scfg.StartTime
 	if startTime.IsZero() {
@@ -631,15 +793,23 @@ func (t *Tracer) Start(ctx context.Context, name string, opts ...StartOption) (c
 	}
 	nodeID := scfg.NodeID
 	serviceName := scfg.ServiceName
+	var defaultNodeTS string
 	if t != nil {
-		t.mu.RLock()
-		if nodeID == "" {
-			nodeID = t.cfg.NodeID
-		}
 		if serviceName == "" {
 			serviceName = t.cfg.ServiceName
 		}
-		t.mu.RUnlock()
+		if nodeID == "" {
+			t.mu.RLock()
+			nodeID = t.cfg.NodeID
+			defaultNodeTS = t.defaultNodeTS
+			t.mu.RUnlock()
+		} else {
+			t.mu.RLock()
+			if nodeID == t.cfg.NodeID {
+				defaultNodeTS = t.defaultNodeTS
+			}
+			t.mu.RUnlock()
+		}
 		t.spansStarted.Add(1)
 	}
 	if nodeID == "" {
@@ -659,15 +829,25 @@ func (t *Tracer) Start(ctx context.Context, name string, opts ...StartOption) (c
 			traceState = parentSC.TraceState
 		}
 	}
-	if !isValidTraceID(traceID) {
-		traceID = NewTraceID()
-	}
 	if len(traceFlags) != 2 {
 		traceFlags = FlagSampled
 	}
-	traceState = UpsertTracestate(traceState, "rawgo_node", nodeID)
+	var spanID, cachedTP string
+	if !isValidTraceID(traceID) {
+		cachedTP, traceID, spanID = newRootTraceparentAndIDs(traceFlags)
+	} else {
+		cachedTP, spanID = newChildTraceparentAndSpanID(traceID, traceFlags)
+	}
+	if defaultNodeTS != "" && (traceState == "" || traceState == defaultNodeTS) {
+		traceState = defaultNodeTS
+	} else {
+		traceState = UpsertTracestate(traceState, "rawgo_node", nodeID)
+	}
 
-	spanID := NewSpanID()
+	var attrs map[string]any
+	if scfg.AttrCap > 0 && len(scfg.Attributes) == 0 {
+		attrs = make(map[string]any, scfg.AttrCap)
+	}
 	data := SpanData{
 		TraceID:       traceID,
 		SpanID:        spanID,
@@ -684,14 +864,16 @@ func (t *Tracer) Start(ctx context.Context, name string, opts ...StartOption) (c
 		StartTime:     startTime,
 		StartUnixNano: startTime.UnixNano(),
 		Status:        StatusUnset,
+		Attributes:    attrs,
 	}
 	if len(scfg.Links) > 0 {
 		data.Links = append([]SpanLink(nil), scfg.Links...)
 	}
 
 	sp := &Span{
-		tracer: t,
-		data:   data,
+		tracer:   t,
+		data:     data,
+		cachedTP: cachedTP,
 	}
 	if len(scfg.Attributes) > 0 {
 		sp.SetAttributes(scfg.Attributes)
@@ -725,6 +907,31 @@ func spanKey(traceID, spanID string) string {
 	return traceID + ":" + spanID
 }
 
+func tracePassesTailSampleRate(traceID string, rate float64) bool {
+	if rate >= 1.0 {
+		return true
+	}
+	if rate <= 0 {
+		return false
+	}
+	h := uint64(14695981039346656037)
+	for i := 0; i < len(traceID); i++ {
+		h ^= uint64(traceID[i])
+		h *= 1099511628211
+	}
+	return float64(h%1_000_000)/1_000_000.0 < rate
+}
+
+func (t *Tracer) isPrioritySpanLocked(sp SpanData) bool {
+	if sp.Status == StatusError {
+		return true
+	}
+	if t.cfg.TailSampling.SlowThreshold > 0 && sp.DurationNano >= int64(t.cfg.TailSampling.SlowThreshold) {
+		return true
+	}
+	return t.retainedTraces[sp.TraceID]
+}
+
 func (t *Tracer) recordSpanInternal(data SpanData, isLocal bool) bool {
 	if !isValidTraceID(data.TraceID) || !isValidSpanID(data.SpanID) {
 		return false
@@ -745,12 +952,31 @@ func (t *Tracer) recordSpanInternal(data SpanData, isLocal bool) bool {
 		data.Status = StatusOK
 	}
 
-	key := spanKey(data.TraceID, data.SpanID)
+	sk := spanIDKey{traceID: data.TraceID, spanID: data.SpanID}
+	tsCfg := t.cfg.TailSampling
+	isHighValue := (tsCfg.AlwaysSampleErrors && data.Status == StatusError) ||
+		(tsCfg.SlowThreshold > 0 && data.DurationNano >= int64(tsCfg.SlowThreshold)) ||
+		(!tsCfg.Enabled && data.Status == StatusError)
 
 	t.mu.Lock()
-	if idx, exists := t.byKey[key]; exists {
+	if isHighValue {
+		t.retainedTraces[data.TraceID] = true
+	}
+	if tsCfg.Enabled && !isHighValue && !t.retainedTraces[data.TraceID] {
+		if !tracePassesTailSampleRate(data.TraceID, tsCfg.BaseSampleRate) {
+			t.mu.Unlock()
+			if isLocal {
+				t.spansEnded.Add(1)
+			}
+			t.tailDropped.Add(1)
+			return false
+		}
+	}
+
+	if logIdx, exists := t.byKey[sk]; exists {
+		idx := logIdx - t.baseOffset
 		// Already stored; update if newer EndUnixNano
-		if data.EndUnixNano > t.spans[idx].EndUnixNano {
+		if idx >= 0 && idx < len(t.spans) && data.EndUnixNano > t.spans[idx].EndUnixNano {
 			t.spans[idx] = data
 		}
 		t.mu.Unlock()
@@ -761,38 +987,60 @@ func (t *Tracer) recordSpanInternal(data SpanData, isLocal bool) bool {
 		t.evictOldestLocked(t.cfg.MaxSpans / 8)
 	}
 
-	if _, traceExists := t.byTrace[data.TraceID]; !traceExists {
-		t.traceOrder = append(t.traceOrder, data.TraceID)
-	}
-	idx := len(t.spans)
+	logIdx := t.baseOffset + len(t.spans)
 	t.spans = append(t.spans, data)
-	t.byKey[key] = idx
-	t.byTrace[data.TraceID] = append(t.byTrace[data.TraceID], key)
+	t.byKey[sk] = logIdx
+	if existingKeys, traceExists := t.byTrace[data.TraceID]; traceExists {
+		t.byTrace[data.TraceID] = append(existingKeys, sk)
+	} else {
+		t.traceOrder = append(t.traceOrder, data.TraceID)
+		var traceKeys []spanIDKey
+		if nFree := len(t.freeTraceKeys); nFree > 0 {
+			traceKeys = t.freeTraceKeys[nFree-1]
+			t.freeTraceKeys[nFree-1] = nil
+			t.freeTraceKeys = t.freeTraceKeys[:nFree-1]
+			traceKeys = append(traceKeys[:0], sk)
+		} else {
+			traceKeys = make([]spanIDKey, 1, 4)
+			traceKeys[0] = sk
+		}
+		t.byTrace[data.TraceID] = traceKeys
+	}
 	t.mu.Unlock()
 
 	if isLocal {
 		t.spansEnded.Add(1)
 	}
 
+	var stackSubs [4]spanSubscriber
+	var stackLocals [4]spanSubscriber
+	subs := stackSubs[:0]
+	localFns := stackLocals[:0]
+
 	t.subMu.RLock()
-	subs := make([]func(SpanData), 0, len(t.subscribers))
-	for _, fn := range t.subscribers {
-		subs = append(subs, fn)
+	for _, sub := range t.subscribers {
+		subs = append(subs, sub)
 	}
-	var localFns []func(SpanData)
 	if isLocal && len(t.localHooks) > 0 {
-		localFns = make([]func(SpanData), 0, len(t.localHooks))
-		for _, fn := range t.localHooks {
-			localFns = append(localFns, fn)
+		for _, lh := range t.localHooks {
+			localFns = append(localFns, lh)
 		}
 	}
 	t.subMu.RUnlock()
 
-	for _, fn := range localFns {
-		fn(data.Clone())
+	for _, lh := range localFns {
+		if lh.clone {
+			lh.fn(data.Clone())
+		} else {
+			lh.fn(data)
+		}
 	}
-	for _, fn := range subs {
-		fn(data.Clone())
+	for _, sub := range subs {
+		if sub.clone {
+			sub.fn(data.Clone())
+		} else {
+			sub.fn(data)
+		}
 	}
 	return true
 }
@@ -802,40 +1050,109 @@ func (t *Tracer) evictOldestLocked(count int) {
 		return
 	}
 	if count >= len(t.spans) {
+		clear(t.spans)
 		t.spans = t.spans[:0]
-		t.byKey = make(map[string]int)
-		t.byTrace = make(map[string][]string)
+		t.baseOffset = 0
+		clear(t.byKey)
+		clear(t.byTrace)
+		clear(t.retainedTraces)
 		t.traceOrder = t.traceOrder[:0]
 		return
 	}
-	remaining := append([]SpanData(nil), t.spans[count:]...)
-	t.spans = remaining
-	t.byKey = make(map[string]int, len(remaining))
-	t.byTrace = make(map[string][]string)
-	seenTraces := make(map[string]bool)
-	newTraceOrder := make([]string, 0, len(t.traceOrder))
-	for i, sp := range remaining {
-		k := spanKey(sp.TraceID, sp.SpanID)
-		t.byKey[k] = i
-		t.byTrace[sp.TraceID] = append(t.byTrace[sp.TraceID], k)
-		if !seenTraces[sp.TraceID] {
-			seenTraces[sp.TraceID] = true
-			newTraceOrder = append(newTraceOrder, sp.TraceID)
+
+	// Check whether any candidate in the oldest window is a priority (error/slow) span.
+	hasPriority := false
+	for i := 0; i < count; i++ {
+		if t.isPrioritySpanLocked(t.spans[i]) {
+			hasPriority = true
+			break
 		}
 	}
-	t.traceOrder = newTraceOrder
+
+	if !hasPriority {
+		for i := 0; i < count; i++ {
+			ev := t.spans[i]
+			delete(t.byKey, spanIDKey{traceID: ev.TraceID, spanID: ev.SpanID})
+			if keys := t.byTrace[ev.TraceID]; len(keys) <= 1 {
+				delete(t.byTrace, ev.TraceID)
+				delete(t.retainedTraces, ev.TraceID)
+				if cap(keys) >= 1 && cap(keys) <= 8 && len(t.freeTraceKeys) < 512 {
+					clear(keys)
+					t.freeTraceKeys = append(t.freeTraceKeys, keys[:0])
+				}
+			} else {
+				keys[0] = spanIDKey{}
+				t.byTrace[ev.TraceID] = keys[1:]
+			}
+		}
+		rem := len(t.spans) - count
+		copy(t.spans, t.spans[count:])
+		clear(t.spans[rem:])
+		t.spans = t.spans[:rem]
+		t.baseOffset += count
+	} else {
+		// Evict up to `count` oldest non-priority spans first; only evict priority spans if forced.
+		evictIdx := make([]bool, len(t.spans))
+		removed := 0
+		for i := 0; i < len(t.spans) && removed < count; i++ {
+			if !t.isPrioritySpanLocked(t.spans[i]) {
+				evictIdx[i] = true
+				removed++
+			}
+		}
+		for i := 0; i < len(t.spans) && removed < count; i++ {
+			if !evictIdx[i] {
+				evictIdx[i] = true
+				removed++
+			}
+		}
+		clear(t.byKey)
+		clear(t.byTrace)
+		writePos := 0
+		for i, sp := range t.spans {
+			if evictIdx[i] {
+				continue
+			}
+			t.spans[writePos] = sp
+			sk := spanIDKey{traceID: sp.TraceID, spanID: sp.SpanID}
+			t.byKey[sk] = writePos
+			t.byTrace[sp.TraceID] = append(t.byTrace[sp.TraceID], sk)
+			writePos++
+		}
+		clear(t.spans[writePos:])
+		t.spans = t.spans[:writePos]
+		t.baseOffset = 0
+		for tid := range t.retainedTraces {
+			if _, ok := t.byTrace[tid]; !ok {
+				delete(t.retainedTraces, tid)
+			}
+		}
+	}
+
+	dst := t.traceOrder[:0]
+	for _, tid := range t.traceOrder {
+		if _, ok := t.byTrace[tid]; ok {
+			dst = append(dst, tid)
+		}
+	}
+	clear(t.traceOrder[len(dst):])
+	t.traceOrder = dst
 }
 
 // Subscribe registers a callback invoked whenever any span (local or remote) is recorded.
 // It returns a subscription ID and an unsubscribe function.
 func (t *Tracer) Subscribe(fn func(SpanData)) (int, func()) {
+	return t.subscribeInternal(fn, true)
+}
+
+func (t *Tracer) subscribeInternal(fn func(SpanData), clone bool) (int, func()) {
 	if t == nil || fn == nil {
 		return 0, func() {}
 	}
 	t.subMu.Lock()
 	t.nextSubID++
 	id := t.nextSubID
-	t.subscribers[id] = fn
+	t.subscribers[id] = spanSubscriber{fn: fn, clone: clone}
 	t.subMu.Unlock()
 	return id, func() {
 		t.subMu.Lock()
@@ -847,13 +1164,18 @@ func (t *Tracer) Subscribe(fn func(SpanData)) (int, func()) {
 // SubscribeLocal registers a callback invoked ONLY when a local span ends on this node
 // (used by ClusterMesh to replicate local spans to peers without re-broadcasting remote spans).
 func (t *Tracer) SubscribeLocal(fn func(SpanData)) (int, func()) {
+	return t.SubscribeLocalReadOnly(fn, true)
+}
+
+// SubscribeLocalReadOnly registers a local span completion callback and skips cloning SpanData when clone is false.
+func (t *Tracer) SubscribeLocalReadOnly(fn func(SpanData), clone bool) (int, func()) {
 	if t == nil || fn == nil {
 		return 0, func() {}
 	}
 	t.subMu.Lock()
 	t.nextSubID++
 	id := t.nextSubID
-	t.localHooks[id] = fn
+	t.localHooks[id] = spanSubscriber{fn: fn, clone: clone}
 	t.subMu.Unlock()
 	return id, func() {
 		t.subMu.Lock()
@@ -876,8 +1198,10 @@ func (t *Tracer) TraceSpans(traceID string) []SpanData {
 	}
 	out := make([]SpanData, 0, len(keys))
 	for _, k := range keys {
-		if idx, ok := t.byKey[k]; ok && idx >= 0 && idx < len(t.spans) {
-			out = append(out, t.spans[idx].Clone())
+		if logIdx, ok := t.byKey[k]; ok {
+			if idx := logIdx - t.baseOffset; idx >= 0 && idx < len(t.spans) {
+				out = append(out, t.spans[idx].Clone())
+			}
 		}
 	}
 	t.mu.RUnlock()
@@ -1061,6 +1385,7 @@ func (t *Tracer) Stats() TracerStats {
 		TotalSpansStarted:   t.spansStarted.Load(),
 		TotalSpansEnded:     t.spansEnded.Load(),
 		RemoteSpansIngested: t.remoteIngested.Load(),
+		TailDroppedSpans:    t.tailDropped.Load(),
 		ActiveSubscribers:   activeSubs,
 		KnownNodes:          nodes,
 		KnownTransports:     transports,
@@ -1191,9 +1516,9 @@ func ExportSpansOTLPJSON(spans []SpanData) ([]byte, error) {
 		}
 
 		resAttrs := map[string]any{
-			"service.name":        gk.Service,
-			"service.instance.id": gk.Node,
-			"telemetry.sdk.name":  "rawgo-telemetry",
+			"service.name":           gk.Service,
+			"service.instance.id":    gk.Node,
+			"telemetry.sdk.name":     "rawgo-telemetry",
 			"telemetry.sdk.language": "go",
 		}
 		resourceSpans = append(resourceSpans, map[string]any{

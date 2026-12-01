@@ -877,6 +877,9 @@ func (q *Queue) Reserve(ctx context.Context, queues ...string) (Reservation, boo
 
 // ReserveBatch atomically reserves up to maxItems ready jobs (capped by Options.MaxPrefetch).
 func (q *Queue) ReserveBatch(ctx context.Context, maxItems int, queues ...string) ([]Reservation, error) {
+	if q.broker != nil {
+		return q.reserveBatchViaBroker(ctx, maxItems, queues...)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1042,6 +1045,9 @@ func (q *Queue) RenewLease(ctx context.Context, receipt AttemptReceipt, extensio
 	if err := ctx.Err(); err != nil {
 		return AttemptReceipt{}, err
 	}
+	if q.broker != nil {
+		return q.broker.RenewLease(ctx, receipt, extension)
+	}
 	if receipt.JobID == "" || receipt.LeaseEpoch == 0 || receipt.LeaseToken == "" {
 		return AttemptReceipt{}, ErrLeaseLost
 	}
@@ -1123,6 +1129,9 @@ func RenewLeaseInHandler(ctx context.Context, extension time.Duration) (time.Tim
 func (q *Queue) Ack(ctx context.Context, receipt AttemptReceipt) (AckResult, error) {
 	if err := ctx.Err(); err != nil {
 		return AckResult{}, err
+	}
+	if q.broker != nil {
+		return q.broker.Ack(ctx, receipt)
 	}
 	if receipt.JobID == "" || receipt.LeaseEpoch == 0 || receipt.LeaseToken == "" {
 		return AckResult{}, ErrLeaseLost
@@ -1285,6 +1294,9 @@ func (q *Queue) Ack(ctx context.Context, receipt AttemptReceipt) (AckResult, err
 func (q *Queue) Nack(ctx context.Context, receipt AttemptReceipt, opts NackOptions) (Job, error) {
 	if err := ctx.Err(); err != nil {
 		return Job{}, err
+	}
+	if q.broker != nil {
+		return q.broker.Nack(ctx, receipt, opts)
 	}
 	if receipt.JobID == "" || receipt.LeaseEpoch == 0 || receipt.LeaseToken == "" {
 		return Job{}, ErrLeaseLost

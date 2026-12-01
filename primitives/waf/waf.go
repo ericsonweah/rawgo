@@ -1,16 +1,20 @@
 package waf
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,10 +22,11 @@ import (
 type Verdict string
 
 const (
-	VerdictAllow     Verdict = "ALLOW"
-	VerdictChallenge Verdict = "CHALLENGE"
-	VerdictTarpit    Verdict = "TARPIT"
-	VerdictBlock     Verdict = "BLOCK"
+	VerdictAllow       Verdict = "ALLOW"
+	VerdictChallenge   Verdict = "CHALLENGE"
+	VerdictTarpit      Verdict = "TARPIT"
+	VerdictRateLimited Verdict = "RATE_LIMITED"
+	VerdictBlock       Verdict = "BLOCK"
 )
 
 // AttackCategory classifies detected L7 threats.
@@ -36,6 +41,7 @@ const (
 	CategoryBotAnomaly    AttackCategory = "BOT_ANOMALY"
 	CategoryBPFFilter     AttackCategory = "BPF_FILTER"
 	CategoryRateTarpit    AttackCategory = "RATE_TARPIT"
+	CategoryCostAdmission AttackCategory = "COST_ADMISSION"
 )
 
 // ============================================================================
@@ -539,10 +545,48 @@ func ScoreClientFingerprint(fp ClientFingerprint) (int, []string) {
 }
 
 // ============================================================================
-// 4. Behavioural Bot/Anomaly Shield & Token-Bucket Tarpit
+// 4. Behavioural Bot/Anomaly Shield, Sharded Cost Admission & Token-Bucket Tarpit
 // ============================================================================
 
-// ShieldOptions configures the L7 WAF & Behavioural Anomaly Shield.
+const (
+	numIPBucketShards        = 32
+	defaultMaxTrackedWAFIPs  = 16384
+	ipBucketIdleSweepHorizon = 2 * time.Minute
+)
+
+// EndpointCostRule assigns proportional token-bucket cost to expensive HTTP routes (e.g. GraphQL, search, exports).
+type EndpointCostRule struct {
+	Method          string  `json:"method,omitempty"` // Empty matches all methods.
+	PathPrefix      string  `json:"path_prefix"`
+	BaseCost        float64 `json:"base_cost"`
+	PerKilobyteCost float64 `json:"per_kilobyte_cost,omitempty"`
+}
+
+// EstimatePacketCost computes the token-bucket admission cost (>= 1.0) of pkt against rules.
+func EstimatePacketCost(pkt RequestPacket, rules []EndpointCostRule) float64 {
+	cost := 1.0
+	for _, r := range rules {
+		if r.Method != "" && !strings.EqualFold(r.Method, pkt.Method) {
+			continue
+		}
+		if r.PathPrefix != "" && !strings.HasPrefix(pkt.Path, r.PathPrefix) {
+			continue
+		}
+		cand := r.BaseCost
+		if cand < 1.0 {
+			cand = 1.0
+		}
+		if r.PerKilobyteCost > 0 && len(pkt.Body) > 0 {
+			cand += (float64(len(pkt.Body)) / 1024.0) * r.PerKilobyteCost
+		}
+		if cand > cost {
+			cost = cand
+		}
+	}
+	return cost
+}
+
+// ShieldOptions configures the L7 WAF, Sharded Cost-Weighted Admission & Behavioural Anomaly Shield.
 type ShieldOptions struct {
 	BlockScoreThreshold     int
 	TarpitScoreThreshold    int
@@ -550,6 +594,10 @@ type ShieldOptions struct {
 	RateBucketCapacity      float64
 	RateRefillPerSecond     float64
 	MaxTarpitDelay          time.Duration
+	MaxTrackedIPs           int
+	RejectOnCostExhausted   bool // When true, returns VerdictRateLimited / HTTP 429 on cost token exhaustion.
+	CostRules               []EndpointCostRule
+	CostEstimator           func(*http.Request) float64
 }
 
 func (o ShieldOptions) withDefaults() ShieldOptions {
@@ -571,6 +619,9 @@ func (o ShieldOptions) withDefaults() ShieldOptions {
 	if o.MaxTarpitDelay <= 0 {
 		o.MaxTarpitDelay = 25 * time.Millisecond
 	}
+	if o.MaxTrackedIPs <= 0 {
+		o.MaxTrackedIPs = defaultMaxTrackedWAFIPs
+	}
 	return o
 }
 
@@ -582,6 +633,8 @@ type AttackTelemetryEvent struct {
 	Path           string         `json:"path"`
 	Verdict        Verdict        `json:"verdict"`
 	AnomalyScore   int            `json:"anomaly_score"`
+	RequestCost    float64        `json:"request_cost,omitempty"`
+	RetryAfterSec  int            `json:"retry_after_sec,omitempty"`
 	TarpitDelay    time.Duration  `json:"tarpit_delay"`
 	JA3Digest      string         `json:"ja3_digest,omitempty"`
 	Findings       []TaintFinding `json:"findings,omitempty"`
@@ -596,54 +649,196 @@ type ipBucket struct {
 	strikes    int
 }
 
-// Shield is a concurrency-safe L7 WAF, BPF packet filter VM host, JA3 scorer, and token-bucket tarpit.
-type Shield struct {
-	mu          sync.Mutex
-	opts        ShieldOptions
-	bpfPrograms []BPFProgram
-	buckets     map[string]*ipBucket
-	events      []AttackTelemetryEvent
-	seq         uint64
+type shardedIPBucketPool struct {
+	capacity   float64
+	refillRate float64
+	maxPerShard int
+	shards     [numIPBucketShards]ipBucketShard
 }
 
-// NewShield creates a configured WAF & Behavioural Anomaly Shield.
-func NewShield(opts ShieldOptions) *Shield {
-	return &Shield{
-		opts:    opts.withDefaults(),
-		buckets: make(map[string]*ipBucket),
+type ipBucketShard struct {
+	mu      sync.Mutex
+	buckets map[string]*ipBucket
+}
+
+func newShardedIPBucketPool(capacity, refillRate float64, maxTotalIPs int) *shardedIPBucketPool {
+	if capacity <= 0 {
+		capacity = 30
 	}
+	if refillRate <= 0 {
+		refillRate = 10
+	}
+	perShard := maxTotalIPs / numIPBucketShards
+	if perShard < 32 {
+		perShard = 32
+	}
+	p := &shardedIPBucketPool{
+		capacity:    capacity,
+		refillRate:  refillRate,
+		maxPerShard: perShard,
+	}
+	for i := range p.shards {
+		p.shards[i].buckets = make(map[string]*ipBucket)
+	}
+	return p
 }
 
-// RegisterBPFProgram attaches a compiled BPF filter program to the shield pipeline.
+func fnvShardIndex(ip string) uint32 {
+	h := uint32(2166136261)
+	for i := 0; i < len(ip); i++ {
+		h ^= uint32(ip[i])
+		h *= 16777619
+	}
+	return h & (numIPBucketShards - 1)
+}
+
+func (p *shardedIPBucketPool) consume(ip string, cost float64, now time.Time, strikeOnPenalty bool) (allowed bool, strikes int, retryAfterSec int) {
+	if cost <= 0 {
+		cost = 1.0
+	}
+	if cost > p.capacity {
+		cost = p.capacity
+	}
+	sh := &p.shards[fnvShardIndex(ip)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+
+	b := sh.buckets[ip]
+	if b == nil {
+		if len(sh.buckets) >= p.maxPerShard {
+			var oldestKey string
+			var oldestTime time.Time
+			swept := 0
+			for k, cand := range sh.buckets {
+				if now.Sub(cand.lastRefill) > ipBucketIdleSweepHorizon {
+					delete(sh.buckets, k)
+					swept++
+					continue
+				}
+				if oldestKey == "" || cand.lastRefill.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = cand.lastRefill
+				}
+			}
+			if swept == 0 && oldestKey != "" && len(sh.buckets) >= p.maxPerShard {
+				delete(sh.buckets, oldestKey)
+			}
+		}
+		b = &ipBucket{
+			tokens:     p.capacity,
+			lastRefill: now,
+		}
+		sh.buckets[ip] = b
+	}
+
+	elapsed := now.Sub(b.lastRefill).Seconds()
+	if elapsed > 0 {
+		b.tokens += elapsed * p.refillRate
+		if b.tokens > p.capacity {
+			b.tokens = p.capacity
+		}
+		b.lastRefill = now
+	}
+
+	if b.tokens >= cost {
+		b.tokens -= cost
+		if strikeOnPenalty {
+			b.strikes++
+		}
+		return true, b.strikes, 0
+	}
+
+	b.strikes++
+	deficit := cost - b.tokens
+	waitSec := int(math.Ceil(deficit / p.refillRate))
+	if waitSec < 1 {
+		waitSec = 1
+	}
+	return false, b.strikes, waitSec
+}
+
+func (p *shardedIPBucketPool) trackedCount() int {
+	total := 0
+	for i := range p.shards {
+		p.shards[i].mu.Lock()
+		total += len(p.shards[i].buckets)
+		p.shards[i].mu.Unlock()
+	}
+	return total
+}
+
+// Shield is a concurrency-safe L7 WAF, lock-free BPF packet filter VM host, JA3 scorer, and sharded cost-weighted tarpit.
+type Shield struct {
+	opts       ShieldOptions
+	bpfMu      sync.Mutex
+	bpfSnap    atomic.Pointer[[]BPFProgram]
+	bucketPool *shardedIPBucketPool
+
+	evMu   sync.Mutex
+	events []AttackTelemetryEvent
+	seq    atomic.Uint64
+}
+
+// NewShield creates a configured WAF & Behavioural Anomaly Shield with zero background goroutines.
+func NewShield(opts ShieldOptions) *Shield {
+	cfg := opts.withDefaults()
+	s := &Shield{
+		opts:       cfg,
+		bucketPool: newShardedIPBucketPool(cfg.RateBucketCapacity, cfg.RateRefillPerSecond, cfg.MaxTrackedIPs),
+	}
+	empty := []BPFProgram{}
+	s.bpfSnap.Store(&empty)
+	return s
+}
+
+// RegisterBPFProgram atomically appends a compiled BPF filter program to the lock-free snapshot.
 func (s *Shield) RegisterBPFProgram(prog BPFProgram) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.bpfPrograms = append(s.bpfPrograms, prog)
+	s.bpfMu.Lock()
+	defer s.bpfMu.Unlock()
+	prev := s.bpfSnap.Load()
+	next := make([]BPFProgram, 0, len(*prev)+1)
+	next = append(next, *prev...)
+	next = append(next, prog)
+	s.bpfSnap.Store(&next)
 }
 
-// Inspect evaluates a RequestPacket + optional ClientFingerprint through BPF programs, OWASP CRS lexical analyzers, JA3 scoring, and the token-bucket tarpit.
+// TrackedIPCount returns the current total number of active client IPs tracked across all 32 shards.
+func (s *Shield) TrackedIPCount() int {
+	if s == nil || s.bucketPool == nil {
+		return 0
+	}
+	return s.bucketPool.trackedCount()
+}
+
+// Inspect evaluates a RequestPacket + optional ClientFingerprint with default cost (or CostRules).
 func (s *Shield) Inspect(pkt RequestPacket, fp *ClientFingerprint) AttackTelemetryEvent {
+	return s.InspectWithCost(pkt, fp, EstimatePacketCost(pkt, s.opts.CostRules))
+}
+
+// InspectWithCost evaluates pkt + optional ClientFingerprint while deducting cost tokens from the sharded IP bucket.
+func (s *Shield) InspectWithCost(pkt RequestPacket, fp *ClientFingerprint, cost float64) AttackTelemetryEvent {
 	now := time.Now().UTC()
 	if strings.TrimSpace(pkt.ClientIP) == "" {
 		pkt.ClientIP = "127.0.0.1"
+	}
+	if cost < 1.0 {
+		cost = 1.0
 	}
 
 	totalScore := 0
 	var forcedVerdict Verdict
 	var bpfMatched []string
 
-	s.mu.Lock()
-	progs := append([]BPFProgram(nil), s.bpfPrograms...)
-	s.mu.Unlock()
-
-	for _, prog := range progs {
-		res := prog.Execute(pkt)
-		totalScore += res.AddedScore
-		bpfMatched = append(bpfMatched, res.MatchedRules...)
-		if res.Verdict == VerdictBlock {
-			forcedVerdict = VerdictBlock
-		} else if res.Verdict == VerdictTarpit && forcedVerdict == "" {
-			forcedVerdict = VerdictTarpit
+	if progsPtr := s.bpfSnap.Load(); progsPtr != nil {
+		for _, prog := range *progsPtr {
+			res := prog.Execute(pkt)
+			totalScore += res.AddedScore
+			bpfMatched = append(bpfMatched, res.MatchedRules...)
+			if res.Verdict == VerdictBlock {
+				forcedVerdict = VerdictBlock
+			} else if res.Verdict == VerdictTarpit && forcedVerdict == "" {
+				forcedVerdict = VerdictTarpit
+			}
 		}
 	}
 
@@ -675,38 +870,16 @@ func (s *Shield) Inspect(pkt RequestPacket, fp *ClientFingerprint) AttackTelemet
 		botReasons = append(botReasons, reasons...)
 	}
 
-	// Token-bucket rate & strike evaluation
-	s.mu.Lock()
-	b := s.buckets[pkt.ClientIP]
-	if b == nil {
-		b = &ipBucket{
-			tokens:     s.opts.RateBucketCapacity,
-			lastRefill: now,
-		}
-		s.buckets[pkt.ClientIP] = b
-	}
-	elapsed := now.Sub(b.lastRefill).Seconds()
-	if elapsed > 0 {
-		b.tokens += elapsed * s.opts.RateRefillPerSecond
-		if b.tokens > s.opts.RateBucketCapacity {
-			b.tokens = s.opts.RateBucketCapacity
-		}
-		b.lastRefill = now
-	}
-	if b.tokens >= 1.0 {
-		b.tokens -= 1.0
-	} else {
-		b.strikes++
+	preBucketPenalty := totalScore >= s.opts.TarpitScoreThreshold
+	hasTokens, strikes, retryAfter := s.bucketPool.consume(pkt.ClientIP, cost, now, preBucketPenalty)
+	if !hasTokens {
 		totalScore += 30
 		botReasons = append(botReasons, "token_bucket_exhausted")
+		if s.opts.RejectOnCostExhausted && forcedVerdict == "" && totalScore < s.opts.BlockScoreThreshold {
+			forcedVerdict = VerdictRateLimited
+		}
 	}
-	if totalScore >= s.opts.TarpitScoreThreshold {
-		b.strikes++
-	}
-	strikes := b.strikes
-	s.seq++
-	seq := s.seq
-	s.mu.Unlock()
+	seq := s.seq.Add(1)
 
 	verdict := forcedVerdict
 	if verdict == "" {
@@ -737,6 +910,8 @@ func (s *Shield) Inspect(pkt RequestPacket, fp *ClientFingerprint) AttackTelemet
 		Path:           pkt.Path,
 		Verdict:        verdict,
 		AnomalyScore:   totalScore,
+		RequestCost:    cost,
+		RetryAfterSec:  retryAfter,
 		TarpitDelay:    tarpitDelay,
 		JA3Digest:      ja3Digest,
 		Findings:       findings,
@@ -746,26 +921,25 @@ func (s *Shield) Inspect(pkt RequestPacket, fp *ClientFingerprint) AttackTelemet
 	}
 
 	if verdict != VerdictAllow || totalScore > 0 {
-		s.mu.Lock()
+		s.evMu.Lock()
 		s.events = append(s.events, ev)
 		if len(s.events) > 512 {
 			s.events = s.events[len(s.events)-512:]
 		}
-		s.mu.Unlock()
+		s.evMu.Unlock()
 	}
 	return ev
 }
 
 // RecentAttackEvents returns a copy of recorded attack telemetry events.
 func (s *Shield) RecentAttackEvents() []AttackTelemetryEvent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]AttackTelemetryEvent, len(s.events))
-	copy(out, s.events)
-	return out
+	s.evMu.Lock()
+	defer s.evMu.Unlock()
+	return slices.Clone(s.events)
 }
 
-// Middleware wraps an http.Handler with L7 WAF inspection, tarpit throttling, and block enforcement.
+// Middleware wraps an http.Handler with L7 WAF inspection, non-truncating body replay,
+// context-cancellable tarpit throttling, 429 cost admission, and 403 block enforcement.
 func (s *Shield) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clientIP := r.RemoteAddr
@@ -774,9 +948,12 @@ func (s *Shield) Middleware(next http.Handler) http.Handler {
 		}
 		var bodyStr string
 		if r.Body != nil && r.ContentLength != 0 {
-			raw, _ := io.ReadAll(io.LimitReader(r.Body, 64*1024))
-			bodyStr = string(raw)
-			r.Body = io.NopCloser(strings.NewReader(bodyStr))
+			peek, _ := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+			bodyStr = string(peek)
+			r.Body = wafPeekReadCloser{
+				Reader: io.MultiReader(bytes.NewReader(peek), r.Body),
+				orig:   r.Body,
+			}
 		}
 		pkt := RequestPacket{
 			ClientIP: clientIP,
@@ -786,12 +963,35 @@ func (s *Shield) Middleware(next http.Handler) http.Handler {
 			Headers:  r.Header,
 			Body:     bodyStr,
 		}
-		ev := s.Inspect(pkt, nil)
+		cost := EstimatePacketCost(pkt, s.opts.CostRules)
+		if s.opts.CostEstimator != nil {
+			if custom := s.opts.CostEstimator(r); custom > cost {
+				cost = custom
+			}
+		}
+		ev := s.InspectWithCost(pkt, nil, cost)
 		w.Header().Set("X-RawGo-WAF-Verdict", string(ev.Verdict))
 		w.Header().Set("X-RawGo-WAF-Score", strconv.Itoa(ev.AnomalyScore))
 
 		if ev.TarpitDelay > 0 {
-			time.Sleep(ev.TarpitDelay)
+			timer := time.NewTimer(ev.TarpitDelay)
+			select {
+			case <-timer.C:
+			case <-r.Context().Done():
+				timer.Stop()
+				return
+			}
+		}
+		if ev.Verdict == VerdictRateLimited {
+			retryAfter := ev.RetryAfterSec
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = fmt.Fprintf(w, `{"error":"request rate/cost budget exceeded","event_id":%q,"cost":%.2f,"retry_after_sec":%d}`, ev.EventID, ev.RequestCost, retryAfter)
+			return
 		}
 		if ev.Verdict == VerdictBlock {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")

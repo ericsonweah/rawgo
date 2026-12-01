@@ -902,3 +902,55 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) {
 	}
 	t.Fatalf("condition not met within %v", timeout)
 }
+
+func TestStageHandleActiveWorkersAndProcessingNanosTelemetry(t *testing.T) {
+	for _, order := range []OrderPolicy{OrderUnordered, OrderPreserveInput} {
+		inCh := make(chan int, 8)
+		entered := make(chan struct{}, 2)
+		release := make(chan struct{})
+
+		outCh, handle, err := RunStage(context.Background(), inCh, StageConfig{
+			Name:             "telemetry-stage",
+			Workers:          2,
+			OutputBuffer:     8,
+			Order:            order,
+			MaxReorderBuffer: 8,
+		}, func(_ context.Context, v int) (int, error) {
+			entered <- struct{}{}
+			<-release
+			return v * 3, nil
+		})
+		if err != nil {
+			t.Fatalf("RunStage(order=%v) failed: %v", order, err)
+		}
+
+		inCh <- 10
+		inCh <- 20
+		<-entered
+		<-entered
+
+		waitUntil(t, time.Second, func() bool {
+			return handle.Stats().ActiveWorkers == 2
+		})
+
+		close(release)
+		close(inCh)
+		var count int
+		for range outCh {
+			count++
+		}
+		if err := handle.Wait(context.Background()); err != nil {
+			t.Fatalf("Wait(order=%v): %v", order, err)
+		}
+		st := handle.Stats()
+		if count != 2 || st.InputReadTotal != 2 || st.SucceededTotal != 2 {
+			t.Fatalf("order=%v unexpected counts: out=%d stats=%+v", order, count, st)
+		}
+		if st.ActiveWorkers != 0 {
+			t.Fatalf("order=%v expected ActiveWorkers=0 after completion, got %d", order, st.ActiveWorkers)
+		}
+		if st.ProcessingNanos == 0 {
+			t.Fatalf("order=%v expected ProcessingNanos > 0, got %d", order, st.ProcessingNanos)
+		}
+	}
+}

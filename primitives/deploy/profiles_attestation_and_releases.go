@@ -163,6 +163,7 @@ func NewDurableRolloutController(statePath string, onShift TrafficShiftHook) (*R
 			return nil, err
 		}
 	}
+	rc.publishSnapshotLocked()
 	return rc, nil
 }
 

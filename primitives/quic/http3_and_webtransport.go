@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -416,14 +417,35 @@ func (w *h3ResponseWriter) Flush() {
 	}
 }
 
+func (w *h3ResponseWriter) SetReadDeadline(deadline time.Time) error {
+	if w.stream == nil {
+		return nil
+	}
+	return w.stream.SetReadDeadline(deadline)
+}
+
+func (w *h3ResponseWriter) SetWriteDeadline(deadline time.Time) error {
+	if w.stream == nil {
+		return nil
+	}
+	return w.stream.SetWriteDeadline(deadline)
+}
+
+func (w *h3ResponseWriter) EnableFullDuplex() error {
+	return nil
+}
+
 // HTTP3Server serves standard Go net/http.Handlers and RFC 9297 WebTransport sessions over RFC 9000/9001 TLS 1.3 QUIC.
 type HTTP3Server struct {
-	Handler   http.Handler
-	TLSConfig *tls.Config
+	Handler        http.Handler
+	TLSConfig      *tls.Config
+	AllowedOrigins []string
 
-	mu       sync.Mutex
-	listener *Listener
-	closed   bool
+	mu          sync.Mutex
+	listener    *Listener
+	activeConns map[*Conn]struct{}
+	inFlight    sync.WaitGroup
+	closed      bool
 }
 
 // NewHTTP3Server constructs an RFC 9114 HTTP/3 + RFC 9297 WebTransport server.
@@ -518,16 +540,63 @@ func (s *HTTP3Server) Addr() net.Addr {
 	return s.listener.Addr()
 }
 
-// Close stops accepting new HTTP/3 connections and closes active QUIC sessions.
+// Close stops accepting new HTTP/3 connections and closes active QUIC sessions immediately.
 func (s *HTTP3Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
 	ln := s.listener
+	conns := make([]*Conn, 0, len(s.activeConns))
+	for c := range s.activeConns {
+		conns = append(conns, c)
+	}
+	s.activeConns = nil
 	s.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
 	if ln != nil {
 		return ln.Close()
 	}
 	return nil
+}
+
+// Shutdown stops accepting new HTTP/3 connections, waits for in-flight HTTP/3 request handlers
+// to complete until ctx expires, and then closes active QUIC sessions and the underlying listener.
+func (s *HTTP3Server) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.closed = true
+	ln := s.listener
+	s.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.inFlight.Wait()
+		close(done)
+	}()
+
+	var waitErr error
+	select {
+	case <-done:
+	case <-ctx.Done():
+		waitErr = ctx.Err()
+	}
+
+	s.mu.Lock()
+	conns := make([]*Conn, 0, len(s.activeConns))
+	for c := range s.activeConns {
+		conns = append(conns, c)
+	}
+	s.activeConns = nil
+	s.mu.Unlock()
+	for _, c := range conns {
+		_ = c.CloseWithError(0, "h3 graceful shutdown")
+	}
+	if ln != nil {
+		if err := ln.Close(); err != nil && waitErr == nil {
+			waitErr = err
+		}
+	}
+	return waitErr
 }
 
 func (s *HTTP3Server) acceptLoop(ln *Listener) {
@@ -537,6 +606,17 @@ func (s *HTTP3Server) acceptLoop(ln *Listener) {
 		if err != nil {
 			return
 		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		if s.activeConns == nil {
+			s.activeConns = make(map[*Conn]struct{})
+		}
+		s.activeConns[conn] = struct{}{}
+		s.mu.Unlock()
 		go s.serveConn(conn)
 	}
 }
@@ -544,6 +624,11 @@ func (s *HTTP3Server) acceptLoop(ln *Listener) {
 type wtContextKey struct{}
 
 func (s *HTTP3Server) serveConn(conn *Conn) {
+	defer func() {
+		s.mu.Lock()
+		delete(s.activeConns, conn)
+		s.mu.Unlock()
+	}()
 	_ = sendControlSettings(conn)
 	wtSessions := newWTSessionRouter(conn)
 
@@ -553,7 +638,20 @@ func (s *HTTP3Server) serveConn(conn *Conn) {
 		if err != nil {
 			return
 		}
-		go s.handleBidiStream(conn, st, wtSessions)
+		s.mu.Lock()
+		shuttingDown := s.closed
+		if !shuttingDown {
+			s.inFlight.Add(1)
+		}
+		s.mu.Unlock()
+		if shuttingDown {
+			_ = st.Close()
+			return
+		}
+		go func(stream *Stream) {
+			defer s.inFlight.Done()
+			s.handleBidiStream(conn, stream, wtSessions)
+		}(st)
 	}
 }
 
@@ -621,10 +719,11 @@ func (s *HTTP3Server) handleBidiStream(conn *Conn, st *Stream, wtRouter *wtSessi
 
 	tlsState := conn.ConnectionState()
 	ctx := context.WithValue(context.Background(), wtContextKey{}, &wtUpgradeContext{
-		conn:     conn,
-		stream:   st,
-		protocol: protocol,
-		router:   wtRouter,
+		conn:           conn,
+		stream:         st,
+		protocol:       protocol,
+		router:         wtRouter,
+		allowedOrigins: s.AllowedOrigins,
 	})
 
 	req := &http.Request{
@@ -838,10 +937,11 @@ func (t *HTTP3Transport) Close() error {
 // --- RFC 9297 WebTransport over HTTP/3 ---
 
 type wtUpgradeContext struct {
-	conn     *Conn
-	stream   *Stream
-	protocol string
-	router   *wtSessionRouter
+	conn           *Conn
+	stream         *Stream
+	protocol       string
+	router         *wtSessionRouter
+	allowedOrigins []string
 }
 
 type wtSessionRouter struct {
@@ -915,15 +1015,38 @@ type WebTransportSession struct {
 	SessionID     uint64
 	conn          *Conn
 	connectStream *Stream
+	router        *wtSessionRouter
 	bidiCh        chan *Stream
 	dgramCh       chan []byte
 	closedCh      chan struct{}
 	closeOnce     sync.Once
 }
 
+func checkWebTransportOrigin(origin string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		return false
+	}
+	for _, a := range allowed {
+		if a == "*" || strings.EqualFold(strings.TrimSpace(a), origin) {
+			return true
+		}
+	}
+	return false
+}
+
 // UpgradeWebTransport upgrades an extended HTTP/3 CONNECT (:protocol = "webtransport") request
-// into a live WebTransportSession.
+// into a live WebTransportSession, enforcing HTTP3Server.AllowedOrigins when configured.
 func UpgradeWebTransport(w http.ResponseWriter, r *http.Request) (*WebTransportSession, error) {
+	return UpgradeWebTransportWithOrigins(w, r, nil)
+}
+
+// UpgradeWebTransportWithOrigins upgrades an extended HTTP/3 CONNECT request into a live WebTransportSession,
+// enforcing explicit browser Origin allowlist validation when allowedOrigins (or HTTP3Server.AllowedOrigins) is non-empty.
+func UpgradeWebTransportWithOrigins(w http.ResponseWriter, r *http.Request, allowedOrigins []string) (*WebTransportSession, error) {
 	uCtx, ok := r.Context().Value(wtContextKey{}).(*wtUpgradeContext)
 	if !ok || uCtx == nil {
 		return nil, errors.New("quic/webtransport: request is not running over HTTP/3")
@@ -931,6 +1054,14 @@ func UpgradeWebTransport(w http.ResponseWriter, r *http.Request) (*WebTransportS
 	if r.Method != http.MethodConnect || uCtx.protocol != "webtransport" {
 		http.Error(w, "expected CONNECT :protocol=webtransport", http.StatusBadRequest)
 		return nil, errors.New("quic/webtransport: invalid extended CONNECT parameters")
+	}
+	origins := allowedOrigins
+	if len(origins) == 0 {
+		origins = uCtx.allowedOrigins
+	}
+	if !checkWebTransportOrigin(r.Header.Get("Origin"), origins) {
+		http.Error(w, "forbidden WebTransport origin", http.StatusForbidden)
+		return nil, errors.New("quic/webtransport: origin rejected by policy")
 	}
 	var rw *h3ResponseWriter
 	for cur := w; cur != nil; {
@@ -955,6 +1086,7 @@ func UpgradeWebTransport(w http.ResponseWriter, r *http.Request) (*WebTransportS
 		SessionID:     uCtx.stream.StreamID(),
 		conn:          uCtx.conn,
 		connectStream: uCtx.stream,
+		router:        uCtx.router,
 		bidiCh:        make(chan *Stream, 64),
 		dgramCh:       make(chan []byte, 128),
 		closedCh:      make(chan struct{}),
@@ -1016,6 +1148,7 @@ func DialWebTransportOnConn(ctx context.Context, conn *Conn, urlStr string) (*We
 		SessionID:     connectSt.StreamID(),
 		conn:          conn,
 		connectStream: connectSt,
+		router:        router,
 		bidiCh:        make(chan *Stream, 64),
 		dgramCh:       make(chan []byte, 128),
 		closedCh:      make(chan struct{}),
@@ -1113,9 +1246,12 @@ func (ws *WebTransportSession) ReceiveDatagram(ctx context.Context) ([]byte, err
 	}
 }
 
-// Close terminates the WebTransport session.
+// Close terminates the WebTransport session and unregisters it from the connection session router.
 func (ws *WebTransportSession) Close() error {
 	ws.closeOnce.Do(func() {
+		if ws.router != nil {
+			ws.router.unregister(ws.SessionID)
+		}
 		close(ws.closedCh)
 		_ = ws.connectStream.CloseWrite()
 	})

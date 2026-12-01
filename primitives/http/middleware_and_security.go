@@ -63,11 +63,12 @@ func RecoveryMiddleware(cfg ...RecoveryConfig) Middleware {
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			rec := WrapResponseWriter(w)
+			rec, ownedRec := acquireResponseRecorder(w)
 			defer func() {
 				if v := recover(); v != nil {
 					if c.RePanicErrAbortHandler {
 						if err, ok := v.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+							releaseResponseRecorder(rec, ownedRec)
 							panic(v)
 						}
 					}
@@ -88,6 +89,7 @@ func RecoveryMiddleware(cfg ...RecoveryConfig) Middleware {
 						})
 					}
 				}
+				releaseResponseRecorder(rec, ownedRec)
 			}()
 			next.ServeHTTP(rec, r)
 		})
@@ -643,17 +645,32 @@ func SecurityHeadersMiddleware(cfg ...SecurityHeadersConfig) Middleware {
 		hstsVal += "; includeSubDomains"
 	}
 
+	cspVal := SanitizeHeaderValue(c.ContentSecurityPolicy)
+	frameVal := SanitizeHeaderValue(c.FrameOptions)
+	refVal := SanitizeHeaderValue(c.ReferrerPolicy)
+	permVal := SanitizeHeaderValue(c.PermissionsPolicy)
+	coopVal := SanitizeHeaderValue(c.CrossOriginOpenerPolicy)
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var slots [7]string
+			slots[0] = cspVal
+			slots[1] = "nosniff"
+			slots[2] = frameVal
+			slots[3] = refVal
+			slots[4] = permVal
+			slots[5] = coopVal
+
 			h := w.Header()
-			h.Set("Content-Security-Policy", SanitizeHeaderValue(c.ContentSecurityPolicy))
-			h.Set("X-Content-Type-Options", "nosniff")
-			h.Set("X-Frame-Options", SanitizeHeaderValue(c.FrameOptions))
-			h.Set("Referrer-Policy", SanitizeHeaderValue(c.ReferrerPolicy))
-			h.Set("Permissions-Policy", SanitizeHeaderValue(c.PermissionsPolicy))
-			h.Set("Cross-Origin-Opener-Policy", SanitizeHeaderValue(c.CrossOriginOpenerPolicy))
-			if isRequestSecure(r) && c.HSTSMaxAge > 0 {
-				h.Set("Strict-Transport-Security", hstsVal)
+			h["Content-Security-Policy"] = slots[0:1:1]
+			h["X-Content-Type-Options"] = slots[1:2:2]
+			h["X-Frame-Options"] = slots[2:3:3]
+			h["Referrer-Policy"] = slots[3:4:4]
+			h["Permissions-Policy"] = slots[4:5:5]
+			h["Cross-Origin-Opener-Policy"] = slots[5:6:6]
+			if c.HSTSMaxAge > 0 && isRequestSecure(r) {
+				slots[6] = hstsVal
+				h["Strict-Transport-Security"] = slots[6:7:7]
 			}
 			next.ServeHTTP(w, r)
 		})

@@ -230,15 +230,15 @@ type PhaseTransitionEvent struct {
 // Every hook is invoked outside the Engine's internal coordinator mutex and is wrapped
 // in a panic recovery boundary so instrumentation can never crash or deadlock the Engine.
 type Hooks struct {
-	OnTrigger            func(ev TriggerEvent)
-	OnAttemptStart       func(ev AttemptStartEvent)
-	OnAttemptComplete    func(ev AttemptCompleteEvent)
-	OnPhaseTransition    func(ev PhaseTransitionEvent)
-	OnUncertainEffect    func(rec EffectRecord)
-	OnPanic              func(err *PanicError)
-	OnAdmissionRejected  func(key Key, err error)
-	OnResync             func(rep ResyncReport)
-	OnSourceStateChange  func(status SourceStatus)
+	OnTrigger           func(ev TriggerEvent)
+	OnAttemptStart      func(ev AttemptStartEvent)
+	OnAttemptComplete   func(ev AttemptCompleteEvent)
+	OnPhaseTransition   func(ev PhaseTransitionEvent)
+	OnUncertainEffect   func(rec EffectRecord)
+	OnPanic             func(err *PanicError)
+	OnAdmissionRejected func(key Key, err error)
+	OnResync            func(rep ResyncReport)
+	OnSourceStateChange func(status SourceStatus)
 }
 
 // Config configures a reconciliation Engine instance.
@@ -1079,16 +1079,16 @@ type Engine struct {
 	nextFencingToken atomic.Uint64
 	stats            engineCounters
 
-	timerWakeCh   chan struct{}
-	engineCtx     context.Context
-	engineCancel  context.CancelFunc
-	workersDone   chan struct{}
-	workersWg     sync.WaitGroup
-	bgWg          sync.WaitGroup
+	timerWakeCh  chan struct{}
+	engineCtx    context.Context
+	engineCancel context.CancelFunc
+	workersDone  chan struct{}
+	workersWg    sync.WaitGroup
+	bgWg         sync.WaitGroup
 
-	sourcesMu     sync.RWMutex
-	sources       map[string]Source
-	sourceStatus  map[string]SourceStatus
+	sourcesMu    sync.RWMutex
+	sources      map[string]Source
+	sourceStatus map[string]SourceStatus
 }
 
 // NewEngine validates cfg and constructs a new Engine without starting any goroutines or timers.
@@ -3017,24 +3017,39 @@ func (e *Engine) completeAttempt(attempt *Attempt, rawRes Result, handlerErr err
 		Duration:         dur,
 		ErrorText:        ent.lastError,
 	}
-	if !dirtyRequeued {
-		e.notifyWaitersLocked(ent, summary)
-	}
-
-	var dependentsToWake []Key
-	if convergedNow {
-		if waitSet := e.dependents[attempt.Key]; len(waitSet) > 0 {
-			for k := range waitSet {
-				dependentsToWake = append(dependentsToWake, k)
-			}
-			delete(e.dependents, attempt.Key)
-		}
-	}
-
 	finalPhase := ent.phase
 	errText := ent.lastError
 	consecFail := ent.consecutiveFailures
-	e.cond.Broadcast()
+	hasCompletionHooks := (prevPhase != finalPhase && e.cfg.Hooks.OnPhaseTransition != nil) ||
+		(uncertainHookRec != nil && e.cfg.Hooks.OnUncertainEffect != nil) ||
+		e.cfg.Hooks.OnAttemptComplete != nil
+	deferRestingPublish := hasCompletionHooks && !ent.inReady && !ent.inDelayed && !dirtyRequeued
+
+	var dependentsToWake []Key
+	if deferRestingPublish {
+		// Keep the attempt marked active in its previous phase until completion hooks
+		// finish so external observers (InspectKey / TriggerAndWait) observe post-hook
+		// metrics and events with a happens-before guarantee.
+		ent.active = true
+		ent.phase = prevPhase
+		e.activeWorkers++
+		if e.stopping {
+			e.drainedCount--
+		}
+	} else {
+		if !dirtyRequeued {
+			e.notifyWaitersLocked(ent, summary)
+		}
+		if convergedNow {
+			if waitSet := e.dependents[attempt.Key]; len(waitSet) > 0 {
+				for k := range waitSet {
+					dependentsToWake = append(dependentsToWake, k)
+				}
+				delete(e.dependents, attempt.Key)
+			}
+		}
+		e.cond.Broadcast()
+	}
 	e.mu.Unlock()
 
 	if prevPhase != finalPhase {
@@ -3064,6 +3079,58 @@ func (e *Engine) completeAttempt(attempt *Attempt, rawRes Result, handlerErr err
 				ErrorText:           errText,
 			})
 		})
+	}
+
+	if deferRestingPublish {
+		e.mu.Lock()
+		e.activeWorkers--
+		if e.stopping {
+			e.drainedCount++
+		}
+		if curEnt, exists := e.entries[attempt.Key]; exists && curEnt == ent {
+			ent.active = false
+			ent.phase = finalPhase
+			hookDirtyRequeued := false
+			if ent.dirty && !e.stopping && !ent.inReady {
+				canRequeue := true
+				if ent.phase == PhaseUncertain && e.cfg.EffectVerifier == nil && !ent.dirtyForceReset {
+					canRequeue = false
+				}
+				if (ent.phase == PhaseExhausted || ent.phase == PhaseFailedPermanent) && !ent.dirtyForceReset {
+					canRequeue = false
+				}
+				if canRequeue {
+					ent.dirty = false
+					ent.dirtyForceReset = false
+					if ent.inDelayed {
+						ent.timerEpoch++
+						ent.inDelayed = false
+						ent.delayedDueAt = time.Time{}
+					}
+					ent.consecutiveImmediate++
+					if ent.consecutiveImmediate > e.cfg.MaxImmediateBurst && e.cfg.MinAttemptInterval > 0 {
+						due := e.now().Add(e.cfg.MinAttemptInterval)
+						_ = e.scheduleDelayedLocked(nil, ent, due, delayKindPacing, e.now())
+					} else {
+						_ = e.enqueueReadyLocked(nil, ent, e.now())
+					}
+					hookDirtyRequeued = true
+				}
+			}
+			if !hookDirtyRequeued {
+				e.notifyWaitersLocked(ent, summary)
+			}
+			if convergedNow && !hookDirtyRequeued {
+				if waitSet := e.dependents[attempt.Key]; len(waitSet) > 0 {
+					for k := range waitSet {
+						dependentsToWake = append(dependentsToWake, k)
+					}
+					delete(e.dependents, attempt.Key)
+				}
+			}
+		}
+		e.cond.Broadcast()
+		e.mu.Unlock()
 	}
 
 	for _, depKey := range dependentsToWake {

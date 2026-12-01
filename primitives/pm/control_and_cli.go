@@ -38,6 +38,7 @@ type ControlServerConfig struct {
 // ControlServer exposes authenticated local control and inspection endpoints over a Unix domain socket or loopback HTTP listener.
 type ControlServer struct {
 	supervisor *Supervisor
+	drain      *DrainController
 	cfg        ControlServerConfig
 	httpServer *http.Server
 	listener   net.Listener
@@ -100,6 +101,7 @@ func NewControlServer(supervisor *Supervisor, cfg ControlServerConfig) (*Control
 
 	srv := &ControlServer{
 		supervisor: supervisor,
+		drain:      NewDrainController(supervisor),
 		cfg:        cfg,
 		listener:   ln,
 		addr:       ln.Addr().String(),
@@ -126,8 +128,16 @@ func (s *ControlServer) Addr() string {
 	return s.addr
 }
 
-// Close gracefully stops the ControlServer listener and removes any Unix socket file.
+// Drain returns the ControlServer's DrainController for coordinating /livez and /readyz transitions.
+func (s *ControlServer) Drain() *DrainController {
+	return s.drain
+}
+
+// Close gracefully drains and stops the ControlServer listener and removes any Unix socket file.
 func (s *ControlServer) Close(ctx context.Context) error {
+	if s.drain != nil {
+		s.drain.BeginDrain("control_server_close")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := s.httpServer.Shutdown(ctx)
@@ -159,6 +169,8 @@ type controlActionRequest struct {
 }
 
 func (s *ControlServer) registerRoutes(mux *http.ServeMux) {
+	mux.Handle("/livez", s.drain.LivezHandler())
+	mux.Handle("/readyz", s.drain.ReadyzHandler())
 	mux.HandleFunc("/v1/pm/list", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSONError(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))

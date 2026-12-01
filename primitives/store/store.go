@@ -5,7 +5,7 @@
 package store
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -118,24 +119,50 @@ type TableSchema struct {
 }
 
 type tableData struct {
-	Schema  TableSchema                       `json:"schema"`
-	Records map[string]Record                 `json:"records"`
+	Schema  TableSchema       `json:"schema"`
+	Records map[string]Record `json:"records"`
 	indexes map[string]map[string]map[string]bool
 }
 
 func (td *tableData) rebuildIndexes() {
-	td.indexes = make(map[string]map[string]map[string]bool)
+	td.indexes = td.computeIndexesMap()
+}
+
+func (td *tableData) computeIndexesMap() map[string]map[string]map[string]bool {
+	idxMap := make(map[string]map[string]map[string]bool)
 	for _, col := range td.Schema.Columns {
 		if col.Index || col.Unique {
-			td.indexes[col.Name] = make(map[string]map[string]bool)
+			idxMap[col.Name] = make(map[string]map[string]bool)
 		}
 	}
-	if len(td.indexes) == 0 {
-		return
+	if len(idxMap) == 0 {
+		return idxMap
 	}
 	for id, rec := range td.Records {
-		td.indexRecord(id, rec)
+		for colName, valMap := range idxMap {
+			val, ok := rec[colName]
+			if !ok || val == nil {
+				continue
+			}
+			strVal := fmt.Sprint(val)
+			if valMap[strVal] == nil {
+				valMap[strVal] = make(map[string]bool)
+			}
+			valMap[strVal][id] = true
+		}
 	}
+	return idxMap
+}
+
+func (td *tableData) ensureIndexes(mutable bool) map[string]map[string]map[string]bool {
+	if td.indexes != nil {
+		return td.indexes
+	}
+	if mutable {
+		td.rebuildIndexes()
+		return td.indexes
+	}
+	return td.computeIndexesMap()
 }
 
 func (td *tableData) indexRecord(id string, rec Record) {
@@ -205,16 +232,36 @@ type walFrame struct {
 	Checksum    string                `json:"checksum"`
 }
 
+var checksumBufPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
 func computeFrameChecksum(txID uint64, tables map[string]*tableData) (string, error) {
-	raw, err := json.Marshal(struct {
+	buf := checksumBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(true)
+	err := enc.Encode(struct {
 		TxID   uint64                `json:"tx_id"`
 		Tables map[string]*tableData `json:"tables"`
 	}{TxID: txID, Tables: tables})
 	if err != nil {
+		checksumBufPool.Put(buf)
 		return "", err
 	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
+	b := buf.Bytes()
+	if len(b) > 0 && b[len(b)-1] == '\n' {
+		b = b[:len(b)-1]
+	}
+	sum := sha256.Sum256(b)
+	if buf.Cap() <= 256*1024 {
+		checksumBufPool.Put(buf)
+	}
+	var hexOut [64]byte
+	hex.Encode(hexOut[:], sum[:])
+	return string(hexOut[:]), nil
 }
 
 // ObserverFunc receives lifecycle and telemetry notifications from a DB instance.
@@ -222,46 +269,64 @@ type ObserverFunc func(ctx context.Context, eventName string, meta map[string]an
 
 // DB is a durable, transactional storage engine backed by a snapshot file and write-ahead log.
 type DB struct {
-	mu                sync.RWMutex
-	dir               string
-	closed            bool
-	lastTxID          uint64
-	tables            map[string]*tableData
-	walFile           *os.File
-	faultHook         func(stage string) error
-	observerMu        sync.RWMutex
-	observer          ObserverFunc
-	extraObservers    map[uint64]ObserverFunc
-	nextObserverID    uint64
+	mu                   sync.RWMutex
+	dir                  string
+	closed               bool
+	lastTxID             uint64
+	tables               map[string]*tableData
+	walFile              *os.File
+	faultHook            func(stage string) error
+	observerMu           sync.RWMutex
+	observer             ObserverFunc
+	extraObservers       map[uint64]ObserverFunc
+	nextObserverID       uint64
+	hasObserversFlag     atomic.Bool
 	eloquentMu           sync.RWMutex
 	modelObservers       map[reflect.Type][]any
 	afterCommitObservers map[reflect.Type][]any
 	partialModelIDs      map[string]bool
 	globalScopes         map[reflect.Type]map[string]any
-	globalScopeOrder   map[reflect.Type][]string
-	encryptionKey      []byte
-	keyRing            *StoreKeyRing
-	cipherProvider     FieldCipherProvider
-	modelEventHub      *ModelEventHub
-	liveQueryHub       *LiveQueryHub
-	outboxHub          *OutboxHub
-	modelEvaluators    map[string]liveQueryEvaluatorFunc
-	nodeID             string
-	replicationTerm    uint64
-	fencingToken       uint64
-	rejectStaleFencing bool
-	readOnlyReplica    bool
-	writeConcern       WriteConcern
-	quorumCommitter    WALQuorumCommitFunc
-	walReplicationHub  *WALReplicationHub
-	peerWatermarks     map[string]uint64
-	mvccRetention      int
-	mvccHistory        []TxAuditEntry
-	mvccFile           *os.File
-	lockFile           *os.File
-	queryAuthorizer    QueryAuthorizer
-	rebacTupleHook     func(ctx context.Context, op string, tuple ReBACTupleRecord)
-	rebacSchemaHook    func(ctx context.Context, schema ReBACSchemaRecord)
+	globalScopeOrder     map[reflect.Type][]string
+	encryptionKey        []byte
+	keyRing              *StoreKeyRing
+	cipherProvider       FieldCipherProvider
+	modelEventHub        *ModelEventHub
+	liveQueryHub         *LiveQueryHub
+	outboxHub            *OutboxHub
+	modelEvaluators      map[string]liveQueryEvaluatorFunc
+	nodeID               string
+	replicationTerm      uint64
+	fencingToken         uint64
+	rejectStaleFencing   bool
+	readOnlyReplica      bool
+	writeConcern         WriteConcern
+	quorumCommitter      WALQuorumCommitFunc
+	walReplicationHub    *WALReplicationHub
+	peerWatermarks       map[string]uint64
+	mvccRetention        int
+	mvccHistory          []TxAuditEntry
+	mvccFile             *os.File
+	lockFile             *os.File
+	queryAuthorizer      QueryAuthorizer
+	rebacTupleHook       func(ctx context.Context, op string, tuple ReBACTupleRecord)
+	rebacSchemaHook      func(ctx context.Context, schema ReBACSchemaRecord)
+
+	// Binary WAL + Group Commit pipeline fields (strict lock order: walIOMu -> mu -> gcMu).
+	closing            atomic.Bool
+	walIOMu            sync.Mutex
+	syncedTxID         uint64
+	syncedTables       map[string]*tableData
+	walFramesSinceCkpt int
+	walBytesSinceCkpt  int64
+	gcMu               sync.Mutex
+	gcPending          []*walCommitTicket
+	gcRunning          bool
+	gcIdleCond         *sync.Cond
+	gcTotalCommits     atomic.Uint64
+	gcTotalBatches     atomic.Uint64
+	gcTotalWALBytes    atomic.Uint64
+	gcTotalCheckpoints atomic.Uint64
+	gcMaxBatchSize     atomic.Uint64
 }
 
 // ModelEvents returns the realtime Eloquent ModelEventHub for subscribing to
@@ -337,12 +402,31 @@ func (db *DB) getEncryptionKey() []byte {
 	return db.encryptionKey
 }
 
+func (db *DB) refreshHasObserversLocked() {
+	if db.observer != nil {
+		db.hasObserversFlag.Store(true)
+		return
+	}
+	for _, fn := range db.extraObservers {
+		if fn != nil {
+			db.hasObserversFlag.Store(true)
+			return
+		}
+	}
+	db.hasObserversFlag.Store(false)
+}
+
+func (db *DB) hasObservers() bool {
+	return db != nil && db.hasObserversFlag.Load()
+}
+
 // SetObserver installs an optional observer hook invoked after transactions, record mutations,
 // and SQL queries complete. Passing nil removes the observer.
 func (db *DB) SetObserver(fn ObserverFunc) {
 	db.observerMu.Lock()
-	defer db.observerMu.Unlock()
 	db.observer = fn
+	db.refreshHasObserversLocked()
+	db.observerMu.Unlock()
 }
 
 // AddObserver registers an additional observer hook without replacing any existing observer
@@ -358,6 +442,7 @@ func (db *DB) AddObserver(fn ObserverFunc) func() {
 	db.nextObserverID++
 	id := db.nextObserverID
 	db.extraObservers[id] = fn
+	db.hasObserversFlag.Store(true)
 	db.observerMu.Unlock()
 
 	var once sync.Once
@@ -365,6 +450,7 @@ func (db *DB) AddObserver(fn ObserverFunc) func() {
 		once.Do(func() {
 			db.observerMu.Lock()
 			delete(db.extraObservers, id)
+			db.refreshHasObserversLocked()
 			db.observerMu.Unlock()
 		})
 	}
@@ -404,6 +490,8 @@ func Open(dir string) (*DB, error) {
 	if err := db.recover(); err != nil {
 		return nil, err
 	}
+	db.syncedTxID = db.lastTxID
+	db.syncedTables = db.tables
 	walPath := filepath.Join(cleanDir, "store.wal")
 	wf, err := os.OpenFile(walPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -430,6 +518,10 @@ func (db *DB) SetFaultHook(fn func(stage string) error) {
 
 // Close flushes and closes the database WAL handle.
 func (db *DB) Close() error {
+	db.closing.Store(true)
+	db.waitGroupCommitIdle()
+	db.walIOMu.Lock()
+	defer db.walIOMu.Unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	if db.closed {
@@ -495,34 +587,9 @@ func (db *DB) recover() error {
 	}
 	defer f.Close()
 
-	replayed := false
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var frame walFrame
-		if err := json.Unmarshal([]byte(line), &frame); err != nil {
-			// Ignore incomplete trailing WAL line from an interrupted write
-			break
-		}
-		expectedSum, err := computeFrameChecksum(frame.TxID, frame.Tables)
-		if err != nil || expectedSum != frame.Checksum {
-			break
-		}
-		if frame.TxID > db.lastTxID {
-			db.lastTxID = frame.TxID
-			for tName, tData := range frame.Tables {
-				if tData == nil {
-					delete(db.tables, tName)
-				} else {
-					db.tables[tName] = tData
-				}
-			}
-			replayed = true
-		}
+	replayed, err := db.recoverWALStream(f)
+	if err != nil {
+		return err
 	}
 	if replayed {
 		for _, td := range db.tables {
@@ -548,6 +615,9 @@ func (db *DB) Compact(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	db.waitGroupCommitIdle()
+	db.walIOMu.Lock()
+	defer db.walIOMu.Unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	if db.closed {
@@ -556,10 +626,22 @@ func (db *DB) Compact(ctx context.Context) error {
 	return db.writeCheckpointLocked()
 }
 
+func (db *DB) currentReadableTablesLocked() map[string]*tableData {
+	if db.syncedTables != nil {
+		return db.syncedTables
+	}
+	return db.tables
+}
+
 func (db *DB) writeCheckpointLocked() error {
+	snapTables := db.currentReadableTablesLocked()
+	snapLastTx := db.syncedTxID
+	if snapLastTx == 0 {
+		snapLastTx = db.lastTxID
+	}
 	snap := snapshotState{
-		LastTxID: db.lastTxID,
-		Tables:   db.tables,
+		LastTxID: snapLastTx,
+		Tables:   snapTables,
 	}
 	encoded, err := json.Marshal(snap)
 	if err != nil {
@@ -589,6 +671,9 @@ func (db *DB) writeCheckpointLocked() error {
 		_ = db.walFile.Truncate(0)
 		_, _ = db.walFile.Seek(0, 0)
 	}
+	db.walFramesSinceCkpt = 0
+	db.walBytesSinceCkpt = 0
+	db.gcTotalCheckpoints.Add(1)
 	return nil
 }
 
@@ -598,9 +683,26 @@ type Tx struct {
 	db            *DB
 	readOnly      bool
 	tables        map[string]*tableData
+	owned         map[string]bool
 	dirty         map[string]bool
 	afterCommit   []func(ctx context.Context)
 	afterRollback []func(ctx context.Context)
+}
+
+func (tx *Tx) writableTable(table string) (*tableData, bool) {
+	td, ok := tx.tables[table]
+	if !ok || td == nil {
+		return nil, false
+	}
+	if tx.owned == nil {
+		tx.owned = make(map[string]bool, 4)
+	}
+	if !tx.owned[table] {
+		td = td.clone()
+		tx.tables[table] = td
+		tx.owned[table] = true
+	}
+	return td, true
 }
 
 // AfterCommit registers a hook that executes only after this transaction is durably committed.
@@ -684,15 +786,15 @@ func (db *DB) WithReadTx(ctx context.Context, fn func(tx *Tx) error) error {
 		db.mu.RUnlock()
 		return ErrClosed
 	}
+	readTables := db.currentReadableTablesLocked()
+	db.mu.RUnlock()
 	tx := &Tx{
 		db:       db,
 		readOnly: true,
-		tables:   db.tables,
+		tables:   readTables,
 	}
 	tx.ctx = WithTxContext(ctx, tx)
-	err := fn(tx)
-	db.mu.RUnlock()
-	return err
+	return fn(tx)
 }
 
 // WithTx executes fn within an atomic read-write ACID transaction.
@@ -713,32 +815,38 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 		}
 		return runWithBoundTxContext(activeTx, ctx, fn)
 	}
+	if db.closing.Load() {
+		return ErrClosed
+	}
 	start := time.Now()
 	var commitHooks []func(context.Context)
 	var rollbackHooks []func(context.Context)
 	var committedTxID uint64
 	var dirtyNames []string
 	var repFrame *WALReplicationFrame
+	var pendingTicket *walCommitTicket
 
 	txErr := func() error {
 		db.mu.Lock()
 		defer db.mu.Unlock()
-		if db.closed {
+		if db.closed || db.closing.Load() {
 			return ErrClosed
 		}
 		if db.readOnlyReplica {
 			return ErrReadOnlyReplica
 		}
 
+		// Copy-On-Write table map: individual tables are cloned lazily only on first write.
 		staged := make(map[string]*tableData, len(db.tables))
 		for k, v := range db.tables {
-			staged[k] = v.clone()
+			staged[k] = v
 		}
 		tx := &Tx{
 			db:       db,
 			readOnly: false,
 			tables:   staged,
-			dirty:    make(map[string]bool),
+			owned:    make(map[string]bool, 4),
+			dirty:    make(map[string]bool, 4),
 		}
 		tx.ctx = WithTxContext(ctx, tx)
 
@@ -767,27 +875,65 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 		}
 
 		nextTxID := db.lastTxID + 1
+		committedAt := time.Now().UTC()
 		changedTables := make(map[string]*tableData, len(tx.dirty))
 		for tName := range tx.dirty {
-			changedTables[tName] = staged[tName]
+			changedTables[tName] = tx.tables[tName]
 			dirtyNames = append(dirtyNames, tName)
 		}
 		sort.Strings(dirtyNames)
-		checksum, err := computeFrameChecksum(nextTxID, changedTables)
-		if err != nil {
-			rollbackHooks = tx.afterRollback
-			return err
-		}
-		frame := walFrame{
-			TxID:        nextTxID,
-			CommittedAt: time.Now().UTC(),
-			Tables:      changedTables,
-			Checksum:    checksum,
-		}
-		candidateRepFrame := db.buildWALReplicationFrameLocked(frame)
+
 		concern := db.writeConcern
 		quorumFn := db.quorumCommitter
-		if (concern == WriteConcernMajority || concern == WriteConcernAll) && quorumFn != nil {
+		hasQuorum := (concern == WriteConcernMajority || concern == WriteConcernAll) && quorumFn != nil
+		var candidateRepFrame *WALReplicationFrame
+		if db.walReplicationHub != nil || hasQuorum || db.nodeID != "" {
+			checksum, err := computeFrameChecksum(nextTxID, changedTables)
+			if err != nil {
+				rollbackHooks = tx.afterRollback
+				return err
+			}
+			frame := walFrame{
+				TxID:        nextTxID,
+				CommittedAt: committedAt,
+				Tables:      changedTables,
+				Checksum:    checksum,
+			}
+			candidateRepFrame = db.buildWALReplicationFrameLocked(frame)
+		}
+
+		// Fast pipelined path: binary WAL + group commit (unless faultHook or synchronous quorum callback is active).
+		if db.faultHook == nil && !hasQuorum {
+			walBuf, err := encodeBinaryWALFrame(nextTxID, committedAt, changedTables)
+			if err != nil {
+				rollbackHooks = tx.afterRollback
+				return err
+			}
+			mvccBuf := db.recordMVCCCommitToBufLocked(nextTxID, committedAt, db.tables, tx.tables, dirtyNames)
+			db.lastTxID = nextTxID
+			db.tables = tx.tables
+			committedTxID = nextTxID
+			commitHooks = tx.afterCommit
+			repFrame = candidateRepFrame
+
+			tkt := &walCommitTicket{
+				txID:       nextTxID,
+				walBuf:     walBuf,
+				mvccBuf:    mvccBuf,
+				staged:     tx.tables,
+				repFrame:   candidateRepFrame,
+				dirtyNames: dirtyNames,
+				done:       make(chan error, 1),
+			}
+			db.gcMu.Lock()
+			db.gcPending = append(db.gcPending, tkt)
+			db.gcMu.Unlock()
+			pendingTicket = tkt
+			return nil
+		}
+
+		// Synchronous path for fault injection tests and external quorum consensus callbacks.
+		if hasQuorum {
 			db.mu.Unlock()
 			qErr := quorumFn(ctx, *candidateRepFrame, concern)
 			db.mu.Lock()
@@ -804,28 +950,37 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 				return ErrReadOnlyReplica
 			}
 		}
-		line, err := json.Marshal(frame)
+
+		walBuf, err := encodeBinaryWALFrame(nextTxID, committedAt, changedTables)
 		if err != nil {
 			rollbackHooks = tx.afterRollback
 			return err
 		}
-		line = append(line, '\n')
-		if _, err := db.walFile.Write(line); err != nil {
-			rollbackHooks = tx.afterRollback
-			return fmt.Errorf("store: write wal: %w", err)
-		}
-		if err := db.walFile.Sync(); err != nil {
-			rollbackHooks = tx.afterRollback
-			return fmt.Errorf("store: sync wal: %w", err)
+		if db.walFile != nil {
+			_, wErr := db.walFile.Write(*walBuf)
+			putWALBuf(walBuf)
+			if wErr != nil {
+				rollbackHooks = tx.afterRollback
+				return fmt.Errorf("store: write wal: %w", wErr)
+			}
+			if sErr := db.walFile.Sync(); sErr != nil {
+				rollbackHooks = tx.afterRollback
+				return fmt.Errorf("store: sync wal: %w", sErr)
+			}
+		} else {
+			putWALBuf(walBuf)
 		}
 
-		// Commit in-memory state and record MVCC historical snapshot + record diffs
-		db.recordMVCCCommitLocked(nextTxID, frame.CommittedAt, db.tables, staged, dirtyNames)
+		db.recordMVCCCommitLocked(nextTxID, committedAt, db.tables, tx.tables, dirtyNames)
 		db.lastTxID = nextTxID
-		db.tables = staged
+		db.tables = tx.tables
+		db.syncedTxID = nextTxID
+		db.syncedTables = tx.tables
 		committedTxID = nextTxID
 		commitHooks = tx.afterCommit
 		repFrame = candidateRepFrame
+		db.gcTotalCommits.Add(1)
+		db.gcTotalBatches.Add(1)
 
 		if db.faultHook != nil {
 			if err := db.faultHook("pre_checkpoint"); err != nil {
@@ -835,6 +990,12 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 		}
 		return db.writeCheckpointLocked()
 	}()
+
+	if txErr == nil && pendingTicket != nil {
+		if gErr := db.commitOrWaitGroupCommit(pendingTicket); gErr != nil {
+			txErr = gErr
+		}
+	}
 
 	durMS := float64(time.Since(start).Microseconds()) / 1000.0
 	if txErr != nil {
@@ -852,7 +1013,7 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 		ch(ctx)
 	}
 	if repFrame != nil {
-		db.WALReplication().PublishLocal(ctx, *repFrame)
+		db.WALReplication().publishLocalOwned(ctx, *repFrame)
 	}
 	if committedTxID > 0 {
 		db.emitEvent(ctx, "store.tx.committed", map[string]any{
@@ -886,6 +1047,10 @@ func (tx *Tx) CreateTable(schema TableSchema) error {
 	}
 	td.rebuildIndexes()
 	tx.tables[name] = td
+	if tx.owned == nil {
+		tx.owned = make(map[string]bool, 4)
+	}
+	tx.owned[name] = true
 	tx.dirty[name] = true
 	return nil
 }
@@ -927,7 +1092,7 @@ func (tx *Tx) AlterTableAddColumn(table string, col ColumnDef) error {
 	if tx.readOnly {
 		return ErrReadOnlyTx
 	}
-	td, ok := tx.tables[table]
+	td, ok := tx.writableTable(table)
 	if !ok {
 		return ErrTableNotFound
 	}
@@ -998,7 +1163,7 @@ func (tx *Tx) Insert(table string, rec Record) (Record, error) {
 	if err := tx.ctx.Err(); err != nil {
 		return nil, err
 	}
-	td, ok := tx.tables[table]
+	td, ok := tx.writableTable(table)
 	if !ok {
 		return nil, ErrTableNotFound
 	}
@@ -1038,7 +1203,7 @@ func (tx *Tx) Upsert(table string, rec Record) (Record, error) {
 	if err := tx.ctx.Err(); err != nil {
 		return nil, err
 	}
-	td, ok := tx.tables[table]
+	td, ok := tx.writableTable(table)
 	if !ok {
 		return nil, ErrTableNotFound
 	}
@@ -1080,7 +1245,7 @@ func (tx *Tx) Update(table, id string, patch map[string]any) (Record, error) {
 	if err := tx.ctx.Err(); err != nil {
 		return nil, err
 	}
-	td, ok := tx.tables[table]
+	td, ok := tx.writableTable(table)
 	if !ok {
 		return nil, ErrTableNotFound
 	}
@@ -1123,7 +1288,7 @@ func (tx *Tx) Delete(table, id string) error {
 	if err := tx.ctx.Err(); err != nil {
 		return err
 	}
-	td, ok := tx.tables[table]
+	td, ok := tx.writableTable(table)
 	if !ok {
 		return ErrTableNotFound
 	}
@@ -1171,10 +1336,8 @@ func (tx *Tx) FindByIndex(table, column, value string) ([]Record, error) {
 	if !ok {
 		return nil, ErrTableNotFound
 	}
-	if td.indexes == nil {
-		td.rebuildIndexes()
-	}
-	colIdx, isIndexed := td.indexes[column]
+	indexes := td.ensureIndexes(!tx.readOnly)
+	colIdx, isIndexed := indexes[column]
 	if !isIndexed {
 		return nil, fmt.Errorf("%w: column %q on table %q is not indexed", ErrSchemaViolation, column, table)
 	}
@@ -1396,7 +1559,7 @@ func projectRecordColumns(rec Record, cols []string, pkCol string) Record {
 	return out
 }
 
-func (qb *QueryBuilder) evaluateAll() ([]Record, error) {
+func (qb *QueryBuilder) evaluateRawMatching(sortResult bool) ([]Record, error) {
 	if err := qb.tx.ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1404,105 +1567,144 @@ func (qb *QueryBuilder) evaluateAll() ([]Record, error) {
 	if !ok {
 		return nil, ErrTableNotFound
 	}
-	if td.indexes == nil {
-		td.rebuildIndexes()
-	}
+	indexes := td.ensureIndexes(!qb.tx.readOnly)
 
-	var candidates []Record
-	usedIndexIdx := -1
+	bestIndexIdx := -1
+	var bestIDSet map[string]bool
+	hasPKFilter := false
+	var pkValue string
+	pkFilterIdx := -1
+
 	for i, eq := range qb.eqFilters {
 		if eq.column == "id" {
-			usedIndexIdx = i
-			if rec, exists := td.Records[eq.value]; exists {
-				candidates = []Record{rec}
-			}
+			hasPKFilter = true
+			pkValue = eq.value
+			pkFilterIdx = i
 			break
 		}
-		if colIdx, isIndexed := td.indexes[eq.column]; isIndexed {
-			usedIndexIdx = i
+		if colIdx, isIndexed := indexes[eq.column]; isIndexed {
 			idSet := colIdx[eq.value]
-			candidates = make([]Record, 0, len(idSet))
-			for id := range idSet {
-				if rec, exists := td.Records[id]; exists {
-					candidates = append(candidates, rec)
-				}
+			if len(idSet) == 0 {
+				return nil, nil
 			}
-			break
-		}
-	}
-	if usedIndexIdx == -1 {
-		candidates = make([]Record, 0, len(td.Records))
-		for _, rec := range td.Records {
-			candidates = append(candidates, rec)
+			if bestIndexIdx == -1 || len(idSet) < len(bestIDSet) {
+				bestIndexIdx = i
+				bestIDSet = idSet
+			}
 		}
 	}
 
-	out := make([]Record, 0, len(candidates))
-	for _, rec := range candidates {
-		matched := true
+	matchesRemaining := func(id string, rec Record, skipIdx int) bool {
 		for i, eq := range qb.eqFilters {
-			if i == usedIndexIdx {
+			if i == skipIdx {
+				continue
+			}
+			if eq.column == "id" {
+				if id != eq.value {
+					return false
+				}
+				continue
+			}
+			if colIdx, isIndexed := td.indexes[eq.column]; isIndexed {
+				if !colIdx[eq.value][id] {
+					return false
+				}
 				continue
 			}
 			if rec.String(eq.column) != eq.value {
-				matched = false
-				break
+				return false
 			}
-		}
-		if !matched {
-			continue
 		}
 		for _, pred := range qb.predicates {
 			if !pred(rec) {
-				matched = false
-				break
+				return false
 			}
 		}
-		if matched {
-			out = append(out, rec.Clone())
+		return true
+	}
+
+	var out []Record
+	if hasPKFilter {
+		if rec, exists := td.Records[pkValue]; exists && matchesRemaining(pkValue, rec, pkFilterIdx) {
+			out = []Record{rec}
+		}
+		return out, nil
+	}
+	if bestIndexIdx != -1 {
+		out = make([]Record, 0, len(bestIDSet))
+		for id := range bestIDSet {
+			if rec, exists := td.Records[id]; exists && matchesRemaining(id, rec, bestIndexIdx) {
+				out = append(out, rec)
+			}
+		}
+	} else {
+		out = make([]Record, 0, len(td.Records))
+		for id, rec := range td.Records {
+			if matchesRemaining(id, rec, -1) {
+				out = append(out, rec)
+			}
 		}
 	}
 
-	orderCol := qb.orderCol
-	if orderCol == "" {
-		orderCol = "id"
-	}
-	desc := qb.orderDesc
-	sort.Slice(out, func(i, j int) bool {
-		vi := out[i].String(orderCol)
-		vj := out[j].String(orderCol)
-		if vi == vj {
-			if desc {
-				return out[i].String("id") > out[j].String("id")
+	if sortResult && len(out) > 1 {
+		orderCol := qb.orderCol
+		if orderCol == "" {
+			orderCol = "id"
+		}
+		desc := qb.orderDesc
+		sort.Slice(out, func(i, j int) bool {
+			vi := out[i].String(orderCol)
+			vj := out[j].String(orderCol)
+			if vi == vj {
+				if desc {
+					return out[i].String("id") > out[j].String("id")
+				}
+				return out[i].String("id") < out[j].String("id")
 			}
-			return out[i].String("id") < out[j].String("id")
-		}
-		if desc {
-			return vi > vj
-		}
-		return vi < vj
-	})
+			if desc {
+				return vi > vj
+			}
+			return vi < vj
+		})
+	}
+	return out, nil
+}
+
+func (qb *QueryBuilder) evaluateAll() ([]Record, error) {
+	raw, err := qb.evaluateRawMatching(true)
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	out := make([]Record, len(raw))
+	for i, r := range raw {
+		out[i] = r.Clone()
+	}
 	return out, nil
 }
 
 // All executes the query and returns all matching records (applying Offset, Limit, and Select if set).
 func (qb *QueryBuilder) All() ([]Record, error) {
-	out, err := qb.evaluateAll()
+	raw, err := qb.evaluateRawMatching(true)
 	if err != nil {
 		return nil, err
 	}
 	if qb.offset > 0 {
-		if qb.offset >= len(out) {
+		if qb.offset >= len(raw) {
 			return []Record{}, nil
 		}
-		out = out[qb.offset:]
+		raw = raw[qb.offset:]
 	}
-	if qb.limit > 0 && len(out) > qb.limit {
-		out = out[:qb.limit]
+	if qb.limit > 0 && len(raw) > qb.limit {
+		raw = raw[:qb.limit]
 	}
+	out := make([]Record, len(raw))
 	if len(qb.selectCols) > 0 {
-		for i := range out {
-			out[i] = projectRecordColumns(out[i], qb.selectCols, "id")
+		for i, r := range raw {
+			out[i] = projectRecordColumns(r, qb.selectCols, "id")
+		}
+	} else {
+		for i, r := range raw {
+			out[i] = r.Clone()
 		}
 	}
 	return out, nil
@@ -1510,11 +1712,11 @@ func (qb *QueryBuilder) All() ([]Record, error) {
 
 // Count returns the total number of records matching the query filters.
 func (qb *QueryBuilder) Count() (int, error) {
-	out, err := qb.evaluateAll()
+	raw, err := qb.evaluateRawMatching(false)
 	if err != nil {
 		return 0, err
 	}
-	return len(out), nil
+	return len(raw), nil
 }
 
 // Paginate executes the query and returns the requested 1-based page of results.
@@ -1525,7 +1727,7 @@ func (qb *QueryBuilder) Paginate(page, perPage int) (PageResult, error) {
 	if perPage <= 0 {
 		perPage = 20
 	}
-	all, err := qb.evaluateAll()
+	all, err := qb.evaluateRawMatching(true)
 	if err != nil {
 		return PageResult{}, err
 	}
@@ -1541,7 +1743,17 @@ func (qb *QueryBuilder) Paginate(page, perPage int) (PageResult, error) {
 		if end > total {
 			end = total
 		}
-		items = all[start:end]
+		slice := all[start:end]
+		items = make([]Record, len(slice))
+		if len(qb.selectCols) > 0 {
+			for i, r := range slice {
+				items[i] = projectRecordColumns(r, qb.selectCols, "id")
+			}
+		} else {
+			for i, r := range slice {
+				items[i] = r.Clone()
+			}
+		}
 	} else {
 		items = []Record{}
 	}

@@ -1,6 +1,9 @@
 package vector
 
 import (
+	"bufio"
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -10,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -80,6 +84,19 @@ func (n *hnswNode) effectiveVector() []float32 {
 	return nil
 }
 
+func (n *hnswNode) similarityTo(metric Metric, query []float32) float32 {
+	if n == nil {
+		return 0
+	}
+	if len(n.Vector) > 0 {
+		return ComputeSimilarity(metric, query, n.Vector)
+	}
+	if n.SQ8 != nil {
+		return ComputeSimilaritySQ8(metric, query, n.SQ8)
+	}
+	return 0
+}
+
 type walEntry struct {
 	Op     string  `json:"op"` // "upsert" or "delete"
 	ID     string  `json:"id"`
@@ -103,6 +120,7 @@ type Index struct {
 	tombstones map[string]RecordVersion
 	watermarks map[string]uint64
 	replHub    *VectorReplicationHub
+	bm25       *bm25Index
 }
 
 func normalizeOptions(opts Options) Options {
@@ -132,6 +150,7 @@ func NewMemory(opts Options) *Index {
 		tombstones: make(map[string]RecordVersion),
 		watermarks: make(map[string]uint64),
 		replHub:    newVectorReplicationHub(512),
+		bm25:       newBM25Index(),
 	}
 }
 
@@ -150,6 +169,7 @@ func Open(dir string, opts Options) (*Index, error) {
 		tombstones: make(map[string]RecordVersion),
 		watermarks: make(map[string]uint64),
 		replHub:    newVectorReplicationHub(512),
+		bm25:       newBM25Index(),
 	}
 	if err := idx.loadSnapshotAndWAL(); err != nil {
 		return nil, err
@@ -172,6 +192,173 @@ func Open(dir string, opts Options) (*Index, error) {
 	}
 	idx.walFile = f
 	return idx, nil
+}
+
+const (
+	walBinaryMagic  = byte(0xB1)
+	walOpUpsertBin  = byte(1)
+	walOpDeleteBin  = byte(2)
+	maxWALFrameSize = 8 << 20
+)
+
+var vectorWALBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
+}
+
+func canEncodeBinaryWAL(entry walEntry) bool {
+	if len(entry.ID) > 65535 {
+		return false
+	}
+	if entry.Op == "upsert" {
+		if entry.Record == nil || len(entry.Record.Metadata) > 65535 {
+			return false
+		}
+		for k, v := range entry.Record.Metadata {
+			if len(k) > 65535 || len(v) > 65535 {
+				return false
+			}
+		}
+	}
+	return entry.Op == "upsert" || entry.Op == "delete"
+}
+
+func appendFramedWALEntry(dst *bytes.Buffer, entry walEntry) error {
+	if !canEncodeBinaryWAL(entry) {
+		payload, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		var hdr [8]byte
+		binary.BigEndian.PutUint32(hdr[:4], uint32(len(payload)))
+		binary.BigEndian.PutUint32(hdr[4:8], crc32.ChecksumIEEE(payload))
+		_, _ = dst.Write(hdr[:])
+		_, _ = dst.Write(payload)
+		return nil
+	}
+
+	frameStart := dst.Len()
+	var hdr [8]byte
+	_, _ = dst.Write(hdr[:]) // reserve [len][crc32]
+	payloadStart := dst.Len()
+
+	_ = dst.WriteByte(walBinaryMagic)
+	var scratch [4]byte
+	if entry.Op == "delete" {
+		_ = dst.WriteByte(walOpDeleteBin)
+		binary.BigEndian.PutUint16(scratch[:2], uint16(len(entry.ID)))
+		_, _ = dst.Write(scratch[:2])
+		_, _ = dst.WriteString(entry.ID)
+	} else {
+		rec := entry.Record
+		_ = dst.WriteByte(walOpUpsertBin)
+		binary.BigEndian.PutUint16(scratch[:2], uint16(len(entry.ID)))
+		_, _ = dst.Write(scratch[:2])
+		_, _ = dst.WriteString(entry.ID)
+
+		binary.BigEndian.PutUint32(scratch[:4], uint32(len(rec.Vector)))
+		_, _ = dst.Write(scratch[:4])
+		for _, f := range rec.Vector {
+			binary.LittleEndian.PutUint32(scratch[:4], math.Float32bits(f))
+			_, _ = dst.Write(scratch[:4])
+		}
+
+		binary.BigEndian.PutUint16(scratch[:2], uint16(len(rec.Metadata)))
+		_, _ = dst.Write(scratch[:2])
+		for k, v := range rec.Metadata {
+			binary.BigEndian.PutUint16(scratch[:2], uint16(len(k)))
+			_, _ = dst.Write(scratch[:2])
+			_, _ = dst.WriteString(k)
+			binary.BigEndian.PutUint16(scratch[:2], uint16(len(v)))
+			_, _ = dst.Write(scratch[:2])
+			_, _ = dst.WriteString(v)
+		}
+	}
+
+	raw := dst.Bytes()
+	payload := raw[payloadStart:]
+	binary.BigEndian.PutUint32(raw[frameStart:frameStart+4], uint32(len(payload)))
+	binary.BigEndian.PutUint32(raw[frameStart+4:frameStart+8], crc32.ChecksumIEEE(payload))
+	return nil
+}
+
+func decodeBinaryWALPayload(payload []byte) (walEntry, error) {
+	if len(payload) < 4 || payload[0] != walBinaryMagic {
+		return walEntry{}, ErrCorruptWAL
+	}
+	op := payload[1]
+	idLen := int(binary.BigEndian.Uint16(payload[2:4]))
+	pos := 4
+	if pos+idLen > len(payload) {
+		return walEntry{}, ErrCorruptWAL
+	}
+	id := string(payload[pos : pos+idLen])
+	pos += idLen
+
+	switch op {
+	case walOpDeleteBin:
+		if pos != len(payload) {
+			return walEntry{}, ErrCorruptWAL
+		}
+		return walEntry{Op: "delete", ID: id}, nil
+
+	case walOpUpsertBin:
+		if pos+4 > len(payload) {
+			return walEntry{}, ErrCorruptWAL
+		}
+		dim := int(binary.BigEndian.Uint32(payload[pos : pos+4]))
+		pos += 4
+		if dim <= 0 || dim > (maxWALFrameSize/4) || pos+dim*4+2 > len(payload) {
+			return walEntry{}, ErrCorruptWAL
+		}
+		vec := make([]float32, dim)
+		for i := 0; i < dim; i++ {
+			vec[i] = math.Float32frombits(binary.LittleEndian.Uint32(payload[pos : pos+4]))
+			pos += 4
+		}
+		metaCount := int(binary.BigEndian.Uint16(payload[pos : pos+2]))
+		pos += 2
+		var meta map[string]string
+		if metaCount > 0 {
+			meta = make(map[string]string, metaCount)
+			for i := 0; i < metaCount; i++ {
+				if pos+2 > len(payload) {
+					return walEntry{}, ErrCorruptWAL
+				}
+				kLen := int(binary.BigEndian.Uint16(payload[pos : pos+2]))
+				pos += 2
+				if pos+kLen+2 > len(payload) {
+					return walEntry{}, ErrCorruptWAL
+				}
+				k := string(payload[pos : pos+kLen])
+				pos += kLen
+				vLen := int(binary.BigEndian.Uint16(payload[pos : pos+2]))
+				pos += 2
+				if pos+vLen > len(payload) {
+					return walEntry{}, ErrCorruptWAL
+				}
+				v := string(payload[pos : pos+vLen])
+				pos += vLen
+				meta[k] = v
+			}
+		}
+		if pos != len(payload) {
+			return walEntry{}, ErrCorruptWAL
+		}
+		return walEntry{
+			Op: "upsert",
+			ID: id,
+			Record: &Record{
+				ID:       id,
+				Vector:   vec,
+				Metadata: meta,
+			},
+		}, nil
+
+	default:
+		return walEntry{}, ErrCorruptWAL
+	}
 }
 
 func (idx *Index) loadSnapshotAndWAL() error {
@@ -201,25 +388,32 @@ func (idx *Index) loadSnapshotAndWAL() error {
 		return err
 	}
 	fileSize := stat.Size()
+	br := bufio.NewReaderSize(f, 64*1024)
 	var offset int64
-	hdr := make([]byte, 8)
+	var hdr [8]byte
+	var payloadBuf []byte
+
 	for offset < fileSize {
-		if _, err := io.ReadFull(f, hdr); err != nil {
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
 			_ = f.Truncate(offset)
 			return nil
 		}
 		length := binary.BigEndian.Uint32(hdr[:4])
 		expectedCRC := binary.BigEndian.Uint32(hdr[4:8])
-		if length == 0 || length > 8<<20 {
+		if length == 0 || length > maxWALFrameSize {
 			return ErrCorruptWAL
 		}
-		payload := make([]byte, length)
-		n, err := io.ReadFull(f, payload)
+		if cap(payloadBuf) < int(length) {
+			payloadBuf = make([]byte, length)
+		} else {
+			payloadBuf = payloadBuf[:length]
+		}
+		n, err := io.ReadFull(br, payloadBuf)
 		if err != nil || uint32(n) < length {
 			_ = f.Truncate(offset)
 			return nil
 		}
-		if crc32.ChecksumIEEE(payload) != expectedCRC {
+		if crc32.ChecksumIEEE(payloadBuf) != expectedCRC {
 			if offset+8+int64(length) < fileSize {
 				return ErrCorruptWAL
 			}
@@ -227,7 +421,12 @@ func (idx *Index) loadSnapshotAndWAL() error {
 			return nil
 		}
 		var entry walEntry
-		if err := json.Unmarshal(payload, &entry); err != nil {
+		if payloadBuf[0] == walBinaryMagic {
+			entry, err = decodeBinaryWALPayload(payloadBuf)
+			if err != nil {
+				return ErrCorruptWAL
+			}
+		} else if err := json.Unmarshal(payloadBuf, &entry); err != nil {
 			return ErrCorruptWAL
 		}
 		switch entry.Op {
@@ -247,16 +446,17 @@ func (idx *Index) appendWAL(entry walEntry) error {
 	if idx.walFile == nil {
 		return nil
 	}
-	payload, err := json.Marshal(entry)
-	if err != nil {
+	buf := vectorWALBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 1<<20 {
+			vectorWALBufPool.Put(buf)
+		}
+	}()
+	if err := appendFramedWALEntry(buf, entry); err != nil {
 		return err
 	}
-	crc := crc32.ChecksumIEEE(payload)
-	frame := make([]byte, 8+len(payload))
-	binary.BigEndian.PutUint32(frame[:4], uint32(len(payload)))
-	binary.BigEndian.PutUint32(frame[4:8], crc)
-	copy(frame[8:], payload)
-	if _, err := idx.walFile.Write(frame); err != nil {
+	if _, err := idx.walFile.Write(buf.Bytes()); err != nil {
 		return err
 	}
 	return idx.walFile.Sync()
@@ -336,6 +536,111 @@ func (idx *Index) Upsert(rec Record) error {
 	return nil
 }
 
+// UpsertBatch inserts or updates multiple Records atomically under a single WAL write and fsync.
+func (idx *Index) UpsertBatch(records []Record) error {
+	if len(records) == 0 {
+		return nil
+	}
+
+	cleaned := make([]Record, len(records))
+	batchDim := 0
+	for i, rec := range records {
+		id := strings.TrimSpace(rec.ID)
+		if id == "" {
+			return ErrEmptyRecordID
+		}
+		if len(rec.Vector) == 0 {
+			return ErrInvalidDimension
+		}
+		if batchDim == 0 {
+			batchDim = len(rec.Vector)
+		} else if len(rec.Vector) != batchDim {
+			return ErrInvalidDimension
+		}
+		rec.ID = id
+		cleaned[i] = rec
+	}
+
+	idx.mu.Lock()
+	if idx.closed {
+		idx.mu.Unlock()
+		return ErrIndexClosed
+	}
+	if idx.opts.Dimension > 0 && batchDim != idx.opts.Dimension {
+		idx.mu.Unlock()
+		return ErrInvalidDimension
+	}
+
+	if idx.walFile != nil {
+		buf := vectorWALBufPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		for i := range cleaned {
+			if err := appendFramedWALEntry(buf, walEntry{Op: "upsert", ID: cleaned[i].ID, Record: &cleaned[i]}); err != nil {
+				idx.mu.Unlock()
+				return err
+			}
+		}
+		_, writeErr := idx.walFile.Write(buf.Bytes())
+		if buf.Cap() <= 1<<20 {
+			vectorWALBufPool.Put(buf)
+		}
+		if writeErr != nil {
+			idx.mu.Unlock()
+			return writeErr
+		}
+		if syncErr := idx.walFile.Sync(); syncErr != nil {
+			idx.mu.Unlock()
+			return syncErr
+		}
+	}
+
+	now := time.Now().UnixNano()
+	hub := idx.replHub
+	var deltas []VectorReplicationDelta
+	if hub != nil {
+		deltas = make([]VectorReplicationDelta, 0, len(cleaned))
+	}
+
+	for _, rec := range cleaned {
+		if err := idx.insertInMemory(rec); err != nil {
+			idx.mu.Unlock()
+			return err
+		}
+		idx.seq++
+		shard := ShardForID(rec.ID, idx.shardCfg.TotalShards)
+		idx.versions[rec.ID] = RecordVersion{
+			Clock:             idx.seq,
+			UpdatedAtUnixNano: now,
+			OriginNodeID:      idx.nodeID,
+			Shard:             shard,
+		}
+		delete(idx.tombstones, rec.ID)
+		idx.watermarks[idx.nodeID] = idx.seq
+		if hub != nil {
+			recCopy := cloneRecord(rec)
+			d := VectorReplicationDelta{
+				OriginNodeID:      idx.nodeID,
+				Seq:               idx.seq,
+				Op:                "upsert",
+				ID:                rec.ID,
+				Record:            &recCopy,
+				Shard:             shard,
+				UpdatedAtUnixNano: now,
+			}
+			d.Checksum = ComputeVectorDeltaChecksum(d)
+			deltas = append(deltas, d)
+		}
+	}
+	idx.mu.Unlock()
+
+	if hub != nil {
+		for _, d := range deltas {
+			hub.publish(context.Background(), d)
+		}
+	}
+	return nil
+}
+
 // Get returns a cloned Record by ID if present.
 func (idx *Index) Get(id string) (Record, bool) {
 	idx.mu.RLock()
@@ -397,8 +702,7 @@ func (idx *Index) insertInMemory(rec Record) error {
 	}
 
 	currID := idx.entryID
-	currVec := idx.nodes[currID].effectiveVector()
-	currSim := ComputeSimilarity(idx.opts.Metric, vecCopy, currVec)
+	currSim := idx.nodes[currID].similarityTo(idx.opts.Metric, vecCopy)
 
 	// Greedy descent from top layer down to lvl+1
 	for l := idx.maxLayer; l > lvl; l-- {
@@ -414,7 +718,7 @@ func (idx *Index) insertInMemory(rec Record) error {
 				if nb == nil {
 					continue
 				}
-				sim := ComputeSimilarity(idx.opts.Metric, vecCopy, nb.effectiveVector())
+				sim := nb.similarityTo(idx.opts.Metric, vecCopy)
 				if sim > currSim {
 					currSim = sim
 					currID = nbID
@@ -478,20 +782,36 @@ func (idx *Index) searchLayerLocked(query []float32, entryID string, ef int, lay
 	if entryNode == nil {
 		return nil
 	}
-	startSim := ComputeSimilarity(idx.opts.Metric, query, entryNode.effectiveVector())
+	startSim := entryNode.similarityTo(idx.opts.Metric, query)
 	visited[entryID] = true
 	startHit := Hit{ID: entryID, Score: startSim, Metadata: entryNode.Metadata}
 	frontier = append(frontier, startHit)
 	results = append(results, startHit)
 
+	cmpHitDesc := func(a, b Hit) int {
+		if a.Score != b.Score {
+			if a.Score > b.Score {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.ID, b.ID)
+	}
+
 	for len(frontier) > 0 {
-		// Pop highest similarity from frontier
-		sort.Slice(frontier, func(i, j int) bool { return frontier[i].Score > frontier[j].Score })
-		curr := frontier[0]
-		frontier = frontier[1:]
+		// Pop highest similarity from frontier without reflect.Swapper allocations
+		bestIdx := 0
+		for i := 1; i < len(frontier); i++ {
+			if frontier[i].Score > frontier[bestIdx].Score {
+				bestIdx = i
+			}
+		}
+		curr := frontier[bestIdx]
+		frontier[bestIdx] = frontier[len(frontier)-1]
+		frontier = frontier[:len(frontier)-1]
 
 		if len(results) >= ef {
-			sort.Slice(results, func(i, j int) bool { return results[i].Score > results[j].Score })
+			slices.SortFunc(results, cmpHitDesc)
 			if curr.Score < results[ef-1].Score {
 				break
 			}
@@ -510,19 +830,14 @@ func (idx *Index) searchLayerLocked(query []float32, entryID string, ef int, lay
 			if nb == nil {
 				continue
 			}
-			sim := ComputeSimilarity(idx.opts.Metric, query, nb.effectiveVector())
+			sim := nb.similarityTo(idx.opts.Metric, query)
 			h := Hit{ID: nbID, Score: sim, Metadata: nb.Metadata}
 			frontier = append(frontier, h)
 			results = append(results, h)
 		}
 	}
 
-	sort.Slice(results, func(i, j int) bool {
-		if results[i].Score != results[j].Score {
-			return results[i].Score > results[j].Score
-		}
-		return results[i].ID < results[j].ID
-	})
+	slices.SortFunc(results, cmpHitDesc)
 	if len(results) > ef {
 		results = results[:ef]
 	}
@@ -581,6 +896,9 @@ func (idx *Index) Delete(id string) error {
 
 func (idx *Index) deleteInMemory(id string) {
 	delete(idx.nodes, id)
+	if idx.bm25 != nil {
+		idx.bm25.removeDoc(id)
+	}
 	for _, n := range idx.nodes {
 		for l := range n.Links {
 			filtered := n.Links[l][:0]
@@ -627,7 +945,7 @@ func (idx *Index) Search(req SearchRequest) ([]Hit, error) {
 	var candidates []Hit
 	if !req.Exact && len(req.Filter) == 0 && len(idx.nodes) > idx.opts.EfSearch*2 && idx.entryID != "" {
 		currID := idx.entryID
-		currSim := ComputeSimilarity(idx.opts.Metric, req.Vector, idx.nodes[currID].effectiveVector())
+		currSim := idx.nodes[currID].similarityTo(idx.opts.Metric, req.Vector)
 		for l := idx.maxLayer; l > 0; l-- {
 			changed := true
 			for changed {
@@ -641,7 +959,7 @@ func (idx *Index) Search(req SearchRequest) ([]Hit, error) {
 					if nb == nil {
 						continue
 					}
-					sim := ComputeSimilarity(idx.opts.Metric, req.Vector, nb.effectiveVector())
+					sim := nb.similarityTo(idx.opts.Metric, req.Vector)
 					if sim > currSim {
 						currSim = sim
 						currID = nbID
@@ -658,7 +976,7 @@ func (idx *Index) Search(req SearchRequest) ([]Hit, error) {
 			if !matchesFilter(node.Metadata, req.Filter) {
 				continue
 			}
-			sim := ComputeSimilarity(idx.opts.Metric, req.Vector, node.effectiveVector())
+			sim := node.similarityTo(idx.opts.Metric, req.Vector)
 			if req.MinScore != 0 && sim < req.MinScore {
 				continue
 			}

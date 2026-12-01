@@ -758,11 +758,14 @@ type Monitor struct {
 	SLOs        *SLOTracker
 	Profiler    *DiagnosticProfiler
 
-	cfg            Config
-	exportCh       chan TelemetryBatch
-	exportedTotal  atomic.Int64
-	exportErrors   atomic.Int64
-	exportDropped  atomic.Int64
+	cfg                  Config
+	exportCh             chan TelemetryBatch
+	exportedTotal        atomic.Int64
+	exportErrors         atomic.Int64
+	exportDropped        atomic.Int64
+	exportDroppedCounter atomic.Pointer[Counter]
+	exportErrorsCounter  atomic.Pointer[Counter]
+	exportBatchesCounter atomic.Pointer[Counter]
 
 	lifecycleMu sync.Mutex
 	started     bool
@@ -893,7 +896,12 @@ func (m *Monitor) EnqueueExport(batch TelemetryBatch) bool {
 		return true
 	default:
 		m.exportDropped.Add(1)
-		m.Metrics.Counter("monitor_export_dropped_total").Inc()
+		c := m.exportDroppedCounter.Load()
+		if c == nil {
+			c = m.Metrics.Counter("monitor_export_dropped_total")
+			m.exportDroppedCounter.Store(c)
+		}
+		c.Inc()
 		return false
 	}
 }
@@ -925,11 +933,21 @@ func (m *Monitor) flushBatch(ctx context.Context, batch TelemetryBatch) error {
 	cancel()
 	if err != nil {
 		m.exportErrors.Add(1)
-		m.Metrics.Counter("monitor_export_errors_total").Inc()
+		c := m.exportErrorsCounter.Load()
+		if c == nil {
+			c = m.Metrics.Counter("monitor_export_errors_total")
+			m.exportErrorsCounter.Store(c)
+		}
+		c.Inc()
 		return err
 	}
 	m.exportedTotal.Add(1)
-	m.Metrics.Counter("monitor_exported_batches_total").Inc()
+	c := m.exportBatchesCounter.Load()
+	if c == nil {
+		c = m.Metrics.Counter("monitor_exported_batches_total")
+		m.exportBatchesCounter.Store(c)
+	}
+	c.Inc()
 	return nil
 }
 
@@ -1039,6 +1057,97 @@ func (r *apmResponseRecorder) Unwrap() http.ResponseWriter {
 	return r.ResponseWriter
 }
 
+var apmRecorderPool = sync.Pool{
+	New: func() any {
+		return &apmResponseRecorder{}
+	},
+}
+
+func httpStatusClassString(code int) string {
+	switch code / 100 {
+	case 1:
+		return "1xx"
+	case 2:
+		return "2xx"
+	case 3:
+		return "3xx"
+	case 4:
+		return "4xx"
+	case 5:
+		return "5xx"
+	default:
+		return strconv.Itoa(code/100) + "xx"
+	}
+}
+
+func httpStatusCodeString(code int) string {
+	switch code {
+	case 200:
+		return "200"
+	case 201:
+		return "201"
+	case 202:
+		return "202"
+	case 204:
+		return "204"
+	case 301:
+		return "301"
+	case 302:
+		return "302"
+	case 304:
+		return "304"
+	case 400:
+		return "400"
+	case 401:
+		return "401"
+	case 403:
+		return "403"
+	case 404:
+		return "404"
+	case 409:
+		return "409"
+	case 422:
+		return "422"
+	case 429:
+		return "429"
+	case 500:
+		return "500"
+	case 502:
+		return "502"
+	case 503:
+		return "503"
+	case 504:
+		return "504"
+	default:
+		return strconv.Itoa(code)
+	}
+}
+
+func isValidCorrIDMon(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\r', '\n', '\t', ' ':
+			return false
+		}
+	}
+	return true
+}
+
+func firstHeaderMon(h http.Header, k1, k2 string) string {
+	if v := h[k1]; len(v) > 0 {
+		return v[0]
+	}
+	if k2 != "" {
+		if v := h[k2]; len(v) > 0 {
+			return v[0]
+		}
+	}
+	return ""
+}
+
 // HTTPMiddleware instruments HTTP requests with W3C trace propagation, correlation IDs,
 // normalized route labels, latency histograms, status class counters, concurrency gauges, and SLO tracking.
 func (m *Monitor) HTTPMiddleware(opts ...HTTPMiddlewareOptions) func(http.Handler) http.Handler {
@@ -1046,6 +1155,29 @@ func (m *Monitor) HTTPMiddleware(opts ...HTTPMiddlewareOptions) func(http.Handle
 	if len(opts) > 0 {
 		o = opts[0]
 	}
+	type opNameKey struct {
+		method string
+		route  string
+	}
+	var inFlightGauge atomic.Pointer[Gauge]
+	var respBytesCounter atomic.Pointer[Counter]
+	var opNameCache sync.Map // opNameKey -> opName string
+	var opNameCount atomic.Int64
+
+	buildOpName := func(method, route string) string {
+		key := opNameKey{method: method, route: route}
+		if cached, ok := opNameCache.Load(key); ok {
+			return cached.(string)
+		}
+		op := method + " " + route
+		if opNameCount.Load() < 4096 {
+			if _, loaded := opNameCache.LoadOrStore(key, op); !loaded {
+				opNameCount.Add(1)
+			}
+		}
+		return op
+	}
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
@@ -1056,61 +1188,109 @@ func (m *Monitor) HTTPMiddleware(opts ...HTTPMiddlewareOptions) func(http.Handle
 				}
 			}
 
-			corrID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
-			if corrID == "" || len(corrID) > 64 || strings.ContainsAny(corrID, "\r\n\t ") {
-				corrID = NewTraceID()
-			}
-			ctx := WithCorrelationID(r.Context(), corrID)
+			rCtx := r.Context()
+			wHdr := w.Header()
 
-			if incomingTC, ok := ParseTraceparent(r.Header.Get("traceparent")); ok {
-				ctx = WithTraceContext(ctx, incomingTC)
+			corrID := CorrelationIDFromContext(rCtx)
+			if !isValidCorrIDMon(corrID) {
+				corrID = strings.TrimSpace(firstHeaderMon(r.Header, "X-Request-Id", "X-Request-ID"))
+				if !isValidCorrIDMon(corrID) {
+					corrID = strings.TrimSpace(firstHeaderMon(wHdr, "X-Request-Id", "X-Request-ID"))
+				}
 			}
 
-			ctx, span := m.Tracer.StartSpan(ctx, r.Method+" "+route, SpanKindServer, map[string]string{
-				"http.method": r.Method,
-				"http.route":  route,
-			})
+			var incomingTC TraceContext
+			var hasIncomingTC bool
+			if rawTP := firstHeaderMon(r.Header, "Traceparent", "traceparent"); rawTP != "" {
+				if tid, psid, fl, samp, ok := parseIncomingTraceparentFields(rawTP); ok {
+					incomingTC = TraceContext{TraceID: tid, SpanID: psid, Flags: fl, Sampled: samp}
+					hasIncomingTC = true
+				}
+			} else if existingTC, ok := TraceContextFromContext(rCtx); ok {
+				incomingTC, hasIncomingTC = existingTC, true
+			} else if upstreamTP := firstHeaderMon(wHdr, "Traceparent", "traceparent"); upstreamTP != "" {
+				if tid, psid, fl, samp, ok := parseIncomingTraceparentFields(upstreamTP); ok {
+					incomingTC = TraceContext{TraceID: tid, SpanID: psid, Flags: fl, Sampled: samp}
+					hasIncomingTC = true
+				}
+			}
+
+			if !isValidCorrIDMon(corrID) {
+				if hasIncomingTC {
+					corrID = incomingTC.TraceID
+				} else {
+					corrID = NewTraceID()
+				}
+			}
+
+			ctx, span := m.Tracer.startSpanFast2(
+				rCtx,
+				corrID,
+				incomingTC,
+				hasIncomingTC,
+				buildOpName(r.Method, route),
+				SpanKindServer,
+				"http.method", r.Method,
+				"http.route", route,
+			)
 			tc := span.TraceContext()
-			w.Header().Set("X-Request-ID", corrID)
-			w.Header().Set("traceparent", tc.Traceparent())
+			var hdrSlots [2]string
+			hdrSlots[0] = corrID
+			hdrSlots[1] = tc.Traceparent()
+			wHdr["X-Request-Id"] = hdrSlots[0:1:1]
+			wHdr["Traceparent"] = hdrSlots[1:2:2]
 
-			m.Metrics.Gauge("http_in_flight_requests").Inc()
-			defer m.Metrics.Gauge("http_in_flight_requests").Dec()
+			ifg := inFlightGauge.Load()
+			if ifg == nil {
+				ifg = m.Metrics.Gauge("http_in_flight_requests")
+				inFlightGauge.Store(ifg)
+			}
+			ifg.Inc()
+			defer ifg.Dec()
 
-			rec := &apmResponseRecorder{ResponseWriter: w, status: http.StatusOK}
+			rec := apmRecorderPool.Get().(*apmResponseRecorder)
+			rec.ResponseWriter = w
+			rec.status = http.StatusOK
+			rec.bytes = 0
+
 			next.ServeHTTP(rec, r.WithContext(ctx))
 
+			status := rec.status
+			writtenBytes := rec.bytes
+			rec.ResponseWriter = nil
+			apmRecorderPool.Put(rec)
+
 			durMs := float64(time.Since(start).Microseconds()) / 1000.0
-			statusClass := strconv.Itoa(rec.status/100) + "xx"
+			statusClass := httpStatusClassString(status)
 
-			span.SetAttribute("http.status_code", strconv.Itoa(rec.status))
-			if rec.status >= 500 {
-				span.RecordError(fmt.Errorf("http %d", rec.status), "http_5xx")
+			if span.tc.Sampled {
+				span.setTrustedHTTPStatusCode(httpStatusCodeString(status))
 			}
-			span.End()
+			if status >= 500 {
+				span.RecordError(errors.New("http "+httpStatusCodeString(status)), "http_5xx")
+			}
+			span.endDiscard()
 
-			m.Metrics.Counter("http_requests_total", Labels{
-				"method":       r.Method,
-				"route":        route,
-				"status_class": statusClass,
-			}).Inc()
-			m.Metrics.Counter("http_response_bytes_total").Add(int64(rec.bytes))
-			m.Metrics.Histogram("http_request_duration_ms", Labels{
-				"method": r.Method,
-				"route":  route,
-			}).Observe(durMs)
+			m.Metrics.Counter3("http_requests_total", "method", r.Method, "route", route, "status_class", statusClass).Inc()
+			rbc := respBytesCounter.Load()
+			if rbc == nil {
+				rbc = m.Metrics.Counter("http_response_bytes_total")
+				respBytesCounter.Store(rbc)
+			}
+			rbc.Add(int64(writtenBytes))
+			m.Metrics.Histogram2("http_request_duration_ms", "method", r.Method, "route", route).Observe(durMs)
 			if m.TimeSeries != nil {
-				m.TimeSeries.RecordNow("http_request_duration_ms", durMs, Labels{"method": r.Method, "route": route})
+				m.TimeSeries.Record2("http_request_duration_ms", time.Now().UTC().UnixMilli(), durMs, "method", r.Method, "route", route)
 			}
 
-			if rec.status >= 500 {
-				m.Metrics.Counter("http_errors_total", Labels{"class": "5xx", "route": route}).Inc()
-			} else if rec.status >= 400 {
-				m.Metrics.Counter("http_errors_total", Labels{"class": "4xx", "route": route}).Inc()
+			if status >= 500 {
+				m.Metrics.Counter2("http_errors_total", "class", "5xx", "route", route).Inc()
+			} else if status >= 400 {
+				m.Metrics.Counter2("http_errors_total", "class", "4xx", "route", route).Inc()
 			}
 
 			if o.SLOName != "" {
-				m.SLOs.RecordEvent(o.SLOName, rec.status < 500, durMs)
+				m.SLOs.RecordEvent(o.SLOName, status < 500, durMs)
 			}
 		})
 	}
@@ -1120,12 +1300,17 @@ func (m *Monitor) HTTPMiddleware(opts ...HTTPMiddlewareOptions) func(http.Handle
 // duration histogram, concurrency gauge, and error counter.
 func (m *Monitor) TrackOperation(ctx context.Context, category, name string, fn func(context.Context) error) error {
 	start := time.Now()
-	ctx, span := m.Tracer.StartSpan(ctx, category+"."+name, SpanKindInternal, map[string]string{
-		"operation.category": category,
-		"operation.name":     name,
-	})
-	m.Metrics.Gauge("operation_in_flight", Labels{"category": category}).Inc()
-	defer m.Metrics.Gauge("operation_in_flight", Labels{"category": category}).Dec()
+	parentTC, hasParent := TraceContextFromContext(ctx)
+	corrID := CorrelationIDFromContext(ctx)
+	ctx, span := m.Tracer.startSpanFast2(
+		ctx, corrID, parentTC, hasParent,
+		category+"."+name, SpanKindInternal,
+		"operation.category", category,
+		"operation.name", name,
+	)
+	g := m.Metrics.Gauge1("operation_in_flight", "category", category)
+	g.Inc()
+	defer g.Dec()
 
 	err := fn(ctx)
 	durMs := float64(time.Since(start).Microseconds()) / 1000.0
@@ -1133,26 +1318,16 @@ func (m *Monitor) TrackOperation(ctx context.Context, category, name string, fn 
 	status := "ok"
 	if err != nil {
 		status = "error"
-		span.RecordError(err, classifyError(err))
-		m.Metrics.Counter("operation_errors_total", Labels{
-			"category": category,
-			"name":     name,
-			"class":    classifyError(err),
-		}).Inc()
+		errClass := classifyError(err)
+		span.RecordError(err, errClass)
+		m.Metrics.Counter3("operation_errors_total", "category", category, "name", name, "class", errClass).Inc()
 	}
 	span.End()
 
-	m.Metrics.Counter("operations_total", Labels{
-		"category": category,
-		"name":     name,
-		"status":   status,
-	}).Inc()
-	m.Metrics.Histogram("operation_duration_ms", Labels{
-		"category": category,
-		"name":     name,
-	}).Observe(durMs)
+	m.Metrics.Counter3("operations_total", "category", category, "name", name, "status", status).Inc()
+	m.Metrics.Histogram2("operation_duration_ms", "category", category, "name", name).Observe(durMs)
 	if m.TimeSeries != nil {
-		m.TimeSeries.RecordNow("operation_duration_ms", durMs, Labels{"category": category, "name": name})
+		m.TimeSeries.Record2("operation_duration_ms", time.Now().UTC().UnixMilli(), durMs, "category", category, "name", name)
 	}
 	return err
 }
@@ -1160,12 +1335,17 @@ func (m *Monitor) TrackOperation(ctx context.Context, category, name string, fn 
 // TrackJob instruments a background queue worker job execution.
 func (m *Monitor) TrackJob(ctx context.Context, queueName, jobType string, fn func(context.Context) error) error {
 	start := time.Now()
-	ctx, span := m.Tracer.StartSpan(ctx, "job."+queueName+"."+jobType, SpanKindConsumer, map[string]string{
-		"job.queue": queueName,
-		"job.type":  jobType,
-	})
-	m.Metrics.Gauge("jobs_in_flight", Labels{"queue": queueName}).Inc()
-	defer m.Metrics.Gauge("jobs_in_flight", Labels{"queue": queueName}).Dec()
+	parentTC, hasParent := TraceContextFromContext(ctx)
+	corrID := CorrelationIDFromContext(ctx)
+	ctx, span := m.Tracer.startSpanFast2(
+		ctx, corrID, parentTC, hasParent,
+		"job."+queueName+"."+jobType, SpanKindConsumer,
+		"job.queue", queueName,
+		"job.type", jobType,
+	)
+	g := m.Metrics.Gauge1("jobs_in_flight", "queue", queueName)
+	g.Inc()
+	defer g.Dec()
 
 	err := fn(ctx)
 	durMs := float64(time.Since(start).Microseconds()) / 1000.0
@@ -1177,17 +1357,10 @@ func (m *Monitor) TrackJob(ctx context.Context, queueName, jobType string, fn fu
 	}
 	span.End()
 
-	m.Metrics.Counter("jobs_processed_total", Labels{
-		"queue":  queueName,
-		"type":   jobType,
-		"status": status,
-	}).Inc()
-	m.Metrics.Histogram("job_duration_ms", Labels{
-		"queue": queueName,
-		"type":  jobType,
-	}).Observe(durMs)
+	m.Metrics.Counter3("jobs_processed_total", "queue", queueName, "type", jobType, "status", status).Inc()
+	m.Metrics.Histogram2("job_duration_ms", "queue", queueName, "type", jobType).Observe(durMs)
 	if m.TimeSeries != nil {
-		m.TimeSeries.RecordNow("job_duration_ms", durMs, Labels{"queue": queueName, "type": jobType})
+		m.TimeSeries.Record2("job_duration_ms", time.Now().UTC().UnixMilli(), durMs, "queue", queueName, "type", jobType)
 	}
 	return err
 }

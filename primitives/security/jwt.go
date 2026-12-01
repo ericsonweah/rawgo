@@ -198,7 +198,8 @@ type JWTKey struct {
 	Secret     []byte
 	PrivateKey crypto.PrivateKey
 	PublicKey  crypto.PublicKey
-	headerB64  string // pre-encoded JWS header for fast-path signing
+	headerB64  string       // pre-encoded JWS header for fast-path signing
+	fastHS256  *fastHMACKey // precomputed RFC 2104 key schedule for AlgHS256
 }
 
 // NewHMACKey creates a symmetric HMAC key (HS256, HS384, or HS512).
@@ -217,6 +218,10 @@ func NewHMACKey(kid string, alg JWTAlgorithm, secret []byte) (JWTKey, error) {
 		KID:    strings.TrimSpace(kid),
 		Alg:    alg,
 		Secret: cp,
+	}
+	if alg == AlgHS256 {
+		fk := newFastHMACKey(cp)
+		k.fastHS256 = &fk
 	}
 	k.headerB64 = encodeHeaderB64(JWTHeader{Alg: string(alg), Typ: "JWT", KID: k.KID})
 	return k, nil
@@ -304,6 +309,10 @@ func (k JWTKey) signRaw(signingInput []byte) ([]byte, error) {
 		if len(k.Secret) == 0 {
 			return nil, ErrUnsupportedAlgorithm
 		}
+		if k.fastHS256 != nil {
+			sum := k.fastHS256.sumBytes(signingInput)
+			return sum[:], nil
+		}
 		mac := hmac.New(sha256.New, k.Secret)
 		mac.Write(signingInput)
 		var sum [32]byte
@@ -385,6 +394,10 @@ func (k JWTKey) verifyRaw(signingInput, sig []byte) bool {
 	case AlgHS256:
 		if len(k.Secret) == 0 || len(sig) != 32 {
 			return false
+		}
+		if k.fastHS256 != nil {
+			expected := k.fastHS256.sumBytes(signingInput)
+			return subtle.ConstantTimeCompare(sig, expected[:]) == 1
 		}
 		mac := hmac.New(sha256.New, k.Secret)
 		mac.Write(signingInput)
@@ -769,8 +782,8 @@ type VerifyOptions struct {
 	RequiredRoles     []string
 	MaxTokenAge       time.Duration
 	AllowedAlgorithms []JWTAlgorithm
-	ExpectedJKT       string           // Optional RFC 9449 DPoP / cnf.jkt thumbprint binding
-	PayloadCipher     *AESCipher       // Optional cipher to decrypt JWT+AEAD sealed claims
+	ExpectedJKT       string     // Optional RFC 9449 DPoP / cnf.jkt thumbprint binding
+	PayloadCipher     *AESCipher // Optional cipher to decrypt JWT+AEAD sealed claims
 	RevocationChecker func(*RegisteredClaims) error
 }
 
@@ -792,6 +805,34 @@ func signJWTWithCipher[T any](claims T, key JWTKey, cipher *AESCipher) (string, 
 	payloadJSON, err := json.Marshal(claims)
 	if err != nil {
 		return "", fmt.Errorf("security: marshal JWT claims: %w", err)
+	}
+
+	if cipher == nil && key.Alg == AlgHS256 && len(key.Secret) > 0 {
+		hdrB64 := key.headerB64
+		if hdrB64 == "" {
+			hdrB64 = encodeHeaderB64(JWTHeader{
+				Alg: string(key.Alg),
+				Typ: "JWT",
+				KID: key.KID,
+			})
+		}
+		pLen := base64.RawURLEncoding.EncodedLen(len(payloadJSON))
+		sigInLen := len(hdrB64) + 1 + pLen
+		const sigLen = 43
+		buf := make([]byte, sigInLen+1+sigLen)
+		copy(buf, hdrB64)
+		buf[len(hdrB64)] = '.'
+		base64.RawURLEncoding.Encode(buf[len(hdrB64)+1:sigInLen], payloadJSON)
+		buf[sigInLen] = '.'
+		var sum [32]byte
+		if key.fastHS256 != nil {
+			sum = key.fastHS256.sumBytes(buf[:sigInLen])
+		} else {
+			fk := newFastHMACKey(key.Secret)
+			sum = fk.sumBytes(buf[:sigInLen])
+		}
+		base64.RawURLEncoding.Encode(buf[sigInLen+1:], sum[:])
+		return string(buf), nil
 	}
 
 	var hdrB64 string
@@ -881,7 +922,7 @@ func VerifyJWT[T any](token string, ring *KeyRing, opts VerifyOptions) (*T, JWTH
 			return nil, zeroHdr, ErrInvalidToken
 		}
 	}
-	signingInput := []byte(token[:dot2])
+	signingInputStr := token[:dot2]
 
 	var hdr JWTHeader
 	verified := false
@@ -893,10 +934,15 @@ func VerifyJWT[T any](token string, ring *KeyRing, opts VerifyOptions) (*T, JWTH
 			ring.mu.RUnlock()
 			return nil, hdr, ErrUnsupportedAlgorithm
 		}
-		verified = fastKey.verifyRaw(signingInput, sig)
+		if fastKey.Alg == AlgHS256 && fastKey.fastHS256 != nil {
+			verified = fastKey.fastHS256.verifyString(signingInputStr, sig)
+		} else {
+			verified = fastKey.verifyRaw([]byte(signingInputStr), sig)
+		}
 		ring.mu.RUnlock()
 	} else {
 		ring.mu.RUnlock()
+		signingInput := []byte(signingInputStr)
 		hdrJSON, err := base64.RawURLEncoding.DecodeString(hdrB64)
 		if err != nil {
 			return nil, zeroHdr, ErrInvalidToken
@@ -1125,13 +1171,13 @@ type refreshFamilyState struct {
 
 // JWTStats reports live operational metrics from JWTManager.
 type JWTStats struct {
-	IssuedPairs       uint64
-	RefreshedPairs    uint64
-	VerifiedTokens    uint64
-	RejectedTokens    uint64
-	RevokedJTIs       int
-	RevokedFamilies   int
-	ReuseDetections   uint64
+	IssuedPairs     uint64
+	RefreshedPairs  uint64
+	VerifiedTokens  uint64
+	RejectedTokens  uint64
+	RevokedJTIs     int
+	RevokedFamilies int
+	ReuseDetections uint64
 }
 
 // JWTManager coordinates JWT signing, KeyRing rotation, Access+Refresh token pair issuance,
@@ -1583,12 +1629,12 @@ func WithJWTClaims(ctx context.Context, rc *RegisteredClaims) context.Context {
 
 // JWTMiddlewareOptions configures HTTP request JWT extraction and validation.
 type JWTMiddlewareOptions struct {
-	CookieName      string // Optional fallback cookie name (e.g., "rawgo_access_token")
-	QueryParam      string // Optional fallback query parameter (e.g., "access_token" for WebSockets/SSE)
-	RequiredScopes  []string
-	RequiredRoles   []string
-	Optional        bool // If true, unauthenticated requests proceed without a Principal
-	ErrorHandler    func(w http.ResponseWriter, r *http.Request, err error)
+	CookieName     string // Optional fallback cookie name (e.g., "rawgo_access_token")
+	QueryParam     string // Optional fallback query parameter (e.g., "access_token" for WebSockets/SSE)
+	RequiredScopes []string
+	RequiredRoles  []string
+	Optional       bool // If true, unauthenticated requests proceed without a Principal
+	ErrorHandler   func(w http.ResponseWriter, r *http.Request, err error)
 }
 
 // AuthMiddleware returns an http.Handler middleware that extracts a Bearer JWT (or configured cookie/query token),

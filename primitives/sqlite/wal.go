@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 )
 
 // SQLite3 Write-Ahead Log (WAL) format constants.
@@ -300,22 +301,94 @@ type walManager struct {
 	file               *os.File
 	hasHeader          bool
 	hdr                WALHeader
-	pageFrames         map[uint32][]uint32 // pageNo -> sorted committed frame numbers (1-based)
-	framePageNos       []uint32            // index f-1 -> pageNo for committed frames 1..maxCommittedFrame
-	maxCommittedFrame  uint32
+	pageFrames         map[uint32][]uint32 // pageNo -> sorted frame numbers (1-based)
+	framePageNos       []uint32            // index f-1 -> pageNo for frames 1..stagedMaxFrame
+	maxCommittedFrame  uint32              // durable watermark visible to snapshot readers
+	stagedMaxFrame     uint32              // latest written watermark visible to serialized writers
 	checkpointedFrame  uint32
 	uncommittedFrames  uint32
 	committedCksum0    uint32
 	committedCksum1    uint32
+	stagedCksum0       uint32
+	stagedCksum1       uint32
 	writeCksum0        uint32
 	writeCksum1        uint32
 	committedDBPages   uint32
 	committedDBHeader  Header
+	stagedDBPages      uint32
+	stagedDBHeader     Header
 	mainFilePages      uint32
 	lastScannedFileLen int64
 
 	nextPinID uint64
 	pins      map[uint64]uint32 // pinID -> pinned maxCommittedFrame watermark
+
+	// Group-commit sync pipeline (strict lock order: writeMu / syncFileMu -> mu -> syncMu).
+	syncFileMu         sync.Mutex
+	syncMu             sync.Mutex
+	syncPending        []*walSyncWaiter
+	syncRunning        bool
+	syncIdleCond       *sync.Cond
+	stagedCommits      []walStagedCommitMeta
+	stagedWriteQueue   []walQueuedWrite
+	stagedPageCache    map[uint32][]byte
+	gcTotalCommits     atomic.Uint64
+	gcTotalSyncBatches atomic.Uint64
+	gcMaxBatchSize     atomic.Uint64
+}
+
+type walQueuedWrite struct {
+	offset     int64
+	buf        *[]byte
+	startFrame uint32
+	endFrame   uint32
+	truncateTo int64
+}
+
+type walStagedCommitMeta struct {
+	endFrame uint32
+	cksum0   uint32
+	cksum1   uint32
+	dbPages  uint32
+	dbHeader Header
+}
+
+type walSyncWaiter struct {
+	targetFrame uint32
+	done        chan error
+}
+
+var sqliteWALBatchPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 16*1024)
+		return &b
+	},
+}
+
+func getSQLiteWALBatchBuf(minCap int) *[]byte {
+	bp := sqliteWALBatchPool.Get().(*[]byte)
+	if cap(*bp) < minCap {
+		b := make([]byte, 0, minCap)
+		*bp = b
+	} else {
+		*bp = (*bp)[:0]
+	}
+	return bp
+}
+
+func putSQLiteWALBatchBuf(bp *[]byte) {
+	if bp == nil || cap(*bp) > 8*1024*1024 {
+		return
+	}
+	*bp = (*bp)[:0]
+	sqliteWALBatchPool.Put(bp)
+}
+
+// WALGroupCommitStats reports WAL group-sync batching statistics for an Engine.
+type WALGroupCommitStats struct {
+	TotalCommits     uint64
+	TotalSyncBatches uint64
+	MaxBatchSize     uint64
 }
 
 func canonicalDBKey(dbPath string) string {
@@ -369,6 +442,8 @@ func acquireSharedWALWithCipher(dbPath string, readOnly bool, baseHdr Header, ma
 		pageFrames:        make(map[uint32][]uint32),
 		committedDBPages:  mainFilePages,
 		committedDBHeader: baseHdr,
+		stagedDBPages:     mainFilePages,
+		stagedDBHeader:    baseHdr,
 		mainFilePages:     mainFilePages,
 		pins:              make(map[uint64]uint32),
 	}
@@ -383,6 +458,7 @@ func acquireSharedWALWithCipher(dbPath string, readOnly bool, baseHdr Header, ma
 }
 
 func (w *walManager) release() error {
+	w.waitGroupSyncIdle()
 	key := canonicalDBKey(w.dbPath)
 	sharedWALRegistry.mu.Lock()
 	defer sharedWALRegistry.mu.Unlock()
@@ -404,6 +480,7 @@ func (w *walManager) release() error {
 }
 
 func (w *walManager) closeAndRemoveFiles() error {
+	w.waitGroupSyncIdle()
 	key := canonicalDBKey(w.dbPath)
 	sharedWALRegistry.mu.Lock()
 	defer sharedWALRegistry.mu.Unlock()
@@ -460,11 +537,15 @@ func (w *walManager) scanDiskWALLocked(baseHdr Header, mainFilePages uint32) err
 	w.pageFrames = make(map[uint32][]uint32)
 	w.framePageNos = nil
 	w.maxCommittedFrame = 0
+	w.stagedMaxFrame = 0
 	w.checkpointedFrame = 0
 	w.uncommittedFrames = 0
 	w.committedDBPages = mainFilePages
 	w.committedDBHeader = baseHdr
+	w.stagedDBPages = mainFilePages
+	w.stagedDBHeader = baseHdr
 	w.mainFilePages = mainFilePages
+	w.stagedCommits = nil
 
 	if w.file == nil {
 		return nil
@@ -495,6 +576,8 @@ func (w *walManager) scanDiskWALLocked(baseHdr Header, mainFilePages uint32) err
 	w.hdr = walHdr
 	w.committedCksum0 = walHdr.Checksum0
 	w.committedCksum1 = walHdr.Checksum1
+	w.stagedCksum0 = walHdr.Checksum0
+	w.stagedCksum1 = walHdr.Checksum1
 	w.writeCksum0 = walHdr.Checksum0
 	w.writeCksum1 = walHdr.Checksum1
 
@@ -537,9 +620,13 @@ func (w *walManager) scanDiskWALLocked(baseHdr Header, mainFilePages uint32) err
 			}
 			staged = staged[:0]
 			w.maxCommittedFrame = frameNo
+			w.stagedMaxFrame = frameNo
 			w.committedDBPages = fh.DBSizeAfterCommit
+			w.stagedDBPages = fh.DBSizeAfterCommit
 			w.committedCksum0 = curS0
 			w.committedCksum1 = curS1
+			w.stagedCksum0 = curS0
+			w.stagedCksum1 = curS1
 			w.writeCksum0 = curS0
 			w.writeCksum1 = curS1
 		}
@@ -558,6 +645,7 @@ func (w *walManager) scanDiskWALLocked(baseHdr Header, mainFilePages uint32) err
 	} else if w.maxCommittedFrame > 0 {
 		w.committedDBHeader.DatabaseSizePages = w.committedDBPages
 	}
+	w.stagedDBHeader = w.committedDBHeader
 	return nil
 }
 
@@ -597,11 +685,24 @@ func (w *walManager) ensureHeaderInitialized(pageSize uint32) error {
 	w.hasHeader = true
 	w.committedCksum0 = hdr.Checksum0
 	w.committedCksum1 = hdr.Checksum1
+	w.stagedCksum0 = hdr.Checksum0
+	w.stagedCksum1 = hdr.Checksum1
 	w.writeCksum0 = hdr.Checksum0
 	w.writeCksum1 = hdr.Checksum1
 	w.lastScannedFileLen = WALHeaderSize
 	w.mu.Unlock()
 	return nil
+}
+
+func (w *walManager) currentStagedState() (maxFrame uint32, totalFrames uint32, ckptSeq uint32, dbPages uint32, hdr Header) {
+	w.mu.RLock()
+	maxFrame = w.stagedMaxFrame
+	totalFrames = w.stagedMaxFrame + w.uncommittedFrames
+	ckptSeq = w.hdr.CheckpointSeq
+	dbPages = w.stagedDBPages
+	hdr = w.stagedDBHeader
+	w.mu.RUnlock()
+	return
 }
 
 // acquirePin registers a non-blocking read snapshot watermark and returns (pinID, maxFrame, dbPages, dbHeader).
@@ -657,6 +758,10 @@ func (w *walManager) lookupPage(pgno uint32, maxFrame uint32) ([]byte, bool, err
 		return nil, false, nil
 	}
 	targetFrame := frames[idx-1]
+	if cachedPage, ok := w.stagedPageCache[targetFrame]; ok {
+		w.mu.RUnlock()
+		return cachedPage, true, nil
+	}
 	ps := w.hdr.PageSize
 	f := w.file
 	c := w.cipher
@@ -688,16 +793,23 @@ func (w *walManager) lookupPage(pgno uint32, maxFrame uint32) ([]byte, bool, err
 // maybeRestartBeforeWrite resets the WAL write cursor to frame 1 when all prior frames have been
 // checkpointed and no active reader pins any frame. Caller must hold w.writeMu.
 func (w *walManager) maybeRestartBeforeWrite() error {
+	w.mu.RLock()
+	shouldRestart := w.hasHeader && w.stagedMaxFrame > 0 && w.checkpointedFrame >= w.stagedMaxFrame && len(w.pins) == 0
+	w.mu.RUnlock()
+	if !shouldRestart {
+		return nil
+	}
+	w.waitGroupSyncIdle()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-
-	if !w.hasHeader || w.maxCommittedFrame == 0 || w.checkpointedFrame < w.maxCommittedFrame || len(w.pins) > 0 {
+	if !w.hasHeader || w.stagedMaxFrame == 0 || w.checkpointedFrame < w.stagedMaxFrame || len(w.pins) > 0 {
 		return nil
 	}
 	return w.resetHeaderLocked(false)
 }
 
 func (w *walManager) syncAfterExternalPageApply(newHdr Header, newPages uint32) error {
+	w.waitGroupSyncIdle()
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
 	w.mu.Lock()
@@ -708,6 +820,8 @@ func (w *walManager) syncAfterExternalPageApply(newHdr Header, newPages uint32) 
 	w.mainFilePages = newPages
 	w.committedDBPages = newPages
 	w.committedDBHeader = newHdr
+	w.stagedDBPages = newPages
+	w.stagedDBHeader = newHdr
 	if w.baseStore != nil {
 		w.baseStore.clear()
 	}
@@ -729,8 +843,12 @@ func (w *walManager) resetHeaderLocked(truncateZero bool) error {
 		w.pageFrames = make(map[uint32][]uint32)
 		w.framePageNos = nil
 		w.maxCommittedFrame = 0
+		w.stagedMaxFrame = 0
 		w.checkpointedFrame = 0
 		w.uncommittedFrames = 0
+		w.stagedCommits = nil
+		w.stagedWriteQueue = nil
+		w.stagedPageCache = nil
 		w.lastScannedFileLen = 0
 		return nil
 	}
@@ -754,16 +872,22 @@ func (w *walManager) resetHeaderLocked(truncateZero bool) error {
 	w.pageFrames = make(map[uint32][]uint32)
 	w.framePageNos = nil
 	w.maxCommittedFrame = 0
+	w.stagedMaxFrame = 0
 	w.checkpointedFrame = 0
 	w.uncommittedFrames = 0
+	w.stagedCommits = nil
+	w.stagedWriteQueue = nil
+	w.stagedPageCache = nil
 	w.committedCksum0 = w.hdr.Checksum0
 	w.committedCksum1 = w.hdr.Checksum1
+	w.stagedCksum0 = w.hdr.Checksum0
+	w.stagedCksum1 = w.hdr.Checksum1
 	w.writeCksum0 = w.hdr.Checksum0
 	w.writeCksum1 = w.hdr.Checksum1
 	return nil
 }
 
-// appendUncommittedFrames appends intermediate uncommitted frames (DBSizeAfterCommit == 0) beyond maxCommittedFrame
+// appendUncommittedFrames appends intermediate uncommitted frames (DBSizeAfterCommit == 0) beyond stagedMaxFrame
 // without advancing maxCommittedFrame or blocking concurrent snapshot readers. Caller must hold w.writeMu.
 func (w *walManager) appendUncommittedFrames(pages map[uint32][]byte, pageSize uint32) error {
 	if len(pages) == 0 {
@@ -784,7 +908,7 @@ func (w *walManager) appendUncommittedFrames(pages map[uint32][]byte, pageSize u
 
 	w.mu.RLock()
 	walHdr := w.hdr
-	startFrame := w.maxCommittedFrame + w.uncommittedFrames + 1
+	startFrame := w.stagedMaxFrame + w.uncommittedFrames + 1
 	s0, s1 := w.writeCksum0, w.writeCksum1
 	f := w.file
 	c := w.cipher
@@ -820,17 +944,16 @@ func (w *walManager) appendUncommittedFrames(pages map[uint32][]byte, pageSize u
 	return nil
 }
 
-// rollbackUncommitted discards any uncommitted frames written beyond maxCommittedFrame.
+// rollbackUncommitted discards any uncommitted frames written beyond stagedMaxFrame.
 func (w *walManager) rollbackUncommitted() {
 	w.mu.Lock()
 	w.uncommittedFrames = 0
-	w.writeCksum0 = w.committedCksum0
-	w.writeCksum1 = w.committedCksum1
+	w.writeCksum0 = w.stagedCksum0
+	w.writeCksum1 = w.stagedCksum1
 	w.mu.Unlock()
 }
 
-// commitTransaction writes all dirty transaction pages as WAL frames starting right after maxCommittedFrame,
-// fsyncs <db>-wal, and atomically advances maxCommittedFrame for subsequent snapshot readers.
+// commitTransaction writes all dirty transaction pages as WAL frames and fsyncs synchronously.
 // Caller must hold w.writeMu.
 func (w *walManager) commitTransaction(
 	dirty map[uint32][]byte,
@@ -838,14 +961,31 @@ func (w *walManager) commitTransaction(
 	newPageCount uint32,
 	crashHook func(walFile *os.File) error,
 ) error {
-	if err := w.ensureHeaderInitialized(newHeader.PageSize); err != nil {
+	targetFrame, err := w.commitTransactionStaged(dirty, newHeader, newPageCount, crashHook)
+	if err != nil || targetFrame == 0 {
 		return err
+	}
+	return w.waitForDurableSync(targetFrame)
+}
+
+// commitTransactionStaged encodes and writes all dirty transaction pages into <db>-wal in one
+// coalesced WriteAt syscall (when crashHook == nil) and advances stagedMaxFrame without blocking
+// on fsync. Callers must call waitForDurableSync(targetFrame) after releasing w.writeMu to
+// participate in WAL group commit. Caller must hold w.writeMu.
+func (w *walManager) commitTransactionStaged(
+	dirty map[uint32][]byte,
+	newHeader Header,
+	newPageCount uint32,
+	crashHook func(walFile *os.File) error,
+) (uint32, error) {
+	if err := w.ensureHeaderInitialized(newHeader.PageSize); err != nil {
+		return 0, err
 	}
 	if err := w.maybeRestartBeforeWrite(); err != nil {
-		return err
+		return 0, err
 	}
 
-	var pgnos []uint32
+	pgnos := make([]uint32, 0, len(dirty))
 	for pgno := range dirty {
 		if pgno >= 1 && pgno <= newPageCount {
 			pgnos = append(pgnos, pgno)
@@ -853,14 +993,14 @@ func (w *walManager) commitTransaction(
 	}
 	sort.Slice(pgnos, func(i, j int) bool { return pgnos[i] < pgnos[j] })
 	if len(pgnos) == 0 {
-		return nil
+		return 0, nil
 	}
 
 	w.mu.RLock()
 	walHdr := w.hdr
-	baseFrame := w.maxCommittedFrame
+	baseFrame := w.stagedMaxFrame
 	prevUncommitted := w.uncommittedFrames
-	s0, s1 := w.committedCksum0, w.committedCksum1
+	s0, s1 := w.stagedCksum0, w.stagedCksum1
 	f := w.file
 	c := w.cipher
 	w.mu.RUnlock()
@@ -869,10 +1009,90 @@ func (w *walManager) commitTransaction(
 	if c != nil {
 		frameSize += CipherWALPayloadOverhead
 	}
+	commitFrameNo := baseFrame + uint32(len(pgnos))
+	var finalS0, finalS1 uint32
 
-	// Write intermediate frames (0 .. len-2) with DBSizeAfterCommit = 0 first.
+	if crashHook == nil {
+		batchPtr := getSQLiteWALBatchBuf(len(pgnos) * frameSize)
+		batch := *batchPtr
+		for i, pgno := range pgnos {
+			fno := baseFrame + uint32(i) + 1
+			dbSz := uint32(0)
+			if i == len(pgnos)-1 {
+				dbSz = newPageCount
+			}
+			var (
+				fb       []byte
+				ns0, ns1 uint32
+				err      error
+			)
+			if c != nil {
+				fb, ns0, ns1, err = encodeEncryptedWALFrame(c, walHdr, s0, s1, fno, pgno, dbSz, dirty[pgno])
+			} else {
+				fb, ns0, ns1, err = EncodeWALFrame(walHdr, s0, s1, pgno, dbSz, dirty[pgno])
+			}
+			if err != nil {
+				*batchPtr = batch
+				putSQLiteWALBatchBuf(batchPtr)
+				return 0, err
+			}
+			batch = append(batch, fb...)
+			s0, s1 = ns0, ns1
+		}
+		*batchPtr = batch
+		finalS0, finalS1 = s0, s1
+
+		writeOff := walFrameFileOffsetWithCipher(baseFrame+1, walHdr.PageSize, c)
+		var truncTo int64
+		if prevUncommitted > uint32(len(pgnos)) {
+			truncTo = walFrameFileOffsetWithCipher(commitFrameNo+1, walHdr.PageSize, c)
+		}
+
+		// Enqueue encoded frames without blocking w.writeMu / writeSem on APFS vnode I/O.
+		w.mu.Lock()
+		if w.stagedPageCache == nil {
+			w.stagedPageCache = make(map[uint32][]byte, len(pgnos)*4)
+		}
+		for i, pgno := range pgnos {
+			fno := baseFrame + uint32(i) + 1
+			w.pageFrames[pgno] = append(w.pageFrames[pgno], fno)
+			w.framePageNos = append(w.framePageNos, pgno)
+			w.stagedPageCache[fno] = dirty[pgno]
+		}
+		w.stagedMaxFrame = commitFrameNo
+		w.uncommittedFrames = 0
+		w.stagedCksum0 = finalS0
+		w.stagedCksum1 = finalS1
+		w.writeCksum0 = finalS0
+		w.writeCksum1 = finalS1
+		w.stagedDBPages = newPageCount
+		w.stagedDBHeader = newHeader
+		w.lastScannedFileLen = walFrameFileOffsetWithCipher(commitFrameNo+1, walHdr.PageSize, c)
+		w.stagedCommits = append(w.stagedCommits, walStagedCommitMeta{
+			endFrame: commitFrameNo,
+			cksum0:   finalS0,
+			cksum1:   finalS1,
+			dbPages:  newPageCount,
+			dbHeader: newHeader,
+		})
+		w.stagedWriteQueue = append(w.stagedWriteQueue, walQueuedWrite{
+			offset:     writeOff,
+			buf:        batchPtr,
+			startFrame: baseFrame + 1,
+			endFrame:   commitFrameNo,
+			truncateTo: truncTo,
+		})
+		w.mu.Unlock()
+		w.gcTotalCommits.Add(1)
+		return commitFrameNo, nil
+	}
+
+	// Synchronous crash-hook path: flush any prior queued writes first so disk order matches frameNo.
+	w.waitGroupSyncIdle()
+	// Write intermediate frames (0 .. len-2) first so crashHook observes uncommitted WAL tail.
 	if len(pgnos) > 1 {
-		batch := make([]byte, 0, (len(pgnos)-1)*frameSize)
+		batchPtr := getSQLiteWALBatchBuf((len(pgnos) - 1) * frameSize)
+		batch := *batchPtr
 		for i := 0; i < len(pgnos)-1; i++ {
 			pgno := pgnos[i]
 			fno := baseFrame + uint32(i) + 1
@@ -887,30 +1107,30 @@ func (w *walManager) commitTransaction(
 				fb, ns0, ns1, err = EncodeWALFrame(walHdr, s0, s1, pgno, 0, dirty[pgno])
 			}
 			if err != nil {
-				return err
+				*batchPtr = batch
+				putSQLiteWALBatchBuf(batchPtr)
+				return 0, err
 			}
 			batch = append(batch, fb...)
 			s0, s1 = ns0, ns1
 		}
-		if _, err := f.WriteAt(batch, walFrameFileOffsetWithCipher(baseFrame+1, walHdr.PageSize, c)); err != nil {
-			return err
+		_, writeErr := f.WriteAt(batch, walFrameFileOffsetWithCipher(baseFrame+1, walHdr.PageSize, c))
+		*batchPtr = batch
+		putSQLiteWALBatchBuf(batchPtr)
+		if writeErr != nil {
+			return 0, writeErr
 		}
 	}
 
-	if crashHook != nil {
-		if err := crashHook(f); err != nil {
-			w.rollbackUncommitted()
-			return err
-		}
+	if err := crashHook(f); err != nil {
+		w.rollbackUncommitted()
+		return 0, err
 	}
 
-	// Write final commit frame (len-1) with DBSizeAfterCommit = newPageCount > 0.
 	lastIdx := len(pgnos) - 1
 	lastPgno := pgnos[lastIdx]
-	commitFrameNo := baseFrame + uint32(len(pgnos))
 	var (
 		commitFrameBytes []byte
-		finalS0, finalS1 uint32
 		err              error
 	)
 	if c != nil {
@@ -919,43 +1139,256 @@ func (w *walManager) commitTransaction(
 		commitFrameBytes, finalS0, finalS1, err = EncodeWALFrame(walHdr, s0, s1, lastPgno, newPageCount, dirty[lastPgno])
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if _, err := f.WriteAt(commitFrameBytes, walFrameFileOffsetWithCipher(commitFrameNo, walHdr.PageSize, c)); err != nil {
-		return err
-	}
-	if prevUncommitted > uint32(len(pgnos)) {
-		if err := f.Truncate(walFrameFileOffsetWithCipher(commitFrameNo+1, walHdr.PageSize, c)); err != nil {
-			return err
-		}
-	}
-	if err := f.Sync(); err != nil {
-		return err
+		return 0, err
 	}
 
-	// Atomically publish the new committed watermark and frame index entries.
+	if prevUncommitted > uint32(len(pgnos)) {
+		if err := f.Truncate(walFrameFileOffsetWithCipher(commitFrameNo+1, walHdr.PageSize, c)); err != nil {
+			return 0, err
+		}
+	}
+
+	// Publish staged state for pipelined writers; maxCommittedFrame advances after fsync completes.
 	w.mu.Lock()
 	for i, pgno := range pgnos {
 		fno := baseFrame + uint32(i) + 1
 		w.pageFrames[pgno] = append(w.pageFrames[pgno], fno)
 		w.framePageNos = append(w.framePageNos, pgno)
 	}
-	w.maxCommittedFrame = commitFrameNo
+	w.stagedMaxFrame = commitFrameNo
 	w.uncommittedFrames = 0
-	w.committedCksum0 = finalS0
-	w.committedCksum1 = finalS1
+	w.stagedCksum0 = finalS0
+	w.stagedCksum1 = finalS1
 	w.writeCksum0 = finalS0
 	w.writeCksum1 = finalS1
-	w.committedDBPages = newPageCount
-	w.committedDBHeader = newHeader
+	w.stagedDBPages = newPageCount
+	w.stagedDBHeader = newHeader
 	w.lastScannedFileLen = walFrameFileOffsetWithCipher(commitFrameNo+1, walHdr.PageSize, c)
+	w.stagedCommits = append(w.stagedCommits, walStagedCommitMeta{
+		endFrame: commitFrameNo,
+		cksum0:   finalS0,
+		cksum1:   finalS1,
+		dbPages:  newPageCount,
+		dbHeader: newHeader,
+	})
 	w.mu.Unlock()
-	return nil
+	w.gcTotalCommits.Add(1)
+	return commitFrameNo, nil
+}
+
+func (w *walManager) waitGroupSyncIdle() {
+	w.syncMu.Lock()
+	for w.syncRunning || len(w.syncPending) > 0 {
+		if w.syncIdleCond == nil {
+			w.syncIdleCond = sync.NewCond(&w.syncMu)
+		}
+		w.syncIdleCond.Wait()
+	}
+	w.syncMu.Unlock()
+}
+
+// waitForDurableSync coalesces concurrent WAL commits into a single f.Sync() batch
+// and advances maxCommittedFrame atomically once the WAL file is durable on disk.
+func (w *walManager) waitForDurableSync(targetFrame uint32) error {
+	if targetFrame == 0 {
+		return nil
+	}
+	w.mu.RLock()
+	alreadyDurable := w.maxCommittedFrame >= targetFrame
+	w.mu.RUnlock()
+	if alreadyDurable {
+		return nil
+	}
+
+	waiter := &walSyncWaiter{
+		targetFrame: targetFrame,
+		done:        make(chan error, 1),
+	}
+
+	w.syncMu.Lock()
+	if w.syncRunning {
+		w.syncPending = append(w.syncPending, waiter)
+		w.syncMu.Unlock()
+		return <-waiter.done
+	}
+	w.syncPending = append(w.syncPending, waiter)
+	w.syncRunning = true
+	w.syncMu.Unlock()
+
+	w.syncFileMu.Lock()
+	for {
+		w.syncMu.Lock()
+		batch := w.syncPending
+		w.syncPending = nil
+		if len(batch) == 0 {
+			w.syncRunning = false
+			if w.syncIdleCond != nil {
+				w.syncIdleCond.Broadcast()
+			}
+			w.syncMu.Unlock()
+			break
+		}
+		w.syncMu.Unlock()
+
+		w.mu.Lock()
+		durableBefore := w.maxCommittedFrame
+		stagedNow := w.stagedMaxFrame
+		writes := w.stagedWriteQueue
+		w.stagedWriteQueue = nil
+		f := w.file
+		w.mu.Unlock()
+
+		var maxWaitFrame uint32
+		for _, bw := range batch {
+			if bw.targetFrame > maxWaitFrame {
+				maxWaitFrame = bw.targetFrame
+			}
+		}
+
+		var syncErr error
+		if f != nil && (len(writes) > 0 || maxWaitFrame > durableBefore) {
+			// Coalesce contiguous queued WAL buffers into minimal WriteAt syscalls before one shared Sync().
+			if len(writes) > 0 {
+				var coalescedPtr *[]byte
+				var coalesced []byte
+				runStartOff := int64(-1)
+				var pendingTrunc int64
+				flushRun := func() error {
+					if len(coalesced) == 0 {
+						return nil
+					}
+					_, wErr := f.WriteAt(coalesced, runStartOff)
+					coalesced = coalesced[:0]
+					runStartOff = -1
+					return wErr
+				}
+				for _, qw := range writes {
+					b := *qw.buf
+					if len(b) == 0 {
+						putSQLiteWALBatchBuf(qw.buf)
+						continue
+					}
+					if runStartOff < 0 {
+						if len(writes) == 1 {
+							if _, wErr := f.WriteAt(b, qw.offset); wErr != nil {
+								syncErr = wErr
+							}
+							putSQLiteWALBatchBuf(qw.buf)
+							if qw.truncateTo > 0 {
+								pendingTrunc = qw.truncateTo
+							} else {
+								pendingTrunc = 0
+							}
+							break
+						}
+						coalescedPtr = getSQLiteWALBatchBuf(len(b) * len(writes))
+						coalesced = *coalescedPtr
+						runStartOff = qw.offset
+						coalesced = append(coalesced, b...)
+					} else if qw.offset == runStartOff+int64(len(coalesced)) {
+						coalesced = append(coalesced, b...)
+					} else {
+						if wErr := flushRun(); wErr != nil {
+							syncErr = wErr
+							putSQLiteWALBatchBuf(qw.buf)
+							break
+						}
+						runStartOff = qw.offset
+						coalesced = append(coalesced, b...)
+					}
+					if qw.truncateTo > 0 {
+						pendingTrunc = qw.truncateTo
+					} else {
+						pendingTrunc = 0
+					}
+					putSQLiteWALBatchBuf(qw.buf)
+				}
+				if syncErr == nil && len(coalesced) > 0 {
+					if wErr := flushRun(); wErr != nil {
+						syncErr = wErr
+					}
+				}
+				if coalescedPtr != nil {
+					*coalescedPtr = coalesced
+					putSQLiteWALBatchBuf(coalescedPtr)
+				}
+				if syncErr == nil && pendingTrunc > 0 {
+					if tErr := f.Truncate(pendingTrunc); tErr != nil {
+						syncErr = tErr
+					}
+				}
+			}
+			if syncErr == nil {
+				syncErr = f.Sync()
+			}
+			if syncErr == nil {
+				w.mu.Lock()
+				var latestMeta *walStagedCommitMeta
+				keepIdx := 0
+				for i := range w.stagedCommits {
+					m := &w.stagedCommits[i]
+					if m.endFrame <= stagedNow {
+						latestMeta = m
+						keepIdx = i + 1
+					} else {
+						break
+					}
+				}
+				if latestMeta != nil && latestMeta.endFrame > w.maxCommittedFrame {
+					w.maxCommittedFrame = latestMeta.endFrame
+					w.committedCksum0 = latestMeta.cksum0
+					w.committedCksum1 = latestMeta.cksum1
+					w.committedDBPages = latestMeta.dbPages
+					w.committedDBHeader = latestMeta.dbHeader
+				}
+				if keepIdx > 0 {
+					w.stagedCommits = append(w.stagedCommits[:0], w.stagedCommits[keepIdx:]...)
+				}
+				for _, qw := range writes {
+					for fno := qw.startFrame; fno <= qw.endFrame; fno++ {
+						delete(w.stagedPageCache, fno)
+					}
+				}
+				w.mu.Unlock()
+
+				w.gcTotalSyncBatches.Add(1)
+				batchCommits := uint64(len(writes))
+				if uint64(len(batch)) > batchCommits {
+					batchCommits = uint64(len(batch))
+				}
+				for {
+					prevMax := w.gcMaxBatchSize.Load()
+					if batchCommits <= prevMax || w.gcMaxBatchSize.CompareAndSwap(prevMax, batchCommits) {
+						break
+					}
+				}
+			}
+		}
+
+		for _, bw := range batch {
+			bw.done <- syncErr
+		}
+	}
+	w.syncFileMu.Unlock()
+
+	return <-waiter.done
+}
+
+func (w *walManager) groupCommitStats() WALGroupCommitStats {
+	return WALGroupCommitStats{
+		TotalCommits:     w.gcTotalCommits.Load(),
+		TotalSyncBatches: w.gcTotalSyncBatches.Load(),
+		MaxBatchSize:     w.gcMaxBatchSize.Load(),
+	}
 }
 
 // checkpoint flushes committed WAL frames into dbFile with fsync while respecting active snapshot reader pins.
 // Returns (busy, logFrames, checkpointedFrames, updatedMainHeader, updatedMainPages, err).
 func (w *walManager) checkpoint(mode WALCheckpointMode, dbFile *os.File) (int, int, int, Header, uint32, error) {
+	w.waitGroupSyncIdle()
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
 
@@ -1157,7 +1590,7 @@ func (w *walManager) refreshFromDiskIfExternal(baseHdr Header, mainFilePages uin
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if len(w.pins) > 0 || w.file == nil {
+	if len(w.pins) > 0 || w.file == nil || w.stagedMaxFrame > w.maxCommittedFrame {
 		return false, nil
 	}
 	st, err := w.file.Stat()

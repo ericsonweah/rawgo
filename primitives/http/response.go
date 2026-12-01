@@ -27,6 +27,32 @@ var responseBufferPool = sync.Pool{
 	},
 }
 
+var responseRecorderPool = sync.Pool{
+	New: func() any {
+		return &ResponseRecorder{}
+	},
+}
+
+func acquireResponseRecorder(w http.ResponseWriter) (*ResponseRecorder, bool) {
+	if rec, ok := w.(*ResponseRecorder); ok && rec != nil {
+		return rec, false
+	}
+	rec := responseRecorderPool.Get().(*ResponseRecorder)
+	rec.w = w
+	rec.status = http.StatusOK
+	rec.committed = false
+	rec.written = 0
+	return rec, true
+}
+
+func releaseResponseRecorder(rec *ResponseRecorder, owned bool) {
+	if !owned || rec == nil {
+		return
+	}
+	*rec = ResponseRecorder{}
+	responseRecorderPool.Put(rec)
+}
+
 // ViewRenderer is a focused interface for integrating template engines (such as rawgo-view
 // or custom html/template sets) into rawhttp without coupling primitives.
 type ViewRenderer interface {
@@ -257,7 +283,7 @@ func JSON(w http.ResponseWriter, status int, v any) error {
 		return err
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header()["Content-Type"] = []string{"application/json; charset=utf-8"}
 	w.WriteHeader(status)
 	_, err := w.Write(buf.Bytes())
 	return err
@@ -276,7 +302,7 @@ func JSONPretty(w http.ResponseWriter, status int, v any, indent string) error {
 		return err
 	}
 	data = append(data, '\n')
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header()["Content-Type"] = []string{"application/json; charset=utf-8"}
 	w.WriteHeader(status)
 	_, err = w.Write(data)
 	return err
@@ -287,7 +313,7 @@ func Text(w http.ResponseWriter, status int, body string) error {
 	if IsCommitted(w) {
 		return ErrResponseCommitted
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header()["Content-Type"] = []string{"text/plain; charset=utf-8"}
 	w.WriteHeader(status)
 	_, err := io.WriteString(w, body)
 	return err
@@ -298,7 +324,7 @@ func HTML(w http.ResponseWriter, status int, htmlContent string) error {
 	if IsCommitted(w) {
 		return ErrResponseCommitted
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header()["Content-Type"] = []string{"text/html; charset=utf-8"}
 	w.WriteHeader(status)
 	_, err := io.WriteString(w, htmlContent)
 	return err

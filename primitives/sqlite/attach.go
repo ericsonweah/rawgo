@@ -270,11 +270,25 @@ func (e *Engine) restoreManagedEngines(snaps []multiEngineSnapshot) {
 	}
 }
 
+type pendingWALSyncReq struct {
+	wal         *walManager
+	targetFrame uint32
+}
+
 func (e *Engine) commitAllManagedEngines() error {
+	root := e.rootCoordinator()
+	deferSync := root.pendingWALSyncs != nil
 	for _, eng := range e.allManagedEngines() {
 		if eng.pager.inTx {
-			if err := eng.pager.commitTx(); err != nil {
+			if err := eng.pager.commitTxWithMode(deferSync); err != nil {
 				return err
+			}
+			if deferSync && eng.pager.pendingWALSyncTarget > 0 && eng.pager.wal != nil {
+				*root.pendingWALSyncs = append(*root.pendingWALSyncs, pendingWALSyncReq{
+					wal:         eng.pager.wal,
+					targetFrame: eng.pager.pendingWALSyncTarget,
+				})
+				eng.pager.pendingWALSyncTarget = 0
 			}
 			eng.publishCommittedCatalog()
 		}

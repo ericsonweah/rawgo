@@ -13,21 +13,22 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 // NavigationEvent records telemetry for an SDSPA-handled HTTP request.
 type NavigationEvent struct {
-	Method          string
-	Path            string
-	Status          int
-	IsSPA           bool
-	IsPrefetch      bool
-	PartialReduced  bool
-	FullBytes       int
-	WireBytes       int
-	Duration        time.Duration
+	Method         string
+	Path           string
+	Status         int
+	IsSPA          bool
+	IsPrefetch     bool
+	PartialReduced bool
+	FullBytes      int
+	WireBytes      int
+	Duration       time.Duration
 }
 
 // InstrumentationHooks provides optional lock-free observability callbacks for consuming applications.
@@ -107,16 +108,17 @@ type atomicStats struct {
 
 // Engine is a self-contained RawGo SDSPA coordinator with explicit resource ownership and zero global state.
 type Engine struct {
-	cfg      Config
-	version  string
-	jsBytes  []byte
-	cssBytes []byte
-	jsETag   string
-	cssETag  string
-	sse      *sseBroker
-	hooks    atomic.Pointer[InstrumentationHooks]
-	stats    atomicStats
-	closed   atomic.Bool
+	cfg                Config
+	version            string
+	versionHeaderSlice []string
+	jsBytes            []byte
+	cssBytes           []byte
+	jsETag             string
+	cssETag            string
+	sse                *sseBroker
+	hooks              atomic.Pointer[InstrumentationHooks]
+	stats              atomicStats
+	closed             atomic.Bool
 }
 
 // NewEngine initializes a new standalone SDSPA Engine without starting background goroutines
@@ -153,13 +155,14 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 
 	eng := &Engine{
-		cfg:      cfg,
-		version:  ver,
-		jsBytes:  jsBytes,
-		cssBytes: cssBytes,
-		jsETag:   jsETag,
-		cssETag:  cssETag,
-		sse:      broker,
+		cfg:                cfg,
+		version:            ver,
+		versionHeaderSlice: []string{SanitizeHeaderValue(ver)}[:1:1],
+		jsBytes:            jsBytes,
+		cssBytes:           cssBytes,
+		jsETag:             jsETag,
+		cssETag:            cssETag,
+		sse:                broker,
 	}
 	initialHooks := cfg.Hooks
 	eng.hooks.Store(&initialHooks)
@@ -433,6 +436,36 @@ func (e *Engine) applyBaseHeaders(w http.ResponseWriter, r *http.Request, title 
 	}
 }
 
+const defaultSDSPAVaryHeader = "X-RawGo-SPA, X-RawNode-SPA, X-RawGo-SPA-Outlets, X-RawGo-SPA-Layout, X-RawGo-Fragment, Sec-Fetch-Site"
+
+var (
+	sdspaStatusRecPool = sync.Pool{
+		New: func() any {
+			return &statusRecorder{}
+		},
+	}
+	sdspaEpochWriterPool = sync.Pool{
+		New: func() any {
+			return &epochMetaWriter{}
+		},
+	}
+)
+
+func indexCloseHeadFold(s string) int {
+	n := len(s) - 7
+	for i := 0; i <= n; i++ {
+		if s[i] == '<' && s[i+1] == '/' &&
+			(s[i+2]|0x20) == 'h' &&
+			(s[i+3]|0x20) == 'e' &&
+			(s[i+4]|0x20) == 'a' &&
+			(s[i+5]|0x20) == 'd' &&
+			(s[i+6] == '>') {
+			return i
+		}
+	}
+	return -1
+}
+
 // Wrap wraps any standard http.Handler (such as http.ServeMux or router.Router) with:
 //   - Built-in serving of `/_sdspa/client.js`, `/_sdspa/client.css`, `/_sdspa/health`, and optional `/_sdspa/events`
 //   - Fetch Metadata (`Sec-Fetch-Site`) cross-site protection on SDSPA requests
@@ -446,7 +479,11 @@ func (e *Engine) Wrap(next http.Handler) http.Handler {
 			return
 		}
 
-		start := time.Now()
+		hk := e.currentHooks()
+		var start time.Time
+		if hk.OnRequest != nil {
+			start = time.Now()
+		}
 		e.stats.totalRequests.Add(1)
 		isSPA := IsSPARequest(r)
 		isPrefetch := IsPrefetchRequest(r)
@@ -463,7 +500,7 @@ func (e *Engine) Wrap(next http.Handler) http.Handler {
 		if !e.cfg.DisableSecFetchCheck && (isSPA || isPrefetch) {
 			if err := ValidateFetchMetadata(r, e.cfg.AllowSameSiteSecFetch); err != nil {
 				e.stats.crossSiteBlocked.Add(1)
-				if hk := e.currentHooks(); hk.OnSecurityReject != nil {
+				if hk.OnSecurityReject != nil {
 					hk.OnSecurityReject(r, err)
 				}
 				http.Error(w, "forbidden cross-site SDSPA subrequest", http.StatusForbidden)
@@ -473,22 +510,30 @@ func (e *Engine) Wrap(next http.Handler) http.Handler {
 
 		// Tunnel, protocol-upgrade, and WebTransport Extended-CONNECT handshakes are never HTML
 		// documents or SDSPA navigations; pass straight through without buffering or document headers.
-		if r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "" {
+		if r.Method == http.MethodConnect || firstSDSPAHeader(r.Header, "Upgrade") != "" {
 			e.stats.fullPageRequests.Add(1)
-			sw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-			next.ServeHTTP(sw, r)
-			if hk := e.currentHooks(); hk.OnRequest != nil {
-				hk.OnRequest(NavigationEvent{
-					Method:     r.Method,
-					Path:       r.URL.Path,
-					Status:     sw.status,
-					IsSPA:      false,
-					IsPrefetch: false,
-					FullBytes:  sw.written,
-					WireBytes:  sw.written,
-					Duration:   time.Since(start),
-				})
+			if hk.OnRequest == nil {
+				next.ServeHTTP(w, r)
+				return
 			}
+			sw := sdspaStatusRecPool.Get().(*statusRecorder)
+			sw.ResponseWriter = w
+			sw.status = http.StatusOK
+			sw.written = 0
+			next.ServeHTTP(sw, r)
+			st, wr := sw.status, sw.written
+			sw.ResponseWriter = nil
+			sdspaStatusRecPool.Put(sw)
+			hk.OnRequest(NavigationEvent{
+				Method:     r.Method,
+				Path:       r.URL.Path,
+				Status:     st,
+				IsSPA:      false,
+				IsPrefetch: false,
+				FullBytes:  wr,
+				WireBytes:  wr,
+				Duration:   time.Since(start),
+			})
 			return
 		}
 
@@ -501,25 +546,43 @@ func (e *Engine) Wrap(next http.Handler) http.Handler {
 		// Non-SPA requests or streaming endpoints: attach Vary + Version headers without buffering body
 		// unless SessionEpochProvider is configured on an HTML-eligible GET/POST document request.
 		if !isSPA {
-			AppendVary(w.Header(), HeaderSPA, HeaderLegacySPA, HeaderOutlets, HeaderLayout, HeaderFragment, "Sec-Fetch-Site")
-			w.Header().Set(HeaderVersion, SanitizeHeaderValue(e.version))
+			wHdr := w.Header()
+			var slots [3]string
+			if len(wHdr["Vary"]) == 0 {
+				slots[0] = defaultSDSPAVaryHeader
+				wHdr["Vary"] = slots[0:1:1]
+			} else {
+				AppendVary(wHdr, HeaderSPA, HeaderLegacySPA, HeaderOutlets, HeaderLayout, HeaderFragment, "Sec-Fetch-Site")
+			}
+			slots[1] = e.versionHeaderSlice[0]
+			wHdr["X-Rawgo-Spa-Version"] = slots[1:2:2]
 			if ep, ok := e.sessionEpoch(r); ok {
-				w.Header().Set(HeaderSessionEpoch, ep)
-				isSSE := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
+				slots[2] = ep
+				wHdr["X-Rawgo-Spa-Epoch"] = slots[2:3:3]
+				acc := firstSDSPAHeader(r.Header, "Accept")
+				isSSE := acc != "" && containsFoldASCIISDSPA(acc, "text/event-stream")
 				if (r.Method == http.MethodGet || r.Method == http.MethodPost) && !isSSE {
-					ew := &epochMetaWriter{
-						ResponseWriter: w,
-						epoch:          ep,
-						maxBytes:       e.cfg.MaxBufferedHTMLBytes,
-						status:         http.StatusOK,
-					}
+					ew := sdspaEpochWriterPool.Get().(*epochMetaWriter)
+					ew.ResponseWriter = w
+					ew.epoch = ep
+					ew.maxBytes = e.cfg.MaxBufferedHTMLBytes
+					ew.status = http.StatusOK
+					ew.wroteHeader = false
+					ew.passthrough = false
+					ew.written = 0
+					ew.buf.Reset()
 					next.ServeHTTP(ew, r)
 					written := ew.finalize()
-					if hk := e.currentHooks(); hk.OnRequest != nil {
+					st := ew.status
+					ew.ResponseWriter = nil
+					ew.epoch = ""
+					ew.buf.Reset()
+					sdspaEpochWriterPool.Put(ew)
+					if hk.OnRequest != nil {
 						hk.OnRequest(NavigationEvent{
 							Method:     r.Method,
 							Path:       r.URL.Path,
-							Status:     ew.status,
+							Status:     st,
 							IsSPA:      false,
 							IsPrefetch: isPrefetch,
 							FullBytes:  written,
@@ -530,20 +593,28 @@ func (e *Engine) Wrap(next http.Handler) http.Handler {
 					return
 				}
 			}
-			sw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-			next.ServeHTTP(sw, r)
-			if hk := e.currentHooks(); hk.OnRequest != nil {
-				hk.OnRequest(NavigationEvent{
-					Method:     r.Method,
-					Path:       r.URL.Path,
-					Status:     sw.status,
-					IsSPA:      false,
-					IsPrefetch: isPrefetch,
-					FullBytes:  sw.written,
-					WireBytes:  sw.written,
-					Duration:   time.Since(start),
-				})
+			if hk.OnRequest == nil {
+				next.ServeHTTP(w, r)
+				return
 			}
+			sw := sdspaStatusRecPool.Get().(*statusRecorder)
+			sw.ResponseWriter = w
+			sw.status = http.StatusOK
+			sw.written = 0
+			next.ServeHTTP(sw, r)
+			st, wr := sw.status, sw.written
+			sw.ResponseWriter = nil
+			sdspaStatusRecPool.Put(sw)
+			hk.OnRequest(NavigationEvent{
+				Method:     r.Method,
+				Path:       r.URL.Path,
+				Status:     st,
+				IsSPA:      false,
+				IsPrefetch: isPrefetch,
+				FullBytes:  wr,
+				WireBytes:  wr,
+				Duration:   time.Since(start),
+			})
 			return
 		}
 
@@ -634,13 +705,14 @@ func (w *epochMetaWriter) WriteHeader(code int) {
 	}
 	w.status = code
 	w.wroteHeader = true
-	ct := strings.ToLower(w.Header().Get("Content-Type"))
+	hdr := w.Header()
+	ct := firstSDSPAHeader(hdr, "Content-Type")
 	if code < 200 || code == http.StatusNoContent || code == http.StatusNotModified ||
 		(code >= 300 && code <= 399) ||
-		w.Header().Get("Upgrade") != "" ||
-		w.Header().Get("Sec-Webtransport-Http3-Draft") != "" ||
-		strings.Contains(ct, "text/event-stream") ||
-		(ct != "" && !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml+xml")) {
+		firstSDSPAHeader(hdr, "Upgrade") != "" ||
+		firstSDSPAHeader(hdr, "Sec-Webtransport-Http3-Draft") != "" ||
+		containsFoldASCIISDSPA(ct, "text/event-stream") ||
+		(ct != "" && !containsFoldASCIISDSPA(ct, "text/html") && !containsFoldASCIISDSPA(ct, "application/xhtml+xml")) {
 		w.passthrough = true
 		w.ResponseWriter.WriteHeader(code)
 	}
@@ -712,12 +784,19 @@ func (w *epochMetaWriter) finalize() int {
 	if w.passthrough {
 		return w.written
 	}
+	if w.buf.Len() == 0 {
+		if !w.wroteHeader {
+			w.status = http.StatusOK
+		}
+		w.ResponseWriter.WriteHeader(w.status)
+		return 0
+	}
 	raw := w.buf.String()
 	if w.epoch != "" && !strings.Contains(raw, `name="sdspa-epoch"`) {
-		if idx := strings.Index(strings.ToLower(raw), "</head>"); idx >= 0 {
+		if idx := indexCloseHeadFold(raw); idx >= 0 {
 			meta := `<meta name="sdspa-epoch" content="` + html.EscapeString(w.epoch) + `">`
 			raw = raw[:idx] + meta + raw[idx:]
-			w.Header().Del("Content-Length")
+			delete(w.Header(), "Content-Length")
 		}
 	}
 	if !w.wroteHeader {

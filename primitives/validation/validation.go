@@ -364,6 +364,8 @@ var defaultCatalog = map[string]map[string]string{
 	},
 }
 
+var sharedDefaultTranslator Translator = NewCatalogTranslator()
+
 // NewCatalogTranslator constructs a CatalogTranslator seeded with built-in "en", "es", and "fr" templates.
 func NewCatalogTranslator() *CatalogTranslator {
 	ct := &CatalogTranslator{
@@ -434,10 +436,8 @@ type Validator struct {
 // New creates a new Validator instance.
 func New() *Validator {
 	return &Validator{
-		errs:       make(Errors),
-		result:     NewResult(),
 		locale:     "en",
-		translator: NewCatalogTranslator(),
+		translator: sharedDefaultTranslator,
 	}
 }
 
@@ -474,6 +474,9 @@ func (v *Validator) AddError(field, message string) *Validator {
 func (v *Validator) AddRuleError(field, label, rule, param, message string) *Validator {
 	if v.shouldSkip() {
 		return v
+	}
+	if v.errs == nil {
+		v.errs = make(Errors)
 	}
 	v.errs[field] = append(v.errs[field], message)
 	if v.result == nil {
@@ -893,11 +896,20 @@ func Required(field string) Rule {
 
 // Validate runs rules against fields and returns the resulting Errors map.
 func Validate(fields map[string]string, rules ...Rule) Errors {
-	v := New()
+	if len(rules) == 0 {
+		return nil
+	}
+	v := Validator{
+		locale:     "en",
+		translator: sharedDefaultTranslator,
+	}
 	for _, r := range rules {
 		if r != nil {
-			r(v, fields)
+			r(&v, fields)
 		}
+	}
+	if len(v.errs) == 0 {
+		return nil
 	}
 	return v.Errors()
 }

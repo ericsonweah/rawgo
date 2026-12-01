@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -25,6 +26,13 @@ const (
 	DefaultShadowTimeout = 5 * time.Second
 )
 
+var proxyCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 32<<10)
+		return &buf
+	},
+}
+
 // ProxyOptions configures the SidecarProxy L7 HTTP reverse proxy data plane.
 type ProxyOptions struct {
 	// Transport overrides the pooled HTTP RoundTripper used to contact upstream endpoints.
@@ -35,6 +43,11 @@ type ProxyOptions struct {
 	UpstreamScheme string
 	// DefaultTimeout bounds each upstream attempt when RouteSpec.Timeout == 0 (defaults to 30s).
 	DefaultTimeout time.Duration
+	// FlushInterval controls downstream response flushing for streaming bodies:
+	//   == 0: auto-flushes each read chunk immediately on SSE, NDJSON, or unknown-length chunked streams
+	//   >  0: flushes after every read chunk (and at most FlushInterval intervals)
+	//   <  0: disables explicit chunk-level ResponseController flushing
+	FlushInterval time.Duration
 	// OverloadStatusCode overrides the HTTP status returned on ClusterSpec.MaxInFlight rejection (default 503).
 	OverloadStatusCode int
 	// ExecuteShadowRequests enables live async HTTP forwarding to RouteSpec.MirrorCluster.
@@ -77,7 +90,7 @@ func (sp *SidecarProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // ProxyHandler constructs an http.Handler executing L7 route matching, cluster bulkhead admission,
-// safe idempotent retries, passive outlier detection, and bounded async shadow mirroring.
+// safe idempotent retries, passive outlier detection, streaming response flushing, and bounded async shadow mirroring.
 func (sp *SidecarProxy) ProxyHandler(opts ProxyOptions) http.Handler {
 	rt := opts.Transport
 	if rt == nil {
@@ -226,7 +239,6 @@ func (sp *SidecarProxy) ProxyHandler(opts ProxyOptions) http.Handler {
 		}
 
 		var (
-			lastResp   *http.Response
 			lastErr    error
 			chosenSpec EndpointSpec
 		)
@@ -281,9 +293,8 @@ func (sp *SidecarProxy) ProxyHandler(opts ProxyOptions) http.Handler {
 				continue
 			}
 
-			// Final response selected: stream headers, status, and body back to caller
-			lastResp = resp
-			copyHeaders(w.Header(), resp.Header)
+			// Final response selected: sanitize hop-by-hop headers, write status, and stream body with pooled buffer.
+			CopyProxyHeaders(w.Header(), resp.Header)
 			w.Header().Set("X-RawGo-Mesh-Cluster", clusterName)
 			epHeader := chosenSpec.ID
 			if epHeader == "" {
@@ -291,14 +302,14 @@ func (sp *SidecarProxy) ProxyHandler(opts ProxyOptions) http.Handler {
 			}
 			w.Header().Set("X-RawGo-Mesh-Endpoint", epHeader)
 			w.WriteHeader(resp.StatusCode)
-			_, _ = io.Copy(w, resp.Body)
+
+			streamResponseBody(w, resp, opts.FlushInterval)
 			_ = resp.Body.Close()
 			epRuntime.inFlight.Add(-1)
 			cancel()
 			return
 		}
 
-		_ = lastResp
 		if errors.Is(lastErr, ErrNoHealthyEndpoints) {
 			http.Error(w, lastErr.Error(), http.StatusServiceUnavailable)
 			return
@@ -309,6 +320,51 @@ func (sp *SidecarProxy) ProxyHandler(opts ProxyOptions) http.Handler {
 		}
 		http.Error(w, "servicemesh: upstream bad gateway", http.StatusBadGateway)
 	})
+}
+
+func shouldStreamFlushImmediately(resp *http.Response, flushInterval time.Duration) bool {
+	if flushInterval < 0 {
+		return false
+	}
+	if flushInterval > 0 {
+		return true
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "text/event-stream") ||
+		strings.Contains(ct, "application/x-ndjson") ||
+		strings.Contains(ct, "application/jsonl") {
+		return true
+	}
+	return resp.ContentLength < 0
+}
+
+func streamResponseBody(w http.ResponseWriter, resp *http.Response, flushInterval time.Duration) {
+	if resp == nil || resp.Body == nil || resp.Body == http.NoBody {
+		return
+	}
+	bufPtr := proxyCopyBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer proxyCopyBufPool.Put(bufPtr)
+
+	if !shouldStreamFlushImmediately(resp, flushInterval) {
+		_, _ = io.CopyBuffer(w, resp.Body, buf)
+		return
+	}
+
+	rc := http.NewResponseController(w)
+	_ = rc.Flush()
+	for {
+		n, rErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, wErr := w.Write(buf[:n]); wErr != nil {
+				return
+			}
+			_ = rc.Flush()
+		}
+		if rErr != nil {
+			return
+		}
+	}
 }
 
 func acquireClusterBulkhead(counter *atomic.Int64, limit int64) bool {
@@ -402,7 +458,7 @@ func buildUpstreamRequest(
 		return nil, err
 	}
 	outReq.ContentLength = contentLen
-	copyHeaders(outReq.Header, in.Header)
+	CopyProxyHeaders(outReq.Header, in.Header)
 	if clientIP, _, splitErr := net.SplitHostPort(in.RemoteAddr); splitErr == nil && clientIP != "" {
 		if prior := outReq.Header.Get("X-Forwarded-For"); prior != "" {
 			outReq.Header.Set("X-Forwarded-For", prior+", "+clientIP)
@@ -435,6 +491,10 @@ func (sp *SidecarProxy) dispatchShadowRequest(
 		sp.shadowDroppedTotal.Add(1)
 		return
 	}
+	baseShutdownCtx := sp.shutdownCtx
+	if baseShutdownCtx == nil {
+		baseShutdownCtx = context.Background()
+	}
 	select {
 	case sem <- struct{}{}:
 		sp.bgWg.Add(1)
@@ -456,7 +516,7 @@ func (sp *SidecarProxy) dispatchShadowRequest(
 		rawQuery = orig.URL.RawQuery
 	}
 	clonedHeaders := make(http.Header, len(orig.Header)+1)
-	copyHeaders(clonedHeaders, orig.Header)
+	CopyProxyHeaders(clonedHeaders, orig.Header)
 	clonedHeaders.Set("X-RawGo-Mesh-Shadow", "true")
 
 	var bodyCopy []byte
@@ -492,7 +552,7 @@ func (sp *SidecarProxy) dispatchShadowRequest(
 			RawQuery: rawQuery,
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := context.WithTimeout(baseShutdownCtx, timeout)
 		defer cancel()
 
 		var bodyReader io.Reader
@@ -524,6 +584,7 @@ func isHopByHopHeader(k string) bool {
 		"Proxy-Authorization",
 		"Te",
 		"Trailer",
+		"Trailers",
 		"Transfer-Encoding",
 		"Upgrade":
 		return true
@@ -532,13 +593,40 @@ func isHopByHopHeader(k string) bool {
 	}
 }
 
-func copyHeaders(dst, src http.Header) {
+// CopyProxyHeaders copies end-to-end HTTP headers from src to dst while stripping both standard
+// RFC 9110 §7.6.1 hop-by-hop headers and any header names dynamically nominated in Connection tokens.
+func CopyProxyHeaders(dst, src http.Header) {
+	if dst == nil || len(src) == 0 {
+		return
+	}
+	var dynamicHop map[string]struct{}
+	if connVals := src.Values("Connection"); len(connVals) > 0 {
+		for _, raw := range connVals {
+			for _, tok := range strings.Split(raw, ",") {
+				tok = strings.TrimSpace(tok)
+				if tok == "" {
+					continue
+				}
+				if dynamicHop == nil {
+					dynamicHop = make(map[string]struct{}, 4)
+				}
+				dynamicHop[http.CanonicalHeaderKey(tok)] = struct{}{}
+			}
+		}
+	}
+
 	for k, vv := range src {
-		if isHopByHopHeader(k) {
+		ck := http.CanonicalHeaderKey(k)
+		if isHopByHopHeader(ck) {
 			continue
 		}
+		if dynamicHop != nil {
+			if _, drop := dynamicHop[ck]; drop {
+				continue
+			}
+		}
 		for _, v := range vv {
-			dst.Add(k, v)
+			dst.Add(ck, v)
 		}
 	}
 }

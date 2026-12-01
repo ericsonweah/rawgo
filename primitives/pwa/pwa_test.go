@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -696,5 +697,49 @@ func TestVAPIDAndRFC8291WebPushEncryptionAndDelivery(t *testing.T) {
 	}
 	if eng.Push.TotalSubscriptions() != 0 {
 		t.Fatalf("expected expired subscription to be automatically removed, remaining=%d", eng.Push.TotalSubscriptions())
+	}
+}
+
+func TestPWAWrapHeaderSliceIsolationAndCRLFSanitization(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Namespace:  "hdr-iso",
+		AppVersion: "v2.0.0\r\nX-Injected: 1",
+		Endpoint:   "/_pwa",
+		Manifest:   Manifest{Name: "PWA Isolation"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutating := eng.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if strings.ContainsAny(w.Header().Get("X-Rawgo-Pwa-Version"), "\r\n") {
+			t.Errorf("unsanitized CRLF in X-Rawgo-Pwa-Version: %q", w.Header().Get("X-Rawgo-Pwa-Version"))
+		}
+		w.Header()["X-Rawgo-Pwa-Version"][0] = "poisoned-ver"
+		w.Header()["X-Rawgo-Pwa-Epoch"][0] = "poisoned-epoch"
+		w.WriteHeader(http.StatusOK)
+	}))
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 80; i++ {
+				rec := httptest.NewRecorder()
+				mutating.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
+			}
+		}()
+	}
+	wg.Wait()
+
+	clean := eng.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rec := httptest.NewRecorder()
+	clean.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
+	if got := rec.Header().Get("X-Rawgo-Pwa-Epoch"); got != "guest" {
+		t.Fatalf("PWA guest epoch slice was poisoned: got %q", got)
+	}
+	if got := rec.Header().Get("X-Rawgo-Pwa-Version"); got == "poisoned-ver" || strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("PWA version slice was poisoned or unsanitized: got %q", got)
 	}
 }

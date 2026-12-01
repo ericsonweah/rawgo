@@ -247,6 +247,7 @@ func (c *driverConn) PrepareContext(ctx context.Context, query string) (driver.S
 	return &driverStmt{
 		conn:     c,
 		query:    query,
+		stmts:    stmts,
 		numInput: numInput,
 	}, nil
 }
@@ -367,6 +368,7 @@ func (c *driverConn) QueryContext(ctx context.Context, query string, args []driv
 type driverStmt struct {
 	conn     *driverConn
 	query    string
+	stmts    []Statement
 	numInput int
 	closed   bool
 }
@@ -387,11 +389,17 @@ func (s *driverStmt) NumInput() int {
 }
 
 func (s *driverStmt) Exec(args []driver.Value) (driver.Result, error) {
+	if s.closed {
+		return nil, errors.New("sqlite: statement is closed")
+	}
+	if s.conn.closed || s.conn.engine.isClosed() {
+		return nil, driver.ErrBadConn
+	}
 	params, err := valuesToParams(args)
 	if err != nil {
 		return nil, err
 	}
-	qr, err := s.conn.engine.execWithCaller(context.Background(), s.conn.id, s.query, params)
+	qr, err := s.conn.engine.execPreparedWithCaller(context.Background(), s.conn.id, s.stmts, params)
 	if err != nil {
 		return nil, err
 	}
@@ -402,15 +410,32 @@ func (s *driverStmt) ExecContext(ctx context.Context, args []driver.NamedValue) 
 	if s.closed {
 		return nil, errors.New("sqlite: statement is closed")
 	}
-	return s.conn.ExecContext(ctx, s.query, args)
+	if s.conn.closed || s.conn.engine.isClosed() {
+		return nil, driver.ErrBadConn
+	}
+	params, err := namedValuesToParams(args)
+	if err != nil {
+		return nil, err
+	}
+	qr, err := s.conn.engine.execPreparedWithCaller(ctx, s.conn.id, s.stmts, params)
+	if err != nil {
+		return nil, err
+	}
+	return driverResult{lastID: qr.LastID, affected: qr.Affected}, nil
 }
 
 func (s *driverStmt) Query(args []driver.Value) (driver.Rows, error) {
+	if s.closed {
+		return nil, errors.New("sqlite: statement is closed")
+	}
+	if s.conn.closed || s.conn.engine.isClosed() {
+		return nil, driver.ErrBadConn
+	}
 	params, err := valuesToParams(args)
 	if err != nil {
 		return nil, err
 	}
-	qr, err := s.conn.engine.execWithCaller(context.Background(), s.conn.id, s.query, params)
+	qr, err := s.conn.engine.execPreparedWithCaller(context.Background(), s.conn.id, s.stmts, params)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +446,18 @@ func (s *driverStmt) QueryContext(ctx context.Context, args []driver.NamedValue)
 	if s.closed {
 		return nil, errors.New("sqlite: statement is closed")
 	}
-	return s.conn.QueryContext(ctx, s.query, args)
+	if s.conn.closed || s.conn.engine.isClosed() {
+		return nil, driver.ErrBadConn
+	}
+	params, err := namedValuesToParams(args)
+	if err != nil {
+		return nil, err
+	}
+	qr, err := s.conn.engine.execPreparedWithCaller(ctx, s.conn.id, s.stmts, params)
+	if err != nil {
+		return nil, err
+	}
+	return &driverRows{res: qr}, nil
 }
 
 type driverTx struct {

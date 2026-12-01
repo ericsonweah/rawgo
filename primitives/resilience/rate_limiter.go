@@ -236,15 +236,64 @@ func (l *RateLimiter) cancelReservation(r *Reservation, now time.Time) {
 	l.canceledWaitTotal++
 }
 
-// Allow reports whether 1 token is immediately available without waiting.
+// Allow reports whether 1 token is immediately available without waiting (0 allocs/op).
 func (l *RateLimiter) Allow() bool {
 	return l.AllowN(1)
 }
 
-// AllowN reports whether n tokens are immediately available without waiting.
+// AllowN reports whether n tokens are immediately available without waiting (0 allocs/op).
 func (l *RateLimiter) AllowN(n int) bool {
-	res := l.reserveInternal(n, 0, false)
-	return res.ok
+	if n < 1 {
+		return false
+	}
+	if n > l.cfg.Burst {
+		l.mu.Lock()
+		l.rejectedTotal++
+		l.mu.Unlock()
+		if l.cfg.Hooks.OnRateRejected != nil {
+			safeCallHook(l.cfg.Hooks.OnRateRejected, RateRejectedEvent{
+				LimiterName: l.cfg.Name,
+				Tokens:      n,
+				Reason:      ErrRateBurstExceeded,
+			})
+		}
+		return false
+	}
+
+	now := l.cfg.Clock.Now()
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return false
+	}
+	l.advanceLocked(now)
+	needed := float64(n) - l.tokens
+	if needed <= 0 {
+		l.tokens -= float64(n)
+		l.allowedImmediate++
+		l.mu.Unlock()
+		return true
+	}
+	l.rejectedTotal++
+	rate := l.cfg.Rate
+	l.mu.Unlock()
+
+	if l.cfg.Hooks.OnRateRejected != nil {
+		waitSec := needed / rate
+		var waitDelay time.Duration
+		if math.IsNaN(waitSec) || math.IsInf(waitSec, 0) || waitSec*float64(time.Second) >= float64(math.MaxInt64/2) {
+			waitDelay = time.Duration(math.MaxInt64 / 2)
+		} else {
+			waitDelay = time.Duration(math.Ceil(waitSec * float64(time.Second)))
+		}
+		safeCallHook(l.cfg.Hooks.OnRateRejected, RateRejectedEvent{
+			LimiterName: l.cfg.Name,
+			Tokens:      n,
+			NeededDelay: waitDelay,
+			Reason:      ErrRateLimited,
+		})
+	}
+	return false
 }
 
 // Reserve reserves 1 token within MaxWaitDuration.
@@ -512,9 +561,26 @@ type KeyedRateLimiterConfig struct {
 	Template RateLimiterConfig
 }
 
+const keyedLimiterShardCount = 32
+
 type keyedLimiterEntry struct {
-	limiter  *RateLimiter
-	lastUsed time.Time
+	limiter          *RateLimiter
+	lastUsedUnixNano atomic.Int64
+}
+
+type keyedLimiterStripe struct {
+	mu      sync.RWMutex
+	entries map[string]*keyedLimiterEntry
+	maxKeys int
+}
+
+func hashLimiterKey(key string) uint32 {
+	h := uint32(2166136261)
+	for i := 0; i < len(key); i++ {
+		h ^= uint32(key[i])
+		h *= 16777619
+	}
+	return h
 }
 
 // KeyedRateLimiterSnapshot captures operational statistics for a KeyedRateLimiter.
@@ -539,12 +605,11 @@ type KeyedRateLimiterSnapshot struct {
 //     with ErrKeyRegistrySaturated (OverflowReject).
 type KeyedRateLimiter struct {
 	cfg             KeyedRateLimiterConfig
-	mu              sync.Mutex
-	closed          bool
-	entries         map[string]*keyedLimiterEntry
+	closed          atomic.Bool
+	stripes         [keyedLimiterShardCount]keyedLimiterStripe
 	overflowLimiter *RateLimiter
-	evictionsTotal  uint64
-	overflowTotal   uint64
+	evictionsTotal  atomic.Uint64
+	overflowTotal   atomic.Uint64
 }
 
 // NewKeyedRateLimiter validates cfg and constructs a bounded KeyedRateLimiter.
@@ -577,46 +642,84 @@ func NewKeyedRateLimiter(cfg KeyedRateLimiterConfig) (*KeyedRateLimiter, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &KeyedRateLimiter{
+	kl := &KeyedRateLimiter{
 		cfg:             cfg,
-		entries:         make(map[string]*keyedLimiterEntry),
 		overflowLimiter: ovLim,
-	}, nil
+	}
+	// Distribute exact MaxKeys budget across stripes so total active keys never exceeds cfg.MaxKeys.
+	baseCap := cfg.MaxKeys / keyedLimiterShardCount
+	rem := cfg.MaxKeys % keyedLimiterShardCount
+	for i := 0; i < keyedLimiterShardCount; i++ {
+		c := baseCap
+		if i < rem {
+			c++
+		}
+		kl.stripes[i].maxKeys = c
+		if c > 0 {
+			kl.stripes[i].entries = make(map[string]*keyedLimiterEntry, min(c, 64))
+		}
+	}
+	return kl, nil
+}
+
+func (kl *KeyedRateLimiter) selectStripe(key string) *keyedLimiterStripe {
+	idx := hashLimiterKey(key) % keyedLimiterShardCount
+	if kl.stripes[idx].maxKeys > 0 {
+		return &kl.stripes[idx]
+	}
+	// When MaxKeys < 32, route deterministically across the populated prefix stripes [0..MaxKeys).
+	return &kl.stripes[hashLimiterKey(key)%uint32(kl.cfg.MaxKeys)]
 }
 
 func (kl *KeyedRateLimiter) getOrCreate(key string) (*RateLimiter, error) {
-	now := kl.cfg.Template.Clock.Now()
-	kl.mu.Lock()
-	defer kl.mu.Unlock()
-	if kl.closed {
+	if kl.closed.Load() {
 		return nil, ErrClosed
 	}
-	if ent, ok := kl.entries[key]; ok {
-		ent.lastUsed = now
+	now := kl.cfg.Template.Clock.Now()
+	nowNano := now.UnixNano()
+	st := kl.selectStripe(key)
+
+	st.mu.RLock()
+	ent, ok := st.entries[key]
+	st.mu.RUnlock()
+	if ok {
+		ent.lastUsedUnixNano.Store(nowNano)
 		return ent.limiter, nil
 	}
 
-	if len(kl.entries) >= kl.cfg.MaxKeys {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if kl.closed.Load() {
+		return nil, ErrClosed
+	}
+	if ent, ok = st.entries[key]; ok {
+		ent.lastUsedUnixNano.Store(nowNano)
+		return ent.limiter, nil
+	}
+
+	if len(st.entries) >= st.maxKeys {
 		var victimKey string
-		var victimTime time.Time
-		for k, ent := range kl.entries {
-			if !ent.limiter.isUnconstrained(now) {
+		var victimNano int64
+		idleTTLNs := int64(kl.cfg.IdleTTL)
+		for k, e := range st.entries {
+			if !e.limiter.isUnconstrained(now) {
 				continue
 			}
-			if kl.cfg.IdleTTL > 0 && now.Sub(ent.lastUsed) >= kl.cfg.IdleTTL {
+			lu := e.lastUsedUnixNano.Load()
+			if idleTTLNs > 0 && nowNano-lu >= idleTTLNs {
 				victimKey = k
 				break
 			}
-			if victimKey == "" || ent.lastUsed.Before(victimTime) {
+			if victimKey == "" || lu < victimNano {
 				victimKey = k
-				victimTime = ent.lastUsed
+				victimNano = lu
 			}
 		}
 		if victimKey != "" {
-			delete(kl.entries, victimKey)
-			kl.evictionsTotal++
+			delete(st.entries, victimKey)
+			kl.evictionsTotal.Add(1)
 		} else {
-			kl.overflowTotal++
+			kl.overflowTotal.Add(1)
 			if kl.cfg.OverflowPolicy == OverflowReject {
 				return nil, ErrKeyRegistrySaturated
 			}
@@ -625,15 +728,16 @@ func (kl *KeyedRateLimiter) getOrCreate(key string) (*RateLimiter, error) {
 	}
 
 	lCfg := kl.cfg.Template
-	lCfg.Name = kl.cfg.Template.Name + ":" + key
+	if lCfg.Name != "" {
+		lCfg.Name = kl.cfg.Template.Name + ":" + key
+	}
 	lim, err := NewRateLimiter(lCfg)
 	if err != nil {
 		return nil, err
 	}
-	kl.entries[key] = &keyedLimiterEntry{
-		limiter:  lim,
-		lastUsed: now,
-	}
+	newEnt := &keyedLimiterEntry{limiter: lim}
+	newEnt.lastUsedUnixNano.Store(nowNano)
+	st.entries[key] = newEnt
 	return lim, nil
 }
 
@@ -666,16 +770,20 @@ func (kl *KeyedRateLimiter) WaitN(ctx context.Context, key string, n int) error 
 
 // Snapshot returns point-in-time registry statistics for the KeyedRateLimiter.
 func (kl *KeyedRateLimiter) Snapshot() KeyedRateLimiterSnapshot {
-	kl.mu.Lock()
-	active := len(kl.entries)
-	ev := kl.evictionsTotal
-	ov := kl.overflowTotal
-	kl.mu.Unlock()
+	active := 0
+	for i := 0; i < keyedLimiterShardCount; i++ {
+		if kl.stripes[i].maxKeys == 0 {
+			continue
+		}
+		kl.stripes[i].mu.RLock()
+		active += len(kl.stripes[i].entries)
+		kl.stripes[i].mu.RUnlock()
+	}
 	return KeyedRateLimiterSnapshot{
 		MaxKeys:         kl.cfg.MaxKeys,
 		ActiveKeys:      active,
-		EvictionsTotal:  ev,
-		OverflowTotal:   ov,
+		EvictionsTotal:  kl.evictionsTotal.Load(),
+		OverflowTotal:   kl.overflowTotal.Load(),
 		OverflowLimiter: kl.overflowLimiter.Snapshot(),
 	}
 }

@@ -931,6 +931,7 @@ type wqDelayedEntry[K comparable] struct {
 	key     K
 	readyAt time.Time
 	seq     uint64
+	index   int
 }
 
 type wqDelayedHeap[K comparable] []*wqDelayedEntry[K]
@@ -942,13 +943,22 @@ func (h wqDelayedHeap[K]) Less(i, j int) bool {
 	}
 	return h[i].readyAt.Before(h[j].readyAt)
 }
-func (h wqDelayedHeap[K]) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-func (h *wqDelayedHeap[K]) Push(x any)   { *h = append(*h, x.(*wqDelayedEntry[K])) }
+func (h wqDelayedHeap[K]) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index = i
+	h[j].index = j
+}
+func (h *wqDelayedHeap[K]) Push(x any) {
+	item := x.(*wqDelayedEntry[K])
+	item.index = len(*h)
+	*h = append(*h, item)
+}
 func (h *wqDelayedHeap[K]) Pop() any {
 	old := *h
 	n := len(old)
 	item := old[n-1]
 	old[n-1] = nil
+	item.index = -1
 	*h = old[:n-1]
 	return item
 }
@@ -972,13 +982,15 @@ type RateLimitingWorkQueue[K comparable] struct {
 	baseDelay time.Duration
 	maxDelay  time.Duration
 
-	delayMu     sync.Mutex
-	delayHeap   wqDelayedHeap[K]
-	delaySeq    uint64
-	delayWakeCh chan struct{}
-	delayStopCh chan struct{}
-	delayDoneCh chan struct{}
-	delayOnce   sync.Once
+	delayMu      sync.Mutex
+	delayHeap    wqDelayedHeap[K]
+	delayIndex   map[K]*wqDelayedEntry[K]
+	delaySeq     uint64
+	delayWakeCh  chan struct{}
+	delayStopCh  chan struct{}
+	delayDoneCh  chan struct{}
+	delayOnce    sync.Once
+	delayStarted atomic.Bool
 }
 
 // NewRateLimitingWorkQueue creates a new deduplicating RateLimitingWorkQueue[K].
@@ -1002,6 +1014,7 @@ func NewRateLimitingWorkQueue[K comparable](cfg ...RateLimitingWorkQueueConfig) 
 		failures:    make(map[K]int),
 		baseDelay:   base,
 		maxDelay:    maxD,
+		delayIndex:  make(map[K]*wqDelayedEntry[K]),
 		delayWakeCh: make(chan struct{}, 1),
 		delayStopCh: make(chan struct{}),
 		delayDoneCh: make(chan struct{}),
@@ -1044,7 +1057,16 @@ func (q *RateLimitingWorkQueue[K]) Get() (key K, shutdown bool) {
 	key = q.queue[0]
 	var zero K
 	q.queue[0] = zero
-	q.queue = q.queue[1:]
+	if len(q.queue) == 1 {
+		q.queue = q.queue[:0]
+	} else {
+		q.queue = q.queue[1:]
+		if cap(q.queue) > 64 && len(q.queue)*4 < cap(q.queue) {
+			compacted := make([]K, len(q.queue))
+			copy(compacted, q.queue)
+			q.queue = compacted
+		}
+	}
 
 	q.processing[key] = struct{}{}
 	delete(q.dirty, key)
@@ -1079,21 +1101,37 @@ func (q *RateLimitingWorkQueue[K]) AddAfter(key K, delay time.Duration) {
 	q.mu.Unlock()
 
 	q.delayOnce.Do(func() {
+		q.delayStarted.Store(true)
 		go q.runDelayLoop()
 	})
 
+	readyAt := time.Now().Add(delay)
+	woke := false
 	q.delayMu.Lock()
-	q.delaySeq++
-	heap.Push(&q.delayHeap, &wqDelayedEntry[K]{
-		key:     key,
-		readyAt: time.Now().Add(delay),
-		seq:     q.delaySeq,
-	})
+	if existing, ok := q.delayIndex[key]; ok {
+		if readyAt.Before(existing.readyAt) {
+			existing.readyAt = readyAt
+			heap.Fix(&q.delayHeap, existing.index)
+			woke = existing.index == 0
+		}
+	} else {
+		q.delaySeq++
+		ent := &wqDelayedEntry[K]{
+			key:     key,
+			readyAt: readyAt,
+			seq:     q.delaySeq,
+		}
+		heap.Push(&q.delayHeap, ent)
+		q.delayIndex[key] = ent
+		woke = ent.index == 0
+	}
 	q.delayMu.Unlock()
 
-	select {
-	case q.delayWakeCh <- struct{}{}:
-	default:
+	if woke {
+		select {
+		case q.delayWakeCh <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -1155,7 +1193,7 @@ func (q *RateLimitingWorkQueue[K]) ShuttingDown() bool {
 	return s
 }
 
-// ShutDown stops accepting new items and wakes all blocked Get() callers once ready items drain.
+// ShutDown stops accepting new items, joins any background delay loop, and wakes all blocked Get() callers.
 func (q *RateLimitingWorkQueue[K]) ShutDown() {
 	q.mu.Lock()
 	already := q.shuttingDown
@@ -1166,9 +1204,12 @@ func (q *RateLimitingWorkQueue[K]) ShutDown() {
 	if !already {
 		close(q.delayStopCh)
 	}
+	if q.delayStarted.Load() {
+		<-q.delayDoneCh
+	}
 }
 
-// ShutDownWithDrain initiates shutdown and blocks until all ready and currently processing items finish.
+// ShutDownWithDrain initiates shutdown, joins any background delay loop, and blocks until all ready and currently processing items finish.
 func (q *RateLimitingWorkQueue[K]) ShutDownWithDrain() {
 	q.mu.Lock()
 	already := q.shuttingDown
@@ -1182,6 +1223,9 @@ func (q *RateLimitingWorkQueue[K]) ShutDownWithDrain() {
 		q.cond.Wait()
 	}
 	q.mu.Unlock()
+	if q.delayStarted.Load() {
+		<-q.delayDoneCh
+	}
 }
 
 func (q *RateLimitingWorkQueue[K]) runDelayLoop() {
@@ -1198,6 +1242,7 @@ func (q *RateLimitingWorkQueue[K]) runDelayLoop() {
 		now := time.Now()
 		for len(q.delayHeap) > 0 && !q.delayHeap[0].readyAt.After(now) {
 			ent := heap.Pop(&q.delayHeap).(*wqDelayedEntry[K])
+			delete(q.delayIndex, ent.key)
 			q.delayMu.Unlock()
 			q.Add(ent.key)
 			q.delayMu.Lock()

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -686,5 +688,100 @@ func BenchmarkDeadlineBudgetMiddleware(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		rec.Code = 0
 		mw.ServeHTTP(rec, req)
+	}
+}
+
+func TestLazyDeadlineCtxLatchesTerminalError(t *testing.T) {
+	pol := DefaultDeadlineBudgetPolicy()
+	pol.DefaultTimeout = 20 * time.Millisecond
+	pol.MinRemainingBudget = time.Millisecond
+	pol.NetworkOverheadReserve = 0
+	ctrl := NewDeadlineBudgetController(pol)
+
+	var capturedCtx context.Context
+	mw := ctrl.WrapHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedCtx = r.Context()
+		if err := capturedCtx.Err(); err != nil {
+			t.Errorf("expected nil Err() during active request, got %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	rec := httptest.NewRecorder()
+	mw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/test", nil))
+
+	// Immediately after ServeHTTP returns, defer dctx.cancel() has run -> Err() MUST be context.Canceled.
+	if err := capturedCtx.Err(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled after handler return, got %v", err)
+	}
+
+	// Sleep past the 20ms deadline; Go's context.Context contract requires Err() to remain context.Canceled!
+	time.Sleep(35 * time.Millisecond)
+
+	if err := capturedCtx.Err(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("lazyDeadlineCtx flipped terminal error after deadline elapsed: got %v, want context.Canceled", err)
+	}
+
+	// Verify DeadlineExceeded latching when deadline elapses inside handler BEFORE cancel().
+	var expiredInsideErr error
+	mwExpire := ctrl.WrapHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(35 * time.Millisecond)
+		expiredInsideErr = r.Context().Err()
+		capturedCtx = r.Context()
+		w.WriteHeader(http.StatusGatewayTimeout)
+	}))
+	mwExpire.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/slow", nil))
+	if !errors.Is(expiredInsideErr, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded inside handler after deadline elapsed, got %v", expiredInsideErr)
+	}
+	if !errors.Is(capturedCtx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded to remain latched after defer cancel(), got %v", capturedCtx.Err())
+	}
+}
+
+func TestClassifyTCPStreamIsolatesMutatingCustomMatcher(t *testing.T) {
+	cServer, cClient := net.Pipe()
+	defer cServer.Close()
+	defer cClient.Close()
+
+	mutatingCustom := &CustomMatcher{
+		ServiceName: "mutating-custom",
+		Prefixes:    [][]byte{[]byte("CUST ")},
+		MatchFunc: func(data []byte) MatchResult {
+			for i := range data {
+				data[i] = 'X'
+			}
+			return MatchImpossible
+		},
+	}
+
+	const wirePayload = "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n"
+	go func() {
+		_, _ = cClient.Write([]byte(wirePayload))
+		_ = cClient.Close()
+	}()
+
+	proto, preConn, err := classifyTCPStream(
+		cServer,
+		[]ProtocolMatcher{mutatingCustom, HTTP1Matcher{}},
+		time.Second,
+		64,
+		true,
+		"",
+		0,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("classifyTCPStream failed: %v", err)
+	}
+	if proto != "http/1.1" {
+		t.Fatalf("expected protocol http/1.1 despite mutating CustomMatcher, got %q", proto)
+	}
+	gotBytes, err := io.ReadAll(preConn)
+	if err != nil {
+		t.Fatalf("ReadAll(preConn): %v", err)
+	}
+	if string(gotBytes) != wirePayload {
+		t.Fatalf("PrebufferedConn bytes corrupted by CustomMatcher: got %q, want %q", string(gotBytes), wirePayload)
 	}
 }

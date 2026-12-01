@@ -381,10 +381,12 @@ type SidecarProxy struct {
 	defaultHandler       http.Handler
 	defaultShadowSem     chan struct{}
 
-	closeMu      sync.RWMutex
-	closed       bool
-	proberCancel context.CancelFunc
-	bgWg         sync.WaitGroup
+	closeMu        sync.RWMutex
+	closed         bool
+	shutdownCtx    context.Context
+	shutdownCancel context.CancelFunc
+	proberCancel   context.CancelFunc
+	bgWg           sync.WaitGroup
 }
 
 // NewSidecarProxy creates a new SidecarProxy for nodeID.
@@ -392,10 +394,13 @@ func NewSidecarProxy(nodeID string) *SidecarProxy {
 	if strings.TrimSpace(nodeID) == "" {
 		nodeID = "sidecar-default"
 	}
+	sCtx, sCancel := context.WithCancel(context.Background())
 	sp := &SidecarProxy{
 		nodeID:           strings.TrimSpace(nodeID),
 		maxMirrorHistory: DefaultMaxMirrorHistory,
 		defaultShadowSem: make(chan struct{}, DefaultMaxShadowConcurrency),
+		shutdownCtx:      sCtx,
+		shutdownCancel:   sCancel,
 	}
 	sp.state.Store(&compiledMeshState{
 		clusters: make(map[string]*clusterRuntime),
@@ -885,26 +890,51 @@ func (sp *SidecarProxy) MirroredEvents() []ShadowMirrorEvent {
 	return sp.mirroredEventsLocked()
 }
 
-// Close stops active health probers, drains in-flight bounded shadow mirror requests,
-// and closes idle pooled upstream connections.
-func (sp *SidecarProxy) Close() error {
+// Shutdown stops active health probers, cancels and drains in-flight shadow mirror requests
+// within ctx's deadline, and closes idle pooled upstream connections.
+func (sp *SidecarProxy) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	sp.closeMu.Lock()
-	if sp.closed {
+	if !sp.closed {
+		sp.closed = true
+		pCancel := sp.proberCancel
+		sCancel := sp.shutdownCancel
+		sp.proberCancel = nil
+		sp.shutdownCancel = nil
 		sp.closeMu.Unlock()
-		return nil
+		if pCancel != nil {
+			pCancel()
+		}
+		if sCancel != nil {
+			sCancel()
+		}
+	} else {
+		sp.closeMu.Unlock()
 	}
-	sp.closed = true
-	cancel := sp.proberCancel
-	sp.proberCancel = nil
-	sp.closeMu.Unlock()
 
-	if cancel != nil {
-		cancel()
+	doneCh := make(chan struct{})
+	go func() {
+		sp.bgWg.Wait()
+		close(doneCh)
+	}()
+
+	var waitErr error
+	select {
+	case <-doneCh:
+	case <-ctx.Done():
+		waitErr = ctx.Err()
 	}
-	sp.bgWg.Wait()
 
 	if sp.defaultTransport != nil {
 		sp.defaultTransport.CloseIdleConnections()
 	}
-	return nil
+	return waitErr
+}
+
+// Close stops active health probers, cancels and drains in-flight bounded shadow mirror requests,
+// and closes idle pooled upstream connections.
+func (sp *SidecarProxy) Close() error {
+	return sp.Shutdown(context.Background())
 }

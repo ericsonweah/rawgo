@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -102,10 +103,62 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("mcp http error %d (%s)", e.StatusCode, e.Status)
 }
 
+var sseFramePool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
+
+func resolveSSEFlusher(w http.ResponseWriter) (func() error, bool) {
+	if f, ok := w.(http.Flusher); ok {
+		return func() error {
+			f.Flush()
+			return nil
+		}, true
+	}
+	cur := w
+	for cur != nil {
+		if _, ok := cur.(http.Flusher); ok {
+			rc := http.NewResponseController(w)
+			return rc.Flush, true
+		}
+		u, ok := cur.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		next := u.Unwrap()
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	return nil, false
+}
+
+func writeSSEMessageFrame(w io.Writer, flush func() error, rawJSON []byte) error {
+	buf := sseFramePool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.Grow(len(rawJSON) + 24)
+	_, _ = buf.WriteString("event: message\ndata: ")
+	_, _ = buf.Write(rawJSON)
+	_, _ = buf.WriteString("\n\n")
+	_, err := w.Write(buf.Bytes())
+	if buf.Cap() <= 64*1024 {
+		sseFramePool.Put(buf)
+	}
+	if err != nil {
+		return err
+	}
+	if flush != nil {
+		return flush()
+	}
+	return nil
+}
+
 type httpPostSink struct {
 	mu         sync.Mutex
 	w          http.ResponseWriter
-	flusher    http.Flusher
+	flush      func() error
 	sessionID  string
 	protoVer   string
 	canSSE     bool
@@ -117,7 +170,7 @@ func (s *httpPostSink) startSSELocked() error {
 	if s.sseStarted {
 		return nil
 	}
-	if !s.canSSE || s.flusher == nil {
+	if !s.canSSE || s.flush == nil {
 		return errors.New("mcp: client response writer does not accept SSE")
 	}
 	h := s.w.Header()
@@ -131,7 +184,9 @@ func (s *httpPostSink) startSSELocked() error {
 		h.Set(HeaderProtocolVersion, s.protoVer)
 	}
 	s.w.WriteHeader(http.StatusOK)
-	s.flusher.Flush()
+	if err := s.flush(); err != nil {
+		return err
+	}
 	s.sseStarted = true
 	return nil
 }
@@ -145,11 +200,7 @@ func (s *httpPostSink) writeSSEFrame(rawJSON []byte) error {
 	if err := s.startSSELocked(); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(s.w, "event: message\ndata: %s\n\n", rawJSON); err != nil {
-		return err
-	}
-	s.flusher.Flush()
-	return nil
+	return writeSSEMessageFrame(s.w, s.flush, rawJSON)
 }
 
 func (s *httpPostSink) finishWithResponse(resp *Response, forceSSE bool) error {
@@ -164,13 +215,11 @@ func (s *httpPostSink) finishWithResponse(resp *Response, forceSSE bool) error {
 	}
 	s.closed = true
 
-	if forceSSE && s.canSSE && s.flusher != nil && !s.sseStarted {
+	if forceSSE && s.canSSE && s.flush != nil && !s.sseStarted {
 		_ = s.startSSELocked()
 	}
 	if s.sseStarted {
-		_, wErr := fmt.Fprintf(s.w, "event: message\ndata: %s\n\n", raw)
-		s.flusher.Flush()
-		return wErr
+		return writeSSEMessageFrame(s.w, s.flush, raw)
 	}
 
 	h := s.w.Header()
@@ -202,25 +251,25 @@ func (s *httpPostSink) finishCancelled() {
 }
 
 type httpSession struct {
-	id         string
-	sess       *serverSession
-	lastTouch  time.Time
-	mu         sync.RWMutex
-	postSinks  map[string]*httpPostSink
-	pushSubs   map[uint64]chan []byte
-	nextPushID uint64
+	id                string
+	sess              *serverSession
+	lastTouchUnixNano atomic.Int64
+	mu                sync.RWMutex
+	postSinks         map[string]*httpPostSink
+	pushSubs          map[uint64]chan []byte
+	nextPushID        uint64
 }
 
 func (hs *httpSession) touch(now time.Time) {
-	hs.mu.Lock()
-	hs.lastTouch = now
-	hs.mu.Unlock()
+	hs.lastTouchUnixNano.Store(now.UnixNano())
 }
 
 func (hs *httpSession) idleSince(now time.Time) time.Duration {
-	hs.mu.RLock()
-	defer hs.mu.RUnlock()
-	return now.Sub(hs.lastTouch)
+	last := hs.lastTouchUnixNano.Load()
+	if last <= 0 {
+		return 0
+	}
+	return now.Sub(time.Unix(0, last))
 }
 
 func (hs *httpSession) setPostSink(reqKey string, sink *httpPostSink) {
@@ -290,8 +339,9 @@ type HTTPHandler struct {
 	server *Server
 	cfg    HTTPConfig
 
-	mu        sync.Mutex
+	mu        sync.RWMutex
 	sessions  map[string]*httpSession
+	reaperWG  sync.WaitGroup
 	closeOnce sync.Once
 	closed    chan struct{}
 }
@@ -319,10 +369,84 @@ func NewHTTPHandler(server *Server, cfg HTTPConfig) *HTTPHandler {
 	}
 }
 
-// Close terminates all active HTTP sessions and immediately unblocks any open SSE streams.
+// ActiveSessionCount returns the number of currently registered HTTP sessions.
+func (h *HTTPHandler) ActiveSessionCount() int {
+	h.mu.RLock()
+	n := len(h.sessions)
+	h.mu.RUnlock()
+	return n
+}
+
+// ReapIdleSessions evicts all HTTP sessions that have been idle longer than SessionIdleTimeout
+// as of now and returns the number of evicted sessions.
+func (h *HTTPHandler) ReapIdleSessions(now time.Time) int {
+	if h.cfg.SessionIdleTimeout <= 0 {
+		return 0
+	}
+	var evicted []string
+	h.mu.Lock()
+	for id, hs := range h.sessions {
+		if hs.idleSince(now) > h.cfg.SessionIdleTimeout {
+			delete(h.sessions, id)
+			evicted = append(evicted, id)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, id := range evicted {
+		h.server.unregisterSession(id)
+	}
+	return len(evicted)
+}
+
+// StartIdleReaper starts an explicit background goroutine that periodically calls ReapIdleSessions
+// until ctx is cancelled, the returned stop function is called, or h.Close() is invoked.
+func (h *HTTPHandler) StartIdleReaper(ctx context.Context, interval time.Duration) (stop func()) {
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	select {
+	case <-h.closed:
+		return func() {}
+	default:
+	}
+
+	stopCh := make(chan struct{})
+	var stopOnce sync.Once
+	stopFn := func() {
+		stopOnce.Do(func() {
+			close(stopCh)
+		})
+	}
+
+	h.reaperWG.Add(1)
+	go func() {
+		defer h.reaperWG.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case <-h.closed:
+				return
+			case now := <-ticker.C:
+				h.ReapIdleSessions(now)
+			}
+		}
+	}()
+	return stopFn
+}
+
+// Close terminates all active HTTP sessions, stops any active idle reaper goroutines,
+// and immediately unblocks any open SSE streams.
 func (h *HTTPHandler) Close() error {
 	h.closeOnce.Do(func() {
 		close(h.closed)
+		h.reaperWG.Wait()
+
 		h.mu.Lock()
 		ids := make([]string, 0, len(h.sessions))
 		for id := range h.sessions {
@@ -485,12 +609,24 @@ func generateSessionID() (string, error) {
 
 func (h *HTTPHandler) lookupSession(id string, auth *AuthInfo) (*httpSession, int) {
 	now := time.Now()
-	h.mu.Lock()
-	h.evictExpiredLocked(now)
+	h.mu.RLock()
 	hs, exists := h.sessions[id]
-	h.mu.Unlock()
+	h.mu.RUnlock()
 	if !exists {
 		return nil, http.StatusNotFound
+	}
+	if h.cfg.SessionIdleTimeout > 0 && hs.idleSince(now) > h.cfg.SessionIdleTimeout {
+		evicted := false
+		h.mu.Lock()
+		if cur, ok := h.sessions[id]; ok && cur == hs && hs.idleSince(now) > h.cfg.SessionIdleTimeout {
+			delete(h.sessions, id)
+			evicted = true
+		}
+		h.mu.Unlock()
+		if evicted {
+			h.server.unregisterSession(id)
+			return nil, http.StatusNotFound
+		}
 	}
 	if sessAuth := hs.sess.getAuth(); sessAuth != nil && sessAuth.Principal != "" {
 		if auth == nil || auth.Principal != sessAuth.Principal {
@@ -499,18 +635,6 @@ func (h *HTTPHandler) lookupSession(id string, auth *AuthInfo) (*httpSession, in
 	}
 	hs.touch(now)
 	return hs, http.StatusOK
-}
-
-func (h *HTTPHandler) evictExpiredLocked(now time.Time) {
-	if h.cfg.SessionIdleTimeout <= 0 {
-		return
-	}
-	for id, hs := range h.sessions {
-		if hs.idleSince(now) > h.cfg.SessionIdleTimeout {
-			delete(h.sessions, id)
-			h.server.unregisterSession(id)
-		}
-	}
 }
 
 func acceptsContentType(acceptHeader, mediaType string) bool {
@@ -547,6 +671,12 @@ func (h *HTTPHandler) handlePOST(w http.ResponseWriter, r *http.Request, auth *A
 		_ = json.NewEncoder(w).Encode(payload.fatalErr)
 		return
 	}
+	if payload.isBatch && h.server != nil && len(payload.items) > h.server.MaxBatchSize() {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(NewErrorResponse(NullID(), NewError(CodeInvalidRequest, fmt.Sprintf("mcp: json-rpc batch size %d exceeds maximum %d", len(payload.items), h.server.MaxBatchSize()))))
+		return
+	}
 
 	sid := strings.TrimSpace(r.Header.Get(HeaderSessionID))
 	isInitReq := !payload.isBatch && len(payload.items) == 1 &&
@@ -561,8 +691,9 @@ func (h *HTTPHandler) handlePOST(w http.ResponseWriter, r *http.Request, auth *A
 			return
 		}
 		now := time.Now()
+		h.ReapIdleSessions(now)
+
 		h.mu.Lock()
-		h.evictExpiredLocked(now)
 		if len(h.sessions) >= h.cfg.MaxSessions {
 			h.mu.Unlock()
 			http.Error(w, "mcp: maximum concurrent sessions reached", http.StatusServiceUnavailable)
@@ -570,10 +701,10 @@ func (h *HTTPHandler) handlePOST(w http.ResponseWriter, r *http.Request, auth *A
 		}
 		hs = &httpSession{
 			id:        newID,
-			lastTouch: now,
 			postSinks: make(map[string]*httpPostSink),
 			pushSubs:  make(map[uint64]chan []byte),
 		}
+		hs.touch(now)
 		sess := newServerSession(h.server, newID, hs.sendOutbound)
 		sess.setAuth(auth)
 		hs.sess = sess
@@ -647,11 +778,11 @@ func (h *HTTPHandler) handlePOST(w http.ResponseWriter, r *http.Request, auth *A
 		w.WriteHeader(http.StatusAccepted)
 
 	case kindRequest:
-		flusher, _ := w.(http.Flusher)
-		canSSE := flusher != nil && acceptsContentType(r.Header.Get("Accept"), "text/event-stream")
+		flushFn, okFlush := resolveSSEFlusher(w)
+		canSSE := okFlush && acceptsContentType(r.Header.Get("Accept"), "text/event-stream")
 		sink := &httpPostSink{
 			w:         w,
-			flusher:   flusher,
+			flush:     flushFn,
 			sessionID: hs.id,
 			protoVer:  hs.sess.NegotiatedVersion(),
 			canSSE:    canSSE,
@@ -681,7 +812,7 @@ func (h *HTTPHandler) handleGET(w http.ResponseWriter, r *http.Request, auth *Au
 		http.Error(w, "mcp: GET requires Accept: text/event-stream", http.StatusNotAcceptable)
 		return
 	}
-	flusher, ok := w.(http.Flusher)
+	flushFn, ok := resolveSSEFlusher(w)
 	if !ok {
 		http.Error(w, "mcp: streaming unsupported by ResponseWriter", http.StatusInternalServerError)
 		return
@@ -708,7 +839,9 @@ func (h *HTTPHandler) handleGET(w http.ResponseWriter, r *http.Request, auth *Au
 	hdr.Set(HeaderSessionID, hs.id)
 	hdr.Set(HeaderProtocolVersion, hs.sess.NegotiatedVersion())
 	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
+	if err := flushFn(); err != nil {
+		return
+	}
 
 	for {
 		select {
@@ -719,10 +852,9 @@ func (h *HTTPHandler) handleGET(w http.ResponseWriter, r *http.Request, auth *Au
 		case <-h.closed:
 			return
 		case msg := <-subCh:
-			if _, err := fmt.Fprintf(w, "event: message\ndata: %s\n\n", msg); err != nil {
+			if err := writeSSEMessageFrame(w, flushFn, msg); err != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }

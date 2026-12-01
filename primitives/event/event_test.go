@@ -913,3 +913,72 @@ func TestTypedTopicAndIndependentDispatcherIsolation(t *testing.T) {
 		t.Fatalf("dispatcher cross-talk or mismatch: sumA=%d (want 25), sumB=%d (want 40)", sumA, sumB)
 	}
 }
+
+func TestDispatchContextOutlivesPublishAndAsyncHandoff(t *testing.T) {
+	type customCtxKey struct{}
+	bus := event.NewBus(false)
+	bus.StartAsyncWorkers(4, 512)
+	defer func() { _ = bus.ShutdownAsyncWorkers(context.Background()) }()
+
+	var asyncHandled atomic.Int64
+	var bgChecks atomic.Int64
+
+	bus.Subscribe("child.async", func(ctx context.Context, ev event.Event) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if got, _ := ctx.Value(customCtxKey{}).(string); got != "req-val" {
+			t.Errorf("child.async missing context value: got %q", got)
+		}
+		asyncHandled.Add(1)
+		return nil
+	})
+
+	var bgWG sync.WaitGroup
+	bus.Subscribe("parent.sync", func(ctx context.Context, ev event.Event) error {
+		detached := context.WithoutCancel(ctx)
+		bgWG.Add(1)
+		go func(c context.Context) {
+			defer bgWG.Done()
+			runtime.Gosched()
+			_ = c.Err()
+			_, _ = c.Deadline()
+			if got, _ := c.Value(customCtxKey{}).(string); got == "req-val" {
+				bgChecks.Add(1)
+			}
+		}(detached)
+		return bus.PublishAsync(ctx, event.Event{Name: "child.async", Payload: ev.Payload})
+	})
+	bus.Subscribe("parent.sync", func(ctx context.Context, ev event.Event) error {
+		_, _, err := bus.PublishAsyncWithReport(ctx, event.Event{Name: "child.async", Payload: ev.Payload}, event.PublishOptions{DetachContext: true})
+		return err
+	})
+
+	baseCtx := context.WithValue(context.Background(), customCtxKey{}, "req-val")
+	var pubWG sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		pubWG.Add(1)
+		go func() {
+			defer pubWG.Done()
+			for i := 0; i < 25; i++ {
+				if err := bus.Publish(baseCtx, event.Event{Name: "parent.sync", Payload: i}); err != nil {
+					t.Errorf("Publish failed: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	pubWG.Wait()
+	bgWG.Wait()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for asyncHandled.Load() < 400 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if asyncHandled.Load() != 400 {
+		t.Fatalf("asyncHandled = %d, want 400", asyncHandled.Load())
+	}
+	if bgChecks.Load() != 200 {
+		t.Fatalf("bgChecks = %d, want 200", bgChecks.Load())
+	}
+}

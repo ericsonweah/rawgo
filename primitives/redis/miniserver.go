@@ -57,16 +57,16 @@ type miniObject struct {
 	hasExpiry bool
 	expiresAt time.Time
 
-	strVal    []byte
-	hashVal   map[string]string
-	listVal   []string
-	setVal    map[string]struct{}
-	zsetVal   map[string]float64
-	geoCoords map[string][2]float64 // member -> [lon, lat]
-	streamVal []StreamMessage
+	strVal       []byte
+	hashVal      map[string]string
+	listVal      []string
+	setVal       map[string]struct{}
+	zsetVal      map[string]float64
+	geoCoords    map[string][2]float64 // member -> [lon, lat]
+	streamVal    []StreamMessage
 	streamGroups map[string]*miniStreamGroup
-	lastSeqMS int64
-	lastSeqNo int64
+	lastSeqMS    int64
+	lastSeqNo    int64
 }
 
 func (o *miniObject) expired(now time.Time) bool {
@@ -119,10 +119,10 @@ type MiniServer struct {
 	psConns map[uint64]*miniPubSubClient
 
 	// Registered Lua scripts (sha1 -> source) and custom handlers
-	scriptMu   sync.RWMutex
-	scripts    map[string]string
-	evalHooks  map[string]EvalHandlerFunc // sha1 -> handler
-	funcHooks  map[string]EvalHandlerFunc // fnName -> handler
+	scriptMu  sync.RWMutex
+	scripts   map[string]string
+	evalHooks map[string]EvalHandlerFunc // sha1 -> handler
+	funcHooks map[string]EvalHandlerFunc // fnName -> handler
 
 	// Role / Sentinel / Cluster simulation state
 	role        string // "master" (default), "slave", "sentinel"
@@ -132,11 +132,11 @@ type MiniServer struct {
 
 	sentinelMasters map[string]*miniSentinelMaster
 
-	clusterEnabled   bool
-	clusterSlots     []ClusterSlotRange
-	slotOwner        map[int]string // slot -> owner host:port (if != selfAddr, return -MOVED)
-	migratingSlots   map[int]string // slot -> target host:port (if key missing, return -ASK)
-	importingSlots   map[int]bool   // slot -> requires ASKING flag
+	clusterEnabled bool
+	clusterSlots   []ClusterSlotRange
+	slotOwner      map[int]string // slot -> owner host:port (if != selfAddr, return -MOVED)
+	migratingSlots map[int]string // slot -> target host:port (if key missing, return -ASK)
+	importingSlots map[int]bool   // slot -> requires ASKING flag
 
 	// Hot credential rotation with optional overlap grace window
 	credVersion   uint64
@@ -145,11 +145,11 @@ type MiniServer struct {
 	graceUntil    time.Time
 
 	// Fault injection hooks
-	dropNextReads   atomic.Int32
-	slowDelayNanos  atomic.Int64
-	closed          chan struct{}
-	closeOnce       sync.Once
-	wg              sync.WaitGroup
+	dropNextReads  atomic.Int32
+	slowDelayNanos atomic.Int64
+	closed         chan struct{}
+	closeOnce      sync.Once
+	wg             sync.WaitGroup
 }
 
 // NewMiniServer starts a MiniServer on opts.Addr (default "127.0.0.1:0").
@@ -503,6 +503,53 @@ type miniConnState struct {
 
 var globalMiniConnSeq atomic.Int64
 
+func upperRedisVerbMini(s string) string {
+	switch s {
+	case "GET", "get":
+		return "GET"
+	case "SET", "set":
+		return "SET"
+	case "DEL", "del":
+		return "DEL"
+	case "PING", "ping":
+		return "PING"
+	case "INCR", "incr":
+		return "INCR"
+	case "HGET", "hget":
+		return "HGET"
+	case "HSET", "hset":
+		return "HSET"
+	case "XADD", "xadd":
+		return "XADD"
+	case "EXEC", "exec":
+		return "EXEC"
+	case "MULTI", "multi":
+		return "MULTI"
+	case "LPUSH", "lpush":
+		return "LPUSH"
+	case "RPOP", "rpop":
+		return "RPOP"
+	case "PUBLISH", "publish":
+		return "PUBLISH"
+	case "HGETALL", "hgetall":
+		return "HGETALL"
+	default:
+		return strings.ToUpper(s)
+	}
+}
+
+type miniFlushBeforeRead struct {
+	r  io.Reader
+	st *miniConnState
+}
+
+func (f *miniFlushBeforeRead) Read(p []byte) (int, error) {
+	if f.st.ps == nil && f.st.wr.Buffered() > 0 {
+		_ = f.st.wr.Flush()
+	}
+	return f.r.Read(p)
+}
+
 func (s *MiniServer) serveConn(conn net.Conn) {
 	s.mu.RLock()
 	needAuth := s.opts.Password != "" || len(s.opts.ACLUsers) > 0
@@ -510,14 +557,17 @@ func (s *MiniServer) serveConn(conn net.Conn) {
 
 	st := &miniConnState{
 		conn:          conn,
-		rd:            NewReader(conn),
 		wr:            NewWriter(conn),
 		protoVer:      2,
 		authenticated: !needAuth,
 		connID:        globalMiniConnSeq.Add(1),
 		watchedVers:   make(map[string]uint64),
 	}
+	st.rd = NewReader(&miniFlushBeforeRead{r: conn, st: st})
 	defer func() {
+		if st.ps == nil && st.wr.Buffered() > 0 {
+			_ = st.wr.Flush()
+		}
 		if st.ps != nil {
 			s.psMu.Lock()
 			delete(s.psConns, st.ps.id)
@@ -525,13 +575,17 @@ func (s *MiniServer) serveConn(conn net.Conn) {
 		}
 	}()
 
+	cmdBuf := make([]string, 0, 8)
 	for {
-		args, err := st.rd.ReadCommand()
+		args, err := st.rd.ReadCommandInto(cmdBuf[:0])
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				return
 			}
 			return
+		}
+		if cap(args) > cap(cmdBuf) && cap(args) <= 64 {
+			cmdBuf = args[:0]
 		}
 		if len(args) == 0 {
 			continue
@@ -551,9 +605,10 @@ func (s *MiniServer) serveConn(conn net.Conn) {
 			}
 		}
 
-		cmd := strings.ToUpper(args[0])
+		cmd := upperRedisVerbMini(args[0])
 		if cmd == "QUIT" {
 			_ = st.writeReply(SimpleStringValue("OK"))
+			_ = st.wr.Flush()
 			return
 		}
 
@@ -724,13 +779,16 @@ func (s *MiniServer) serveConn(conn net.Conn) {
 		}
 
 		if st.inMulti {
-			st.multiQueue = append(st.multiQueue, args)
+			st.multiQueue = append(st.multiQueue, append([]string(nil), args...))
 			_ = st.writeReply(SimpleStringValue("QUEUED"))
 			continue
 		}
 
 		// Blocking commands (BLPOP, BRPOP, BLMOVE, BZPOPMIN, BZPOPMAX, XREAD BLOCK, XREADGROUP BLOCK)
 		if isBlockingInvoke(cmd, args) {
+			if st.wr.Buffered() > 0 {
+				_ = st.wr.Flush()
+			}
 			reply, connClosed := s.execBlocking(st, cmd, args)
 			if connClosed {
 				return
@@ -763,6 +821,9 @@ func (st *miniConnState) writeReply(v Value) error {
 	}
 	if err := st.wr.WriteValue(v, st.protoVer); err != nil {
 		return err
+	}
+	if st.ps == nil && st.rd.Buffered() > 0 {
+		return nil
 	}
 	return st.wr.Flush()
 }

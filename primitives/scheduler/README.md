@@ -96,8 +96,8 @@ Governs overdue slots after downtime, process suspension, overload, or pause:
   - Every `ExecutionContext` and `DispatchEnvelope` provides a deterministic `IdempotencyKey` (`sched:<scheduleID>:seq:<sequence>`) so handlers and downstream queues can deduplicate side effects.
 - **Single-Host vs Fenced Multi-Node Coordination (`v0.2.0`)**:
   - Built-in overlap protection and advisory file locking coordinate **one scheduler instance on one host**.
-  - Built-in **`MemoryLeaseCoordinator`** (with `WithOwner` multi-leader handles) and crash-safe **`FileLeaseCoordinator`** (OS `flock` + atomic `0600` write-fsync-rename with CRC32C verification and injectable `Clock`) issue leases with **strictly monotonically increasing `FencingToken` (`1, 2, 3, ...`)** across handoffs, TTL expirations, forced preemptions (`ForcePreempt`), and process restarts.
-  - Active `FencingToken` values propagate automatically onto `ExecutionContext.FencingToken` and `DispatchEnvelope.FencingToken`, and **`FencedTaskGuard`** (`ValidateAndAdvance`, `WrapHandler`, `WrapDispatcher`) permanently rejects delayed dispatches from superseded/GC-paused zombie leaders with `ErrStaleFencingToken` (`token < highWaterMark`).
+  - Built-in **`MemoryLeaseCoordinator`**, crash-safe **`FileLeaseCoordinator`**, distributed **`KVLeaseCoordinator`** (`AtomicLeaseKV` compare-and-swap, used by `mvc.NewRedisSchedulerLeaseCoordinator` over `WATCH`/`MULTI`/`EXEC`), and relational **`SQLLeaseCoordinator`** (`*database/sql.DB`, `SQLDialectQuestion` `?` and `SQLDialectDollar` `$1`) issue leases with **strictly monotonically increasing `FencingToken` (`1, 2, 3, ...`)** across handoffs, TTL expirations, forced preemptions (`ForcePreempt`), and process restarts.
+  - Active `FencingToken` values propagate automatically onto `ExecutionContext.FencingToken` and `DispatchEnvelope.FencingToken`, while **`FencedTaskGuard`** (`ValidateAndAdvance`, `WrapHandler`, `WrapDispatcher`) and `KVLeaseCoordinator.ValidateFencingToken` / `SQLLeaseCoordinator.ValidateFencingToken` permanently reject delayed dispatches from superseded/GC-paused zombie leaders with `ErrStaleFencingToken` (`token < highWaterMark`).
 
 ---
 

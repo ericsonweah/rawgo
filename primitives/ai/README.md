@@ -16,7 +16,9 @@ Zero-dependency multi-provider AI interactions, SSE streaming, reflection-driven
   - `OpenAIResponsesProvider` (`POST /v1/responses` + `POST /v1/embeddings`, compatible with OpenAI and local OpenAI-compatible gateways)
   - `AnthropicMessagesProvider` (`POST /v1/messages` with `anthropic-version: 2023-06-01`)
   - `DeterministicProvider` (`NewDeterministicProvider("mock")` for offline development and deterministic CI tests)
-- **Fail-Closed Mid-Stream Safety**: Incremental SSE decoding caps per-line allocations at `1 MiB` and wraps mid-stream disconnects after partial output in `*UncertainStreamOutcomeError` (`errors.Is(err, ErrUncertainOutcome)`), where `IsRetryable(err)` returns `false` so callers never blindly duplicate partial side effects.
+- **Fail-Closed Mid-Stream Safety & High-Fanout SSE**: Incremental SSE decoding caps per-line allocations at `1 MiB` and wraps mid-stream disconnects after partial output in `*UncertainStreamOutcomeError` (`errors.Is(err, ErrUncertainOutcome)`), where `IsRetryable(err)` returns `false` so callers never blindly duplicate partial side effects. `WriteSSEResponse` flushes through standard middleware wrappers via `http.ResponseController` using pooled frame buffers, and `StreamBroadcastHub` fans out a single stream to concurrent HTTP/channel subscribers with `Last-Event-ID` ring-buffer catch-up.
+- **Deadline-Budgeted Parallel Tool Fan-Out & Leak-Free Registries**: `ToolRegistry.ExecuteBatch`, `RunToolLoop`, and `AgentGraph` execute approval-free multi-tool batches concurrently (`MaxConcurrency`, `PerToolTimeout`, `DeadlineReserve`) while preserving deterministic result ordering, human-in-the-loop approval gates, and zero global registry retention.
+- **Standalone Static CLI (`cmd/rawgo-ai`)**: `CGO_ENABLED=0` diagnostic and parallel tool benchmark binary (`rawgo-ai self-test`, `rawgo-ai bench-tools`).
 
 ## Standalone Quick Start
 

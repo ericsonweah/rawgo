@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -71,26 +72,54 @@ type HTTP1Matcher struct{}
 func (HTTP1Matcher) Name() string               { return "http/1.1" }
 func (HTTP1Matcher) DeclaredPrefixes() [][]byte { return http1Methods }
 
+func matchSinglePrefix(data, m []byte) MatchResult {
+	if len(data) >= len(m) {
+		if bytes.Equal(data[:len(m)], m) {
+			return MatchDefinite
+		}
+		return MatchImpossible
+	}
+	if bytes.Equal(data, m[:len(data)]) {
+		return MatchNeedMore
+	}
+	return MatchImpossible
+}
+
 func (HTTP1Matcher) Match(data []byte) MatchResult {
 	if len(data) == 0 {
 		return MatchNeedMore
 	}
-	needMore := false
-	for _, m := range http1Methods {
-		if len(data) >= len(m) {
-			if bytes.Equal(data[:len(m)], m) {
-				return MatchDefinite
-			}
-		} else {
-			if bytes.Equal(data, m[:len(data)]) {
-				needMore = true
-			}
+	switch data[0] {
+	case 'G':
+		return matchSinglePrefix(data, http1Methods[0]) // "GET "
+	case 'P':
+		// "POST ", "PUT ", "PATCH "
+		if len(data) == 1 {
+			return MatchNeedMore
 		}
+		switch data[1] {
+		case 'O':
+			return matchSinglePrefix(data, http1Methods[1])
+		case 'U':
+			return matchSinglePrefix(data, http1Methods[2])
+		case 'A':
+			return matchSinglePrefix(data, http1Methods[6])
+		default:
+			return MatchImpossible
+		}
+	case 'D':
+		return matchSinglePrefix(data, http1Methods[3]) // "DELETE "
+	case 'H':
+		return matchSinglePrefix(data, http1Methods[4]) // "HEAD "
+	case 'O':
+		return matchSinglePrefix(data, http1Methods[5]) // "OPTIONS "
+	case 'C':
+		return matchSinglePrefix(data, http1Methods[7]) // "CONNECT "
+	case 'T':
+		return matchSinglePrefix(data, http1Methods[8]) // "TRACE "
+	default:
+		return MatchImpossible
 	}
-	if needMore {
-		return MatchNeedMore
-	}
-	return MatchImpossible
 }
 
 // HTTP2PrefaceMatcher deterministically matches the 24-byte RFC 9113 HTTP/2 client connection preface.
@@ -317,32 +346,44 @@ func sanitizePrintable(b []byte) string {
 // Once the prebuffered slice is fully consumed, its backing array is released.
 type PrebufferedConn struct {
 	net.Conn
-	mu       sync.Mutex
-	buf      []byte
-	offset   int
-	tlsState *tls.ConnectionState
-	proto    string
+	drained   atomic.Bool
+	mu        sync.Mutex
+	buf       []byte
+	inlineBuf [32]byte
+	offset    int
+	tlsState  *tls.ConnectionState
+	proto     string
 }
 
 // NewPrebufferedConn wraps conn with initial prefix bytes that will be returned first by Read.
 func NewPrebufferedConn(conn net.Conn, initial []byte, tlsState *tls.ConnectionState, selectedProto string) *PrebufferedConn {
-	var copied []byte
-	if len(initial) > 0 {
-		copied = make([]byte, len(initial))
-		copy(copied, initial)
-	}
-	return &PrebufferedConn{
+	pc := &PrebufferedConn{
 		Conn:     conn,
-		buf:      copied,
 		tlsState: tlsState,
 		proto:    selectedProto,
 	}
+	if len(initial) == 0 {
+		pc.drained.Store(true)
+		return pc
+	}
+	if len(initial) <= len(pc.inlineBuf) {
+		copy(pc.inlineBuf[:len(initial)], initial)
+		pc.buf = pc.inlineBuf[:len(initial)]
+	} else {
+		copied := make([]byte, len(initial))
+		copy(copied, initial)
+		pc.buf = copied
+	}
+	return pc
 }
 
 // Read drains any remaining prebuffered classification bytes before reading from the underlying net.Conn.
 func (c *PrebufferedConn) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
+	}
+	if c.drained.Load() {
+		return c.Conn.Read(p)
 	}
 	c.mu.Lock()
 	if c.offset < len(c.buf) {
@@ -351,10 +392,12 @@ func (c *PrebufferedConn) Read(p []byte) (int, error) {
 		if c.offset >= len(c.buf) {
 			c.buf = nil
 			c.offset = 0
+			c.drained.Store(true)
 		}
 		c.mu.Unlock()
 		return n, nil
 	}
+	c.drained.Store(true)
 	c.mu.Unlock()
 	return c.Conn.Read(p)
 }
@@ -398,7 +441,9 @@ func (c *PrebufferedConn) TLSConnectionState() (tls.ConnectionState, bool) {
 				return st, true
 			}
 		}
-		if tp, ok := cur.(interface{ TLSConnectionState() (tls.ConnectionState, bool) }); ok {
+		if tp, ok := cur.(interface {
+			TLSConnectionState() (tls.ConnectionState, bool)
+		}); ok {
 			return tp.TLSConnectionState()
 		}
 		if uw, ok := cur.(interface{ Unwrap() net.Conn }); ok {
@@ -448,6 +493,46 @@ func (c *PrebufferedConn) CloseRead() error {
 	return errors.New("unified: underlying connection does not support CloseRead")
 }
 
+func evalProtocolMatcherIsolated(m ProtocolMatcher, buf []byte, scratch *[256]byte) MatchResult {
+	switch tm := m.(type) {
+	case HTTP1Matcher:
+		return tm.Match(buf)
+	case *HTTP1Matcher:
+		if tm == nil {
+			return MatchImpossible
+		}
+		return tm.Match(buf)
+	case HTTP2PrefaceMatcher:
+		return tm.Match(buf)
+	case *HTTP2PrefaceMatcher:
+		if tm == nil {
+			return MatchImpossible
+		}
+		return tm.Match(buf)
+	case TCPEnvelopeV1Matcher:
+		return tm.Match(buf)
+	case *TCPEnvelopeV1Matcher:
+		if tm == nil {
+			return MatchImpossible
+		}
+		return tm.Match(buf)
+	case *ExactPrefixMatcher:
+		if tm == nil {
+			return MatchImpossible
+		}
+		return tm.Match(buf)
+	default:
+		if len(buf) <= len(scratch) {
+			cp := scratch[:len(buf)]
+			copy(cp, buf)
+			return m.Match(cp)
+		}
+		cp := make([]byte, len(buf))
+		copy(cp, buf)
+		return m.Match(cp)
+	}
+}
+
 // classifyTCPStream inspects up to maxBytes within timeout across matchers and returns
 // the selected protocol name, a *PrebufferedConn preserving every read byte, or a typed error.
 func classifyTCPStream(
@@ -474,26 +559,34 @@ func classifyTCPStream(
 
 	deadline := time.Now().Add(effectiveTimeout)
 	_ = conn.SetReadDeadline(deadline)
-	defer func() {
-		_ = conn.SetReadDeadline(time.Time{})
-	}()
 
-	buf := make([]byte, 0, maxBytes)
-	scratch := make([]byte, 32)
+	var (
+		stackRaw [256]byte
+		scratch  [256]byte
+		rawBuf   []byte
+	)
+	if maxBytes <= len(stackRaw) {
+		rawBuf = stackRaw[:maxBytes]
+	} else {
+		rawBuf = make([]byte, maxBytes)
+	}
 
-	for len(buf) < maxBytes {
-		readCap := maxBytes - len(buf)
-		if readCap > len(scratch) {
-			readCap = len(scratch)
+	bufLen := 0
+	for bufLen < maxBytes {
+		readCap := maxBytes - bufLen
+		if readCap > 32 {
+			readCap = 32
 		}
-		n, err := conn.Read(scratch[:readCap])
+		n, err := conn.Read(rawBuf[bufLen : bufLen+readCap])
 		if n > 0 {
-			buf = append(buf, scratch[:n]...)
+			bufLen += n
+			buf := rawBuf[:bufLen]
 
 			// If plaintext-only mode is active, check for unexpected TLS ClientHello first.
 			if rejectUnexpectedTLS {
 				tlsRes := inspectTLSClientHello(buf)
 				if tlsRes == MatchDefinite {
+					_ = conn.SetReadDeadline(time.Time{})
 					return "", nil, ErrUnexpectedTLSOnPlaintextPort
 				}
 			}
@@ -504,7 +597,7 @@ func classifyTCPStream(
 				needMoreCount int
 			)
 			for _, m := range matchers {
-				res := m.Match(buf)
+				res := evalProtocolMatcherIsolated(m, buf, &scratch)
 				switch res {
 				case MatchDefinite:
 					definiteName = m.Name()
@@ -515,9 +608,11 @@ func classifyTCPStream(
 			}
 
 			if definiteCount == 1 && needMoreCount == 0 {
+				_ = conn.SetReadDeadline(time.Time{})
 				return definiteName, NewPrebufferedConn(conn, buf, tlsState, definiteName), nil
 			}
 			if definiteCount > 1 {
+				_ = conn.SetReadDeadline(time.Time{})
 				return "", nil, ErrAmbiguousProtocol
 			}
 			if definiteCount == 0 && needMoreCount == 0 {
@@ -525,12 +620,14 @@ func classifyTCPStream(
 				if rejectUnexpectedTLS && inspectTLSClientHello(buf) == MatchNeedMore && err == nil {
 					continue
 				}
+				_ = conn.SetReadDeadline(time.Time{})
 				return "", nil, ErrUnknownProtocol
 			}
 		}
 
 		if err != nil {
-			if len(buf) == 0 {
+			_ = conn.SetReadDeadline(time.Time{})
+			if bufLen == 0 {
 				var ne net.Error
 				if errors.As(err, &ne) && ne.Timeout() {
 					if serverFirstService != "" {
@@ -556,6 +653,9 @@ func classifyTCPStream(
 		}
 	}
 
+	_ = conn.SetReadDeadline(time.Time{})
+	buf := rawBuf[:bufLen]
+
 	// Reached maxBytes without an unambiguous MatchDefinite with needMoreCount == 0.
 	var (
 		definiteName  string
@@ -563,7 +663,7 @@ func classifyTCPStream(
 		needMoreCount int
 	)
 	for _, m := range matchers {
-		switch m.Match(buf) {
+		switch evalProtocolMatcherIsolated(m, buf, &scratch) {
 		case MatchDefinite:
 			definiteName = m.Name()
 			definiteCount++

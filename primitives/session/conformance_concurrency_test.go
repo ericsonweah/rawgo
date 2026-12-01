@@ -105,6 +105,18 @@ func TestStoreConformanceSuite(t *testing.T) {
 				return session.NewContextKVStore(newContextKVTestBackend(), "conf:ctx:")
 			},
 		},
+		{
+			name: "KVStore_AtomicBackend",
+			make: func(t *testing.T) session.UserSessionStore {
+				return session.NewContextKVStore(newAtomicKVTestBackend(), "conf:atomic:")
+			},
+		},
+		{
+			name: "SQLStore",
+			make: func(t *testing.T) session.UserSessionStore {
+				return newIsolatedTestSQLStore(t, session.SQLDialectQuestion)
+			},
+		},
 	}
 
 	for _, tc := range factories {
@@ -219,8 +231,10 @@ func runStoreConformance(t *testing.T, st session.UserSessionStore) {
 // session before a concurrent Destroy cannot re-create the session on Commit.
 func TestConcurrencyOutcome1_StaleRequestCannotResurrectDestroyedSession(t *testing.T) {
 	stores := map[string]session.Store{
-		"MemoryStore": session.NewMemoryStore(),
-		"KVStore":     session.NewContextKVStore(newContextKVTestBackend(), "c1:"),
+		"MemoryStore":           session.NewMemoryStore(),
+		"KVStore":               session.NewContextKVStore(newContextKVTestBackend(), "c1:"),
+		"KVStore_AtomicBackend": session.NewContextKVStore(newAtomicKVTestBackend(), "c1a:"),
+		"SQLStore":              newIsolatedTestSQLStore(t, session.SQLDialectQuestion),
 	}
 	fs, err := session.NewFileStore(t.TempDir())
 	if err != nil {
@@ -607,5 +621,84 @@ func TestConcurrencyOutcome6_MultiInstanceCrossProcessCoherence(t *testing.T) {
 	s3.Set("zombie", "attempt")
 	if err := mgr1.Commit(r3.Context(), httptest.NewRecorder(), s3); !errors.Is(err, session.ErrSessionRevoked) {
 		t.Fatalf("expected stale Node 1 commit after Node 2 revocation to return ErrSessionRevoked, got %v", err)
+	}
+}
+
+func TestSessionCOWBaseLazyMultiCommitAndConcurrentSetUserID(t *testing.T) {
+	mgr, err := session.NewManager(session.Options{
+		Store:         session.NewMemoryStore(),
+		Secret:        []byte("cow-base-lazy-secret-key-32bytes"),
+		TouchInterval: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = mgr.BumpUserSecurityEpoch(context.Background(), "user-cow")
+
+	r0 := httptest.NewRequest(http.MethodPost, "/init", nil)
+	s0, _ := mgr.LoadRequest(r0)
+	s0.Set("init", "1")
+	rec0 := httptest.NewRecorder()
+	if err := mgr.Commit(r0.Context(), rec0, s0); err != nil {
+		t.Fatal(err)
+	}
+	ck := rec0.Result().Cookies()[0]
+
+	// Load s1 (starts with baseLazy=true because TouchInterval=1m)
+	r1 := httptest.NewRequest(http.MethodPost, "/step", nil)
+	r1.AddCookie(ck)
+	s1, err := mgr.LoadRequest(r1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Mutate key1 and commit #1 on s1 (sets baseLazy=true again at end of Commit)
+	s1.Set("k1", "v1")
+	if err := mgr.Commit(r1.Context(), httptest.NewRecorder(), s1); err != nil {
+		t.Fatalf("Commit #1 failed: %v", err)
+	}
+
+	// Concurrent sibling request s2 updates "sibling_key"="v_sib" in store
+	r2 := httptest.NewRequest(http.MethodPost, "/sibling", nil)
+	r2.AddCookie(ck)
+	s2, _ := mgr.LoadRequest(r2)
+	s2.Set("sibling_key", "v_sib")
+	if err := mgr.Commit(r2.Context(), httptest.NewRecorder(), s2); err != nil {
+		t.Fatalf("Commit sibling failed: %v", err)
+	}
+
+	// Now exercise concurrent Get / SetUserID / Set on the SAME *Session s1, then Commit #2
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			_ = s1.Get("k1")
+			_ = s1.Keys()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		s1.SetUserID("user-cow")
+	}()
+	go func() {
+		defer wg.Done()
+		s1.Set("k2", "v2")
+	}()
+	wg.Wait()
+
+	if err := mgr.Commit(r1.Context(), httptest.NewRecorder(), s1); err != nil {
+		t.Fatalf("Commit #2 after multi-mutation failed: %v", err)
+	}
+
+	// Reload and verify k1, k2, sibling_key, and UserID all survived rebase!
+	rCheck := httptest.NewRequest(http.MethodGet, "/verify", nil)
+	rCheck.AddCookie(ck)
+	sCheck, err := mgr.LoadRequest(rCheck)
+	if err != nil {
+		t.Fatalf("LoadRequest verify failed: %v", err)
+	}
+	if sCheck.Get("k1") != "v1" || sCheck.Get("k2") != "v2" || sCheck.Get("sibling_key") != "v_sib" || sCheck.UserID() != "user-cow" {
+		t.Fatalf("unexpected merged session state: all=%v user=%q", sCheck.All(), sCheck.UserID())
 	}
 }

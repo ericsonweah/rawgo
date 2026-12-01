@@ -285,3 +285,65 @@ func TestCEPEngineTumblingSlidingSessionWindowsWatermarksLateRefinementsPatternM
 		t.Fatalf("expected unmatched left outer join for ord-unshipped, got %+v", joins[1])
 	}
 }
+
+func TestCEPAttachBusIdleAndNonMatchingFastPaths(t *testing.T) {
+	ctx := context.Background()
+	bus := NewDispatcher(DispatcherConfig{HistoryLimit: -1})
+	cep := NewCEPEngine()
+	if _, err := cep.AttachBus(bus, "**", false); err != nil {
+		t.Fatalf("AttachBus: %v", err)
+	}
+
+	type samplePayload struct {
+		OrderID string  `json:"order_id"`
+		Amount  float64 `json:"amount"`
+	}
+	ts := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	if err := bus.Publish(ctx, Event{
+		ID:        "ev-idle-1",
+		Name:      "system.heartbeat",
+		CreatedAt: ts,
+		Payload:   samplePayload{OrderID: "ord-1", Amount: 42.5},
+	}); err != nil {
+		t.Fatalf("Publish idle: %v", err)
+	}
+	st := cep.Stats()
+	if st.EventsIngested != 1 || !st.MaxObservedTime.Equal(ts) {
+		t.Fatalf("expected EventsIngested=1 and MaxObservedTime=%v, got %+v", ts, st)
+	}
+
+	// Register a strict pattern and verify strict contiguity still aborts partial runs on intervening non-matching events.
+	if _, err := cep.RegisterPatternDSL("strict-seq", "step.one => step.two WITHIN 10s", "key"); err != nil {
+		t.Fatalf("RegisterPatternDSL: %v", err)
+	}
+	_ = bus.Publish(ctx, Event{Name: "step.one", CreatedAt: ts.Add(time.Second), Payload: map[string]any{"key": "k1"}})
+	if cep.Stats().OpenPatternStates != 1 {
+		t.Fatalf("expected 1 open pattern state after step.one, got %d", cep.Stats().OpenPatternStates)
+	}
+	_ = bus.Publish(ctx, Event{Name: "unrelated.intervening", CreatedAt: ts.Add(2 * time.Second), Payload: map[string]any{"key": "k1"}})
+	if cep.Stats().OpenPatternStates != 0 {
+		t.Fatalf("expected strict contiguity to abort open pattern state on intervening event, got %d", cep.Stats().OpenPatternStates)
+	}
+}
+
+func BenchmarkCEPAttachBusIdleStructPayload(b *testing.B) {
+	ctx := context.Background()
+	bus := NewDispatcher(DispatcherConfig{HistoryLimit: -1})
+	cep := NewCEPEngine()
+	_, _ = cep.AttachBus(bus, "**", false)
+	type deployPayload struct {
+		App     string `json:"app"`
+		Version string `json:"version"`
+	}
+	ev := Event{
+		ID:        "ev-bench-1",
+		Name:      "deployment.queued",
+		CreatedAt: time.Now().UTC(),
+		Payload:   deployPayload{App: "billing-api", Version: "1.4.2"},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = bus.Publish(ctx, ev)
+	}
+}

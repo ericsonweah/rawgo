@@ -269,32 +269,66 @@ func (e *CloseError) Is(target error) bool {
 // RFC 7692 permessage-deflate Compression (Stateless no_context_takeover)
 // =============================================================================
 
-var flateTail = []byte{0x00, 0x00, 0xff, 0xff, 0x01, 0x00, 0x00, 0xff, 0xff}
+var (
+	flateTail         = []byte{0x00, 0x00, 0xff, 0xff, 0x01, 0x00, 0x00, 0xff, 0xff}
+	flateSyncMarker   = []byte{0x00, 0x00, 0xff, 0xff}
+	wsFlateWriterPool sync.Pool
+	wsFlateReaderPool sync.Pool
+	wsFlateBufPool    = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, 4096))
+		},
+	}
+	wsMaskBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 32*1024)
+			return &b
+		},
+	}
+)
 
 // compressDeflate compresses payload using RFC 7692 raw DEFLATE (no_context_takeover)
-// and strips the trailing 4-byte 0x00 0x00 0xff 0xff sync flush marker.
+// and strips the trailing 4-byte 0x00 0x00 0xff 0xff sync flush marker using pooled flate writers.
 func compressDeflate(payload []byte, level int) ([]byte, error) {
 	if level == 0 {
 		level = flate.DefaultCompression
 	}
-	var buf bytes.Buffer
-	fw, err := flate.NewWriter(&buf, level)
-	if err != nil {
-		return nil, NewWSError(ErrCodeCompressionError, "rawws: flate.NewWriter failed", err)
+	buf := wsFlateBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 256*1024 {
+			wsFlateBufPool.Put(buf)
+		}
+	}()
+
+	var fw *flate.Writer
+	if level == flate.DefaultCompression {
+		if v := wsFlateWriterPool.Get(); v != nil {
+			fw = v.(*flate.Writer)
+			fw.Reset(buf)
+		}
 	}
+	if fw == nil {
+		var err error
+		fw, err = flate.NewWriter(buf, level)
+		if err != nil {
+			return nil, NewWSError(ErrCodeCompressionError, "rawws: flate.NewWriter failed", err)
+		}
+	}
+	defer func() {
+		if level == flate.DefaultCompression {
+			wsFlateWriterPool.Put(fw)
+		}
+	}()
+
 	if _, err := fw.Write(payload); err != nil {
-		_ = fw.Close()
 		return nil, NewWSError(ErrCodeCompressionError, "rawws: flate write failed", err)
 	}
 	if err := fw.Flush(); err != nil {
-		_ = fw.Close()
 		return nil, NewWSError(ErrCodeCompressionError, "rawws: flate flush failed", err)
 	}
-	_ = fw.Close()
 	out := buf.Bytes()
-	// Strip the 4-byte sync marker (0x00 0x00 0xff 0xff) if present at the end of the flush block,
-	// or search for the trailing 0x00 0x00 0xff 0xff before final close bits.
-	if idx := bytes.LastIndex(out, []byte{0x00, 0x00, 0xff, 0xff}); idx >= 0 {
+	if idx := bytes.LastIndex(out, flateSyncMarker); idx >= 0 {
 		out = out[:idx]
 	}
 	cp := make([]byte, len(out))
@@ -303,23 +337,46 @@ func compressDeflate(payload []byte, level int) ([]byte, error) {
 }
 
 // decompressDeflate decompresses an RFC 7692 raw DEFLATE payload while strictly enforcing
-// maxDecompressedBytes before memory exhaustion (zip-bomb protection).
+// maxDecompressedBytes before memory exhaustion (zip-bomb protection) using pooled flate readers.
 func decompressDeflate(compressed []byte, maxDecompressedBytes int64) ([]byte, error) {
 	if maxDecompressedBytes <= 0 {
 		maxDecompressedBytes = 1 << 20
 	}
 	r := io.MultiReader(bytes.NewReader(compressed), bytes.NewReader(flateTail))
-	fr := flate.NewReader(r)
-	defer fr.Close()
+
+	var fr io.ReadCloser
+	if v := wsFlateReaderPool.Get(); v != nil {
+		rc := v.(io.ReadCloser)
+		if resetter, ok := rc.(flate.Resetter); ok && resetter.Reset(r, nil) == nil {
+			fr = rc
+		}
+	}
+	if fr == nil {
+		fr = flate.NewReader(r)
+	}
+	defer func() {
+		_ = fr.Close()
+		wsFlateReaderPool.Put(fr)
+	}()
+
+	outBuf := wsFlateBufPool.Get().(*bytes.Buffer)
+	outBuf.Reset()
+	defer func() {
+		if outBuf.Cap() <= 256*1024 {
+			wsFlateBufPool.Put(outBuf)
+		}
+	}()
 
 	limited := io.LimitReader(fr, maxDecompressedBytes+1)
-	out, err := io.ReadAll(limited)
+	_, err := outBuf.ReadFrom(limited)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, NewWSError(ErrCodeCompressionError, "rawws: permessage-deflate decompression failed", err)
 	}
-	if int64(len(out)) > maxDecompressedBytes {
+	if int64(outBuf.Len()) > maxDecompressedBytes {
 		return nil, NewWSError(ErrCodeMessageTooLarge, "rawws: decompressed message exceeds MaxMessageBytes (zip-bomb defense)", ErrMessageTooLarge)
 	}
+	out := make([]byte, outBuf.Len())
+	copy(out, outBuf.Bytes())
 	return out, nil
 }
 
@@ -1135,6 +1192,19 @@ func (c *Conn) finalizeMessagePayload(opcode byte, compressed bool, data []byte)
 }
 
 func unmaskBytes(b []byte, key [4]byte) {
+	if len(b) >= 8 {
+		k32 := binary.LittleEndian.Uint32(key[:])
+		k64 := uint64(k32) | (uint64(k32) << 32)
+		i := 0
+		for ; i+8 <= len(b); i += 8 {
+			w := binary.LittleEndian.Uint64(b[i : i+8])
+			binary.LittleEndian.PutUint64(b[i:i+8], w^k64)
+		}
+		for ; i < len(b); i++ {
+			b[i] ^= key[i&3]
+		}
+		return
+	}
 	for i := range b {
 		b[i] ^= key[i&3]
 	}
@@ -1314,16 +1384,47 @@ func (c *Conn) writeRawFrame(ctx context.Context, fin bool, rsv1 bool, opcode by
 		hdrLen += 4
 	}
 
+	// Server-to-client frames are unmasked per RFC 6455 §5.1: use vectored net.Buffers (writev)
+	// directly over hdr + payload with zero payload copying or heap frame allocation.
+	if c.isServer {
+		if n == 0 {
+			return writeAllConn(c, hdr[:hdrLen])
+		}
+		bufs := net.Buffers{hdr[:hdrLen], payload}
+		if _, err := bufs.WriteTo(c.netConn); err != nil {
+			c.closed.Store(true)
+			_ = c.netConn.Close()
+			return err
+		}
+		return nil
+	}
+
 	frameTotal := hdrLen + n
+	pooledPtr := wsMaskBufPool.Get().(*[]byte)
+	pooled := *pooledPtr
+	if frameTotal <= len(pooled) {
+		buf := pooled[:frameTotal]
+		copy(buf[:hdrLen], hdr[:hdrLen])
+		if n > 0 {
+			copy(buf[hdrLen:], payload)
+			unmaskBytes(buf[hdrLen:], maskKey)
+		}
+		err := writeAllConn(c, buf)
+		wsMaskBufPool.Put(pooledPtr)
+		return err
+	}
+	wsMaskBufPool.Put(pooledPtr)
+
 	buf := make([]byte, frameTotal)
 	copy(buf[:hdrLen], hdr[:hdrLen])
 	if n > 0 {
 		copy(buf[hdrLen:], payload)
-		if !c.isServer {
-			unmaskBytes(buf[hdrLen:], maskKey)
-		}
+		unmaskBytes(buf[hdrLen:], maskKey)
 	}
+	return writeAllConn(c, buf)
+}
 
+func writeAllConn(c *Conn, buf []byte) error {
 	written := 0
 	for written < len(buf) {
 		nw, err := c.netConn.Write(buf[written:])

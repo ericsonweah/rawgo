@@ -706,3 +706,48 @@ func TestWrapSessionEpochNeverBuffersConnectUpgradeOrStreaming(t *testing.T) {
 	<-done
 	<-doneStream
 }
+
+func TestSDSPAWrapHeaderSliceIsolationUnderConcurrentMutation(t *testing.T) {
+	eng, err := sdspa.NewEngine(sdspa.Config{
+		Version: "v9.9.9",
+		SessionEpochProvider: func(_ *http.Request) string {
+			return "guest"
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutating := eng.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header()["Vary"][0] = "Mutated-Vary"
+		w.Header()["X-Rawgo-Spa-Version"][0] = "mutated-ver"
+		w.Header()["X-Rawgo-Spa-Epoch"][0] = "mutated-epoch"
+		_, _ = w.Write([]byte("<html><head></head><body>ok</body></html>"))
+	}))
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 80; i++ {
+				rec := httptest.NewRecorder()
+				mutating.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/page", nil))
+			}
+		}()
+	}
+	wg.Wait()
+
+	clean := eng.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<html><head></head><body>ok</body></html>"))
+	}))
+	rec := httptest.NewRecorder()
+	clean.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/page", nil))
+	if got := rec.Header().Get("X-Rawgo-Spa-Version"); got != "v9.9.9" {
+		t.Fatalf("SDSPA version slice was poisoned: got %q", got)
+	}
+	if got := rec.Header().Get("X-Rawgo-Spa-Epoch"); got != "guest" {
+		t.Fatalf("SDSPA guest epoch slice was poisoned: got %q", got)
+	}
+	if !strings.Contains(rec.Header().Get("Vary"), "X-RawGo-SPA") {
+		t.Fatalf("SDSPA Vary slice was poisoned: got %q", rec.Header().Get("Vary"))
+	}
+}

@@ -2,7 +2,6 @@ package security
 
 import (
 	"bufio"
-	"container/list"
 	"context"
 	"fmt"
 	"io"
@@ -42,13 +41,46 @@ type tokenBucketNode struct {
 	key        string
 	tokens     float64
 	lastRefill time.Time
+	prev       *tokenBucketNode
+	next       *tokenBucketNode
 }
 
 type tokenBucketShard struct {
 	mu      sync.Mutex
-	items   map[string]*list.Element
-	lru     *list.List
+	items   map[string]*tokenBucketNode
+	root    tokenBucketNode // intrusive circular doubly-linked LRU sentinel
 	maxSize int
+}
+
+func (s *tokenBucketShard) moveToFront(n *tokenBucketNode) {
+	if s.root.next == n {
+		return
+	}
+	n.prev.next = n.next
+	n.next.prev = n.prev
+	n.prev = &s.root
+	n.next = s.root.next
+	s.root.next.prev = n
+	s.root.next = n
+}
+
+func (s *tokenBucketShard) pushFront(n *tokenBucketNode) {
+	n.prev = &s.root
+	n.next = s.root.next
+	s.root.next.prev = n
+	s.root.next = n
+}
+
+func (s *tokenBucketShard) popBack() *tokenBucketNode {
+	back := s.root.prev
+	if back == &s.root {
+		return nil
+	}
+	back.prev.next = &s.root
+	s.root.prev = back.prev
+	back.prev = nil
+	back.next = nil
+	return back
 }
 
 // TokenBucketLimiter is a high-throughput 32-shard token-bucket rate limiter
@@ -79,11 +111,13 @@ func NewTokenBucketLimiter(opts TokenBucketOptions) *TokenBucketLimiter {
 	}
 	l := &TokenBucketLimiter{opts: opts}
 	for i := 0; i < tokenBucketShardCount; i++ {
-		l.shards[i] = &tokenBucketShard{
-			items:   make(map[string]*list.Element),
-			lru:     list.New(),
+		sh := &tokenBucketShard{
+			items:   make(map[string]*tokenBucketNode, perShard),
 			maxSize: perShard,
 		}
+		sh.root.prev = &sh.root
+		sh.root.next = &sh.root
+		l.shards[i] = sh
 	}
 	return l
 }
@@ -124,10 +158,8 @@ func (l *TokenBucketLimiter) AllowContext(ctx context.Context, key string) (allo
 	now := time.Now()
 	shard := l.shards[fnv32aShard(key)]
 	shard.mu.Lock()
-	defer shard.mu.Unlock()
 
-	if elem, ok := shard.items[key]; ok {
-		node := elem.Value.(*tokenBucketNode)
+	if node, ok := shard.items[key]; ok {
 		if now.Sub(node.lastRefill) > l.opts.EntryTTL {
 			node.tokens = float64(l.opts.Burst)
 		} else {
@@ -140,13 +172,16 @@ func (l *TokenBucketLimiter) AllowContext(ctx context.Context, key string) (allo
 			}
 		}
 		node.lastRefill = now
-		shard.lru.MoveToFront(elem)
+		shard.moveToFront(node)
 
 		if node.tokens >= 1.0 {
 			node.tokens -= 1.0
-			return true, node.tokens, 0, nil
+			rem := node.tokens
+			shard.mu.Unlock()
+			return true, rem, 0, nil
 		}
 		deficit := 1.0 - node.tokens
+		shard.mu.Unlock()
 		waitSec := deficit / l.opts.RatePerSecond
 		waitDur := time.Duration(math.Ceil(waitSec * float64(time.Second)))
 		if waitDur < 100*time.Millisecond {
@@ -155,27 +190,29 @@ func (l *TokenBucketLimiter) AllowContext(ctx context.Context, key string) (allo
 		return false, 0, waitDur, nil
 	}
 
-	// Evict expired or oldest LRU entry in O(1) if shard is at capacity.
-	if shard.lru.Len() >= shard.maxSize {
-		back := shard.lru.Back()
-		if back != nil {
-			evictedNode := shard.lru.Remove(back).(*tokenBucketNode)
-			delete(shard.items, evictedNode.key)
-			l.evicted.Add(1)
-		}
-	}
-
 	initialTokens := float64(l.opts.Burst) - 1.0
 	if initialTokens < 0 {
 		initialTokens = 0
 	}
-	node := &tokenBucketNode{
-		key:        key,
-		tokens:     initialTokens,
-		lastRefill: now,
+
+	// Evict oldest LRU entry in O(1) and reuse its node allocation if shard is at capacity.
+	var node *tokenBucketNode
+	if len(shard.items) >= shard.maxSize {
+		if evictedNode := shard.popBack(); evictedNode != nil {
+			delete(shard.items, evictedNode.key)
+			l.evicted.Add(1)
+			node = evictedNode
+		}
 	}
-	elem := shard.lru.PushFront(node)
-	shard.items[key] = elem
+	if node == nil {
+		node = &tokenBucketNode{}
+	}
+	node.key = key
+	node.tokens = initialTokens
+	node.lastRefill = now
+	shard.pushFront(node)
+	shard.items[key] = node
+	shard.mu.Unlock()
 	return true, initialTokens, 0, nil
 }
 
@@ -381,8 +418,8 @@ func (c *ConcurrencyLimiter) Middleware() func(http.Handler) http.Handler {
 }
 
 type decompressionLimitReader struct {
-	r        io.Reader
-	maxBytes int64
+	r         io.Reader
+	maxBytes  int64
 	readSoFar int64
 }
 

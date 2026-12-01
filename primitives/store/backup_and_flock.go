@@ -71,10 +71,10 @@ type BackupManifest struct {
 }
 
 type backupBundle struct {
-	Manifest    BackupManifest `json:"manifest"`
+	Manifest    BackupManifest  `json:"manifest"`
 	SnapshotRaw json.RawMessage `json:"snapshot_raw"`
-	MVCCRaw     []byte         `json:"mvcc_raw,omitempty"`
-	BundleHash  string         `json:"bundle_hash"`
+	MVCCRaw     []byte          `json:"mvcc_raw,omitempty"`
+	BundleHash  string          `json:"bundle_hash"`
 }
 
 func computeBackupBundleHash(b backupBundle) string {
@@ -103,16 +103,21 @@ func (db *DB) Backup(ctx context.Context, destPath string) (BackupManifest, erro
 		db.mu.RUnlock()
 		return BackupManifest{}, ErrClosed
 	}
-	clonedTables := make(map[string]*tableData, len(db.tables))
-	counts := make(map[string]int, len(db.tables))
-	for name, td := range db.tables {
+	srcTables := db.currentReadableTablesLocked()
+	clonedTables := make(map[string]*tableData, len(srcTables))
+	counts := make(map[string]int, len(srcTables))
+	for name, td := range srcTables {
 		if td != nil {
 			clonedTables[name] = td.clone()
 			counts[name] = len(td.Records)
 		}
 	}
+	snapLastTx := db.syncedTxID
+	if snapLastTx == 0 {
+		snapLastTx = db.lastTxID
+	}
 	snap := snapshotState{
-		LastTxID: db.lastTxID,
+		LastTxID: snapLastTx,
 		Tables:   clonedTables,
 	}
 	snapBytes, err := json.Marshal(snap)

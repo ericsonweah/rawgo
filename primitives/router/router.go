@@ -70,10 +70,11 @@ type Params map[string]string
 type ctxKey int
 
 const (
-	paramsCtxKey      ctxKey = 1
-	routeCtxKey       ctxKey = 2
-	paramsRouteCtxKey ctxKey = 3
-	mountPrefixCtxKey ctxKey = 4
+	paramsCtxKey       ctxKey = 1
+	routeCtxKey        ctxKey = 2
+	paramsRouteCtxKey  ctxKey = 3
+	mountPrefixCtxKey  ctxKey = 4
+	routeInfoPtrCtxKey ctxKey = 6
 )
 
 type paramKV struct {
@@ -134,6 +135,8 @@ func (rc *routeContext) Value(key any) any {
 			return rc
 		case paramsCtxKey:
 			return rc.toParams()
+		case routeInfoPtrCtxKey:
+			return rc.info
 		case routeCtxKey:
 			if rc.info != nil {
 				return *rc.info
@@ -160,6 +163,14 @@ func ParamsFromContext(ctx context.Context) Params {
 func MatchedRouteFromContext(ctx context.Context) (RouteInfo, bool) {
 	if ctx == nil {
 		return RouteInfo{}, false
+	}
+	if rc, ok := ctx.(*routeContext); ok {
+		if rc.info != nil {
+			return *rc.info, true
+		}
+	}
+	if infoPtr, ok := ctx.Value(routeInfoPtrCtxKey).(*RouteInfo); ok && infoPtr != nil {
+		return *infoPtr, true
 	}
 	if info, ok := ctx.Value(routeCtxKey).(RouteInfo); ok {
 		return info, true
@@ -368,13 +379,13 @@ type routeEntry struct {
 
 // Options configures an HTTP Router instance.
 type Options struct {
-	MaxBodyBytes             int64  // Request body cap via http.MaxBytesReader (default 10 MiB unless DisableBodyLimit is true)
-	DisableBodyLimit         bool   // Disables Router-applied MaxBytesReader when the surrounding server enforces body limits
-	MaxPatternBytes          int    // Maximum route pattern byte length (default 512)
-	MaxPatternSegments       int    // Maximum path segments per route pattern (default 32)
-	MaxParamsPerRoute        int    // Maximum path + domain parameters per route (default 16)
-	MaxRequestPathBytes      int    // Maximum incoming request path byte length (default 8192 -> 414 URI Too Long)
-	EnableMethodSpoofing     bool   // Allows POST _method / X-HTTP-Method-Override -> PUT/PATCH/DELETE (default true on New())
+	MaxBodyBytes             int64 // Request body cap via http.MaxBytesReader (default 10 MiB unless DisableBodyLimit is true)
+	DisableBodyLimit         bool  // Disables Router-applied MaxBytesReader when the surrounding server enforces body limits
+	MaxPatternBytes          int   // Maximum route pattern byte length (default 512)
+	MaxPatternSegments       int   // Maximum path segments per route pattern (default 32)
+	MaxParamsPerRoute        int   // Maximum path + domain parameters per route (default 16)
+	MaxRequestPathBytes      int   // Maximum incoming request path byte length (default 8192 -> 414 URI Too Long)
+	EnableMethodSpoofing     bool  // Allows POST _method / X-HTTP-Method-Override -> PUT/PATCH/DELETE (default true on New())
 	SlashPolicy              SlashPolicy
 	StrictConflictCheck      bool // Deprecated no-op alias: conflict detection is now enabled by default unless AllowRouteOverwrite is true
 	AllowRouteOverwrite      bool // Permits ambiguous/duplicate route registrations instead of failing Compile/Validate with ErrRouteConflict
@@ -1578,13 +1589,27 @@ type ResourceFuncs struct {
 	DestroyFunc http.HandlerFunc
 }
 
-func (f ResourceFuncs) Index(w http.ResponseWriter, r *http.Request)   { callOrNotImplemented(f.IndexFunc, w, r) }
-func (f ResourceFuncs) Create(w http.ResponseWriter, r *http.Request)  { callOrNotImplemented(f.CreateFunc, w, r) }
-func (f ResourceFuncs) Store(w http.ResponseWriter, r *http.Request)   { callOrNotImplemented(f.StoreFunc, w, r) }
-func (f ResourceFuncs) Show(w http.ResponseWriter, r *http.Request)    { callOrNotImplemented(f.ShowFunc, w, r) }
-func (f ResourceFuncs) Edit(w http.ResponseWriter, r *http.Request)    { callOrNotImplemented(f.EditFunc, w, r) }
-func (f ResourceFuncs) Update(w http.ResponseWriter, r *http.Request)  { callOrNotImplemented(f.UpdateFunc, w, r) }
-func (f ResourceFuncs) Destroy(w http.ResponseWriter, r *http.Request) { callOrNotImplemented(f.DestroyFunc, w, r) }
+func (f ResourceFuncs) Index(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.IndexFunc, w, r)
+}
+func (f ResourceFuncs) Create(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.CreateFunc, w, r)
+}
+func (f ResourceFuncs) Store(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.StoreFunc, w, r)
+}
+func (f ResourceFuncs) Show(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.ShowFunc, w, r)
+}
+func (f ResourceFuncs) Edit(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.EditFunc, w, r)
+}
+func (f ResourceFuncs) Update(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.UpdateFunc, w, r)
+}
+func (f ResourceFuncs) Destroy(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.DestroyFunc, w, r)
+}
 
 // APIResourceFuncs adapts plain functions to APIResourceController.
 type APIResourceFuncs struct {
@@ -1595,11 +1620,21 @@ type APIResourceFuncs struct {
 	DestroyFunc http.HandlerFunc
 }
 
-func (f APIResourceFuncs) Index(w http.ResponseWriter, r *http.Request)   { callOrNotImplemented(f.IndexFunc, w, r) }
-func (f APIResourceFuncs) Store(w http.ResponseWriter, r *http.Request)   { callOrNotImplemented(f.StoreFunc, w, r) }
-func (f APIResourceFuncs) Show(w http.ResponseWriter, r *http.Request)    { callOrNotImplemented(f.ShowFunc, w, r) }
-func (f APIResourceFuncs) Update(w http.ResponseWriter, r *http.Request)  { callOrNotImplemented(f.UpdateFunc, w, r) }
-func (f APIResourceFuncs) Destroy(w http.ResponseWriter, r *http.Request) { callOrNotImplemented(f.DestroyFunc, w, r) }
+func (f APIResourceFuncs) Index(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.IndexFunc, w, r)
+}
+func (f APIResourceFuncs) Store(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.StoreFunc, w, r)
+}
+func (f APIResourceFuncs) Show(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.ShowFunc, w, r)
+}
+func (f APIResourceFuncs) Update(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.UpdateFunc, w, r)
+}
+func (f APIResourceFuncs) Destroy(w http.ResponseWriter, r *http.Request) {
+	callOrNotImplemented(f.DestroyFunc, w, r)
+}
 
 func callOrNotImplemented(fn http.HandlerFunc, w http.ResponseWriter, r *http.Request) {
 	if fn == nil {
@@ -2737,12 +2772,16 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Check whether other HTTP methods match this exact normalized path (for OPTIONS 204 or 405 Allow).
 	if !target.hasRepeatedSlashes {
-		allowed := rt.collectAllowedMethods(comp, method, target.normPath, target.hasTrailing, target.useRawEscaped, r, kvs[:0])
-		if len(allowed) > 0 {
-			allowHeader := strings.Join(allowed, ", ")
+		allowHeader, hasAllowed := rt.collectAllowedHeader(comp, method, target.normPath, target.hasTrailing, target.useRawEscaped, r, kvs[:0])
+		if hasAllowed {
 			if method == http.MethodOptions && !rt.disableAutoOptions {
 				// Automatic OPTIONS response: sets Allow and 204 No Content, NEVER implicit CORS headers.
 				outcome = OutcomeOptions
+				if len(comp.globalMW) == 0 {
+					tw.Header().Set("Allow", allowHeader)
+					tw.WriteHeader(http.StatusNoContent)
+					return
+				}
 				optH := wrapChain(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 					rw.Header().Set("Allow", allowHeader)
 					rw.WriteHeader(http.StatusNoContent)
@@ -2813,7 +2852,7 @@ func (rt *Router) findCanonicalRedirectTarget(
 	return "", false
 }
 
-func (rt *Router) collectAllowedMethods(
+func (rt *Router) collectAllowedHeader(
 	comp *httpCompiled,
 	currentMethod string,
 	normPath string,
@@ -2821,13 +2860,27 @@ func (rt *Router) collectAllowedMethods(
 	useRawEscaped bool,
 	r *http.Request,
 	kvs []paramKV,
-) []string {
-	var allowedSet map[string]struct{}
+) (string, bool) {
+	var buf [12]string
+	n := 0
+	var overflow []string
 	add := func(m string) {
-		if allowedSet == nil {
-			allowedSet = make(map[string]struct{}, 6)
+		for i := 0; i < n; i++ {
+			if buf[i] == m {
+				return
+			}
 		}
-		allowedSet[m] = struct{}{}
+		for _, om := range overflow {
+			if om == m {
+				return
+			}
+		}
+		if n < len(buf) {
+			buf[n] = m
+			n++
+		} else {
+			overflow = append(overflow, m)
+		}
 	}
 
 	hasGet := false
@@ -2842,8 +2895,8 @@ func (rt *Router) collectAllowedMethods(
 			}
 		}
 	}
-	if len(allowedSet) == 0 {
-		return nil
+	if n == 0 && len(overflow) == 0 {
+		return "", false
 	}
 	if hasGet {
 		add(http.MethodHead)
@@ -2851,12 +2904,40 @@ func (rt *Router) collectAllowedMethods(
 	if !rt.disableAutoOptions {
 		add(http.MethodOptions)
 	}
-	out := make([]string, 0, len(allowedSet))
-	for m := range allowedSet {
-		out = append(out, m)
+	if len(overflow) > 0 {
+		all := make([]string, 0, n+len(overflow))
+		all = append(all, buf[:n]...)
+		all = append(all, overflow...)
+		sort.Strings(all)
+		return strings.Join(all, ", "), true
 	}
-	sort.Strings(out)
-	return out
+	// Stack-only insertion sort for <= 12 HTTP methods (zero map/slice heap allocations!).
+	items := buf[:n]
+	for i := 1; i < len(items); i++ {
+		cur := items[i]
+		j := i - 1
+		for j >= 0 && items[j] > cur {
+			items[j+1] = items[j]
+			j--
+		}
+		items[j+1] = cur
+	}
+	if len(items) == 1 {
+		return items[0], true
+	}
+	totalLen := (len(items) - 1) * 2
+	for _, s := range items {
+		totalLen += len(s)
+	}
+	var sb strings.Builder
+	sb.Grow(totalLen)
+	for i, s := range items {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString(s)
+	}
+	return sb.String(), true
 }
 
 func attachRouteContext(r *http.Request, matched *compiledRoute, kvs []paramKV, recordInfo, disableCtxParams bool) *http.Request {

@@ -11,10 +11,11 @@
 
 ## Architectural Highlights
 
-1. **4 Storage Backends & Unified Conformance**:
+1. **5 Storage Backends & Unified Conformance**:
    - **`MemoryStore` / `NewBoundedMemoryStore(maxSessions)`**: 32-shard FNV-1a concurrent in-memory store with O(1) inverted `UserID` indexing, per-shard LRU capacity eviction, and bounded revocation tombstones.
    - **`FileStore`**: Atomic write-rename (`0600`) durable JSON file store accelerated by a 32-shard write-through L1 memory cache with disk `os.Stat` modification coherence and cross-process `.tomb` revocation tombstones.
-   - **`KVStore` (`KVBackend` & `ContextKVBackend`)**: Pluggable key-value store adapter (used by `mvc.RedisSessionBackend` with `rawgo-redis`) supporting `context.Context` propagation, `ErrStoreUnavailable` backend outage distinction, distributed user session sets, and distributed revocation tombstones.
+   - **`KVStore` (`KVBackend`, `ContextKVBackend` & `AtomicKVBackend`)**: Pluggable key-value store adapter (used by `mvc.RedisSessionBackend` with `rawgo-redis`) supporting `context.Context` propagation, `ErrStoreUnavailable` backend outage distinction, lock-free cross-node optimistic CAS (`SetNXContext` / `CompareAndSwapContext`), atomic $O(1)$ `IncrContext` epoch bumps, race-free `SetAddContext`/`SetRemContext`/`SetMembersContext` device indexing, and distributed revocation tombstones.
+   - **`SQLStore` (`NewSQLStore(ctx, db, opts...)`)**: Vendor-neutral relational `*database/sql.DB` store supporting `SQLDialectQuestion` (`?` for SQLite/MySQL/MariaDB) and `SQLDialectDollar` (`$1..$N` for PostgreSQL), database-level `UPDATE ... WHERE id = ? AND version = ?` optimistic CAS, durable revocation tombstones, indexed `user_id` queries, `CleanupExpired`, and atomic `SecurityEpochStore` persistence without external driver imports.
    - **`EncryptedCookieCodec` (`StatelessCookie: true`)**: Stateless client-side session storage sealed with **AES-256-GCM** using **HKDF-SHA256** derived keys, binding `CookieName` as Additional Authenticated Data (AAD), enforcing the 4096-byte RFC 6265 browser cookie budget (`ErrCookieTooLarge`), and supporting multi-key rotation (`PreviousSecrets`).
 2. **Deterministic Concurrency & Stale-Request Protection**:
    - Every session record carries a monotonic `Version` and a base snapshot (`base *Data`) captured at load time.

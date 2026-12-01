@@ -719,20 +719,21 @@ func (sc *boundedStmtCache) Len() int {
 }
 
 func (sc *boundedStmtCache) makeRelease(entry *cachedStmtEntry) func() {
-	var once sync.Once
+	var released atomic.Bool
 	return func() {
-		once.Do(func() {
-			var toClose *sql.Stmt
-			sc.mu.Lock()
-			entry.refs--
-			if entry.evicted && entry.refs <= 0 {
-				toClose = entry.stmt
-			}
-			sc.mu.Unlock()
-			if toClose != nil {
-				_ = toClose.Close()
-			}
-		})
+		if released.Swap(true) {
+			return
+		}
+		var toClose *sql.Stmt
+		sc.mu.Lock()
+		entry.refs--
+		if entry.evicted && entry.refs <= 0 {
+			toClose = entry.stmt
+		}
+		sc.mu.Unlock()
+		if toClose != nil {
+			_ = toClose.Close()
+		}
 	}
 }
 

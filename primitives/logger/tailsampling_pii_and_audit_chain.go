@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"log/slog"
 	"strings"
@@ -182,9 +181,12 @@ func tracePassesBaseRate(traceID string, bps int) bool {
 	if bps <= 0 {
 		return false
 	}
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(traceID))
-	return int(h.Sum64()%10000) < bps
+	h := uint64(14695981039346656037)
+	for i := 0; i < len(traceID); i++ {
+		h ^= uint64(traceID[i])
+		h *= 1099511628211
+	}
+	return int(h%10000) < bps
 }
 
 func (c *tailSamplerCore) emitBufferedRecord(ctx context.Context, br bufferedTraceRecord) error {
@@ -455,18 +457,29 @@ func isValidLuhnDigits(digits []byte) bool {
 
 // RedactString scans s in O(n) time and redacts embedded JWTs, secret tokens,
 // Bearer credentials, Luhn-valid payment cards, and email addresses.
+// Clean strings with zero matches return s directly with 0 heap allocations.
 func (sr *StructuralPIIRedactor) RedactString(s string) string {
 	if s == "" {
 		return ""
 	}
 	var out strings.Builder
-	out.Grow(len(s))
+	dirty := false
+	copied := 0
+	ensureDirty := func(upTo int) {
+		if !dirty {
+			dirty = true
+			out.Grow(len(s) + 16)
+		}
+		if upTo > copied {
+			out.WriteString(s[copied:upTo])
+		}
+	}
 
 	n := len(s)
 	i := 0
 	for i < n {
 		// 1. Check "Bearer <token>"
-		if i+7 < n && strings.EqualFold(s[i:i+7], "bearer ") {
+		if i+7 < n && (s[i] == 'B' || s[i] == 'b') && strings.EqualFold(s[i:i+7], "bearer ") {
 			j := i + 7
 			for j < n && s[j] == ' ' {
 				j++
@@ -476,8 +489,10 @@ func (sr *StructuralPIIRedactor) RedactString(s string) string {
 				j++
 			}
 			if j-startTok >= 8 {
+				ensureDirty(i)
 				out.WriteString("Bearer [REDACTED_TOKEN]")
 				i = j
+				copied = j
 				continue
 			}
 		}
@@ -503,6 +518,7 @@ func (sr *StructuralPIIRedactor) RedactString(s string) string {
 			}
 			nextIsDigit := lastDigitEnd < n && s[lastDigitEnd] >= '0' && s[lastDigitEnd] <= '9'
 			if !nextIsDigit && dCount >= 13 && dCount <= 19 && isValidLuhnDigits(digits[:dCount]) {
+				ensureDirty(i)
 				if sr.cfg.PreserveCardLast4 {
 					out.WriteString("****-****-****-")
 					out.Write(digits[dCount-4 : dCount])
@@ -510,6 +526,7 @@ func (sr *StructuralPIIRedactor) RedactString(s string) string {
 					out.WriteString("[REDACTED_PAN]")
 				}
 				i = lastDigitEnd
+				copied = lastDigitEnd
 				continue
 			}
 		}
@@ -529,7 +546,6 @@ func (sr *StructuralPIIRedactor) RedactString(s string) string {
 					break
 				}
 			}
-			// Trim trailing punctuation '.'
 			end := j
 			for end > i && s[end-1] == '.' {
 				end--
@@ -538,6 +554,7 @@ func (sr *StructuralPIIRedactor) RedactString(s string) string {
 			if atIdx > i && atIdx < end-3 {
 				domain := s[atIdx+1 : end]
 				if strings.Contains(domain, ".") && !strings.HasPrefix(domain, ".") {
+					ensureDirty(i)
 					if sr.cfg.PreserveEmailDomain {
 						out.WriteByte(s[i])
 						out.WriteString("***@")
@@ -546,26 +563,35 @@ func (sr *StructuralPIIRedactor) RedactString(s string) string {
 						out.WriteString("[REDACTED_EMAIL]")
 					}
 					i = end
+					copied = end
 					continue
 				}
 			}
 			if looksLikeCompactJWT(word) {
+				ensureDirty(i)
 				out.WriteString("[REDACTED_JWT]")
 				i = end
+				copied = end
 				continue
 			}
 			if hasSecretTokenPrefix(word) {
+				ensureDirty(i)
 				out.WriteString("[REDACTED_TOKEN]")
 				i = end
+				copied = end
 				continue
 			}
-			out.WriteString(s[i:j])
 			i = j
 			continue
 		}
 
-		out.WriteByte(s[i])
 		i++
+	}
+	if !dirty {
+		return s
+	}
+	if copied < n {
+		out.WriteString(s[copied:n])
 	}
 	return out.String()
 }

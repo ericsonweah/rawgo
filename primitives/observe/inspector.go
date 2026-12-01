@@ -192,21 +192,59 @@ type AgentInspectorRecord struct {
 
 // InspectorSpan captures a single W3C distributed trace span within a trace waterfall/flamegraph.
 type InspectorSpan struct {
-	TraceID      string            `json:"trace_id"`
-	SpanID       string            `json:"span_id"`
-	ParentSpanID string            `json:"parent_span_id,omitempty"`
-	Name         string            `json:"name"`
-	Kind         string            `json:"kind,omitempty"`
-	ServiceName  string            `json:"service_name,omitempty"`
-	Transport    string            `json:"transport,omitempty"`
-	Status       string            `json:"status"`
-	StartTime    time.Time         `json:"start_time"`
-	EndTime      time.Time         `json:"end_time"`
-	DurationMs   float64           `json:"duration_ms"`
-	OffsetMs     float64           `json:"offset_ms"`
-	Depth        int               `json:"depth"`
-	Attributes   map[string]string `json:"attributes,omitempty"`
-	ErrorMessage string            `json:"error_message,omitempty"`
+	TraceID       string            `json:"trace_id"`
+	SpanID        string            `json:"span_id"`
+	ParentSpanID  string            `json:"parent_span_id,omitempty"`
+	Name          string            `json:"name"`
+	Kind          string            `json:"kind,omitempty"`
+	ServiceName   string            `json:"service_name,omitempty"`
+	Transport     string            `json:"transport,omitempty"`
+	Status        string            `json:"status"`
+	StartTime     time.Time         `json:"start_time"`
+	EndTime       time.Time         `json:"end_time"`
+	DurationMs    float64           `json:"duration_ms"`
+	OffsetMs      float64           `json:"offset_ms"`
+	Depth         int               `json:"depth"`
+	Attributes    map[string]string `json:"attributes,omitempty"`
+	RawAttributes map[string]any    `json:"-"`
+	ErrorMessage  string            `json:"error_message,omitempty"`
+}
+
+func formatRawInspectorAttr(v any) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case int:
+		if val >= 0 && val < len(observeSmallIntStrings) {
+			return observeSmallIntStrings[val]
+		}
+		return strconv.Itoa(val)
+	case int64:
+		if val >= 0 && val < int64(len(observeSmallIntStrings)) {
+			return observeSmallIntStrings[val]
+		}
+		return strconv.FormatInt(val, 10)
+	case bool:
+		if val {
+			return "true"
+		}
+		return "false"
+	case float64:
+		return strconv.FormatFloat(val, 'f', -1, 64)
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+func materializeInspectorSpanAttrs(sp *InspectorSpan) {
+	if sp.Attributes == nil && len(sp.RawAttributes) > 0 {
+		m := make(map[string]string, len(sp.RawAttributes))
+		for k, v := range sp.RawAttributes {
+			m[k] = formatRawInspectorAttr(v)
+		}
+		sp.Attributes = m
+		sp.RawAttributes = nil
+	}
 }
 
 // TraceInspectorRecord captures a grouped W3C distributed trace along with its folded stack and SVG flamegraph.
@@ -261,7 +299,7 @@ type InspectorSnapshot struct {
 	Summary         InspectorSummary            `json:"summary"`
 	Queries         []QueryInspectorRecord      `json:"queries"`
 	TimeTravelDiffs []TimeTravelInspectorRecord `json:"time_travel_diffs"`
-	OutboxEvents    []OutboxInspectorRecord    `json:"outbox_events"`
+	OutboxEvents    []OutboxInspectorRecord     `json:"outbox_events"`
 	AgentRuns       []AgentInspectorRecord      `json:"agent_runs"`
 	Traces          []TraceInspectorRecord      `json:"traces"`
 	HotReloads      []HotReloadEvent            `json:"hot_reloads"`
@@ -309,6 +347,9 @@ type InspectorHub struct {
 	agentIndex      map[string]int
 	traces          []TraceInspectorRecord
 	traceIndex      map[string]int
+	traceBaseOffset int
+	traceCount      int
+	freeSpanSlices  [][]InspectorSpan
 	hotReloads      []HotReloadEvent
 	probeEvents     []InspectorProbeRecord
 	profileDiffs    []InspectorProfileDiffRecord
@@ -331,7 +372,8 @@ func NewInspectorHub(cfg InspectorConfig) *InspectorHub {
 		cfg:         cfg,
 		queries:     make([]QueryInspectorRecord, 0, cfg.MaxQueries),
 		agentIndex:  make(map[string]int),
-		traceIndex:  make(map[string]int),
+		traces:      make([]TraceInspectorRecord, cfg.MaxTraces),
+		traceIndex:  make(map[string]int, cfg.MaxTraces),
 		subscribers: make(map[uint64]chan InspectorEvent),
 	}
 }
@@ -401,6 +443,14 @@ func (h *InspectorHub) Subscribe(bufSize int) (cancel func(), ch <-chan Inspecto
 	return cancel, c
 }
 
+// SubscriberCount returns the number of active real-time InspectorEvent subscribers.
+func (h *InspectorHub) SubscriberCount() int {
+	h.subMu.RLock()
+	n := len(h.subscribers)
+	h.subMu.RUnlock()
+	return n
+}
+
 func (h *InspectorHub) broadcast(ev InspectorEvent) {
 	h.subMu.RLock()
 	defer h.subMu.RUnlock()
@@ -414,7 +464,11 @@ func (h *InspectorHub) broadcast(ev InspectorEvent) {
 
 func (h *InspectorHub) nextID(prefix string) string {
 	n := atomic.AddUint64(&h.seq, 1)
-	return fmt.Sprintf("%s-%d", prefix, n)
+	var buf [32]byte
+	b := append(buf[:0], prefix...)
+	b = append(b, '-')
+	b = strconv.AppendUint(b, n, 10)
+	return string(b)
 }
 
 // RecordQuery records an Eloquent or store query in the bounded ring buffer and broadcasts it.
@@ -639,7 +693,7 @@ func (h *InspectorHub) RecordOutboxEvent(rec OutboxInspectorRecord) OutboxInspec
 		ID:        h.nextID("iev"),
 		Category:  "outbox",
 		Channel:   "inspector:outbox",
-		Action:    "outbox." + strings.ToLower( nonEmpty(rec.Stage, "recorded") ),
+		Action:    "outbox." + strings.ToLower(nonEmpty(rec.Stage, "recorded")),
 		Timestamp: rec.Timestamp,
 		Revision:  rev,
 		Summary:   summary,
@@ -685,7 +739,9 @@ func (h *InspectorHub) RecordAgentRun(rec AgentInspectorRecord) AgentInspectorRe
 		if len(h.agentRuns) >= h.cfg.MaxAgentRuns {
 			evicted := h.agentRuns[0].RunID
 			delete(h.agentIndex, evicted)
-			h.agentRuns = h.agentRuns[1:]
+			copy(h.agentRuns, h.agentRuns[1:])
+			h.agentRuns[len(h.agentRuns)-1] = AgentInspectorRecord{}
+			h.agentRuns = h.agentRuns[:len(h.agentRuns)-1]
 			for i := range h.agentRuns {
 				h.agentIndex[h.agentRuns[i].RunID] = i
 			}
@@ -761,9 +817,7 @@ func (h *InspectorHub) RecordAgentStep(runID, graphName, tenantID, status string
 	return h.RecordAgentRun(rec)
 }
 
-// RecordSpan adds a completed W3C span to its trace in the hub, recomputes the folded stack
-// and SVG flamegraph, and broadcasts the updated TraceInspectorRecord.
-func (h *InspectorHub) RecordSpan(span InspectorSpan) TraceInspectorRecord {
+func (h *InspectorHub) normalizeSpan(span InspectorSpan) InspectorSpan {
 	if span.TraceID == "" {
 		span.TraceID = h.nextID("trace")
 	}
@@ -794,13 +848,54 @@ func (h *InspectorHub) RecordSpan(span InspectorSpan) TraceInspectorRecord {
 	if span.ServiceName == "" {
 		span.ServiceName = h.cfg.ServiceName
 	}
+	return span
+}
+
+func (h *InspectorHub) traceSlotLocked(logIdx int) (int, bool) {
+	if logIdx < h.traceBaseOffset || logIdx >= h.traceBaseOffset+h.traceCount || h.cfg.MaxTraces <= 0 {
+		return -1, false
+	}
+	return logIdx % h.cfg.MaxTraces, true
+}
+
+func (h *InspectorHub) appendNewTraceLocked(rec TraceInspectorRecord, recycleEvictedSpans bool) {
+	h.summary.TotalTraces++
+	if h.traceCount < h.cfg.MaxTraces {
+		logIdx := h.traceBaseOffset + h.traceCount
+		phys := logIdx % h.cfg.MaxTraces
+		h.traces[phys] = rec
+		h.traceIndex[rec.TraceID] = logIdx
+		h.traceCount++
+		return
+	}
+	oldestPhys := h.traceBaseOffset % h.cfg.MaxTraces
+	evicted := h.traces[oldestPhys]
+	delete(h.traceIndex, evicted.TraceID)
+	if recycleEvictedSpans && cap(evicted.Spans) >= 1 && cap(evicted.Spans) <= 8 && len(h.freeSpanSlices) < 512 {
+		clear(evicted.Spans)
+		h.freeSpanSlices = append(h.freeSpanSlices, evicted.Spans[:0])
+	}
+	h.traceBaseOffset++
+	logIdx := h.traceBaseOffset + h.traceCount - 1
+	h.traces[oldestPhys] = rec
+	h.traceIndex[rec.TraceID] = logIdx
+}
+
+// RecordSpan adds a completed W3C span to its trace in the hub, recomputes the folded stack
+// and SVG flamegraph, and broadcasts the updated TraceInspectorRecord.
+func (h *InspectorHub) RecordSpan(span InspectorSpan) TraceInspectorRecord {
+	materializeInspectorSpanAttrs(&span)
+	span = h.normalizeSpan(span)
 
 	h.mu.Lock()
 	var rec TraceInspectorRecord
-	if idx, ok := h.traceIndex[span.TraceID]; ok && idx >= 0 && idx < len(h.traces) {
-		rec = h.traces[idx]
-		rec.Spans = append([]InspectorSpan(nil), rec.Spans...)
-	} else {
+	if logIdx, ok := h.traceIndex[span.TraceID]; ok {
+		if phys, okSlot := h.traceSlotLocked(logIdx); okSlot {
+			rec = h.traces[phys]
+			rec.Spans = append([]InspectorSpan(nil), rec.Spans...)
+		}
+	}
+	if rec.TraceID == "" {
 		rec = TraceInspectorRecord{
 			TraceID:     span.TraceID,
 			ServiceName: span.ServiceName,
@@ -826,6 +921,150 @@ func (h *InspectorHub) RecordSpan(span InspectorSpan) TraceInspectorRecord {
 	return h.RecordTrace(rec)
 }
 
+// RecordSpanLazy records a completed W3C span into the bounded trace ring buffer,
+// deferring SVG flamegraph and folded-stack generation until Snapshot(), TraceByID(),
+// or an active subscriber requires it.
+func (h *InspectorHub) RecordSpanLazy(span InspectorSpan) TraceInspectorRecord {
+	return h.recordSpanInternal(span, h.SubscriberCount() > 0)
+}
+
+// RecordSpanStoreOnly records a completed W3C span into the bounded trace ring buffer
+// without eager SVG rendering or event broadcasting (Snapshot and TraceByID render lazily on demand).
+func (h *InspectorHub) RecordSpanStoreOnly(span InspectorSpan) TraceInspectorRecord {
+	return h.recordSpanInternal(span, false)
+}
+
+// RecordSpanStoreOnlyDiscard records a completed W3C span into the bounded trace ring buffer
+// without returning a snapshot slice, allowing O(1) circular ring eviction, slice reuse, and lazy attribute materialization.
+func (h *InspectorHub) RecordSpanStoreOnlyDiscard(span InspectorSpan) {
+	span = h.normalizeSpan(span)
+
+	h.mu.Lock()
+	var rec TraceInspectorRecord
+	existingPhys := -1
+	if logIdx, ok := h.traceIndex[span.TraceID]; ok {
+		if phys, okSlot := h.traceSlotLocked(logIdx); okSlot {
+			existingPhys = phys
+			rec = h.traces[phys]
+		}
+	}
+	if existingPhys < 0 {
+		var spans []InspectorSpan
+		if nFree := len(h.freeSpanSlices); nFree > 0 {
+			spans = h.freeSpanSlices[nFree-1]
+			h.freeSpanSlices[nFree-1] = nil
+			h.freeSpanSlices = h.freeSpanSlices[:nFree-1]
+			spans = append(spans[:0], span)
+		} else {
+			spans = make([]InspectorSpan, 1, 4)
+			spans[0] = span
+		}
+		rec = TraceInspectorRecord{
+			TraceID:     span.TraceID,
+			ServiceName: span.ServiceName,
+			Transport:   span.Transport,
+			Status:      "OK",
+			StartedAt:   span.StartTime,
+			Spans:       spans,
+		}
+	} else {
+		replaced := false
+		for i := range rec.Spans {
+			if rec.Spans[i].SpanID == span.SpanID {
+				rec.Spans[i] = span
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			rec.Spans = append(rec.Spans, span)
+		}
+	}
+
+	rec = normalizeTraceMetadataOwned(rec, true)
+	if existingPhys >= 0 {
+		h.traces[existingPhys] = rec
+	} else {
+		h.appendNewTraceLocked(rec, true)
+	}
+	h.mu.Unlock()
+}
+
+func (h *InspectorHub) recordSpanInternal(span InspectorSpan, notifySubs bool) TraceInspectorRecord {
+	materializeInspectorSpanAttrs(&span)
+	span = h.normalizeSpan(span)
+
+	h.mu.Lock()
+	var rec TraceInspectorRecord
+	var prevSpans []InspectorSpan
+	existingPhys := -1
+	if logIdx, ok := h.traceIndex[span.TraceID]; ok {
+		if phys, okSlot := h.traceSlotLocked(logIdx); okSlot {
+			existingPhys = phys
+			rec = h.traces[phys]
+			prevSpans = rec.Spans
+		}
+	}
+	if existingPhys < 0 {
+		rec = TraceInspectorRecord{
+			TraceID:     span.TraceID,
+			ServiceName: span.ServiceName,
+			Transport:   span.Transport,
+			Status:      "OK",
+			StartedAt:   span.StartTime,
+		}
+	}
+
+	replaceIdx := -1
+	for i := range prevSpans {
+		if prevSpans[i].SpanID == span.SpanID {
+			replaceIdx = i
+			break
+		}
+	}
+	var nextSpans []InspectorSpan
+	if replaceIdx >= 0 {
+		nextSpans = make([]InspectorSpan, len(prevSpans))
+		copy(nextSpans, prevSpans)
+		nextSpans[replaceIdx] = span
+	} else {
+		nextSpans = make([]InspectorSpan, len(prevSpans)+1)
+		copy(nextSpans, prevSpans)
+		nextSpans[len(prevSpans)] = span
+	}
+	rec.Spans = nextSpans
+
+	rec = normalizeTraceMetadataOwned(rec, true)
+	if notifySubs {
+		ensureTraceRendered(&rec)
+	}
+
+	if existingPhys >= 0 {
+		h.traces[existingPhys] = rec
+	} else {
+		h.appendNewTraceLocked(rec, false)
+	}
+	summary := h.summary
+	rev := h.reloadRevision
+	h.mu.Unlock()
+
+	if notifySubs {
+		cp := rec
+		cp.Spans = append([]InspectorSpan(nil), rec.Spans...)
+		h.broadcast(InspectorEvent{
+			ID:        h.nextID("iev"),
+			Category:  "trace",
+			Channel:   "inspector:traces",
+			Action:    "trace.updated",
+			Timestamp: rec.UpdatedAt,
+			Revision:  rev,
+			Summary:   summary,
+			Trace:     &cp,
+		})
+	}
+	return rec
+}
+
 // RecordTrace normalizes a TraceInspectorRecord, renders its interactive SVG flamegraph,
 // stores it in the bounded ring buffer, and broadcasts it.
 func (h *InspectorHub) RecordTrace(rec TraceInspectorRecord) TraceInspectorRecord {
@@ -838,37 +1077,34 @@ func (h *InspectorHub) RecordTrace(rec TraceInspectorRecord) TraceInspectorRecor
 	rec = normalizeAndRenderTrace(rec)
 
 	h.mu.Lock()
-	if idx, ok := h.traceIndex[rec.TraceID]; ok && idx >= 0 && idx < len(h.traces) {
-		h.traces[idx] = rec
-	} else {
-		h.summary.TotalTraces++
-		if len(h.traces) >= h.cfg.MaxTraces {
-			evicted := h.traces[0].TraceID
-			delete(h.traceIndex, evicted)
-			h.traces = h.traces[1:]
-			for i := range h.traces {
-				h.traceIndex[h.traces[i].TraceID] = i
-			}
+	stored := false
+	if logIdx, ok := h.traceIndex[rec.TraceID]; ok {
+		if phys, okSlot := h.traceSlotLocked(logIdx); okSlot {
+			h.traces[phys] = rec
+			stored = true
 		}
-		h.traceIndex[rec.TraceID] = len(h.traces)
-		h.traces = append(h.traces, rec)
+	}
+	if !stored {
+		h.appendNewTraceLocked(rec, false)
 	}
 	summary := h.summary
 	rev := h.reloadRevision
 	h.mu.Unlock()
 
-	cp := rec
-	cp.Spans = append([]InspectorSpan(nil), rec.Spans...)
-	h.broadcast(InspectorEvent{
-		ID:        h.nextID("iev"),
-		Category:  "trace",
-		Channel:   "inspector:traces",
-		Action:    "trace.updated",
-		Timestamp: rec.UpdatedAt,
-		Revision:  rev,
-		Summary:   summary,
-		Trace:     &cp,
-	})
+	if h.SubscriberCount() > 0 {
+		cp := rec
+		cp.Spans = append([]InspectorSpan(nil), rec.Spans...)
+		h.broadcast(InspectorEvent{
+			ID:        h.nextID("iev"),
+			Category:  "trace",
+			Channel:   "inspector:traces",
+			Action:    "trace.updated",
+			Timestamp: rec.UpdatedAt,
+			Revision:  rev,
+			Summary:   summary,
+			Trace:     &cp,
+		})
+	}
 	return rec
 }
 
@@ -1056,10 +1292,66 @@ func (h *InspectorHub) ApproveAgentGate(ctx context.Context, runID string, appro
 	return h.RecordAgentRun(rec), nil
 }
 
+func (h *InspectorHub) reverseTracesRingLocked() []TraceInspectorRecord {
+	if h.traceCount == 0 {
+		return []TraceInspectorRecord{}
+	}
+	out := make([]TraceInspectorRecord, h.traceCount)
+	for i := 0; i < h.traceCount; i++ {
+		logIdx := h.traceBaseOffset + h.traceCount - 1 - i
+		phys := logIdx % h.cfg.MaxTraces
+		rec := h.traces[phys]
+		if len(rec.Spans) > 0 {
+			cp := make([]InspectorSpan, len(rec.Spans))
+			copy(cp, rec.Spans)
+			for j := range cp {
+				materializeInspectorSpanAttrs(&cp[j])
+			}
+			rec.Spans = cp
+		}
+		out[i] = rec
+	}
+	return out
+}
+
 // Snapshot returns a thread-safe copy of all inspector records and counters (newest first).
 func (h *InspectorHub) Snapshot() InspectorSnapshot {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
+	needRender := false
+	for i := 0; i < h.traceCount; i++ {
+		phys := (h.traceBaseOffset + i) % h.cfg.MaxTraces
+		if h.traces[phys].FlamegraphSVG == "" {
+			needRender = true
+			break
+		}
+	}
+	if !needRender {
+		snap := InspectorSnapshot{
+			GeneratedAt:     time.Now().UTC(),
+			ServiceName:     h.cfg.ServiceName,
+			ConsolePath:     h.cfg.ConsolePath,
+			LiveWSPath:      h.cfg.LiveWSPath,
+			Summary:         h.summary,
+			Queries:         reverseSlice(h.queries),
+			TimeTravelDiffs: reverseSlice(h.timeTravelDiffs),
+			OutboxEvents:    reverseSlice(h.outboxEvents),
+			AgentRuns:       reverseSlice(h.agentRuns),
+			Traces:          h.reverseTracesRingLocked(),
+			HotReloads:      reverseSlice(h.hotReloads),
+		}
+		h.mu.RUnlock()
+		return snap
+	}
+	h.mu.RUnlock()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := 0; i < h.traceCount; i++ {
+		phys := (h.traceBaseOffset + i) % h.cfg.MaxTraces
+		if h.traces[phys].FlamegraphSVG == "" {
+			ensureTraceRendered(&h.traces[phys])
+		}
+	}
 
 	return InspectorSnapshot{
 		GeneratedAt:     time.Now().UTC(),
@@ -1071,7 +1363,7 @@ func (h *InspectorHub) Snapshot() InspectorSnapshot {
 		TimeTravelDiffs: reverseSlice(h.timeTravelDiffs),
 		OutboxEvents:    reverseSlice(h.outboxEvents),
 		AgentRuns:       reverseSlice(h.agentRuns),
-		Traces:          reverseSlice(h.traces),
+		Traces:          h.reverseTracesRingLocked(),
 		HotReloads:      reverseSlice(h.hotReloads),
 	}
 }
@@ -1079,38 +1371,88 @@ func (h *InspectorHub) Snapshot() InspectorSnapshot {
 // TraceByID looks up a specific W3C distributed trace record by TraceID.
 func (h *InspectorHub) TraceByID(traceID string) (TraceInspectorRecord, bool) {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	if idx, ok := h.traceIndex[traceID]; ok && idx >= 0 && idx < len(h.traces) {
-		return h.traces[idx], true
+	if logIdx, ok := h.traceIndex[traceID]; ok {
+		if phys, okSlot := h.traceSlotLocked(logIdx); okSlot {
+			rec := h.traces[phys]
+			if rec.FlamegraphSVG != "" {
+				cp := rec
+				cp.Spans = append([]InspectorSpan(nil), rec.Spans...)
+				for j := range cp.Spans {
+					materializeInspectorSpanAttrs(&cp.Spans[j])
+				}
+				h.mu.RUnlock()
+				return cp, true
+			}
+			h.mu.RUnlock()
+
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if logIdx2, ok2 := h.traceIndex[traceID]; ok2 {
+				if phys2, okSlot2 := h.traceSlotLocked(logIdx2); okSlot2 {
+					for j := range h.traces[phys2].Spans {
+						materializeInspectorSpanAttrs(&h.traces[phys2].Spans[j])
+					}
+					if h.traces[phys2].FlamegraphSVG == "" {
+						ensureTraceRendered(&h.traces[phys2])
+					}
+					cp := h.traces[phys2]
+					cp.Spans = append([]InspectorSpan(nil), cp.Spans...)
+					return cp, true
+				}
+			}
+			return TraceInspectorRecord{}, false
+		}
 	}
+	h.mu.RUnlock()
 	return TraceInspectorRecord{}, false
 }
 
-func normalizeAndRenderTrace(rec TraceInspectorRecord) TraceInspectorRecord {
+func spanStartsBefore(a, b InspectorSpan) bool {
+	if a.StartTime.Equal(b.StartTime) {
+		return a.DurationMs > b.DurationMs
+	}
+	return a.StartTime.Before(b.StartTime)
+}
+
+func normalizeTraceMetadata(rec TraceInspectorRecord) TraceInspectorRecord {
+	return normalizeTraceMetadataOwned(rec, false)
+}
+
+func normalizeTraceMetadataOwned(rec TraceInspectorRecord, spansOwned bool) TraceInspectorRecord {
 	if len(rec.Spans) == 0 {
 		now := time.Now().UTC()
 		if rec.StartedAt.IsZero() {
 			rec.StartedAt = now
 		}
 		rec.UpdatedAt = now
-		svg, folded := RenderInspectorFlamegraphSVG(rec.TraceID, nil)
-		rec.FlamegraphSVG = svg
-		rec.FoldedStacks = folded
+		rec.FlamegraphSVG = ""
+		rec.FoldedStacks = ""
 		return rec
 	}
 
-	spans := make([]InspectorSpan, len(rec.Spans))
-	copy(spans, rec.Spans)
-	sort.SliceStable(spans, func(i, j int) bool {
-		if spans[i].StartTime.Equal(spans[j].StartTime) {
-			return spans[i].DurationMs > spans[j].DurationMs
+	spans := rec.Spans
+	if !spansOwned {
+		spans = make([]InspectorSpan, len(rec.Spans))
+		copy(spans, rec.Spans)
+	}
+	switch len(spans) {
+	case 1:
+	case 2:
+		if spanStartsBefore(spans[1], spans[0]) {
+			spans[0], spans[1] = spans[1], spans[0]
 		}
-		return spans[i].StartTime.Before(spans[j].StartTime)
-	})
+	default:
+		sort.SliceStable(spans, func(i, j int) bool {
+			return spanStartsBefore(spans[i], spans[j])
+		})
+	}
 
 	minStart := spans[0].StartTime
 	maxEnd := spans[0].EndTime
-	byID := make(map[string]InspectorSpan, len(spans))
+	var byID map[string]InspectorSpan
+	if len(spans) > 8 {
+		byID = make(map[string]InspectorSpan, len(spans))
+	}
 	for _, s := range spans {
 		if s.StartTime.Before(minStart) {
 			minStart = s.StartTime
@@ -1118,7 +1460,9 @@ func normalizeAndRenderTrace(rec TraceInspectorRecord) TraceInspectorRecord {
 		if s.EndTime.After(maxEnd) {
 			maxEnd = s.EndTime
 		}
-		byID[s.SpanID] = s
+		if byID != nil {
+			byID[s.SpanID] = s
+		}
 	}
 
 	errorCount := 0
@@ -1133,15 +1477,62 @@ func normalizeAndRenderTrace(rec TraceInspectorRecord) TraceInspectorRecord {
 
 		depth := 0
 		currParent := spans[i].ParentSpanID
-		visited := make(map[string]bool)
-		for currParent != "" && !visited[currParent] {
-			visited[currParent] = true
-			if p, ok := byID[currParent]; ok {
-				depth++
-				currParent = p.ParentSpanID
-			} else {
-				depth++
-				break
+		if currParent != "" {
+			var seenSmall [8]string
+			seenLen := 0
+			var seenLarge map[string]bool
+			for currParent != "" {
+				alreadySeen := false
+				if seenLarge != nil {
+					alreadySeen = seenLarge[currParent]
+				} else {
+					for k := 0; k < seenLen; k++ {
+						if seenSmall[k] == currParent {
+							alreadySeen = true
+							break
+						}
+					}
+				}
+				if alreadySeen {
+					break
+				}
+				if seenLarge != nil {
+					seenLarge[currParent] = true
+				} else if seenLen < len(seenSmall) {
+					seenSmall[seenLen] = currParent
+					seenLen++
+				} else {
+					seenLarge = make(map[string]bool, 16)
+					for k := 0; k < seenLen; k++ {
+						seenLarge[seenSmall[k]] = true
+					}
+					seenLarge[currParent] = true
+				}
+
+				if byID != nil {
+					if p, ok := byID[currParent]; ok {
+						depth++
+						currParent = p.ParentSpanID
+					} else {
+						depth++
+						break
+					}
+				} else {
+					found := false
+					var nextParent string
+					for j := range spans {
+						if spans[j].SpanID == currParent {
+							found = true
+							nextParent = spans[j].ParentSpanID
+							break
+						}
+					}
+					depth++
+					if !found {
+						break
+					}
+					currParent = nextParent
+				}
 			}
 		}
 		spans[i].Depth = depth
@@ -1151,7 +1542,7 @@ func normalizeAndRenderTrace(rec TraceInspectorRecord) TraceInspectorRecord {
 		if transport == "" && spans[i].Transport != "" {
 			transport = spans[i].Transport
 		}
-		if strings.EqualFold(spans[i].Status, "ERROR") || spans[i].ErrorMessage != "" {
+		if len(spans[i].Status) == 5 && strings.EqualFold(spans[i].Status, "ERROR") || spans[i].ErrorMessage != "" {
 			errorCount++
 		}
 	}
@@ -1173,7 +1564,6 @@ func normalizeAndRenderTrace(rec TraceInspectorRecord) TraceInspectorRecord {
 		status = "ERROR"
 	}
 
-	svg, folded := RenderInspectorFlamegraphSVG(rec.TraceID, spans)
 	rec.RootSpanName = rootName
 	rec.Transport = transport
 	rec.Status = status
@@ -1183,8 +1573,23 @@ func normalizeAndRenderTrace(rec TraceInspectorRecord) TraceInspectorRecord {
 	rec.StartedAt = minStart
 	rec.UpdatedAt = time.Now().UTC()
 	rec.Spans = spans
-	rec.FoldedStacks = folded
+	rec.FoldedStacks = ""
+	rec.FlamegraphSVG = ""
+	return rec
+}
+
+func ensureTraceRendered(rec *TraceInspectorRecord) {
+	if rec.FlamegraphSVG != "" {
+		return
+	}
+	svg, folded := RenderInspectorFlamegraphSVG(rec.TraceID, rec.Spans)
 	rec.FlamegraphSVG = svg
+	rec.FoldedStacks = folded
+}
+
+func normalizeAndRenderTrace(rec TraceInspectorRecord) TraceInspectorRecord {
+	rec = normalizeTraceMetadata(rec)
+	ensureTraceRendered(&rec)
 	return rec
 }
 

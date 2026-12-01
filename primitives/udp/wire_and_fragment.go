@@ -411,12 +411,13 @@ const (
 // PacketProtector provides zero-dependency cryptographic authentication (HMAC-SHA256)
 // or authenticated encryption (AES-256-GCM) with key rotation and anti-replay protection.
 type PacketProtector struct {
-	mu          sync.RWMutex
-	mode        SecurityMode
-	activeKeyID string
-	keys        map[string][]byte
+	mu           sync.RWMutex
+	mode         SecurityMode
+	activeKeyID  string
+	keys         map[string][]byte
+	aeads        map[string]cipher.AEAD
 	maxClockSkew time.Duration
-	replay      *ReplayProtector
+	replay       *ReplayProtector
 }
 
 // NewPacketProtector creates a PacketProtector with an initial 32-byte key.
@@ -437,10 +438,19 @@ func NewPacketProtector(mode SecurityMode, keyID string, key []byte, maxClockSke
 		maxReplayEntries = 16384
 	}
 	kCopy := append([]byte(nil), key...)
+	blk, err := aes.NewCipher(kCopy)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return nil, err
+	}
 	return &PacketProtector{
 		mode:         mode,
 		activeKeyID:  keyID,
 		keys:         map[string][]byte{keyID: kCopy},
+		aeads:        map[string]cipher.AEAD{keyID: gcm},
 		maxClockSkew: maxClockSkew,
 		replay:       NewReplayProtector(maxReplayEntries, maxClockSkew*2),
 	}, nil
@@ -451,9 +461,19 @@ func (pp *PacketProtector) AddKey(keyID string, key []byte, makeActive bool) err
 	if len(key) != 32 || keyID == "" {
 		return errors.New("rawudp: AddKey requires non-empty keyID and 32-byte key")
 	}
+	kCopy := append([]byte(nil), key...)
+	blk, err := aes.NewCipher(kCopy)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return err
+	}
 	pp.mu.Lock()
 	defer pp.mu.Unlock()
-	pp.keys[keyID] = append([]byte(nil), key...)
+	pp.keys[keyID] = kCopy
+	pp.aeads[keyID] = gcm
 	if makeActive {
 		pp.activeKeyID = keyID
 	}
@@ -468,6 +488,7 @@ func (pp *PacketProtector) Protect(env *Envelope) error {
 	pp.mu.RLock()
 	kid := pp.activeKeyID
 	key := pp.keys[kid]
+	gcm := pp.aeads[kid]
 	mode := pp.mode
 	pp.mu.RUnlock()
 
@@ -492,13 +513,8 @@ func (pp *PacketProtector) Protect(env *Envelope) error {
 	aad := buildEnvelopeAAD(env, kid, nonce, tsBuf)
 
 	if mode == SecurityModeAESGCM {
-		block, err := aes.NewCipher(key)
-		if err != nil {
-			return err
-		}
-		gcm, err := cipher.NewGCM(block)
-		if err != nil {
-			return err
+		if gcm == nil {
+			return ErrAuthFailed
 		}
 		env.Payload = gcm.Seal(nil, nonce, env.Payload, aad)
 		env.Flags |= FlagAuthenticated | FlagEncrypted
@@ -541,6 +557,7 @@ func (pp *PacketProtector) VerifyAndUnprotect(env *Envelope) error {
 
 	pp.mu.RLock()
 	key, ok := pp.keys[kid]
+	gcm := pp.aeads[kid]
 	mode := pp.mode
 	maxSkew := pp.maxClockSkew
 	pp.mu.RUnlock()
@@ -552,15 +569,7 @@ func (pp *PacketProtector) VerifyAndUnprotect(env *Envelope) error {
 	aad := buildEnvelopeAAD(env, kid, nonce, tsBytes)
 
 	if mode == SecurityModeAESGCM || env.Flags&FlagEncrypted != 0 {
-		if env.Flags&FlagEncrypted == 0 {
-			return ErrAuthFailed
-		}
-		block, err := aes.NewCipher(key)
-		if err != nil {
-			return ErrAuthFailed
-		}
-		gcm, err := cipher.NewGCM(block)
-		if err != nil {
+		if env.Flags&FlagEncrypted == 0 || gcm == nil {
 			return ErrAuthFailed
 		}
 		plain, err := gcm.Open(nil, nonce, env.Payload, aad)

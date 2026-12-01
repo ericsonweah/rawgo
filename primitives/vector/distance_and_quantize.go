@@ -165,3 +165,57 @@ func (q QuantizedSQ8) Dequantize() []float32 {
 	}
 	return out
 }
+
+// ComputeSimilaritySQ8 computes the similarity between a float32 query vector and a scalar-quantized
+// QuantizedSQ8 vector directly in registers with zero heap allocations (0 B/op, 0 allocs/op).
+func ComputeSimilaritySQ8(metric Metric, query []float32, q *QuantizedSQ8) float32 {
+	if q == nil {
+		return 0
+	}
+	codes := q.Codes
+	n := len(query)
+	if len(codes) < n {
+		n = len(codes)
+	}
+	if n == 0 {
+		return 0
+	}
+	minVal := q.Min
+	scale := q.Scale
+
+	switch metric {
+	case MetricDotProduct:
+		var sum float32
+		for i := 0; i < n; i++ {
+			vi := minVal + float32(int(codes[i])+127)*scale
+			sum += query[i] * vi
+		}
+		return sum
+
+	case MetricEuclideanL2:
+		var sum float32
+		for i := 0; i < n; i++ {
+			vi := minVal + float32(int(codes[i])+127)*scale
+			d := query[i] - vi
+			sum += d * d
+		}
+		dist := float32(math.Sqrt(float64(sum)))
+		return 1.0 / (1.0 + dist)
+
+	default:
+		var dot, normA, normB float64
+		for i := 0; i < n; i++ {
+			vi := minVal + float32(int(codes[i])+127)*scale
+			va := float64(query[i])
+			vb := float64(vi)
+			dot += va * vb
+			normA += va * va
+			normB += vb * vb
+		}
+		denom := math.Sqrt(normA * normB)
+		if denom == 0 {
+			return 0
+		}
+		return float32(dot / denom)
+	}
+}
