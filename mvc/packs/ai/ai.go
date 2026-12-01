@@ -5,7 +5,12 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/ericsonweah/rawgo/mvc/core"
 	rawai "github.com/ericsonweah/rawgo/primitives/ai"
@@ -14,20 +19,43 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/vector"
 )
 
-// Options configures the AI & MCP Extension pack.
+// Options configures the AI, Capability-Scoped MCP, Hybrid RAG & Streaming Agent Extension pack.
 type Options struct {
-	AIConfig      *rawai.ClientConfig
-	MCPHTTPConfig mcp.HTTPConfig
-	VectorOptions *vector.Options
+	AIConfig                 *rawai.ClientConfig
+	MCPHTTPConfig            mcp.HTTPConfig
+	VectorOptions            *vector.Options
+	AllowedMCPOperations     []string      // Optional allowlist gating core.execute_operation & agent runs (empty = unrestricted).
+	RequireMCPCapabilities   bool          // When true, enforces HMAC-SHA256 CapabilityGuard & Bearer token auth on /_mcp.
+	CapabilitySecret         []byte        // Optional HMAC-SHA256 key; derived from APP_SECRET when empty.
+	MaxConcurrentMCPTools    int           // Server-wide tools/call concurrency bulkhead (default 32).
+	DefaultMCPToolTimeout    time.Duration // Per-tool timeout on MCPServer (default 30s).
+	MaxConcurrentRuns        int           // Concurrent background agent run bulkhead (default 16).
+	MaxTrackedRuns           int           // Maximum retained run handles for SSE replay (default 256).
+	DefaultToolConcurrency   int           // Parallel tool execution limit inside RunToolLoop (default 4).
+	SynthesisDeadlineReserve time.Duration // Minimum ctx budget reserved for final LLM synthesis (default 150ms).
 }
 
 // Pack attaches rawgo-ai, rawgo-mcp, and rawgo-vector onto a core.App instance.
 type Pack struct {
-	opts       Options
-	Client     *rawai.Client
-	MCPServer  *mcp.Server
-	MCPHandler *mcp.HTTPHandler
-	Vectors    *vector.Index
+	opts            Options
+	app             *core.App
+	Client          *rawai.Client
+	MCPServer       *mcp.Server
+	MCPHandler      *mcp.HTTPHandler
+	CapabilityGuard *mcp.CapabilityGuard
+	Vectors         *vector.Index
+
+	capSecret  []byte
+	allowedOps map[string]struct{}
+
+	packCtx    context.Context
+	packCancel context.CancelFunc
+	runSem     chan struct{}
+	runMu      sync.RWMutex
+	runs       map[string]*AgentRunHandle
+	runOrder   []string
+	runSeq     atomic.Uint64
+	runWG      sync.WaitGroup
 }
 
 // New creates an opt-in AI + MCP + Vector Extension pack for core.App.
@@ -82,6 +110,26 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 }
 
 func (p *Pack) Attach(app *core.App) error {
+	p.app = app
+	p.packCtx, p.packCancel = context.WithCancel(context.Background())
+
+	maxRuns := p.opts.MaxConcurrentRuns
+	if maxRuns <= 0 {
+		maxRuns = defaultMaxConcurrentRuns
+	}
+	p.runSem = make(chan struct{}, maxRuns)
+	p.runs = make(map[string]*AgentRunHandle)
+
+	if len(p.opts.AllowedMCPOperations) > 0 {
+		p.allowedOps = make(map[string]struct{}, len(p.opts.AllowedMCPOperations))
+		for _, op := range p.opts.AllowedMCPOperations {
+			trimmed := strings.TrimSpace(op)
+			if trimmed != "" {
+				p.allowedOps[trimmed] = struct{}{}
+			}
+		}
+	}
+
 	var aiCfg rawai.ClientConfig
 	if p.opts.AIConfig != nil {
 		aiCfg = *p.opts.AIConfig
@@ -109,10 +157,34 @@ func (p *Pack) Attach(app *core.App) error {
 	}
 	p.Vectors = vector.NewMemory(vOpts)
 
+	maxMCPTools := p.opts.MaxConcurrentMCPTools
+	if maxMCPTools <= 0 {
+		maxMCPTools = defaultMaxConcurrentMCPTools
+	}
+	mcpTimeout := p.opts.DefaultMCPToolTimeout
+	if mcpTimeout <= 0 {
+		mcpTimeout = defaultMCPToolTimeout
+	}
+
 	mcpSrv := mcp.NewServer(mcp.ServerConfig{
-		Name:    app.Config.String("APP_NAME", "rawgo-core") + "-mcp",
-		Version: "0.1.0",
+		Name:                   app.Config.String("APP_NAME", "rawgo-core") + "-mcp",
+		Version:                "0.2.0",
+		MaxConcurrentToolCalls: maxMCPTools,
+		DefaultToolTimeout:     mcpTimeout,
 	})
+
+	p.capSecret = derivePackCapabilitySecret(p.opts.CapabilitySecret, app.Config.String("APP_SECRET", "rawgo-ai-pack-default-secret"))
+	httpCfg := p.opts.MCPHTTPConfig
+	if p.opts.RequireMCPCapabilities {
+		p.CapabilityGuard = mcp.WithCapabilityGuard(mcpSrv, p.capSecret)
+		if httpCfg.Authenticator == nil {
+			httpCfg.Authenticator = p.CapabilityGuard.Authenticator()
+		}
+	} else {
+		// Initialize an unattached guard so MintCapabilityToken/RevokeCapabilityToken remain usable on demand.
+		p.CapabilityGuard = mcp.WithCapabilityGuard(nil, p.capSecret)
+	}
+
 	_ = mcpSrv.RegisterTool(mcp.Tool{
 		Name:        "core.execute_operation",
 		Description: "Executes a registered core.App business operation by name",
@@ -126,6 +198,12 @@ func (p *Pack) Attach(app *core.App) error {
 		},
 	}, func(ctx context.Context, _ *mcp.CallContext, args map[string]any) (*mcp.CallToolResult, error) {
 		op, _ := args["operation"].(string)
+		if !p.isOperationAllowed(op) {
+			return &mcp.CallToolResult{
+				IsError: true,
+				Content: []mcp.Content{mcp.TextContent{Text: fmt.Sprintf("%s: %q", ErrOperationNotAllowed.Error(), op)}},
+			}, nil
+		}
 		in, _ := args["input"].(map[string]any)
 		if in == nil {
 			in = map[string]any{}
@@ -141,7 +219,8 @@ func (p *Pack) Attach(app *core.App) error {
 		return mcp.NewTextResult(string(raw)), nil
 	})
 	p.MCPServer = mcpSrv
-	p.MCPHandler = mcp.NewHTTPHandler(mcpSrv, p.opts.MCPHTTPConfig)
+	p.MCPHandler = mcp.NewHTTPHandler(mcpSrv, httpCfg)
+	p.registerOrchestrationAndRAGRoutes(app)
 
 	app.Router.Mount("/_mcp", p.MCPHandler)
 	app.Router.Handle(http.MethodPost, "/_packs/ai/constructive-witness", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -305,9 +384,11 @@ func (p *Pack) Attach(app *core.App) error {
 
 	app.Router.Handle(http.MethodGet, "/_packs/ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"pack":         "ai",
-			"mcp_endpoint": "/_mcp",
-			"operations":   app.OperationNames(),
+			"pack":                      "ai",
+			"mcp_endpoint":              "/_mcp",
+			"mcp_capabilities_required": p.opts.RequireMCPCapabilities,
+			"vector_documents":          p.Vectors.Stats().Count,
+			"operations":                app.OperationNames(),
 		})
 	}))
 	return nil
@@ -315,9 +396,48 @@ func (p *Pack) Attach(app *core.App) error {
 
 func (p *Pack) Start(_ context.Context) error { return nil }
 
-func (p *Pack) Shutdown(_ context.Context) error {
-	if p.MCPHandler != nil {
-		return p.MCPHandler.Close()
+func (p *Pack) Shutdown(ctx context.Context) error {
+	if p.packCancel != nil {
+		p.packCancel()
 	}
-	return nil
+	p.runMu.RLock()
+	handles := make([]*AgentRunHandle, 0, len(p.runs))
+	for _, h := range p.runs {
+		handles = append(handles, h)
+	}
+	p.runMu.RUnlock()
+	for _, h := range handles {
+		if h != nil && h.Hub != nil {
+			h.Hub.Close()
+		}
+	}
+
+	doneCh := make(chan struct{})
+	go func() {
+		p.runWG.Wait()
+		close(doneCh)
+	}()
+
+	var waitErr error
+	if ctx != nil {
+		select {
+		case <-doneCh:
+		case <-ctx.Done():
+			waitErr = ctx.Err()
+		}
+	} else {
+		<-doneCh
+	}
+
+	if p.MCPHandler != nil {
+		if err := p.MCPHandler.Close(); err != nil && waitErr == nil {
+			waitErr = err
+		}
+	}
+	if p.Vectors != nil {
+		if err := p.Vectors.Close(); err != nil && waitErr == nil {
+			waitErr = err
+		}
+	}
+	return waitErr
 }

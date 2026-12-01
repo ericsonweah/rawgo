@@ -1,0 +1,42 @@
+{{--
+@theme
+ID: sovereign-dispatch
+Title: Sovereign Dispatch Compact
+Description: High-contrast reader onboarding & dispatch theme.
+Palette: dark
+Version: 1.0.0
+--}}
+<!DOCTYPE html>
+<html lang="{{ $Data.Locale }}" @themeAttrs>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ $Title }} — {{ $Data.SiteTitle }}</title>
+  @themeHead
+  <style @themeStyle>
+    @layer components {
+      body.sp-dispatch-body {
+        margin: 0;
+        background: var(--raw-bg);
+        color: var(--raw-text);
+        font-family: var(--raw-font-sans, system-ui, sans-serif);
+        line-height: 1.6;
+      }
+      .sp-dispatch-shell { max-width: 640px; margin: 2.5rem auto; padding: 0 1.25rem; }
+      .sp-auth-box { padding: 2rem; border: 1px solid var(--raw-border); background: var(--raw-surface); border-radius: 12px; }
+      .sp-stack-form { display: grid; gap: 0.85rem; margin-top: 1rem; }
+      .sp-stack-form label { display: grid; gap: 0.3rem; font-size: 0.9rem; font-weight: 600; }
+      .sp-btn { font-weight: 600; padding: 0.6rem 1.1rem; border-radius: 6px; border: 1px solid var(--raw-primary); background: var(--raw-primary); color: #090d16; cursor: pointer; }
+    }
+  </style>
+</head>
+<body class="sp-dispatch-body">
+  <a class="skip-link screen-reader-text rg-skip-link" href="#wp--skip-link--target">Skip to content</a>
+  <div class="sp-dispatch-shell">
+    <p><a href="/">&larr; {{ $Data.SiteTitle }}</a></p>
+    <main id="wp--skip-link--target" data-spa-outlet="main">
+      @yield('content')
+    </main>
+  </div>
+</body>
+</html>

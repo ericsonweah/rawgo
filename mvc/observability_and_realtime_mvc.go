@@ -262,40 +262,6 @@ func (app *App) storeList(ctx context.Context, table, sortField string, desc boo
 	return out, err
 }
 
-type httpRouteTraceKey struct{}
-
-// httpRouteTraceHolder carries matched route metadata back from router.ServeHTTP / Observer
-// to outer HTTP telemetry middleware even when inner handlers wrap r.WithContext(...).
-type httpRouteTraceHolder struct {
-	Pattern string
-	Name    string
-}
-
-func withHTTPRouteTraceHolder(ctx context.Context) (context.Context, *httpRouteTraceHolder) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if existing, ok := ctx.Value(httpRouteTraceKey{}).(*httpRouteTraceHolder); ok && existing != nil {
-		return ctx, existing
-	}
-	h := &httpRouteTraceHolder{}
-	return context.WithValue(ctx, httpRouteTraceKey{}, h), h
-}
-
-func setMatchedHTTPRouteInContext(ctx context.Context, pattern, name string) {
-	if ctx == nil {
-		return
-	}
-	if h, ok := ctx.Value(httpRouteTraceKey{}).(*httpRouteTraceHolder); ok && h != nil {
-		if strings.TrimSpace(pattern) != "" {
-			h.Pattern = strings.TrimSpace(pattern)
-		}
-		if strings.TrimSpace(name) != "" {
-			h.Name = strings.TrimSpace(name)
-		}
-	}
-}
-
 // NormalizeRealtimeRoomTopic maps an application broadcast topic to a canonical Live/WS room name
 // without double-prefixing already-scoped topics ("public:*", "user:*", "tenant:*", "admin", "admin:*").
 func NormalizeRealtimeRoomTopic(topic string) string {

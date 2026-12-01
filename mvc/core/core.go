@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -30,6 +31,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/cache"
 	"github.com/ericsonweah/rawgo/primitives/config"
 	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/css"
 	"github.com/ericsonweah/rawgo/primitives/dotenv"
 	"github.com/ericsonweah/rawgo/primitives/event"
 	"github.com/ericsonweah/rawgo/primitives/hash"
@@ -53,7 +55,7 @@ type PrimitiveRef struct {
 	Version    string `json:"version"`
 }
 
-// CorePrimitives returns the 20 foundational standalone primitives composed by core.App.
+// CorePrimitives returns the 21 foundational standalone primitives composed by core.App.
 func CorePrimitives() []PrimitiveRef {
 	specs := []struct {
 		name string
@@ -73,6 +75,7 @@ func CorePrimitives() []PrimitiveRef {
 		{"http", "v0.2.1"},
 		{"store", "v0.2.0"},
 		{"cache", "v0.3.0"},
+		{"css", "v0.1.1"},
 		{"view", "v0.2.0"},
 		{"assets", "v0.1.1"},
 		{"event", "v0.2.1"},
@@ -110,18 +113,25 @@ type OperationFunc func(ctx context.Context, app *App, input map[string]any) (an
 
 // Options configures a lean core.App instance.
 type Options struct {
-	Config                *config.Config
-	DotEnvDir             string
-	DotEnvOverrideProcess bool
-	DataDir               string
-	ViewsDir              string
-	FrontendDir           string
-	LogWriter             io.Writer
-	PrincipalResolver     PrincipalResolver
-	TemplateFuncs         template.FuncMap
-	EnableRateLimit       bool
-	RateLimitPerMin       int
-	Extensions            []Extension
+	Config                    *config.Config
+	DotEnvDir                 string
+	DotEnvOverrideProcess     bool
+	DataDir                   string
+	ViewsDir                  string
+	ViewsFS                   fs.FS
+	ThemesDir                 string
+	ThemesFS                  fs.FS
+	ActiveThemeID             string
+	FrontendDir               string
+	LogWriter                 io.Writer
+	PrincipalResolver         PrincipalResolver
+	TemplateFuncs             template.FuncMap
+	SessionStore              session.Store
+	QueueBroker               queue.DistributedBroker
+	SchedulerLeaseCoordinator scheduler.LeaseCoordinator
+	EnableRateLimit           bool
+	RateLimitPerMin           int
+	Extensions                []Extension
 }
 
 // DefaultSchema returns the lean core configuration schema.
@@ -174,6 +184,8 @@ type App struct {
 	Views         *view.Engine
 	Assets        *view.AssetManager
 	AssetServer   *rawassets.Server
+	VirtualAssets *rawassets.DynamicSource
+	Themes        *ThemeCoordinator
 	Events        *event.Bus
 	Queue         *queue.Queue
 	Scheduler     *scheduler.Scheduler
@@ -191,9 +203,9 @@ type App struct {
 	csrfDelegatedPrefixes []string
 
 	lifecycleGate chan struct{}
-	started     bool
-	stopped     bool
-	bgCancel    context.CancelFunc
+	started       bool
+	stopped       bool
+	bgCancel      context.CancelFunc
 	shutdownErr   error
 }
 
@@ -338,16 +350,22 @@ func New(opts Options) (*App, error) {
 
 	events := event.NewBus(false)
 
-	fsStore, err := session.NewFileStore(filepath.Join(dataDir, "sessions"))
-	if err != nil {
-		return nil, err
+	var sessStore session.Store
+	if opts.SessionStore != nil {
+		sessStore = opts.SessionStore
+	} else {
+		fsStore, err := session.NewFileStore(filepath.Join(dataDir, "sessions"))
+		if err != nil {
+			return nil, err
+		}
+		sessStore = fsStore
 	}
 	sessKey, err := security.DeriveKey(secretBytes, "rawgo-core-session-cookie", 32)
 	if err != nil {
 		return nil, err
 	}
 	sessMgr, err := session.NewManager(session.Options{
-		Store:            fsStore,
+		Store:            sessStore,
 		Secret:           sessKey,
 		IdleTimeout:      2 * time.Hour,
 		AbsoluteLifetime: 24 * time.Hour,
@@ -428,14 +446,16 @@ func New(opts Options) (*App, error) {
 	})
 
 	maxUpload, _ := cfg.Int("MAX_UPLOAD_BYTES", 5<<20)
+	coreReqsCounter := metrics.Counter("rawgo_core_requests_total")
+	coreErrsCounter := metrics.Counter("rawgo_core_errors_total")
 	rt := router.New(router.Options{
 		MaxBodyBytes:           int64(maxUpload) + (1 << 20),
 		EnableMethodSpoofing:   true,
 		RecordMatchedRouteInfo: true,
 		Observer: func(ev router.RouteEvent) {
-			metrics.Counter("rawgo_core_requests_total").Inc()
+			coreReqsCounter.Inc()
 			if ev.Status >= 500 || ev.Outcome == router.OutcomePanicked {
-				metrics.Counter("rawgo_core_errors_total").Inc()
+				coreErrsCounter.Inc()
 			}
 		},
 	})
@@ -467,11 +487,22 @@ func New(opts Options) (*App, error) {
 	views.SetRoot(viewsDir)
 	views.SetDevReload(!isProd)
 
+	cssBundle := css.DefaultBundle()
+	scopedCSSBytes := css.ScopedStylesheetBytes()
+	assetsMgr.Register("rawgo.css", "text/css; charset=utf-8", cssBundle.Bytes)
+	assetsMgr.Register("rawgo-scoped.css", "text/css; charset=utf-8", scopedCSSBytes)
+
 	builtinFS := fstest.MapFS{
-		"rawgo.css": &fstest.MapFile{Data: []byte(view.BuiltinCSS)},
-		"rawgo.js":  &fstest.MapFile{Data: []byte(view.BuiltinJS)},
+		"rawgo.css":        &fstest.MapFile{Data: cssBundle.Bytes},
+		"rawgo-scoped.css": &fstest.MapFile{Data: scopedCSSBytes},
+		"rawgo.js":         &fstest.MapFile{Data: []byte(view.BuiltinJS)},
 	}
 	builtinSrc, err := rawassets.NewFSSource(builtinFS, rawassets.FSSourceOptions{Name: "core-builtin"})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	virtualAssets, err := rawassets.NewMemorySource("core-virtual", nil)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -481,11 +512,13 @@ func New(opts Options) (*App, error) {
 		assetMode = rawassets.ModeDevelopment
 	}
 	assetSrv, err := rawassets.NewServer(rawassets.ServerConfig{
-		Sources:             []*rawassets.Source{builtinSrc},
-		URLPrefix:           "/assets",
-		Mode:                assetMode,
-		AllowLogicalURLs:    true,
-		AllowUnlistedAssets: true,
+		Sources:                 []*rawassets.Source{virtualAssets.Source(), builtinSrc},
+		PinnedSources:           []*rawassets.Source{virtualAssets.Source()},
+		AllowedUnlistedPrefixes: []string{"theme.css", "admin-theme.css", "_themes/", "themes/"},
+		URLPrefix:               "/assets",
+		Mode:                    assetMode,
+		AllowLogicalURLs:        true,
+		AllowUnlistedAssets:     true,
 	})
 	if err != nil {
 		_ = db.Close()
@@ -493,13 +526,39 @@ func New(opts Options) (*App, error) {
 	}
 	cleanup = append(cleanup, func() { _ = assetSrv.Close() })
 
-	jobQueue, err := queue.New(queue.Options{
+	activeThemeID := strings.TrimSpace(opts.ActiveThemeID)
+	if activeThemeID == "" {
+		activeThemeID = strings.TrimSpace(cfg.String("APP_THEME", ""))
+	}
+	themeCoord, err := NewThemeCoordinator(ThemeCoordinatorConfig{
+		AppName:       cfg.String("APP_NAME", "RawGo Core Application"),
+		ViewsDir:      viewsDir,
+		ViewsFS:       opts.ViewsFS,
+		ThemesDir:     opts.ThemesDir,
+		ThemesFS:      opts.ThemesFS,
+		ActiveThemeID: activeThemeID,
+		DevReload:     !isProd,
+		Views:         views,
+		VirtualAssets: virtualAssets,
+		LegacyAssets:  assetsMgr,
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	qOpts := queue.Options{
 		StoragePath:       filepath.Join(dataDir, "queue", "jobs.json"),
 		MaxPending:        500,
 		DefaultMaxRetries: 3,
 		RetryBackoff:      25 * time.Millisecond,
 		PollInterval:      20 * time.Millisecond,
-	})
+	}
+	if opts.QueueBroker != nil {
+		qOpts.Broker = opts.QueueBroker
+		qOpts.StoragePath = ""
+	}
+	jobQueue, err := queue.New(qOpts)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -532,8 +591,9 @@ func New(opts Options) (*App, error) {
 		return qerr
 	})
 	appSched, err := scheduler.New(scheduler.Options{
-		DefaultTimeZone: "UTC",
-		Dispatcher:      qDispatcher,
+		DefaultTimeZone:  "UTC",
+		Dispatcher:       qDispatcher,
+		LeaseCoordinator: opts.SchedulerLeaseCoordinator,
 	})
 	if err != nil {
 		_ = db.Close()
@@ -571,6 +631,8 @@ func New(opts Options) (*App, error) {
 		Views:             views,
 		Assets:            assetsMgr,
 		AssetServer:       assetSrv,
+		VirtualAssets:     virtualAssets,
+		Themes:            themeCoord,
 		Events:            events,
 		Queue:             jobQueue,
 		Scheduler:         appSched,
@@ -607,15 +669,21 @@ func New(opts Options) (*App, error) {
 				csrfHandler.ServeHTTP(w, r)
 			})
 		},
+		themeCoord.Middleware,
 	)
 
 	// Wire primitive operational observers onto core.Events via supported public APIs
-	publishCoreTelemetry := func(source, counter string) func(ctx context.Context, name string, meta map[string]any) {
+	publishCoreTelemetry := func(source, counterName string) func(ctx context.Context, name string, meta map[string]any) {
+		counter := metrics.Counter(counterName)
 		return func(ctx context.Context, name string, meta map[string]any) {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			metrics.Counter(counter).Inc()
+			counter.Inc()
+			if !events.HasPublishObserver(name, 0) {
+				_ = events.RecordUnmatchedFast(ctx)
+				return
+			}
 			var traceID, spanID string
 			if tc, ok := observe.TraceContextFromContext(ctx); ok {
 				traceID = tc.TraceID
@@ -641,6 +709,8 @@ func New(opts Options) (*App, error) {
 	views.SetObserver(publishCoreTelemetry("view", "rawgo_core_view_renders_total"))
 
 	// Built-in core system routes
+	rt.Handle(http.MethodGet, "/assets/theme.css", http.HandlerFunc(themeCoord.ServeStylesheetHTTP)).Name("theme.stylesheet")
+	rt.Handle(http.MethodHead, "/assets/theme.css", http.HandlerFunc(themeCoord.ServeStylesheetHTTP))
 	rt.Mount("/assets", assetSrv)
 	if feDir := resolveFrontendDir(opts.FrontendDir); feDir != "" {
 		rt.Mount("/_frontend", view.NewModuleDirHandler(feDir, "/_frontend"))
@@ -701,6 +771,8 @@ func New(opts Options) (*App, error) {
 
 type verifiedBearerKey struct{}
 
+var coreBoxedTrueBearer any = true
+
 func resolveFrontendDir(explicit string) string {
 	candidates := []string{explicit, "frontend", "../frontend", "../../frontend", "../../../frontend"}
 	for _, c := range candidates {
@@ -717,56 +789,75 @@ func resolveFrontendDir(explicit string) string {
 	return ""
 }
 
+func firstCoreReqHeader(h http.Header, canonicalKey string) string {
+	if vals := h[canonicalKey]; len(vals) > 0 {
+		return vals[0]
+	}
+	return ""
+}
+
 func (app *App) authAndTenantMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origCtx := r.Context()
+		ctx := origCtx
+
 		var userID string
-		if sess := session.FromContext(r.Context()); sess != nil {
+		if sess := session.FromContext(ctx); sess != nil {
 			userID = sess.UserID()
 		}
 		if userID == "" {
-			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+			authHeader := strings.TrimSpace(firstCoreReqHeader(r.Header, "Authorization"))
 			if strings.HasPrefix(authHeader, "Bearer ") {
 				tok := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 				if strings.Count(tok, ".") == 2 && app.JWTService != nil {
-					if vt, err := app.JWTService.VerifyAccessToken(r.Context(), tok); err == nil {
-						r = r.WithContext(jwt.WithVerifiedClaims(r.Context(), vt))
+					if vt, err := app.JWTService.VerifyAccessToken(ctx, tok); err == nil {
+						ctx = jwt.WithVerifiedClaims(ctx, vt)
 						userID = vt.Registered.Subject
 						if userID != "" {
-							r = r.WithContext(context.WithValue(r.Context(), verifiedBearerKey{}, true))
+							ctx = context.WithValue(ctx, verifiedBearerKey{}, coreBoxedTrueBearer)
 						}
 					}
 				} else if app.TokenSigner != nil {
 					if claims, err := app.TokenSigner.Verify(tok); err == nil {
 						userID = claims.Subject
 						if userID != "" {
-							r = r.WithContext(context.WithValue(r.Context(), verifiedBearerKey{}, true))
+							ctx = context.WithValue(ctx, verifiedBearerKey{}, coreBoxedTrueBearer)
 						}
 					}
 				}
 			}
 		}
+		var resolvedPrincipal *security.Principal
 		if userID != "" && app.principalResolver != nil {
-			if p, err := app.principalResolver(r.Context(), userID); err == nil && p != nil {
-				r = r.WithContext(security.WithPrincipal(r.Context(), p))
+			if p, err := app.principalResolver(ctx, userID); err == nil && p != nil {
+				resolvedPrincipal = p
+				ctx = security.WithPrincipal(ctx, p)
 			}
 		}
 		// Tenant selection is authority, not untrusted request metadata. An outer
 		// application middleware may supply an already-authorized tenant context.
-		tenantID := store.CurrentTenantID(r.Context())
+		tenantID := store.CurrentTenantID(ctx)
 		if tenantID == "" {
-			if p, ok := security.PrincipalFromContext(r.Context()); ok {
+			if resolvedPrincipal != nil {
+				tenantID = strings.TrimSpace(resolvedPrincipal.Attributes["tenant_id"])
+			} else if p, ok := security.PrincipalFromContext(ctx); ok {
 				tenantID = strings.TrimSpace(p.Attributes["tenant_id"])
 			}
 		}
-		for _, header := range []string{"X-Tenant-ID", "X-RawGo-Tenant"} {
-			if requested := strings.TrimSpace(r.Header.Get(header)); requested != "" && requested != tenantID {
-				http.Error(w, "403 unauthorized tenant selection", http.StatusForbidden)
-				return
-			}
+		if requested := strings.TrimSpace(firstCoreReqHeader(r.Header, "X-Tenant-Id")); requested != "" && requested != tenantID {
+			http.Error(w, "403 unauthorized tenant selection", http.StatusForbidden)
+			return
+		}
+		if requested := strings.TrimSpace(firstCoreReqHeader(r.Header, "X-Rawgo-Tenant")); requested != "" && requested != tenantID {
+			http.Error(w, "403 unauthorized tenant selection", http.StatusForbidden)
+			return
 		}
 		if tenantID != "" {
-			r = r.WithContext(store.WithTenant(r.Context(), tenantID))
+			ctx = store.WithTenant(ctx, tenantID)
 			w.Header().Set("X-Tenant-ID", tenantID)
+		}
+		if ctx != origCtx {
+			r = r.WithContext(ctx)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -916,12 +1007,18 @@ func (app *App) ExecuteOperation(ctx context.Context, name string, input map[str
 	start := time.Now()
 	res, err := fn(ctx, app, input)
 	evtName := "operation.completed"
+	if err != nil {
+		evtName = "operation.failed"
+	}
+	if err == nil && !app.Events.HasPublishObserver(evtName, 0) {
+		_ = app.Events.RecordUnmatchedFast(ctx)
+		return res, nil
+	}
 	meta := map[string]any{
 		"operation":   opName,
 		"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
 	}
 	if err != nil {
-		evtName = "operation.failed"
 		meta["error"] = err.Error()
 	}
 	_ = app.Events.Publish(ctx, event.Event{
@@ -941,6 +1038,41 @@ func (app *App) OpenSQL() *sql.DB {
 // Handler returns the standard net/http.Handler for the Core App.
 func (app *App) Handler() http.Handler {
 	return app.Router
+}
+
+// PageData builds a request-aware view.PageData populated with the active BREACH-masked
+// CSRF token, request path, and authenticated security.Principal (when present).
+func (app *App) PageData(r *http.Request, title string, data any) view.PageData {
+	pd := view.PageData{
+		Title: title,
+		Data:  data,
+	}
+	if r != nil {
+		pd.CSRFToken = security.MaskedCSRFTokenFromContext(r.Context())
+		if r.URL != nil {
+			pd.CurrentPath = r.URL.Path
+		}
+		if pr, ok := security.PrincipalFromContext(r.Context()); ok && pr != nil {
+			pd.User = pr
+		}
+	}
+	return pd
+}
+
+// RenderView renders a named template in app.Views using request-aware view.PageData.
+func (app *App) RenderView(w http.ResponseWriter, r *http.Request, status int, page, title string, data any) error {
+	if app == nil || app.Views == nil {
+		return errors.New("core: Views engine is not initialized")
+	}
+	return app.Views.Render(w, r, status, page, app.PageData(r, title, data))
+}
+
+// RenderTypedView renders a compile-time generic view.TypedView[T] wrapped in request-aware view.PageData.
+func RenderTypedView[T any](app *App, w http.ResponseWriter, r *http.Request, status int, tv view.TypedView[T], title string, props T) error {
+	if app == nil || app.Views == nil {
+		return errors.New("core: Views engine is not initialized")
+	}
+	return app.Views.Render(w, r, status, tv.Name, app.PageData(r, title, props))
 }
 
 // ServeHTTP implements standard net/http.Handler directly on *core.App.
@@ -1012,14 +1144,14 @@ func (app *App) lockLifecycle(ctx context.Context) error {
 	case app.lifecycleGate <- struct{}{}:
 		return nil
 	default:
-			}
+	}
 	select {
 	case app.lifecycleGate <- struct{}{}:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-		}
 	}
+}
 
 func (app *App) unlockLifecycle() { <-app.lifecycleGate }
 
@@ -1088,7 +1220,7 @@ func (app *App) shutdownLocked(ctx context.Context) error {
 	if app.AssetServer != nil {
 		if err := app.AssetServer.Close(); err != nil {
 			errs = append(errs, err)
-}
+		}
 	}
 	if app.Events != nil {
 		if err := app.Events.Close(ctx); err != nil {

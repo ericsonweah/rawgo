@@ -237,13 +237,13 @@ func generateSelfTestCertPEM(cn string) ([]byte, []byte, error) {
 		return nil, nil, err
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject:      pkix.Name{CommonName: cn},
-		NotBefore:    time.Now().Add(-5 * time.Minute),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
-		IsCA:         true,
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-5 * time.Minute),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		IsCA:                  true,
 		BasicConstraintsValid: true,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
@@ -474,18 +474,18 @@ func runDeployBundleSelfTest(asJSON bool, stdout, stderr io.Writer) int {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(map[string]any{
-			"status":                    "ok",
-			"primitive_version":         "v" + deploy.Version,
-			"verified_bundles":          verifiedBundles,
-			"pruned_retained":           pruneRes.Retained,
-			"pruned_removed":            pruneRes.Removed,
-			"cert_rotation_count":       snap2.RotationCount,
-			"cert_leaf_thumbprint":      snap2.LeafThumbprintSHA256,
-			"canary_slo_passed":         canaryVerdict.Passed,
-			"quorum_fleet_state":        qReport.FleetState,
-			"quorum_min_available":      qReport.MinObservedAvailableShards,
-			"placement_region_quorum":   fdPlan.QuorumSafeUnderRegionLoss,
-			"fencing_high_water_token":  fenceGuard.HighWaterToken("fx-primary-slot"),
+			"status":                   "ok",
+			"primitive_version":        "v" + deploy.Version,
+			"verified_bundles":         verifiedBundles,
+			"pruned_retained":          pruneRes.Retained,
+			"pruned_removed":           pruneRes.Removed,
+			"cert_rotation_count":      snap2.RotationCount,
+			"cert_leaf_thumbprint":     snap2.LeafThumbprintSHA256,
+			"canary_slo_passed":        canaryVerdict.Passed,
+			"quorum_fleet_state":       qReport.FleetState,
+			"quorum_min_available":     qReport.MinObservedAvailableShards,
+			"placement_region_quorum":  fdPlan.QuorumSafeUnderRegionLoss,
+			"fencing_high_water_token": fenceGuard.HighWaterToken("fx-primary-slot"),
 		})
 		return 0
 	}

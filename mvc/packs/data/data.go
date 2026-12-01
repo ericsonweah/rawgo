@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 
 	"github.com/ericsonweah/rawgo/mvc/core"
+	"github.com/ericsonweah/rawgo/primitives/eventsource"
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 	"github.com/ericsonweah/rawgo/primitives/search"
 	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
 	"github.com/ericsonweah/rawgo/primitives/sqlite"
@@ -25,12 +27,14 @@ type Options struct {
 	SearchOpts   *search.Options
 }
 
-// Pack attaches rawgo-sqlite, rawgo-sql, and rawgo-search onto a core.App instance.
+// Pack attaches rawgo-sqlite, rawgo-sql, rawgo-queue SQLBroker, rawgo-eventsource, and rawgo-search onto a core.App instance.
 type Pack struct {
 	opts       Options
 	SQLitePath string
 	SQLiteDB   *sql.DB
 	RawSQL     *rawsql.DB
+	JobBroker  *queue.SQLBroker
+	EventStore *eventsource.SnapshotEventStore
 	Search     *search.Engine
 }
 
@@ -231,7 +235,7 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/data/wave10-suite", wave10Handler)
 	app.Router.Handle(http.MethodPost, "/api/data/wave10-suite", wave10Handler)
-	return nil
+	return p.attachDistributedQueueAndEvents(app)
 }
 
 // SQLiteV0120ProbeResult summarizes runtime verification of SQLite v0.12.0 STRICT tables,

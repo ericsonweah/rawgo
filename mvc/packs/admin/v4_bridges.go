@@ -346,6 +346,9 @@ func NewAdminMCPServer(panel *rawadmin.Panel, httpCfg mcp.HTTPConfig) (*mcp.Serv
 		return mcp.NewTextResult(string(raw)), nil
 	})
 
+	RegisterV11SchemaMCPTools(srv, panel)
+	RegisterV12BookingMCPTools(srv, panel)
+
 	if !httpCfg.DisableDNSRebindingProtection && len(httpCfg.AllowedHosts) == 0 {
 		httpCfg.DisableDNSRebindingProtection = true
 	}

@@ -140,22 +140,25 @@ func (app *App) wireTelemetryAndMonitorIntegration() {
 		return
 	}
 	if app.Telemetry != nil {
-		app.Telemetry.OnSpanMetric(func(sample telemetry.SpanMetricSample) {
+		app.Telemetry.OnSpanMetricLight(func(sample telemetry.SpanMetricSample) {
 			if app.Monitor == nil || app.Monitor.TimeSeries == nil {
 				return
 			}
-			labels := monitor.Labels{
-				"service":   sample.ServiceName,
-				"transport": sample.Transport,
-				"operation": sample.Operation,
-			}
-			app.Monitor.TimeSeries.Record("telemetry.span.duration_ms", sample.TimestampMs, sample.DurationMs, labels)
-			app.Monitor.TimeSeries.Record("telemetry.span.duration_ms", sample.TimestampMs, sample.DurationMs)
+			app.Monitor.TimeSeries.Record3("telemetry.span.duration_ms", sample.TimestampMs, sample.DurationMs,
+				"operation", sample.Operation,
+				"service", sample.ServiceName,
+				"transport", sample.Transport,
+			)
+			app.Monitor.TimeSeries.Record0("telemetry.span.duration_ms", sample.TimestampMs, sample.DurationMs)
 			errVal := 0.0
 			if sample.IsError {
 				errVal = 1.0
 			}
-			app.Monitor.TimeSeries.Record("telemetry.span.error_rate", sample.TimestampMs, errVal, labels)
+			app.Monitor.TimeSeries.Record3("telemetry.span.error_rate", sample.TimestampMs, errVal,
+				"operation", sample.Operation,
+				"service", sample.ServiceName,
+				"transport", sample.Transport,
+			)
 			app.Monitor.SLOs.RecordEventAt("telemetry_span_slo", time.UnixMilli(sample.TimestampMs).UTC(), !sample.IsError, sample.DurationMs)
 		})
 	}

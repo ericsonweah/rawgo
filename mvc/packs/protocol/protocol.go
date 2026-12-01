@@ -6,32 +6,38 @@ package protocol
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"net"
 	"net/http"
 	"sync"
 
 	"github.com/ericsonweah/rawgo/mvc/core"
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/proxy"
 	"github.com/ericsonweah/rawgo/primitives/quic"
 	"github.com/ericsonweah/rawgo/primitives/rpc"
 	"github.com/ericsonweah/rawgo/primitives/unified"
 	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
-// Options configures the Protocol Extension pack.
+// Options configures the Multiprotocol & Network Edge Extension pack.
 type Options struct {
-	HTTP3Addr       string
-	TLSConfig       *tls.Config
-	EnableDatagrams bool
+	HTTP3Addr          string
+	TLSConfig          *tls.Config
+	EnableDatagrams    bool
+	MicrocachePolicies map[string]proxy.EdgeCachePolicy // Optional host -> EdgeCachePolicy map installed at Attach.
+	EdgeShieldDefault  *proxy.EdgeShieldPolicy          // Optional default EdgeShield admission policy.
 }
 
-// Pack attaches rawgo-quic (v0.2.0 HTTP/3 & WebTransport), rawgo-ws, rawgo-rpc, and rawgo-unified onto core.App.
+// Pack attaches rawgo-quic, rawgo-ws, rawgo-rpc, rawgo-proxy, and rawgo-unified onto core.App.
 type Pack struct {
-	opts      Options
-	app       *core.App
-	RPCServer *rpc.Server
+	opts       Options
+	app        *core.App
+	RPCServer  *rpc.Server
 	WSUpgrader *rawws.Upgrader
-	Unified   *unified.Server
+	Unified    *unified.Server
+	Microcache *proxy.EdgeMicrocache
+	EdgeShield *proxy.EdgeShield
 
 	mu    sync.Mutex
 	h3Srv *quic.HTTP3Server
@@ -50,6 +56,7 @@ func (p *Pack) Name() string { return "protocol" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
+		{Name: "proxy", ModulePath: "github.com/ericsonweah/rawgo/primitives/proxy", Version: "v0.2.1"},
 		{Name: "quic", ModulePath: "github.com/ericsonweah/rawgo/primitives/quic", Version: "v0.3.1"},
 		{Name: "ws", ModulePath: "github.com/ericsonweah/rawgo/primitives/ws", Version: "v0.2.1"},
 		{Name: "rpc", ModulePath: "github.com/ericsonweah/rawgo/primitives/rpc", Version: "v0.2.0"},
@@ -119,6 +126,80 @@ func (p *Pack) Attach(app *core.App) error {
 		return err
 	}
 	p.Unified = uSrv
+	p.Microcache = proxy.NewEdgeMicrocache()
+	p.EdgeShield = proxy.NewEdgeShield()
+	for host, pol := range p.opts.MicrocachePolicies {
+		if err := p.Microcache.SetHostPolicy(pol, host); err != nil {
+			return err
+		}
+	}
+	if p.opts.EdgeShieldDefault != nil {
+		if err := p.EdgeShield.SetDefaultPolicy(p.opts.EdgeShieldDefault); err != nil {
+			return err
+		}
+	}
+
+	app.RegisterOperation("protocol.edge.set_cache_policy", func(_ context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req struct {
+			Host   string                `json:"host"`
+			Policy proxy.EdgeCachePolicy `json:"policy"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		if err := p.Microcache.SetHostPolicy(req.Policy, req.Host); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "host": req.Host}, nil
+	})
+	app.RegisterOperation("protocol.edge.purge_cache", func(_ context.Context, _ *core.App, input map[string]any) (any, error) {
+		host, _ := input["host"].(string)
+		prefix, _ := input["path_prefix"].(string)
+		evicted := p.Microcache.Purge(host, prefix)
+		return map[string]any{"evicted": evicted, "host": host}, nil
+	})
+	app.RegisterOperation("protocol.edge.cache_metrics", func(_ context.Context, _ *core.App, input map[string]any) (any, error) {
+		host, _ := input["host"].(string)
+		return p.Microcache.Metrics(host), nil
+	})
+
+	app.Router.Handle(http.MethodPost, "/_packs/protocol/edge/cache-policy", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Host   string                `json:"host"`
+			Policy proxy.EdgeCachePolicy `json:"policy"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if err := p.Microcache.SetHostPolicy(req.Policy, req.Host); err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "host": req.Host})
+	}))
+	app.Router.Handle(http.MethodPost, "/_packs/protocol/edge/purge", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Host       string `json:"host"`
+			PathPrefix string `json:"path_prefix"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"host":    req.Host,
+			"evicted": p.Microcache.Purge(req.Host, req.PathPrefix),
+		})
+	}))
+	app.Router.Handle(http.MethodGet, "/_packs/protocol/edge/metrics", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.URL.Query().Get("host")
+		_ = rawhttp.JSON(w, http.StatusOK, p.Microcache.Metrics(host))
+	}))
 
 	app.Router.Mount("/_rpc", p.RPCServer)
 	app.Router.Handle(http.MethodGet, "/_packs/protocol/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -210,7 +291,7 @@ func (p *Pack) Start(_ context.Context) error {
 		return err
 	}
 	srv := quic.NewHTTP3Server(p.app.Handler(), p.opts.TLSConfig)
-	if err := srv.StartPacketConn(pc, p.opts.EnableDatagrams); err != nil {
+	if err := srv.StartPacketConn(pc, true); err != nil {
 		_ = pc.Close()
 		return err
 	}
@@ -220,13 +301,31 @@ func (p *Pack) Start(_ context.Context) error {
 	return nil
 }
 
-func (p *Pack) Shutdown(_ context.Context) error {
+// EdgeMiddleware wraps next with EdgeShield admission and singleflight EdgeMicrocache stampede protection.
+func (p *Pack) EdgeMiddleware(next http.Handler) http.Handler {
+	h := next
+	if p != nil && p.Microcache != nil {
+		h = p.Microcache.Wrap(h)
+	}
+	if p != nil && p.EdgeShield != nil {
+		h = p.EdgeShield.Wrap(h)
+	}
+	return h
+}
+
+func (p *Pack) Shutdown(ctx context.Context) error {
+	if p.Microcache != nil {
+		p.Microcache.WaitBackgroundRevalidations()
+	}
 	p.mu.Lock()
 	srv := p.h3Srv
 	p.h3Srv = nil
 	p.mu.Unlock()
 	if srv != nil {
-		return srv.Close()
+		if ctx == nil {
+			return srv.Close()
+		}
+		return srv.Shutdown(ctx)
 	}
 	return nil
 }

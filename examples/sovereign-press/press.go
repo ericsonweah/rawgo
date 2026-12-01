@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
+	"html/template"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"slices"
 	"strings"
@@ -24,6 +29,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/search"
 	"github.com/ericsonweah/rawgo/primitives/security"
 	"github.com/ericsonweah/rawgo/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 const pressTenantID = "press_hq"
@@ -89,6 +95,7 @@ func NewSovereignPressApp(opts PressOptions) (*SovereignPressApp, error) {
 		BrandTitle:      "Sovereign Press Studio",
 		Prefix:          "/admin",
 		LoginURL:        "/login",
+		ActiveThemeID:   "SovereignEditorial",
 		ThumbnailMaxDim: 320,
 		Locales: []rawadmin.LocaleSpec{
 			{Code: "en", Label: "English", Direction: "ltr", IsDefault: true},
@@ -98,8 +105,10 @@ func NewSovereignPressApp(opts PressOptions) (*SovereignPressApp, error) {
 	sp.AdminPack = pack
 
 	app, err := core.New(core.Options{
-		Config:     cfg,
-		Extensions: []core.Extension{pack},
+		Config:        cfg,
+		ViewsFS:       embeddedViewsFS,
+		ActiveThemeID: "SovereignEditorial",
+		Extensions:    []core.Extension{pack},
 		PrincipalResolver: func(ctx context.Context, userID string) (*security.Principal, error) {
 			return sp.resolvePrincipal(ctx, userID)
 		},
@@ -237,7 +246,7 @@ func (sp *SovereignPressApp) configureResourcesRBACAndQueue(ctx context.Context)
 		return err
 	}
 
-	// 3. Site Settings Group
+	// 3. Site Settings Group + V7 Investigative Dossiers CPT, Research Topics Taxonomy &ACF Pro Field Group
 	_ = sp.AdminPack.Panel.RegisterSettingsGroup(rawadmin.SettingsGroup{
 		Slug:        "press_branding",
 		Title:       "Publication Masthead",
@@ -245,6 +254,71 @@ func (sp *SovereignPressApp) configureResourcesRBACAndQueue(ctx context.Context)
 		Fields: []rawadmin.FieldSpec{
 			{Name: "site_title", Label: "Publication Name", Type: rawadmin.FieldText, Required: true},
 			{Name: "site_tagline", Label: "Masthead Tagline", Type: rawadmin.FieldText, Required: true},
+		},
+	})
+	pub := true
+	_ = sp.AdminPack.Panel.RegisterTaxonomy(rawadmin.TaxonomySpec{
+		Slug:            "topic",
+		Title:           "Research Topics",
+		SingularTitle:   "Topic",
+		Hierarchical:    true,
+		ObjectTypes:     []string{"dossier", "post"},
+		Public:          &pub,
+		RewriteSlug:     "topics",
+		ShowAdminColumn: true,
+	})
+	_ = sp.AdminPack.Panel.RegisterContentType(rawadmin.ContentTypeSpec{
+		Slug:            "dossier",
+		Title:           "Investigative Dossiers",
+		SingularTitle:   "Dossier",
+		MenuLabel:       "Dossiers",
+		MenuIcon:        "portfolio",
+		Public:          &pub,
+		HasArchive:      true,
+		ArchiveSlug:     "dossiers",
+		RewriteSlug:     "dossiers",
+		SupportsBlocks:  true,
+		SupportsExcerpt: true,
+		SupportsMedia:   true,
+		Taxonomies:      []string{"topic"},
+	})
+	_ = sp.AdminPack.Panel.RegisterOptionsPage(rawadmin.OptionsPageSpec{
+		Slug:      "editorial-standards",
+		PageTitle: "Editorial Standards & Colophon",
+		MenuTitle: "Editorial Policy",
+		Icon:      "shield",
+	})
+	_ = sp.AdminPack.Panel.RegisterFieldGroup(rawadmin.FieldGroupSpec{
+		Slug:   "dossier-evidence",
+		Title:  "Investigative Dossier Verification & Primary Sources",
+		Active: true,
+		LocationGroups: [][]rawadmin.ACFLocationRule{
+			{{Param: "post_type", Operator: "==", Value: "dossier"}},
+		},
+		Fields: []rawadmin.ACFFieldSpec{
+			{Name: "lead_investigator", Label: "Lead Investigator", Type: rawadmin.ACFText, Required: true, WrapperWidth: 50, ShowInListTable: true, QuickEditable: true},
+			{
+				Name:            "verification_tier",
+				Label:           "Verification Tier",
+				Type:            rawadmin.ACFSelect,
+				WrapperWidth:    50,
+				ShowInListTable: true,
+				Filterable:      true,
+				Choices: []rawadmin.FieldOption{
+					{Value: "reproduced", Label: "Independently Reproduced"},
+					{Value: "primary_docs", Label: "Primary Source Documents"},
+				},
+			},
+			{
+				Name:               "primary_sources",
+				Label:              "Primary Evidence Artifacts",
+				Type:               rawadmin.ACFRepeater,
+				PublicThemeBinding: true,
+				SubFields: []rawadmin.ACFFieldSpec{
+					{Name: "artifact", Label: "Artifact Title", Type: rawadmin.ACFText, Required: true},
+					{Name: "sha256_note", Label: "Verification Digest / Note", Type: rawadmin.ACFText},
+				},
+			},
 		},
 	})
 
@@ -409,10 +483,15 @@ func (sp *SovereignPressApp) seedInitialPublication(ctx context.Context) error {
 		_, _ = sp.AdminPack.Panel.SaveMenu(ctx, sys, "primary_header", "Primary Masthead Navigation", []rawadmin.MenuItem{
 			{ID: "m_home", Label: "Dispatches", URL: "/"},
 			{ID: "m_es", Label: "Edición Español", URL: "/?lang=es"},
+			{ID: "m_whitepapers", Label: "Whitepapers", URL: "/admin/dl/member-whitepapers"},
 			{ID: "m_about", Label: "Manifesto", URL: "/pages/manifesto"},
 			{ID: "m_rss", Label: "RSS", URL: "/feed.xml"},
 			{ID: "m_admin", Label: "Editorial Studio", URL: "/admin"},
 		})
+	}
+
+	if err := sp.seedPressDocumentLibrary(ctx, sys); err != nil {
+		return err
 	}
 
 	// Seed Newsletter intake form
@@ -436,11 +515,15 @@ func (sp *SovereignPressApp) seedInitialPublication(ctx context.Context) error {
 	}
 
 	if existing := sp.AdminPack.Panel.ListContent(pressTenantID, "post", "", ""); len(existing) > 0 {
+		if sp.AdminPack.Panel.ActiveThemeForTenant(pressTenantID).ID == "default-editorial" {
+			_, _ = sp.AdminPack.Panel.ActivateThemeForTenant(ctx, sys, "sovereign-editorial")
+		}
 		for _, it := range existing {
 			_ = sp.AdminPack.IndexContentForSearch(ctx, it)
 		}
-		return nil
+		return sp.seedPressContinuityAndStaging(ctx, sys)
 	}
+	_, _ = sp.AdminPack.Panel.ActivateThemeForTenant(ctx, sys, "sovereign-editorial")
 
 	// Seed flagship multilingual articles & manifesto page
 	post1, err := sp.AdminPack.Panel.SaveContent(ctx, sys, "post", "", rawadmin.ContentInput{
@@ -515,6 +598,29 @@ func (sp *SovereignPressApp) seedInitialPublication(ctx context.Context) error {
 		_ = sp.AdminPack.IndexContentForSearch(ctx, page)
 	}
 
+	// Seed an Investigative Dossier CPT entry with structured ACF Repeater evidence
+	topicSupply, _ := sp.AdminPack.Panel.CreateTerm(ctx, sys, "topic", "Supply-Chain Security", "supply-chain", "", "")
+	if dossier, dErr := sp.AdminPack.Panel.SaveContent(ctx, sys, "dossier", "", rawadmin.ContentInput{
+		ID:      "dossier_supply_chain_2026",
+		Title:   "Audit of 10,000 Transitive Registry Packages",
+		Slug:    "audit-transitive-registry-packages",
+		Excerpt: "Empirical measurements of build reproducibility and CVE exposure in zero-dependency Go vs npm/Composer stacks.",
+		Status:  rawadmin.StatusPublished,
+		TermIDs: []string{topicSupply.ID},
+		Fields: map[string]any{
+			"lead_investigator": "Elena Vance",
+			"verification_tier": "reproduced",
+			"primary_sources": []map[string]any{
+				{"artifact": "Deterministic Binary Reproducibility Log", "sha256_note": "1,405 Go modules verified offline"},
+			},
+		},
+		Blocks: []rawadmin.ContentBlock{
+			{ID: "d1", Type: "paragraph", Text: "Full empirical dossier backed by structured ACF Repeater primary source citations."},
+		},
+	}); dErr == nil {
+		_ = sp.AdminPack.IndexContentForSearch(ctx, dossier)
+	}
+
 	// Seed 1 approved comment and 1 pending comment for moderation demo
 	_, _ = sp.AdminPack.Panel.CreateRecord(ctx, sys, "comments", map[string]any{
 		"id":          "cmt_approved_1",
@@ -542,17 +648,227 @@ func (sp *SovereignPressApp) seedInitialPublication(ctx context.Context) error {
 		Event:       "complete",
 		ReadSeconds: 95,
 	})
+	return sp.seedPressContinuityAndStaging(ctx, sys)
+}
+
+func (sp *SovereignPressApp) seedPressContinuityAndStaging(ctx context.Context, sys *rawadmin.Principal) error {
+	if len(sp.AdminPack.Panel.ListBackupSnapshots(pressTenantID)) > 0 {
+		return nil
+	}
+	snap, err := sp.AdminPack.Panel.CreateBackupSnapshot(ctx, sys, rawadmin.BackupCreateRequest{
+		Label:             "Initial Edition Baseline",
+		Note:              "Merkle-verified newsroom baseline snapshot with Ed25519 STH, asset SRI, and consistent SQLite hot backup.",
+		Kind:              rawadmin.BackupKindManual,
+		StorageProfileID:  "sp_press_research_vault",
+		IncludeMediaBlobs: true,
+		IncludeResources:  true,
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := sp.AdminPack.Panel.VerifyBackupSnapshot(ctx, sys, snap.ID); err != nil {
+		return err
+	}
+
+	stgEnv, err := sp.AdminPack.Panel.CreateStagingEnvironment(ctx, sys,
+		"Next Edition Editorial Desk",
+		"next-edition-desk",
+		"Copy-on-write newsroom staging desk for upcoming investigative dispatches and masthead updates.",
+	)
+	if err != nil {
+		return err
+	}
+	if stgPanel, ok := sp.AdminPack.Panel.StagingPanel(pressTenantID, stgEnv.Slug); ok {
+		_, _ = stgPanel.SaveContent(ctx, sys, "post", "", rawadmin.ContentInput{
+			ID:      "post_staged_edge_edition",
+			Title:   "Sub-Millisecond Newsroom Edge Caching Without Third-Party CDNs",
+			Slug:    "sub-millisecond-newsroom-edge-caching",
+			Excerpt: "How 32-shard surrogate keys and Web-Cache-Deception session guards protect member publications.",
+			Status:  rawadmin.StatusPublished,
+			Blocks: []rawadmin.ContentBlock{
+				{ID: "se1", Type: "heading", Level: 2, Text: "Surgical Surrogate-Key Purges"},
+				{ID: "se2", Type: "paragraph", Text: "Publishing a breaking dispatch invalidates archive:home and post:<id> while keeping unrelated manifesto and dossier pages warm in RAM."},
+			},
+		})
+	}
 	return nil
+}
+
+func (sp *SovereignPressApp) seedPressDocumentLibrary(ctx context.Context, sys *rawadmin.Principal) error {
+	if _, err := sp.AdminPack.Panel.GetDocumentLibrary(pressTenantID, "member-whitepapers"); err == nil {
+		return nil
+	}
+
+	vaultProf, err := sp.AdminPack.Panel.SaveStorageProfile(ctx, sys, rawadmin.StorageProfile{
+		ID:            "sp_press_research_vault",
+		TenantID:      pressTenantID,
+		Name:          "Press Encrypted Research Vault",
+		Driver:        rawadmin.StorageDriverBridge,
+		Topology:      rawadmin.StorageTopologyTieredOffload,
+		Encrypted:     true,
+		MaxBytesQuota: 256 << 20,
+		MaxFilesQuota: 5000,
+	})
+	if err != nil {
+		return err
+	}
+
+	pressFolder, err := sp.AdminPack.Panel.SaveMediaFolder(ctx, sys, rawadmin.MediaFolder{
+		ID:          "fld_press_media",
+		TenantID:    pressTenantID,
+		Name:        "Press Media & Briefings",
+		Slug:        "press-media-briefings",
+		Color:       "#9a3412",
+		Description: "Editorial graphics and member research publications.",
+	})
+	if err != nil {
+		return err
+	}
+	wpFolder, err := sp.AdminPack.Panel.SaveMediaFolder(ctx, sys, rawadmin.MediaFolder{
+		ID:          "fld_research_whitepapers",
+		TenantID:    pressTenantID,
+		ParentID:    pressFolder.ID,
+		Name:        "Research Whitepapers",
+		Slug:        "research-whitepapers",
+		Color:       "#2271b1",
+		Description: "Versioned whitepapers and primary-source briefings for registered members.",
+	})
+	if err != nil {
+		return err
+	}
+
+	// Seed masthead cover PNG (exercising PackStorageBridge + WaveletPHash + responsive Variants)
+	coverImg := image.NewRGBA(image.Rect(0, 0, 800, 450))
+	for y := range 450 {
+		for x := range 800 {
+			coverImg.Set(x, y, color.RGBA{
+				R: uint8(154 - (x*40)/800),
+				G: uint8(52 + (y*50)/450),
+				B: 28,
+				A: 255,
+			})
+		}
+	}
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, coverImg)
+	coverBytes := pngBuf.Bytes()
+
+	imgGrant, err := sp.AdminPack.Panel.InitPresignedUpload(ctx, sys, rawadmin.PresignedUploadRequest{
+		Filename:         "sovereign-press-cover-2026.png",
+		ContentType:      "image/png",
+		SizeBytes:        int64(len(coverBytes)),
+		FolderID:         pressFolder.ID,
+		StorageProfileID: vaultProf.ID,
+		Visibility:       "authenticated",
+	})
+	if err != nil {
+		return err
+	}
+	if _, _, err := sp.AdminPack.Panel.AcceptPresignedUpload(imgGrant.Token, bytes.NewReader(coverBytes)); err != nil {
+		return err
+	}
+	coverItem, err := sp.AdminPack.Panel.CompletePresignedUpload(ctx, sys, imgGrant.Token, rawadmin.MediaUploadDetails{
+		Title:       "Sovereign Press 2026 Annual Cover",
+		AltText:     "Sovereign Press 2026 Annual Research Briefing Cover",
+		Description: "High-resolution editorial cover graphic.",
+	})
+	if err != nil {
+		return err
+	}
+
+	// Seed multi-version (v1 -> v2) Research Whitepaper PDF
+	wpV1 := []byte("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n% Sovereign Press Whitepaper v1.0: Zero-Dependency Publishing Systems\n%%EOF\n")
+	wpV2 := []byte("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n% Sovereign Press Whitepaper v2.0: Zero-Dependency Publishing, Raft Replication & V9 Document Vaults\n%%EOF\n")
+	wpGrant, err := sp.AdminPack.Panel.InitPresignedUpload(ctx, sys, rawadmin.PresignedUploadRequest{
+		Filename:         "zero-dependency-whitepaper.pdf",
+		ContentType:      "application/pdf",
+		SizeBytes:        int64(len(wpV1)),
+		FolderID:         wpFolder.ID,
+		StorageProfileID: vaultProf.ID,
+		Visibility:       "authenticated",
+	})
+	if err != nil {
+		return err
+	}
+	if _, _, err := sp.AdminPack.Panel.AcceptPresignedUpload(wpGrant.Token, bytes.NewReader(wpV1)); err != nil {
+		return err
+	}
+	wpItem, err := sp.AdminPack.Panel.CompletePresignedUpload(ctx, sys, wpGrant.Token, rawadmin.MediaUploadDetails{
+		Title:       "Zero-Dependency Publishing Architecture Whitepaper",
+		Description: "Empirical newsroom architecture whitepaper for Sovereign Press members.",
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := sp.AdminPack.Panel.ReplaceMediaFile(ctx, sys, wpItem.ID, "zero-dependency-whitepaper.pdf", wpV2, "Published v2.0 edition with V9 encrypted vault benchmarks"); err != nil {
+		return err
+	}
+
+	_, err = sp.AdminPack.Panel.SaveDocumentLibrary(ctx, sys, rawadmin.DocumentLibrary{
+		ID:                "dlib_member_whitepapers",
+		TenantID:          pressTenantID,
+		Slug:              "member-whitepapers",
+		Title:             "Member Whitepapers & Briefings",
+		Description:       "Exclusive versioned whitepapers, primary-source research briefings, and press assets for registered Sovereign Press readers and editors.",
+		FolderID:          pressFolder.ID,
+		IncludeSubfolders: true,
+		Layout:            "table",
+		Visibility:        "roles",
+		AllowedRoles:      []string{"reader", "editor", "admin", "administrator"},
+		AllowBulkZip:      true,
+		ShowVersionBadge:  true,
+		ShowDownloadCount: true,
+		SortBy:            "title",
+		MediaIDs:          []string{coverItem.ID, wpItem.ID},
+	})
+	return err
+}
+
+func (sp *SovereignPressApp) wrapPublicRouteWithEdgeCache(fn http.HandlerFunc) http.HandlerFunc {
+	wrapped := sp.AdminPack.Panel.WrapPublicEdgeCache(fn)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if sp.activeMember(r) != nil {
+			w.Header().Set("X-RawGo-Edge-Cache", "BYPASS")
+			fn(w, r)
+			return
+		}
+		wrapped.ServeHTTP(w, r)
+	}
+}
+
+func makePressHeroPNG() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 640, 280))
+	for y := range 280 {
+		for x := range 640 {
+			img.Set(x, y, color.RGBA{
+				R: uint8(154 - (x*36)/640),
+				G: uint8(52 + (y*48)/280),
+				B: 28,
+				A: 255,
+			})
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
 }
 
 func (sp *SovereignPressApp) registerRoutes() {
 	rt := sp.Core.Router
 	synd := sp.AdminPack.Panel.PublicSyndicationHandler(sp.SiteURL, pressTenantID)
+	heroPNG := makePressHeroPNG()
 
-	rt.Get("/assets/press.css", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=300")
-		_, _ = w.Write([]byte(sp.renderStorefrontCSS()))
+	rt.Get("/assets/press-hero.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(heroPNG)
+		}
+	})
+
+	rt.Get("/assets/press.css", func(w http.ResponseWriter, r *http.Request) {
+		r2 := r.WithContext(store.WithTenant(r.Context(), pressTenantID))
+		sp.AdminPack.ThemeBridge.ServeStylesheetHTTP(w, r2)
 	})
 
 	rt.Get("/assets/press.js", func(w http.ResponseWriter, _ *http.Request) {
@@ -566,11 +882,11 @@ func (sp *SovereignPressApp) registerRoutes() {
 	rt.Get("/feed.json", synd.ServeHTTP)
 	rt.Get("/sitemap.xml", synd.ServeHTTP)
 
-	rt.Get("/", sp.handleHome)
+	rt.Get("/", sp.wrapPublicRouteWithEdgeCache(sp.handleHome))
 	rt.Get("/search", sp.handleSearch)
-	rt.Get("/posts/:slug", sp.handlePostDetail)
+	rt.Get("/posts/:slug", sp.wrapPublicRouteWithEdgeCache(sp.handlePostDetail))
 	rt.Post("/posts/:slug/comments", sp.handleSubmitComment)
-	rt.Get("/pages/:slug", sp.handlePageDetail)
+	rt.Get("/pages/:slug", sp.wrapPublicRouteWithEdgeCache(sp.handlePageDetail))
 	rt.Post("/subscribe", sp.handleSubscribe)
 
 	rt.Get("/login", sp.handleLoginPage)
@@ -611,6 +927,10 @@ func (sp *SovereignPressApp) findPublishedBySlug(contentType, slug, locale strin
 
 func (sp *SovereignPressApp) handleHome(w http.ResponseWriter, r *http.Request) {
 	locale := adminpack.NegotiateRequestLocale(r, sp.AdminPack.Panel)
+	rawadmin.RecordEdgeSurrogateKeys(w, "archive:home", "type:post", "theme:active")
+	if locale != "en" && r.URL.Query().Get("lang") == "" {
+		w.Header().Set("X-RawGo-Edge-Cache-Control", "bypass")
+	}
 	posts := sp.AdminPack.Panel.ListContent(pressTenantID, "post", string(rawadmin.StatusPublished), "")
 	subscribed := r.URL.Query().Get("subscribed") == "1"
 
@@ -619,6 +939,7 @@ func (sp *SovereignPressApp) handleHome(w http.ResponseWriter, r *http.Request) 
 		b.WriteString(`<div class="sp-banner sp-banner-ok" role="status">Thank you for subscribing to Sovereign Press dispatches!</div>`)
 	}
 	b.WriteString(`<section class="sp-hero">`)
+	b.WriteString(`<figure class="sp-hero-figure"><img src="/assets/press-hero.png" alt="Sovereign Press Masthead" width="640" height="280"></figure>`)
 	if locale == "es" {
 		b.WriteString(`<p class="sp-eyebrow">Edición Multilingüe · Cero Dependencias</p>`)
 	} else {
@@ -702,6 +1023,10 @@ func (sp *SovereignPressApp) handlePostDetail(w http.ResponseWriter, r *http.Req
 		http.NotFound(w, r)
 		return
 	}
+	rawadmin.RecordEdgeSurrogateKeys(w, "post:"+rawPost.ID, "type:post", "theme:active", "resource:comments")
+	if locale != "en" && r.URL.Query().Get("lang") == "" {
+		w.Header().Set("X-RawGo-Edge-Cache-Control", "bypass")
+	}
 
 	// Record server-side anonymized view in zero-cookie Privacy Analytics
 	visitorMat := r.RemoteAddr + "|" + r.Header.Get("User-Agent")
@@ -770,7 +1095,7 @@ func (sp *SovereignPressApp) handlePostDetail(w http.ResponseWriter, r *http.Req
 	b.WriteString(`<label>Comment <textarea name="body" rows="3" required placeholder="Share constructive technical feedback..."></textarea></label>`)
 	b.WriteString(`<button type="submit" class="sp-btn">Submit for Moderation</button></form></section>`)
 
-	sp.renderLayout(w, r, locale, locPost.Title, seoHead, b.String())
+	sp.renderLayout(w, r, locale, locPost.Title, seoHead, b.String(), "post", rawPost.ID)
 }
 
 func (sp *SovereignPressApp) handleSubmitComment(w http.ResponseWriter, r *http.Request) {
@@ -805,15 +1130,19 @@ func (sp *SovereignPressApp) handleSubmitComment(w http.ResponseWriter, r *http.
 func (sp *SovereignPressApp) handlePageDetail(w http.ResponseWriter, r *http.Request) {
 	locale := adminpack.NegotiateRequestLocale(r, sp.AdminPack.Panel)
 	slug := router.Param(r, "slug")
-	_, locPage, ok := sp.findPublishedBySlug("page", slug, locale)
+	rawPage, locPage, ok := sp.findPublishedBySlug("page", slug, locale)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
+	rawadmin.RecordEdgeSurrogateKeys(w, "post:"+rawPage.ID, "type:page", "theme:active")
+	if locale != "en" && r.URL.Query().Get("lang") == "" {
+		w.Header().Set("X-RawGo-Edge-Cache-Control", "bypass")
+	}
 	siteTitle, _ := sp.siteIdentity()
 	seoHead := rawadmin.RenderContentSEOHeadHTML(sp.SiteURL, siteTitle, locPage)
 	body := `<article class="sp-article"><h1>` + html.EscapeString(locPage.Title) + `</h1><div class="sp-prose">` + locPage.RenderedHTML + `</div></article>`
-	sp.renderLayout(w, r, locale, locPage.Title, seoHead, body)
+	sp.renderLayout(w, r, locale, locPage.Title, seoHead, body, "page", rawPage.ID)
 }
 
 func (sp *SovereignPressApp) handleSubscribe(w http.ResponseWriter, r *http.Request) {
@@ -831,43 +1160,39 @@ func (sp *SovereignPressApp) handleSubscribe(w http.ResponseWriter, r *http.Requ
 }
 
 func (sp *SovereignPressApp) handleLoginPage(w http.ResponseWriter, r *http.Request) {
+	siteTitle, _ := sp.siteIdentity()
 	csrfTok := security.CSRFTokenFromContext(r.Context())
 	errMsg := strings.TrimSpace(r.URL.Query().Get("err"))
-	var b strings.Builder
-	b.WriteString(`<section class="sp-auth-box"><h1>Sign In to Sovereign Press</h1>`)
-	if errMsg != "" {
-		b.WriteString(`<div class="sp-banner sp-banner-err" role="alert">` + html.EscapeString(errMsg) + `</div>`)
-	}
-	b.WriteString(`<form method="post" action="/login" class="sp-stack-form">`)
-	b.WriteString(`<input type="hidden" name="_token" value="` + html.EscapeString(csrfTok) + `">`)
-	b.WriteString(`<label>Email <input type="email" name="email" required placeholder="chief@sovereignpress.local"></label>`)
-	b.WriteString(`<label>Password <input type="password" name="password" required placeholder="••••••••••••"></label>`)
-	b.WriteString(`<button type="submit" class="sp-btn">Sign In</button></form>`)
-
-	b.WriteString(`<div class="sp-demo-personas"><h2>One-Click Demo Personas</h2><div class="sp-persona-row">`)
-	for _, demo := range []struct {
-		email string
-		pw    string
-		label string
-	}{
-		{"chief@sovereignpress.local", "sovereign-chief-2026", "Elena Vance (Chief Admin -> /admin)"},
-		{"editor@sovereignpress.local", "sovereign-editor-2026", "Mateo Rios (Editor -> /admin)"},
-		{"reader@sovereignpress.local", "sovereign-reader-2026", "Clara Chen (Member -> /)"},
-	} {
-		b.WriteString(`<form method="post" action="/login">`)
-		b.WriteString(`<input type="hidden" name="_token" value="` + html.EscapeString(csrfTok) + `">`)
-		b.WriteString(`<input type="hidden" name="email" value="` + demo.email + `">`)
-		b.WriteString(`<input type="hidden" name="password" value="` + demo.pw + `">`)
-		b.WriteString(`<button type="submit" class="sp-btn sp-btn-outline">` + html.EscapeString(demo.label) + `</button></form>`)
-	}
-	b.WriteString(`</div><p class="sp-muted">Need a reader account? <a href="/register">Create an account</a>.</p></div></section>`)
-	sp.renderLayout(w, r, "en", "Sign In", "", b.String())
+	htmlDoc := sp.AdminPack.RenderLoginPageHTML(rawadmin.LoginViewOptions{
+		BrandTitle:     siteTitle,
+		SiteURL:        "/",
+		AssetsPrefix:   "/admin",
+		ActionURL:      "/login",
+		RegisterURL:    "/register",
+		ErrorMessage:   errMsg,
+		CSRFToken:      csrfTok,
+		CSRFTokenField: "_token",
+		DemoPersonas: []rawadmin.LoginDemoPersona{
+			{Label: "Elena Vance (Chief Admin)", Fields: map[string]string{"email": "chief@sovereignpress.local", "password": "sovereign-chief-2026"}},
+			{Label: "Mateo Rios (Editor)", Fields: map[string]string{"email": "editor@sovereignpress.local", "password": "sovereign-editor-2026"}},
+			{Label: "Clara Chen (Member)", Fields: map[string]string{"email": "reader@sovereignpress.local", "password": "sovereign-reader-2026"}},
+		},
+	})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(htmlDoc))
 }
 
 func (sp *SovereignPressApp) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
+	if email == "" {
+		email = strings.ToLower(strings.TrimSpace(r.FormValue("log")))
+	}
 	pw := r.FormValue("password")
+	if pw == "" {
+		pw = r.FormValue("pwd")
+	}
 
 	sp.mu.RLock()
 	id := sp.byEmail[email]
@@ -904,7 +1229,7 @@ func (sp *SovereignPressApp) handleRegisterPage(w http.ResponseWriter, r *http.R
 	b.WriteString(`<label>Email <input type="email" name="email" required></label>`)
 	b.WriteString(`<label>Password (min 8 chars) <input type="password" name="password" minlength="8" required></label>`)
 	b.WriteString(`<button type="submit" class="sp-btn">Create Member Account</button></form></section>`)
-	sp.renderLayout(w, r, "en", "Register", "", b.String())
+	sp.renderViewWithLayout(w, r, "pages/register", "en", "Register", "", b.String())
 }
 
 func (sp *SovereignPressApp) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
@@ -960,101 +1285,79 @@ func (sp *SovereignPressApp) handleNewsletterBroadcastAPI(w http.ResponseWriter,
 	_ = rawhttp.JSON(w, http.StatusAccepted, res)
 }
 
-func (sp *SovereignPressApp) renderStorefrontCSS() string {
-	theme := sp.AdminPack.Panel.ActiveTheme()
-	bg := "#fdfbf7"
-	fg := "#1c1917"
-	accent := "#9a3412"
-	font := "Georgia, Cambria, serif"
-	switch theme.PaletteTone {
-	case "dark":
-		bg = "#0f172a"
-		fg = "#f1f5f9"
-		accent = "#38bdf8"
-		font = "system-ui, -apple-system, sans-serif"
-	case "light":
-		bg = "#ffffff"
-		fg = "#0f172a"
-		accent = "#2563eb"
-		font = "system-ui, -apple-system, sans-serif"
-	}
-	return fmt.Sprintf(`:root { --sp-bg: %s; --sp-fg: %s; --sp-accent: %s; --sp-font: %s; }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--sp-bg); color: var(--sp-fg); font-family: var(--sp-font); line-height: 1.68; }
-a { color: var(--sp-accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-.sp-wrap { max-width: 900px; margin: 0 auto; padding: 0 1.25rem; }
-.sp-header { border-bottom: 1px solid rgba(128,128,128,0.22); padding: 1rem 0; margin-bottom: 2rem; }
-.sp-header-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
-.sp-brand { font-size: 1.35rem; font-weight: 800; color: var(--sp-fg); letter-spacing: -0.02em; }
-.sp-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; font-family: system-ui, sans-serif; font-size: 0.92rem; }
-.sp-hero { padding: 1.5rem 0 2rem; border-bottom: 1px solid rgba(128,128,128,0.18); margin-bottom: 2rem; }
-.sp-eyebrow { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.78rem; font-family: system-ui, sans-serif; color: var(--sp-accent); font-weight: 700; margin: 0 0 0.5rem; }
-.sp-hero h1 { font-size: 2.1rem; line-height: 1.2; margin: 0 0 1.25rem; }
-.sp-search-bar, .sp-inline-form { display: flex; flex-wrap: wrap; gap: 0.6rem; }
-input, textarea { font: inherit; font-family: system-ui, sans-serif; padding: 0.55rem 0.8rem; border: 1px solid rgba(128,128,128,0.35); border-radius: 6px; background: rgba(255,255,255,0.85); color: #111; }
-.sp-search-bar input { flex: 1; min-width: 220px; }
-.sp-btn { font-family: system-ui, sans-serif; font-weight: 600; font-size: 0.9rem; padding: 0.58rem 1.05rem; border-radius: 6px; border: 1px solid var(--sp-accent); background: var(--sp-accent); color: #fff; cursor: pointer; }
-.sp-btn-outline { background: transparent; color: var(--sp-accent); }
-.sp-grid { display: grid; gap: 1.5rem; margin-bottom: 2.5rem; }
-.sp-card { padding: 1.5rem; border: 1px solid rgba(128,128,128,0.22); border-radius: 10px; }
-.sp-card h2 { margin: 0.35rem 0 0.6rem; font-size: 1.5rem; }
-.sp-meta, .sp-muted { font-family: system-ui, sans-serif; font-size: 0.84rem; opacity: 0.75; }
-.sp-newsletter, .sp-comments, .sp-auth-box { padding: 1.5rem; border: 1px solid rgba(128,128,128,0.24); border-radius: 10px; margin: 2rem 0; }
-.sp-hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
-.sp-article h1 { font-size: 2.25rem; line-height: 1.18; margin: 0.4rem 0 0.75rem; }
-.sp-lead { font-size: 1.18rem; opacity: 0.86; }
-.sp-prose pre { background: #1e293b; color: #f8fafc; padding: 1rem; border-radius: 8px; overflow-x: auto; font-size: 0.88rem; }
-.sp-prose blockquote, .cms-quote { border-left: 4px solid var(--sp-accent); padding-left: 1rem; margin-left: 0; font-style: italic; }
-.cms-callout { padding: 1rem; border-radius: 8px; border: 1px solid rgba(128,128,128,0.28); margin: 1rem 0; font-family: system-ui, sans-serif; }
-.sp-comment { padding: 0.9rem 0; border-bottom: 1px solid rgba(128,128,128,0.18); }
-.sp-stack-form { display: grid; gap: 0.85rem; margin-top: 1rem; font-family: system-ui, sans-serif; }
-.sp-stack-form label { display: grid; gap: 0.3rem; font-size: 0.9rem; font-weight: 600; }
-.sp-persona-row { display: grid; gap: 0.5rem; margin: 0.75rem 0; }
-.sp-banner { padding: 0.8rem 1rem; border-radius: 8px; margin-bottom: 1.2rem; font-family: system-ui, sans-serif; font-size: 0.92rem; }
-.sp-banner-ok { background: #dcfce7; color: #166534; }
-.sp-banner-err { background: #fee2e2; color: #991b1b; }
-.sp-pill, .sp-badge { display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px; border: 1px solid rgba(128,128,128,0.35); font-family: system-ui, sans-serif; font-size: 0.76rem; }
-.sp-footer { border-top: 1px solid rgba(128,128,128,0.2); padding: 2rem 0; margin-top: 3rem; font-family: system-ui, sans-serif; font-size: 0.85rem; opacity: 0.8; }
-`, bg, fg, accent, font)
+type pressLayoutProps struct {
+	Locale        string
+	SiteTitle     string
+	ExtraHeadHTML template.HTML
+	AdminBarHTML  template.HTML
+	MenuLinksHTML template.HTML
+	AuthNavHTML   template.HTML
+	MainHTML      template.HTML
+	FooterText    string
 }
 
-func (sp *SovereignPressApp) renderLayout(w http.ResponseWriter, r *http.Request, locale, pageTitle, extraHead, mainHTML string) {
+func (sp *SovereignPressApp) renderLayout(w http.ResponseWriter, r *http.Request, locale, pageTitle, extraHead, mainHTML string, editMeta ...string) {
+	sp.renderViewWithLayout(w, r, "pages/storefront", locale, pageTitle, extraHead, mainHTML, editMeta...)
+}
+
+func (sp *SovereignPressApp) renderViewWithLayout(w http.ResponseWriter, r *http.Request, viewPage, locale, pageTitle, extraHead, mainHTML string, editMeta ...string) {
 	siteTitle, _ := sp.siteIdentity()
 	menu, _ := sp.AdminPack.Panel.GetMenu(pressTenantID, "primary_header")
 	member := sp.activeMember(r)
 	csrfTok := security.CSRFTokenFromContext(r.Context())
 
-	var b strings.Builder
-	b.WriteString(`<!DOCTYPE html><html lang="` + html.EscapeString(locale) + `"><head><meta charset="utf-8">`)
-	b.WriteString(`<meta name="viewport" content="width=device-width, initial-scale=1">`)
-	b.WriteString(`<title>` + html.EscapeString(pageTitle+" — "+siteTitle) + `</title>`)
-	b.WriteString(`<link rel="stylesheet" href="/assets/press.css">`)
-	b.WriteString(`<link rel="alternate" type="application/rss+xml" title="RSS 2.0" href="/feed.xml">`)
-	b.WriteString(`<link rel="alternate" type="application/feed+json" title="JSON Feed 1.1" href="/feed.json">`)
-	if extraHead != "" {
-		b.WriteString(extraHead)
+	var editType, editID string
+	if len(editMeta) >= 2 {
+		editType, editID = editMeta[0], editMeta[1]
 	}
-	b.WriteString(`</head><body><header class="sp-header"><div class="sp-wrap sp-header-inner">`)
-	b.WriteString(`<a class="sp-brand" href="/">` + html.EscapeString(siteTitle) + `</a>`)
-	b.WriteString(`<nav class="sp-nav" aria-label="Primary">`)
-	for _, it := range menu.Items {
-		b.WriteString(`<a href="` + html.EscapeString(it.URL) + `">` + html.EscapeString(it.Label) + `</a>`)
+	var adminBar string
+	if member != nil && (member.Role == "admin" || member.Role == "editor") {
+		adminBar = sp.AdminPack.RenderFrontendAdminBarHTML(rawadmin.FrontendAdminBarOptions{
+			SiteTitle: siteTitle,
+			Principal: &rawadmin.Principal{
+				ID:           member.ID,
+				Name:         member.DisplayName,
+				TenantID:     pressTenantID,
+				Roles:        []string{member.Role},
+				IsSuperAdmin: member.Role == "admin",
+			},
+			EditContentType: editType,
+			EditContentID:   editID,
+			LogoutURL:       "/logout",
+			LogoutCSRFToken: csrfTok,
+			LogoutCSRFName:  "_token",
+		})
 	}
-	if member != nil {
-		b.WriteString(`<span class="sp-badge">` + html.EscapeString(member.DisplayName) + `</span>`)
-		b.WriteString(`<form method="post" action="/logout"><input type="hidden" name="_token" value="` + html.EscapeString(csrfTok) + `"><button type="submit" class="sp-btn sp-btn-outline">Sign Out</button></form>`)
-	} else {
-		b.WriteString(`<a href="/login">Sign In</a>`)
-	}
-	b.WriteString(`</nav></div></header>`)
-	b.WriteString(`<main class="sp-wrap">` + mainHTML + `</main>`)
-	b.WriteString(`<footer class="sp-footer"><div class="sp-wrap">Powered by RawGo Core MVC + mvc/packs/admin ` + html.EscapeString(rawadmin.Version) + ` · 100% Zero Third-Party Dependencies.</div></footer>`)
-	b.WriteString(`<script src="/assets/press.js" defer></script></body></html>`)
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(b.String()))
+	var menuLinks strings.Builder
+	for _, it := range menu.Items {
+		menuLinks.WriteString(`<a href="` + html.EscapeString(it.URL) + `">` + html.EscapeString(it.Label) + `</a>`)
+	}
+	var authNav strings.Builder
+	if member != nil {
+		authNav.WriteString(`<span class="sp-badge">` + html.EscapeString(member.DisplayName) + `</span>`)
+		authNav.WriteString(`<form method="post" action="/logout"><input type="hidden" name="_token" value="` + html.EscapeString(csrfTok) + `"><button type="submit" class="sp-btn sp-btn-outline">Sign Out</button></form>`)
+	} else {
+		authNav.WriteString(`<a href="/login">Sign In</a>`)
+	}
+
+	rScoped := r.WithContext(store.WithTenant(r.Context(), pressTenantID))
+	if ro, ok := sp.AdminPack.ThemeBridge.ResolveRequestRenderOptions(rScoped, ""); ok {
+		rScoped = rScoped.WithContext(sp.Core.Themes.WithBoundRenderOptions(rScoped, ro))
+	}
+	props := pressLayoutProps{
+		Locale:        locale,
+		SiteTitle:     siteTitle,
+		ExtraHeadHTML: template.HTML(extraHead),
+		AdminBarHTML:  template.HTML(adminBar),
+		MenuLinksHTML: template.HTML(menuLinks.String()),
+		AuthNavHTML:   template.HTML(authNav.String()),
+		MainHTML:      template.HTML(mainHTML),
+		FooterText:    "Powered by RawGo Core MVC + mvc/packs/admin " + rawadmin.Version + " · 100% Zero Third-Party Dependencies.",
+	}
+	if err := sp.AdminPack.RenderThemeView(w, rScoped, http.StatusOK, viewPage, pageTitle, props); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
 }
 
 const pressClientJS = `(() => {

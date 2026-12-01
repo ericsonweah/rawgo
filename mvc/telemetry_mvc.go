@@ -23,23 +23,62 @@ import (
 var defaultMVCTracer atomic.Pointer[telemetry.Tracer]
 var installUnifiedClientHookOnce sync.Once
 
-func isInternalUntracedRoute(route string) bool {
-	upper := strings.ToUpper(strings.TrimSpace(route))
-	switch {
-	case strings.HasPrefix(upper, "CLUSTER.TELEMETRY"),
-		strings.HasPrefix(upper, "TELEMETRY."),
-		strings.HasPrefix(upper, "CLUSTER.GOSSIP.PING"),
-		strings.HasPrefix(upper, "CLUSTER.CONSENSUS.HEARTBEAT"),
-		strings.HasPrefix(upper, "CLUSTER.WAL."):
+func isASCIISpaceMVC(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '\v', '\f':
 		return true
 	default:
 		return false
 	}
 }
 
+func trimSpaceFastMVC(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	b0 := s[0]
+	bn := s[n-1]
+	if b0 > ' ' && b0 < 0x80 && bn > ' ' && bn < 0x80 {
+		return s
+	}
+	start := 0
+	for start < n && isASCIISpaceMVC(s[start]) {
+		start++
+	}
+	end := n
+	for end > start && isASCIISpaceMVC(s[end-1]) {
+		end--
+	}
+	if start < end && (s[start] >= 0x80 || s[end-1] >= 0x80) {
+		return strings.TrimSpace(s[start:end])
+	}
+	return s[start:end]
+}
+
+func isInternalUntracedRoute(route string) bool {
+	s := trimSpaceFastMVC(route)
+	return hasPrefixFoldASCII(s, "cluster.telemetry") ||
+		hasPrefixFoldASCII(s, "telemetry.") ||
+		hasPrefixFoldASCII(s, "cluster.gossip.ping") ||
+		hasPrefixFoldASCII(s, "cluster.consensus.heartbeat") ||
+		hasPrefixFoldASCII(s, "cluster.wal.")
+}
+
 func isInternalUntracedHTTPPath(path string) bool {
-	p := strings.TrimSpace(path)
-	return p == "/_telemetry" || strings.HasPrefix(p, "/api/telemetry") || p == "/healthz" || p == "/metrics"
+	s := trimSpaceFastMVC(path)
+	if len(s) < 2 || s[0] != '/' {
+		return false
+	}
+	c1 := s[1]
+	if c1 != '_' && c1 != 'a' && c1 != 'h' && c1 != 'm' {
+		return false
+	}
+	return s == "/_telemetry" ||
+		s == "/api/telemetry" ||
+		strings.HasPrefix(s, "/api/telemetry/") ||
+		s == "/healthz" ||
+		s == "/metrics"
 }
 
 func ensureUnifiedClientTraceHookInstalled() {
@@ -125,16 +164,17 @@ func (app *App) configureTelemetryIntegration() {
 	if app.Cluster != nil && app.Cluster.NodeID() != "" {
 		nodeID = app.Cluster.NodeID()
 	}
+	app.cachedNodeID = nodeID
 
 	app.Telemetry = telemetry.NewTracer(telemetry.DefaultTracerConfig(serviceName, nodeID))
 	defaultMVCTracer.Store(app.Telemetry)
 
 	// Replicate completed local spans across the ClusterMesh in real time.
-	app.Telemetry.SubscribeLocal(func(sp telemetry.SpanData) {
+	app.Telemetry.SubscribeLocalReadOnly(func(sp telemetry.SpanData) {
 		if app.Cluster != nil {
 			app.Cluster.broadcastTelemetrySpanAsync(sp)
 		}
-	})
+	}, false)
 
 	// Hook Queue.Enqueue to inject W3C traceparent into job.Metadata and record a PRODUCER span.
 	if app.Queue != nil {
@@ -357,8 +397,13 @@ func (app *App) NodeID() string {
 	if app == nil {
 		return "node-1"
 	}
-	if app.Cluster != nil && app.Cluster.NodeID() != "" {
-		return app.Cluster.NodeID()
+	if app.Cluster != nil {
+		if nid := app.Cluster.NodeID(); nid != "" {
+			return nid
+		}
+	}
+	if app.cachedNodeID != "" {
+		return app.cachedNodeID
 	}
 	if app.Telemetry != nil && app.Telemetry.NodeID() != "" {
 		return app.Telemetry.NodeID()
@@ -482,34 +527,192 @@ func (w *telemetryStatusWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+var telemetryStatusWriterPool = sync.Pool{
+	New: func() any {
+		return &telemetryStatusWriter{}
+	},
+}
+
+func equalFoldASCIITelemetry(a, lowerB string) bool {
+	if len(a) != len(lowerB) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		c := a[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerB[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func firstNonEmptyTelemetryHeaderSlice(vals []string) string {
+	for _, v := range vals {
+		if trimSpaceFastMVC(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func reqHeaderFold(h http.Header, canonicalKey, lowerKey string) string {
+	if len(h) == 0 {
+		return ""
+	}
+	if v := firstNonEmptyTelemetryHeaderSlice(h[canonicalKey]); v != "" {
+		return v
+	}
+	if v := firstNonEmptyTelemetryHeaderSlice(h[lowerKey]); v != "" {
+		return v
+	}
+	for k, vals := range h {
+		if len(vals) > 0 && equalFoldASCIITelemetry(k, lowerKey) {
+			if v := firstNonEmptyTelemetryHeaderSlice(vals); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func hasIncomingTelemetryHeaders(h http.Header) bool {
+	if len(h) == 0 {
+		return false
+	}
+	if firstNonEmptyTelemetryHeaderSlice(h["Traceparent"]) != "" ||
+		firstNonEmptyTelemetryHeaderSlice(h["traceparent"]) != "" ||
+		firstNonEmptyTelemetryHeaderSlice(h["X-Trace-Id"]) != "" ||
+		firstNonEmptyTelemetryHeaderSlice(h["X-Trace-ID"]) != "" ||
+		firstNonEmptyTelemetryHeaderSlice(h["x-trace-id"]) != "" ||
+		firstNonEmptyTelemetryHeaderSlice(h["trace_id"]) != "" ||
+		firstNonEmptyTelemetryHeaderSlice(h["Trace_id"]) != "" {
+		return true
+	}
+	for k, vals := range h {
+		if len(vals) == 0 {
+			continue
+		}
+		if (equalFoldASCIITelemetry(k, "traceparent") ||
+			equalFoldASCIITelemetry(k, "x-trace-id") ||
+			equalFoldASCIITelemetry(k, "trace_id")) &&
+			firstNonEmptyTelemetryHeaderSlice(vals) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+type httpSpanOpKey struct {
+	method string
+	target string
+}
+
+type httpSpanOpPair struct {
+	opStr    string
+	spanName string
+}
+
 func (app *App) telemetryHTTPMiddleware(next http.Handler) http.Handler {
+	var spanOpCache atomic.Pointer[map[httpSpanOpKey]httpSpanOpPair]
+	var spanOpMu sync.Mutex
+
+	resolveSpanNames := func(method, target string) (string, string) {
+		key := httpSpanOpKey{method: method, target: target}
+		if m := spanOpCache.Load(); m != nil {
+			if p, ok := (*m)[key]; ok {
+				return p.opStr, p.spanName
+			}
+		}
+		opStr := method + " " + target
+		spanName := "HTTP " + opStr
+		spanOpMu.Lock()
+		cur := spanOpCache.Load()
+		if cur != nil {
+			if p, ok := (*cur)[key]; ok {
+				spanOpMu.Unlock()
+				return p.opStr, p.spanName
+			}
+		}
+		curLen := 0
+		if cur != nil {
+			curLen = len(*cur)
+		}
+		if curLen < 4096 {
+			nextMap := make(map[httpSpanOpKey]httpSpanOpPair, curLen+8)
+			if cur != nil {
+				for k, v := range *cur {
+					nextMap[k] = v
+				}
+			}
+			nextMap[key] = httpSpanOpPair{opStr: opStr, spanName: spanName}
+			spanOpCache.Store(&nextMap)
+		}
+		spanOpMu.Unlock()
+		return opStr, spanName
+	}
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if app.Telemetry == nil || (isInternalUntracedHTTPPath(r.URL.Path) && r.Header.Get("X-Force-Trace") == "") {
+		if app.Telemetry == nil || (isInternalUntracedHTTPPath(r.URL.Path) && trimSpaceFastMVC(reqHeaderFold(r.Header, "X-Force-Trace", "x-force-trace")) == "") {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ctx, _ := telemetry.Extract(r.Context(), telemetry.HTTPCarrier(r.Header))
-		ctx = telemetry.ContextWithTracer(ctx, app.Telemetry)
+		ctx := r.Context()
+		matched, hasMatched := router.MatchedRouteFromContext(ctx)
+		routePattern := ""
+		routeName := ""
+		if hasMatched {
+			routePattern = trimSpaceFastMVC(matched.Pattern)
+			routeName = trimSpaceFastMVC(matched.Name)
+		}
 
-		spanName := fmt.Sprintf("HTTP %s %s", r.Method, r.URL.Path)
-		ctx, span := app.Telemetry.Start(ctx, spanName,
-			telemetry.WithSpanKind(telemetry.SpanKindServer),
-			telemetry.WithTransport("http"),
-			telemetry.WithOperation(r.Method+" "+r.URL.Path),
-			telemetry.WithNodeID(app.NodeID()),
-			telemetry.WithAttributes(map[string]any{
-				"http.method":      r.Method,
-				"http.path":        r.URL.Path,
-				"http.remote_addr": r.RemoteAddr,
-				"http.user_agent":  r.UserAgent(),
-			}),
-		)
+		if hasIncomingTelemetryHeaders(r.Header) {
+			ctx, _ = telemetry.Extract(ctx, telemetry.HTTPCarrier(r.Header))
+		}
+
+		nodeID := app.NodeID()
+		var opStr, spanName string
+		if routePattern != "" {
+			opStr, spanName = resolveSpanNames(r.Method, routePattern)
+		} else {
+			opStr, _ = resolveSpanNames(r.Method, "<unmatched>")
+			spanName = "HTTP " + r.Method + " " + r.URL.Path
+		}
+		ctx, span := app.Telemetry.StartWithConfig(ctx, spanName, telemetry.StartConfig{
+			Kind:      telemetry.SpanKindServer,
+			Transport: "http",
+			Operation: opStr,
+			NodeID:    nodeID,
+			AttrCap:   8,
+		})
+		span.SetAttributeString("http.method", r.Method)
+		span.SetAttributeString("http.path", r.URL.Path)
+		span.SetAttributeString("http.remote_addr", r.RemoteAddr)
+		span.SetAttributeString("http.user_agent", firstReqHeader(r.Header, "User-Agent"))
+		if routePattern != "" {
+			span.SetAttributeString("http.route", routePattern)
+			if routeName != "" {
+				span.SetAttributeString("http.route_name", routeName)
+			}
+		}
 
 		sc := span.SpanContext()
-		telemetry.Inject(ctx, telemetry.HTTPCarrier(w.Header()))
-		w.Header().Set("X-Trace-Id", sc.TraceID)
-		w.Header().Set("X-Span-Id", sc.SpanID)
-		w.Header().Set("X-Node-Id", app.NodeID())
+		var hdrSlots [5]string
+		hdrSlots[0] = sc.Traceparent()
+		hdrSlots[1] = sc.TraceID
+		hdrSlots[2] = sc.SpanID
+		hdrSlots[3] = nodeID
+		wHdr := w.Header()
+		wHdr["Traceparent"] = hdrSlots[0:1:1]
+		wHdr["X-Trace-Id"] = hdrSlots[1:2:2]
+		wHdr["X-Span-Id"] = hdrSlots[2:3:3]
+		wHdr["X-Node-Id"] = hdrSlots[3:4:4]
+		if sc.TraceState != "" {
+			hdrSlots[4] = sc.TraceState
+			wHdr["Tracestate"] = hdrSlots[4:5:5]
+		}
 
 		// Bridge with observe.TraceContext so structured logs include the same TraceID & SpanID.
 		ctx = observe.WithTraceContext(ctx, observe.TraceContext{
@@ -518,47 +721,36 @@ func (app *App) telemetryHTTPMiddleware(next http.Handler) http.Handler {
 			ParentSpanID: sc.ParentSpanID,
 			Flags:        "01",
 		})
-		ctx, routeHolder := withHTTPRouteTraceHolder(ctx)
 
-		sw := &telemetryStatusWriter{ResponseWriter: w, status: http.StatusOK}
+		sw := telemetryStatusWriterPool.Get().(*telemetryStatusWriter)
+		sw.ResponseWriter = w
+		sw.status = http.StatusOK
+		sw.bytes = 0
 		reqWithCtx := r.WithContext(ctx)
 		next.ServeHTTP(sw, reqWithCtx)
+		status := sw.status
+		writtenBytes := sw.bytes
+		sw.ResponseWriter = nil
+		telemetryStatusWriterPool.Put(sw)
 
-		routePattern := strings.TrimSpace(routeHolder.Pattern)
-		if routePattern == "" {
-			if matched, ok := router.MatchedRouteFromContext(reqWithCtx.Context()); ok && strings.TrimSpace(matched.Pattern) != "" {
-				routePattern = strings.TrimSpace(matched.Pattern)
-			}
-		}
-		if routePattern != "" {
-			span.SetName("HTTP " + r.Method + " " + routePattern)
-			span.SetOperation(r.Method + " " + routePattern)
-			span.SetAttribute("http.route", routePattern)
-			if routeHolder.Name != "" {
-				span.SetAttribute("http.route_name", routeHolder.Name)
-			}
-		} else {
-			span.SetOperation(r.Method + " <unmatched>")
-		}
-
-		span.SetAttribute("http.status_code", sw.status)
-		span.SetAttribute("http.response_bytes", sw.bytes)
-		if sw.status >= 400 {
-			span.SetStatus(telemetry.StatusError, fmt.Sprintf("HTTP %d", sw.status))
+		span.SetAttributeInt("http.status_code", status)
+		span.SetAttributeInt("http.response_bytes", writtenBytes)
+		if status >= 400 {
+			span.SetStatus(telemetry.StatusError, fmt.Sprintf("HTTP %d", status))
 		} else {
 			span.SetStatus(telemetry.StatusOK, "")
 		}
 		span.End()
 
 		if app.Events != nil {
-			if sw.status == http.StatusTooManyRequests || sw.status == http.StatusServiceUnavailable {
+			if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 				ev := app.EnrichEventEnvelopeFromContext(ctx, event.Event{
 					Name:   "http.overload",
 					Source: "mvc.http",
 					Payload: map[string]any{
 						"method": r.Method,
 						"route":  routePattern,
-						"status": sw.status,
+						"status": status,
 					},
 				}, event.KindOperational, event.GuaranteeBestEffort)
 				app.Events.PublishOperational(ctx, ev)
@@ -672,9 +864,9 @@ func (app *App) configureUnifiedTelemetry(srv *rawunified.Server) {
 				telemetry.WithOperation(route),
 				telemetry.WithNodeID(app.NodeID()),
 				telemetry.WithAttributes(map[string]any{
-					"tcp.route":          route,
-					"tcp.matched":        c.MatchedPattern,
-					"peer.origin_node":   c.Meta("origin_node_id"),
+					"tcp.route":        route,
+					"tcp.matched":      c.MatchedPattern,
+					"peer.origin_node": c.Meta("origin_node_id"),
 				}),
 			)
 			sc := span.SpanContext()

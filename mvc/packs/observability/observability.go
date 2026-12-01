@@ -9,32 +9,42 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/ericsonweah/rawgo/mvc/core"
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/logger"
 	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
 	"github.com/ericsonweah/rawgo/primitives/telemetry"
 	"github.com/ericsonweah/rawgo/primitives/waf"
 )
 
 // Options configures the Observability & WAF Extension pack.
 type Options struct {
-	NodeID       string
-	MaxSpans     int
-	RedactKeys   []string
-	WAFOptions   *waf.ShieldOptions
-	ExporterSize int
+	NodeID           string
+	MaxSpans         int
+	RedactKeys       []string
+	WAFOptions       *waf.ShieldOptions
+	HostWAFPolicies  []waf.HostWAFPolicy
+	AdaptiveThrottle *resilience.AdaptiveThrottleConfig
+	TenantRateLimit  *resilience.KeyedRateLimiterConfig
+	ExporterSize     int
 }
 
-// Pack attaches rawgo-telemetry, rawgo-monitor, and rawgo-waf onto a core.App instance.
+// Pack attaches rawgo-telemetry, rawgo-monitor, rawgo-logger, rawgo-resilience, and rawgo-waf onto a core.App instance.
 type Pack struct {
-	opts     Options
-	app      *core.App
-	Tracer   *telemetry.Tracer
-	Monitor  *monitor.Monitor
-	Exporter *monitor.MemoryExporter
-	Shield   *waf.Shield
+	opts          Options
+	app           *core.App
+	Tracer        *telemetry.Tracer
+	Monitor       *monitor.Monitor
+	Exporter      *monitor.MemoryExporter
+	Shield        *waf.Shield
+	HostWAF       *waf.HostWAFRegistry
+	Redactor      *logger.StructuralPIIRedactor
+	Throttle      *resilience.AdaptiveThrottle
+	TenantLimiter *resilience.KeyedRateLimiter
 }
 
 // New creates an opt-in Observability + WAF Extension pack for core.App.
@@ -53,6 +63,8 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "telemetry", ModulePath: "github.com/ericsonweah/rawgo/primitives/telemetry", Version: "v0.1.0"},
 		{Name: "monitor", ModulePath: "github.com/ericsonweah/rawgo/primitives/monitor", Version: "v0.2.0"},
 		{Name: "waf", ModulePath: "github.com/ericsonweah/rawgo/primitives/waf", Version: "v0.2.1"},
+		{Name: "logger", ModulePath: "github.com/ericsonweah/rawgo/primitives/logger", Version: "v0.2.0"},
+		{Name: "resilience", ModulePath: "github.com/ericsonweah/rawgo/primitives/resilience", Version: "v0.2.1"},
 		{Name: "ahocorasick", ModulePath: "github.com/ericsonweah/rawgo/primitives/ahocorasick", Version: "v0.1.0"},
 		{Name: "allauzenraffinot", ModulePath: "github.com/ericsonweah/rawgo/primitives/allauzenraffinot", Version: "v0.1.0"},
 		{Name: "apostolico", ModulePath: "github.com/ericsonweah/rawgo/primitives/apostolico", Version: "v0.1.0"},
@@ -218,6 +230,39 @@ func (p *Pack) Attach(app *core.App) error {
 		},
 	})
 	p.Shield = shield
+	p.HostWAF = waf.NewHostWAFRegistry()
+	for _, hp := range p.opts.HostWAFPolicies {
+		p.HostWAF.SetPolicy(hp)
+	}
+
+	app.RegisterOperation("observability.waf.set_host_policy", func(_ context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var pol waf.HostWAFPolicy
+		if err := json.Unmarshal(raw, &pol); err != nil {
+			return nil, err
+		}
+		p.HostWAF.SetPolicy(pol)
+		return map[string]any{"ok": true, "host": pol.Host}, nil
+	})
+	app.RegisterOperation("observability.waf.host_metrics", func(_ context.Context, _ *core.App, input map[string]any) (any, error) {
+		host, _ := input["host"].(string)
+		return p.HostWAF.HostMetrics(host), nil
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/observability/waf/host-policy", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var pol waf.HostWAFPolicy
+		if err := json.NewDecoder(r.Body).Decode(&pol); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		p.HostWAF.SetPolicy(pol)
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "host": pol.Host})
+	}))
+	app.Router.Handle(http.MethodGet, "/_packs/observability/waf/host-metrics", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = rawhttp.JSON(w, http.StatusOK, p.HostWAF.HostMetrics(r.URL.Query().Get("host")))
+	}))
 
 	app.RegisterOperation("observability.waf.inspect", func(_ context.Context, _ *core.App, input map[string]any) (any, error) {
 		path, _ := input["path"].(string)
@@ -286,7 +331,7 @@ func (p *Pack) Attach(app *core.App) error {
 	app.Router.Handle(http.MethodPost, "/_packs/observability/waf/lexical-anomaly", wafWave9Handler)
 	app.Router.Handle(http.MethodPost, "/api/observability/waf-lexical-anomaly", wafWave9Handler)
 
-	return nil
+	return p.attachProfilingRedactionAndResilience(app)
 }
 
 // WAFLexicalAnomalyReport summarizes WAF v0.2.0 zero-ReDoS lexical SQLi/XSS, path traversal, and CRS anomaly middleware verification.
@@ -412,9 +457,10 @@ func (w *statusCaptureWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
-// Middleware wraps an http.Handler with edge WAF inspection and W3C traceparent span recording.
+// Middleware wraps an http.Handler with per-host & global edge WAF inspection (including 429 cost admission)
+// and W3C traceparent span recording.
 func (p *Pack) Middleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	coreHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clientIP := r.RemoteAddr
 		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
 			clientIP = host
@@ -426,6 +472,29 @@ func (p *Pack) Middleware(next http.Handler) http.Handler {
 			RawQuery: r.URL.RawQuery,
 			Headers:  r.Header,
 		}, nil)
+		if ev.TarpitDelay > 0 {
+			timer := time.NewTimer(ev.TarpitDelay)
+			select {
+			case <-timer.C:
+			case <-r.Context().Done():
+				timer.Stop()
+				return
+			}
+		}
+		if ev.Verdict == waf.VerdictRateLimited {
+			retryAfter := ev.RetryAfterSec
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			_ = rawhttp.JSON(w, http.StatusTooManyRequests, map[string]any{
+				"error":           "rate or cost budget exceeded",
+				"verdict":         ev.Verdict,
+				"cost":            ev.RequestCost,
+				"retry_after_sec": retryAfter,
+			})
+			return
+		}
 		if ev.Verdict == waf.VerdictBlock {
 			_ = rawhttp.JSON(w, http.StatusForbidden, map[string]any{
 				"error":   "blocked by waf",
@@ -448,6 +517,14 @@ func (p *Pack) Middleware(next http.Handler) http.Handler {
 		}
 		span.End()
 	})
+	if p != nil && p.HostWAF != nil {
+		return p.HostWAF.Middleware(coreHandler)
+	}
+	return coreHandler
+}
+
+func jsonNumberString(n int) string {
+	return strconv.Itoa(n)
 }
 
 func (p *Pack) Start(ctx context.Context) error {
@@ -458,8 +535,16 @@ func (p *Pack) Start(ctx context.Context) error {
 }
 
 func (p *Pack) Shutdown(ctx context.Context) error {
-	if p.Monitor != nil {
-		return p.Monitor.Shutdown(ctx)
+	var firstErr error
+	if p.Throttle != nil {
+		if err := p.Throttle.Shutdown(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return nil
+	if p.Monitor != nil {
+		if err := p.Monitor.Shutdown(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }

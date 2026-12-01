@@ -50,6 +50,15 @@ func (a *App) configureServiceMeshIntegration() error {
 	return nil
 }
 
+// Shutdown cancels active health probers and hanging shadow mirror requests within ctx's deadline
+// and closes pooled sidecar upstream transports.
+func (m *ServiceMeshManager) Shutdown(ctx context.Context) error {
+	if m == nil || m.Sidecar == nil {
+		return nil
+	}
+	return m.Sidecar.Shutdown(ctx)
+}
+
 // Close drains background shadow-mirroring workers and closes pooled sidecar upstream transports.
 func (m *ServiceMeshManager) Close() error {
 	if m == nil || m.Sidecar == nil {

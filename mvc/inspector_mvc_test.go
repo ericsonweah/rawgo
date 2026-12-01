@@ -17,6 +17,7 @@ import (
 	"github.com/ericsonweah/rawgo/mvc"
 	"github.com/ericsonweah/rawgo/primitives/ai"
 	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
 	"github.com/ericsonweah/rawgo/primitives/observe"
 	"github.com/ericsonweah/rawgo/primitives/realtime"
 	"github.com/ericsonweah/rawgo/primitives/resilience"
@@ -644,5 +645,87 @@ func TestMVCLiveHotReloadDevOverlayInteractiveQueryOutboxAgentInspectorAndTimeTr
 		if liveCategories[cat] == 0 {
 			t.Fatalf("expected /ws/live to receive real-time %s events, got categories=%+v", cat, liveCategories)
 		}
+	}
+}
+
+func TestMVCLowercaseTraceparentAndDynamicInspectorSubscription(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.New()
+	cfg.Set("APP_ENV", "test")
+	cfg.Set("APP_SECRET", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+
+	app, err := mvc.New(mvc.Options{
+		Config:  cfg,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	app.Router.Get("/ping-trace", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("pong"))
+	})
+	handler := app.Router
+
+	// 1. Lowercase W3C "traceparent" map key in http.Header must propagate upstream TraceID!
+	wantTraceID := "4bf92f3577b34da6a3ce929d0e0e4736"
+	req1 := httptest.NewRequest(http.MethodGet, "/ping-trace", nil)
+	req1.Header["traceparent"] = []string{"00-" + wantTraceID + "-00f067aa0ba902b7-01"}
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, req1)
+	if got := rec1.Header().Get("X-Trace-Id"); got != wantTraceID {
+		t.Fatalf("lowercase traceparent header was dropped: got X-Trace-Id=%q, want %q", got, wantTraceID)
+	}
+
+	// 2. Alternate "X-Trace-ID" map key must also propagate upstream TraceID!
+	wantAltTraceID := "99999999888888887777777766666666"
+	req2 := httptest.NewRequest(http.MethodGet, "/ping-trace", nil)
+	req2.Header["X-Trace-ID"] = []string{wantAltTraceID}
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	if got := rec2.Header().Get("X-Trace-Id"); got != wantAltTraceID {
+		t.Fatalf("X-Trace-ID header was dropped: got X-Trace-Id=%q, want %q", got, wantAltTraceID)
+	}
+
+	// 3. Dynamic mid-flight inspector.trace subscription switchover under concurrent HTTP traffic + Snapshot()
+	var liveTraceEvents atomic.Int64
+	var wg sync.WaitGroup
+	stopCh := make(chan struct{})
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stopCh:
+					return
+				default:
+					r := httptest.NewRequest(http.MethodGet, "/ping-trace", nil)
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, r)
+					_ = app.Inspector.Snapshot()
+				}
+			}
+		}()
+	}
+
+	sub := app.Events.Subscribe("inspector.trace", func(_ context.Context, _ event.Event) error {
+		liveTraceEvents.Add(1)
+		return nil
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && liveTraceEvents.Load() == 0 {
+		r := httptest.NewRequest(http.MethodGet, "/ping-trace", nil)
+		handler.ServeHTTP(httptest.NewRecorder(), r)
+		time.Sleep(10 * time.Millisecond)
+	}
+	sub.Unsubscribe()
+	close(stopCh)
+	wg.Wait()
+
+	if liveTraceEvents.Load() == 0 {
+		t.Fatalf("expected dynamic mid-flight Subscribe(inspector.trace) to switch from RecordSpanStoreOnly to live event emission")
 	}
 }

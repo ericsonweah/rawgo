@@ -468,6 +468,3 @@ func TestScaffoldCoreProfileWithAdminPack(t *testing.T) {
 		t.Fatalf("expected PASS in generated core+admin starter tests: %s", string(testOut))
 	}
 }
-
-
-

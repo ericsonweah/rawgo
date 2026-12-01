@@ -123,6 +123,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdStreamInspect(args[1:], stdout, stderr)
 	case "observe-inspect":
 		return cmdObserveInspect(args[1:], stdout, stderr)
+	case "logger-inspect":
+		return cmdLoggerInspect(args[1:], stdout, stderr)
 	case "gossip-inspect":
 		return cmdGossipInspect(args[1:], stdout, stderr)
 	case "actor-inspect":
@@ -221,10 +223,26 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdReleasePrepare(args[1:], stdout, stderr)
 	case "deploy-bundle":
 		return cmdDeployBundle(args[1:], stdout, stderr)
+	case "deploy-inspect":
+		return cmdDeployInspect(args[1:], stdout, stderr)
 	case "staging-check":
 		return cmdStagingCheck(args[1:], stdout, stderr)
 	case "admin-inspect":
 		return cmdAdminInspect(args[1:], stdout, stderr)
+	case "admin-schema":
+		return cmdAdminSchema(args[1:], stdout, stderr)
+	case "theme":
+		return cmdTheme(args[1:], stdout, stderr)
+	case "session-inspect":
+		return cmdSessionInspect(args[1:], stdout, stderr)
+	case "queue-inspect":
+		return cmdQueueInspect(args[1:], stdout, stderr)
+	case "booking-inspect":
+		return cmdBookingInspect(args[1:], stdout, stderr)
+	case "waf-inspect":
+		return cmdWAFInspect(args[1:], stdout, stderr)
+	case "proxy-inspect":
+		return cmdProxyInspect(args[1:], stdout, stderr)
 	case "federation-canary-inspect":
 		return cmdFederationCanaryInspect(args[1:], stdout, stderr)
 	case "resilience-proxy-cache-inspect":
@@ -277,6 +295,7 @@ Commands:
   raft-inspect    Inspect a durable primitives/raft WAL directory or run TCP+HMAC cluster self-test (--dir <path> | --self-test)
   stream-inspect  Inspect a durable primitives/stream directory or run WAL/compaction self-test (--dir <path> | --self-test)
   observe-inspect Run O(1) log ring, bounded cardinality metrics, P50/P95/P99 & drain probe self-test (--self-test)
+  logger-inspect  Verify structural PII/secret redaction & tail-sampling slog handler (--self-test | --redact <text>)
   gossip-inspect  Run 3-node RGS1 UDP SWIM PING-REQ rescue, HMAC auth & RGST1 TCP Merkle sync self-test (--self-test)
   actor-inspect   Run RACT1 TCP Ask, DirectiveEscalate, grain passivation & UncertainDeliveryError self-test (--self-test)
   tsdb-inspect    Inspect a durable primitives/tsdb WAL directory or run checkpoint/postings self-test (--dir <path> | --self-test)
@@ -328,7 +347,14 @@ Commands:
   studio         Run or verify the RawGo Isomorphic Studio inspector (--self-test | --addr <host:port>)
   release-prepare Stage clean distributables, rehearse namespace rewrites & emit RELEASE_MANIFEST.json (--out <dir> | --self-test)
   deploy-bundle   Synthesize & Ed25519-verify containerless systemd/launchd/.env production ops bundles (--preset <name> --out <dir> | --self-test)
+  deploy-inspect  Verify streaming OCI rootfs, whiteouts, tar hardening & burn-rate canary rollouts (--self-test | --verify-bundle <dir> | --canary-sim <mode>)
   staging-check   Qualify external staging endpoints: Let's Encrypt v2, OIDC/JWKS, AI, ESMTP & billing (--live | --self-test)
+  session-inspect Run multi-node distributed session CAS, SQLite SQLStore & Redis AtomicKVBackend self-test (--self-test | --json)
+  queue-inspect   Run multi-node distributed Queue (Redis KVBroker + SQLite SQLBroker) & Fenced Scheduler Lease self-test (--self-test | --json)
+  booking-inspect Run Booking, Appointments, Calendars & Events OS self-test, .ics import/export & hold cleanup (--self-test | --state <path>)
+  waf-inspect     Run Edge WAF OWASP CRS taint, O(n) lexical SQLi/XSS, sharded 429 cost admission & body-replay self-test (--self-test | --url <url>)
+  proxy-inspect   Run EdgeProxy singleflight microcache stampede coalescing, ETag 304 & Stale-If-Error self-test (--self-test | --json)
+  theme          Scaffold, inspect/audit WCAG & CSS security, pack .zip, or export Admin themes to Git (init|inspect|pack|export | --self-test)
   completion     Generate shell completion script (bash, zsh, fish) via rawgo-console`)
 }
 
@@ -369,6 +395,7 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"raft-inspect", "Inspect a durable primitives/raft WAL directory or run TCP+HMAC cluster self-test"},
 		{"stream-inspect", "Inspect a durable primitives/stream directory or run WAL/compaction self-test"},
 		{"observe-inspect", "Run O(1) log ring, bounded cardinality metrics, P50/P95/P99 & drain probe self-test"},
+		{"logger-inspect", "Verify structural PII/secret redaction & tail-sampling slog handler"},
 		{"gossip-inspect", "Run 3-node RGS1 UDP SWIM PING-REQ rescue, HMAC auth & RGST1 TCP Merkle sync self-test"},
 		{"actor-inspect", "Run RACT1 TCP Ask, DirectiveEscalate, grain passivation & UncertainDeliveryError self-test"},
 		{"tsdb-inspect", "Inspect a durable primitives/tsdb WAL directory or run checkpoint/postings self-test"},
@@ -418,10 +445,17 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"studio", "Run or verify the RawGo Isomorphic Studio inspector"},
 		{"release-prepare", "Stage clean distributables, rehearse namespace rewrites & emit RELEASE_MANIFEST.json"},
 		{"deploy-bundle", "Synthesize & Ed25519-verify containerless systemd/launchd/.env production ops bundles"},
+		{"deploy-inspect", "Verify streaming OCI rootfs, whiteouts, tar hardening & burn-rate canary rollouts"},
 		{"federation-canary-inspect", "Run SQL v0.4.0 + IAM v0.2.0 + Access v0.3.0 + Deploy v0.7.0 + Unified v0.12.0 + Queue v0.3.0 self-test"},
 		{"resilience-proxy-cache-inspect", "Run Reconcile v0.2.0 + Resilience v0.2.0 + Proxy v0.2.0 + Session v0.2.0 + Cache v0.2.0 + Scheduler v0.2.0 self-test"},
 		{"concurrency-search-crypto-inspect", "Run Concurrency v0.2.0 + Journal v0.2.0 + Logger v0.2.0 + Redis v0.2.0 + GraphQL v0.2.0 + Search v0.2.0 + Crypto v0.2.0 + JWT v0.2.0 + Config v0.2.0 self-test"},
 		{"staging-check", "Qualify external staging endpoints (Let's Encrypt v2, OIDC/JWKS, AI, ESMTP, billing)"},
+		{"session-inspect", "Run multi-node distributed session CAS, SQLite SQLStore & Redis AtomicKVBackend self-test"},
+		{"queue-inspect", "Run multi-node distributed Queue & Fenced Scheduler Lease self-test"},
+		{"booking-inspect", "Run Booking, Appointments, Calendars & Events OS self-test, .ics import/export & hold cleanup"},
+		{"waf-inspect", "Run Edge WAF OWASP CRS, O(n) lexical SQLi/XSS & sharded 429 cost admission self-test"},
+		{"proxy-inspect", "Run EdgeProxy singleflight microcache stampede coalescing self-test"},
+		{"theme", "Scaffold, inspect WCAG & CSS security, pack .zip, or export Admin themes to Git"},
 	} {
 		cmd := console.NewCommand(spec.name, spec.desc)
 		cmd.Handler = noop
@@ -792,12 +826,13 @@ type scaffoldBuildOptions struct {
 
 var supportedCorePackPrimitives = map[string][]string{
 	"admin":         {"admin", "sqlite", "search", "editor", "image", "storage", "crdt", "raft", "wasm", "wasi", "ai", "mcp", "vector", "i18n"},
-	"ai":            {"ai", "vector", "search"},
+	"ai":            {"ai", "mcp", "vector", "search"},
+	"booking":       {"booking", "payment", "ledger", "pdf", "scheduler", "queue", "mail", "notify", "push", "webrtc", "hungarian", "galeshapley", "graphql", "search", "mcp"},
 	"commerce":      {"payment", "pdf", "i18n", "feature"},
 	"data":          {"sql", "sqlite", "rawmongo", "bson"},
 	"observability": {"telemetry", "monitor", "waf"},
 	"ops":           {"deploy", "pm", "vault", "acme"},
-	"protocol":      {"rpc", "graphql", "ws", "quic"},
+	"protocol":      {"rpc", "graphql", "ws", "quic", "proxy"},
 }
 
 func cmdScaffold(args []string, stdout, stderr io.Writer) int {
@@ -1049,10 +1084,12 @@ func TestGeneratedStarterApp(t *testing.T) {
 			for _, p := range core.CorePrimitives() {
 				fmt.Fprintf(&modBuf, "\t%s/primitives/%s => %s\n", modPrefix, p.Name, filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
 			}
+			fmt.Fprintf(&modBuf, "\t%s/primitives/booking => %s\n", modPrefix, filepath.ToSlash(filepath.Join(repoRoot, "primitives", "booking")))
 		} else {
 			for _, p := range mvc.IntegratedPrimitives() {
 				fmt.Fprintf(&modBuf, "\t%s/primitives/%s => %s\n", modPrefix, p.Name, filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
 			}
+			fmt.Fprintf(&modBuf, "\t%s/primitives/booking => %s\n", modPrefix, filepath.ToSlash(filepath.Join(repoRoot, "primitives", "booking")))
 		}
 		modBuf.WriteString(")\n")
 	}
@@ -1166,7 +1203,7 @@ func TestGeneratedCoreStarterApp(t *testing.T) {
 
 	mRec := httptest.NewRecorder()
 	app.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/_core/manifest", nil))
-	if mRec.Code != http.StatusOK || !strings.Contains(mRec.Body.String(), "\"core_primitives\":20") {
+	if mRec.Code != http.StatusOK || !strings.Contains(mRec.Body.String(), "\"core_primitives\":21") {
 		t.Fatalf("GET /_core/manifest status=%%d body=%%s", mRec.Code, mRec.Body.String())
 	}%s
 }

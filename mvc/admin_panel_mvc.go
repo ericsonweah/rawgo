@@ -3,28 +3,36 @@ package mvc
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/ericsonweah/rawgo/primitives/access"
 	adminpack "github.com/ericsonweah/rawgo/mvc/packs/admin"
+	"github.com/ericsonweah/rawgo/primitives/access"
 	rawadmin "github.com/ericsonweah/rawgo/primitives/admin"
 	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/event"
 	rawimage "github.com/ericsonweah/rawgo/primitives/image"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/merkle"
+	"github.com/ericsonweah/rawgo/primitives/myersdiff"
 	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sdspa"
 	"github.com/ericsonweah/rawgo/primitives/search"
 	"github.com/ericsonweah/rawgo/primitives/security"
 	"github.com/ericsonweah/rawgo/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/storage"
 	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
-func (app *App) configureAdminPanelIntegration(secretBytes []byte) error {
+func (app *App) configureAdminPanelIntegration(secretBytes []byte, opts Options) error {
 	if app == nil || app.Router == nil {
 		return nil
 	}
@@ -55,18 +63,149 @@ func (app *App) configureAdminPanelIntegration(secretBytes []byte) error {
 		brand = app.Config.String("APP_NAME", "RawGo Admin")
 	}
 
+	var storageBridge *adminpack.PackStorageBridge
+	if app.Storage != nil {
+		var bridgeRoot string
+		if adminDir != "" {
+			bridgeRoot = filepath.Join(adminDir, "storage")
+		}
+		sb, sbErr := adminpack.NewPackStorageBridge(adminpack.PackStorageBridgeOptions{
+			Storage: app.Storage,
+			Mounts:  app.Storage.Mounts(),
+			RootDir: bridgeRoot,
+			Observer: func(ev storage.OperationEvent) {
+				if app.Metrics != nil {
+					app.Metrics.Counter("rawgo_storage_operations_total").Inc()
+					if ev.Err != nil {
+						app.Metrics.Counter("rawgo_storage_errors_total").Inc()
+					}
+				}
+			},
+		})
+		if sbErr != nil {
+			return sbErr
+		}
+		storageBridge = sb
+	}
+
 	var panel *rawadmin.Panel
+
+	var edgeCacheDir string
+	if adminDir != "" {
+		edgeCacheDir = filepath.Join(adminDir, "edge_cache")
+	}
+	tlog, err := merkle.NewTransparencyGossipEngine("rawgo.mvc.admin.continuity/v1")
+	if err != nil {
+		return err
+	}
+	continuityBridge, err := adminpack.NewPackContinuityEdgeBridge(adminpack.PackContinuityEdgeBridgeOptions{
+		EdgeCacheDir:  edgeCacheDir,
+		AppCache:      app.Cache,
+		SigningSecret: csrfKey,
+		Origin:        "rawgo.mvc.admin.continuity/v1",
+		PanelLookup: func() *rawadmin.Panel {
+			return panel
+		},
+		LineDiffer: func(before, after string) []rawadmin.TextDiffHunk {
+			res, dErr := myersdiff.Diff(myersdiff.DiffRequest{
+				OldText:   before,
+				NewText:   after,
+				Algorithm: "myers_linear",
+			})
+			if dErr != nil {
+				return nil
+			}
+			out := make([]rawadmin.TextDiffHunk, 0, len(res.Script))
+			for _, op := range res.Script {
+				out = append(out, rawadmin.TextDiffHunk{
+					Op:   string(op.Kind),
+					Line: op.Text,
+				})
+			}
+			return out
+		},
+		ExtraAttest: func(_ context.Context, snap rawadmin.BackupSnapshotManifest) (map[string]string, error) {
+			_, sth, cosigs, aErr := tlog.AppendRecord("admin.backup.snapshot", snap.ID, []byte(snap.MerkleRoot))
+			if aErr != nil {
+				return nil, aErr
+			}
+			sthRaw, err := json.Marshal(sth)
+			if err != nil {
+				return nil, err
+			}
+			extra := map[string]string{
+				"tlog_sth_json":      string(sthRaw),
+				"tlog_witness_count": strconv.Itoa(len(cosigs)),
+			}
+			if len(cosigs) > 0 {
+				if csRaw, cErr := json.Marshal(cosigs[0]); cErr == nil {
+					extra["tlog_cosig_json"] = string(csRaw)
+				}
+			}
+			return extra, nil
+		},
+		ExtraVerify: func(_ context.Context, snap rawadmin.BackupSnapshotManifest) error {
+			rawSTH := strings.TrimSpace(snap.Attestation["tlog_sth_json"])
+			if rawSTH == "" {
+				return nil
+			}
+			var sth merkle.SignedTreeHead
+			if err := json.Unmarshal([]byte(rawSTH), &sth); err != nil {
+				return err
+			}
+			if !strings.EqualFold(sth.LogPublicKeyHex, tlog.LogPublicKeyHex()) {
+				return merkle.ErrInvalidSTHSignature
+			}
+			if err := merkle.VerifySTHSignature(sth); err != nil {
+				return err
+			}
+			if rawCS := strings.TrimSpace(snap.Attestation["tlog_cosig_json"]); rawCS != "" {
+				var cs merkle.WitnessCosignature
+				if err := json.Unmarshal([]byte(rawCS), &cs); err != nil {
+					return err
+				}
+				if err := merkle.VerifyWitnessObservation(sth, cs); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if c := app.Container(); c != nil {
+		_ = ProvideTyped[*adminpack.PackContinuityEdgeBridge](
+			c,
+			"admin.continuity_edge_bridge",
+			LifetimeSingleton,
+			nil,
+			func(_ context.Context, _ *Container) (*adminpack.PackContinuityEdgeBridge, error) {
+				return continuityBridge, nil
+			},
+			func(_ context.Context, b *adminpack.PackContinuityEdgeBridge) error {
+				return b.Close()
+			},
+		)
+		_, _ = c.Resolve(context.Background(), "admin.continuity_edge_bridge")
+	}
+
 	panel, err = rawadmin.New(rawadmin.Config{
-		BrandTitle: brand,
-		Prefix:     "/admin",
-		LoginURL:   "/login",
-		DataDir:    adminDir,
-		Store:      &mvcStoreDataStore{app: app},
-		Collab:     adminpack.NewCRDTCollabEngine("mvc-admin", 2*time.Minute),
-		Audit:      &mvcPanelAuditSink{app: app, inner: localAudit},
-		Assistant:  adminpack.NewAIVectorEditorialAssistant(app.AI),
-		Locales:    adminpack.NormalizeLocaleSpecs(nil),
-		CSRFSecret: csrfKey,
+		BrandTitle:           brand,
+		Prefix:               "/admin",
+		LoginURL:             "/login",
+		DataDir:              adminDir,
+		Store:                &mvcStoreDataStore{app: app},
+		Collab:               adminpack.NewCRDTCollabEngine("mvc-admin", 2*time.Minute),
+		Audit:                &mvcPanelAuditSink{app: app, inner: localAudit},
+		Assistant:            adminpack.NewAIVectorEditorialAssistant(app.AI),
+		Locales:              adminpack.NormalizeLocaleSpecs(nil),
+		CSRFSecret:           csrfKey,
+		BaseStylesheetProvider: func() string {
+			return cachedDefaultCSSBundle().CSS
+		},
+		StorageBridge:        storageBridge,
+		ContinuityEdgeBridge: continuityBridge,
 		Authenticator: rawadmin.AuthenticatorFunc(func(r *http.Request) (*rawadmin.Principal, error) {
 			return app.resolveMVCAdminPrincipal(r)
 		}),
@@ -118,29 +257,80 @@ func (app *App) configureAdminPanelIntegration(secretBytes []byte) error {
 		return err
 	}
 
-	// Hook responsive image thumbnail generation via app.ImageProcessor + app.Storage
+	if storageBridge != nil {
+		storageBridge.SetProfileLookup(func(tenantID, profileID string) (rawadmin.StorageProfile, bool) {
+			prof, gErr := panel.GetStorageProfile(tenantID, profileID)
+			return prof, gErr == nil
+		})
+		webdavHandler, _, wdErr := adminpack.NewAuthenticatedWebDAVHandler(
+			storageBridge.WebDAVDisk(),
+			"/_rawgo/admin/webdav",
+			64<<20,
+			func(r *http.Request) (*rawadmin.Principal, error) {
+				return app.resolveMVCAdminPrincipal(r)
+			},
+			panel,
+			nil, // root mvc CSRF middleware already guards session-authenticated requests while exempting verified Bearer/DPoP tokens
+		)
+		if wdErr != nil {
+			return wdErr
+		}
+		app.Router.Mount("/_rawgo/admin/webdav", webdavHandler)
+	}
+
+	// Hook V9 wavelet perceptual hash, multi-size responsive PNG derivatives (thumb 320px, medium 768px),
+	// and BM25 media/document indexing via app.ImageProcessor + app.Storage + app.Search.
 	if app.ImageProcessor != nil && app.Storage != nil {
 		panel.AddMediaUploadHook(func(ctx context.Context, item *rawadmin.MediaItem, raw []byte) error {
-			if !strings.HasPrefix(item.MIMEType, "image/") || item.MIMEType == "image/webp" {
-				return nil
+			if strings.HasPrefix(item.MIMEType, "image/") && item.MIMEType != "image/webp" && item.MIMEType != "image/svg+xml" {
+				if srcImg, _, decErr := app.ImageProcessor.DecodeBytes(raw); decErr == nil {
+					if phash, _, phErr := adminpack.ComputeImageWaveletPHash(srcImg); phErr == nil {
+						item.PerceptualHash = phash
+					}
+					if item.Variants == nil {
+						item.Variants = make(map[string]string, 2)
+					}
+					if fittedThumb, fitErr := rawimage.Fit(srcImg, 320, 320, rawimage.FilterBilinear); fitErr == nil {
+						if pngBytes, encErr := rawimage.EncodePNG(fittedThumb); encErr == nil {
+							if meta, putErr := app.Storage.Put(ctx, "admin", item.ID+"_thumb.png", bytes.NewReader(pngBytes), map[string]string{
+								"source_media_id": item.ID,
+								"variant":         "thumb",
+							}); putErr == nil {
+								item.ThumbURL = "/_rawgo/admin/thumbs/" + meta.ID
+								item.Variants["thumb"] = item.ThumbURL
+							}
+						}
+					}
+					if fittedMed, fitErr := rawimage.Fit(srcImg, 768, 768, rawimage.FilterBilinear); fitErr == nil {
+						if medBytes, encErr := rawimage.EncodePNG(fittedMed); encErr == nil {
+							if medMeta, putErr := app.Storage.Put(ctx, "admin", item.ID+"_medium.png", bytes.NewReader(medBytes), map[string]string{
+								"source_media_id": item.ID,
+								"variant":         "medium",
+							}); putErr == nil {
+								item.Variants["medium"] = "/_rawgo/admin/thumbs/" + medMeta.ID
+							}
+						}
+					}
+				}
 			}
-			srcImg, _, decErr := app.ImageProcessor.DecodeBytes(raw)
-			if decErr != nil {
-				return nil
-			}
-			fitted, fitErr := rawimage.Fit(srcImg, 320, 320, rawimage.FilterBilinear)
-			if fitErr != nil {
-				return nil
-			}
-			pngBytes, encErr := rawimage.EncodePNG(fitted)
-			if encErr != nil {
-				return nil
-			}
-			meta, putErr := app.Storage.Put(ctx, "admin", item.ID+"_thumb.png", bytes.NewReader(pngBytes), map[string]string{
-				"source_media_id": item.ID,
-			})
-			if putErr == nil {
-				item.ThumbURL = "/_rawgo/admin/thumbs/" + meta.ID
+			if app.Search != nil && strings.TrimSpace(item.ID) != "" {
+				title := strings.TrimSpace(item.Title)
+				if title == "" {
+					title = item.Filename
+				} else if item.Filename != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(item.Filename)) {
+					title = title + " (" + item.Filename + ")"
+				}
+				_ = app.Search.Index(ctx, search.Document{
+					ID: "media:" + item.ID,
+					Fields: map[string]string{
+						"title":   title,
+						"summary": strings.TrimSpace(item.MIMEType + " " + strings.Join(item.Tags, " ")),
+						"body":    strings.Join([]string{item.Filename, item.Title, item.Description, item.Caption, item.AltText, strings.Join(item.Tags, " ")}, "\n"),
+					},
+					Stored: map[string]any{
+						"url": "/admin/media-folders?item=" + item.ID,
+					},
+				})
 			}
 			return nil
 		})
@@ -221,6 +411,58 @@ func (app *App) configureAdminPanelIntegration(secretBytes []byte) error {
 
 	app.AdminPanel = panel
 
+	// V8 Real-Time Composition: Bridge AdminPanel SDSPA/SSE/Lock/Epoch events onto app.Events, app.SDSPA, app.LiveEngine, and app.Sessions
+	panel.OnRealtimeEvent(func(ev rawadmin.AdminRealtimeEvent) {
+		bgCtx := context.Background()
+		if app.Events != nil {
+			_ = app.Events.Publish(bgCtx, event.Event{
+				Name:   "admin.realtime." + ev.Type,
+				Source: "mvc/admin",
+				Payload: map[string]any{
+					"id":             ev.ID,
+					"tenant_id":      ev.TenantID,
+					"type":           ev.Type,
+					"target":         ev.Target,
+					"url":            ev.URL,
+					"content_type":   ev.ContentType,
+					"content_id":     ev.ContentID,
+					"actor_id":       ev.ActorID,
+					"target_user_id": ev.TargetUserID,
+					"session_epoch":  ev.SessionEpoch,
+					"message":        ev.Message,
+				},
+			})
+		}
+		if app.SDSPA != nil {
+			switch ev.Type {
+			case "oob":
+				if ev.Target != "" {
+					_, _ = app.SDSPA.PushOOB(sdspa.OOBSwap{
+						Target: ev.Target,
+						Mode:   sdspa.SwapMode(ev.Swap),
+						HTML:   ev.HTML,
+					}, "global")
+				}
+			case "invalidate":
+				if ev.URL != "" {
+					_, _ = app.SDSPA.Invalidate(ev.URL, ev.Revalidate, "global")
+				}
+			}
+		}
+		if app.LiveEngine != nil {
+			app.LiveEngine.BroadcastRoom(bgCtx, NormalizeRealtimeRoomTopic("admin:presence"), "admin:"+ev.Type, ev)
+		}
+		if ev.Type == "epoch_revoked" && ev.TargetUserID != "" {
+			_, _ = app.bumpAccountSecurityEpoch(bgCtx, ev.TargetUserID)
+		}
+	})
+
+	if app.LiveEngine != nil && !app.LiveEngine.HasComponent("admin-live-presence") {
+		app.LiveEngine.Register("admin-live-presence", func() live.Component {
+			return &mvcAdminLivePresenceComponent{app: app}
+		})
+	}
+
 	// Mirror any already-registered AdminResourceSpecs (such as default "users") onto AdminPanel
 	if app.AdminResources != nil {
 		for _, sp := range app.AdminResources.List() {
@@ -230,6 +472,7 @@ func (app *App) configureAdminPanelIntegration(secretBytes []byte) error {
 
 	// Mount AdminPanel under /admin (explicit routes in auth_sanctum_oauth_admin_mvc.go take precedence cleanly)
 	app.Router.Mount("/admin", panel)
+	app.configureUnifiedThemeBridge(opts)
 
 	// Reusable domain operations for HTTP, CLI, and Queue workers
 	app.RegisterOperation("admin.cms.publish_scheduled", func(ctx context.Context, a *App, _ map[string]any) (any, error) {
@@ -255,7 +498,340 @@ func (app *App) configureAdminPanelIntegration(secretBytes []byte) error {
 		})
 	})
 
+	app.RegisterOperation("admin.cms.export_theme_json", func(_ context.Context, a *App, input map[string]any) (any, error) {
+		themeID, _ := input["theme_id"].(string)
+		tenantID, _ := input["tenant_id"].(string)
+		raw, tErr := a.AdminPanel.ExportThemeJSON(tenantID, themeID)
+		if tErr != nil {
+			return nil, tErr
+		}
+		return map[string]any{"theme_id": themeID, "theme_json": string(raw)}, nil
+	})
+
+	app.RegisterOperation("admin.acf.export_schema", func(_ context.Context, a *App, input map[string]any) (any, error) {
+		tenantID, _ := input["tenant_id"].(string)
+		raw, sErr := a.AdminPanel.ExportACFSchemaBundle(tenantID)
+		if sErr != nil {
+			return nil, sErr
+		}
+		return map[string]any{"schema_json": string(raw)}, nil
+	})
+
+	app.RegisterOperation("admin.acf.generate_go_types", func(_ context.Context, a *App, input map[string]any) (any, error) {
+		pkgName, _ := input["package"].(string)
+		tenantID, _ := input["tenant_id"].(string)
+		groupSlug, _ := input["group"].(string)
+		return map[string]any{"code": a.AdminPanel.GenerateACFGoStructs(pkgName, tenantID, groupSlug)}, nil
+	})
+
+	app.RegisterOperation("admin.storage.probe_profile", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		profileID, _ := input["profile_id"].(string)
+		tenantID, _ := input["tenant_id"].(string)
+		sys := &rawadmin.Principal{ID: "mvc-storage-probe", TenantID: tenantID, IsSuperAdmin: true}
+		return a.AdminPanel.VerifyStorageProfile(ctx, sys, profileID)
+	})
+
+	app.RegisterOperation("admin.storage.run_maintenance", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		action, _ := input["action"].(string)
+		srcID, _ := input["source_profile_id"].(string)
+		dstID, _ := input["target_profile_id"].(string)
+		tenantID, _ := input["tenant_id"].(string)
+		var mediaIDs []string
+		switch v := input["media_ids"].(type) {
+		case []string:
+			mediaIDs = v
+		case []any:
+			for _, elem := range v {
+				if s, ok := elem.(string); ok && strings.TrimSpace(s) != "" {
+					mediaIDs = append(mediaIDs, s)
+				}
+			}
+		}
+		concurrency, _ := input["concurrency"].(int)
+		sys := &rawadmin.Principal{ID: "mvc-storage-maint", TenantID: tenantID, IsSuperAdmin: true}
+		return a.AdminPanel.RunStorageMaintenance(ctx, sys, rawadmin.StorageMaintenanceRequest{
+			Action:          action,
+			SourceProfileID: srcID,
+			TargetProfileID: dstID,
+			MediaIDs:        mediaIDs,
+			Concurrency:     concurrency,
+		})
+	})
+
+	app.RegisterOperation("admin.storage.create_signed_link", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		mediaID, _ := input["media_id"].(string)
+		libraryID, _ := input["library_id"].(string)
+		tenantID, _ := input["tenant_id"].(string)
+		maxDownloads, _ := input["max_downloads"].(int)
+		ttl := 15 * time.Minute
+		if d, ok := input["ttl"].(time.Duration); ok && d > 0 {
+			ttl = d
+		} else if mins, ok := input["ttl_minutes"].(int); ok && mins > 0 {
+			ttl = time.Duration(mins) * time.Minute
+		} else if secs, ok := input["ttl_seconds"].(int); ok && secs > 0 {
+			ttl = time.Duration(secs) * time.Second
+		}
+		sys := &rawadmin.Principal{ID: "mvc-signed-link", TenantID: tenantID, IsSuperAdmin: true}
+		return a.AdminPanel.CreateSignedDownloadLink(ctx, sys, mediaID, libraryID, ttl, maxDownloads)
+	})
+
+	// V10 Continuity, CoW Staging & Surrogate-Key Edge Performance reusable domain operations
+	app.RegisterOperation("admin.continuity.create_snapshot", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		tenantID, _ := input["tenant_id"].(string)
+		label, _ := input["label"].(string)
+		note, _ := input["note"].(string)
+		kindStr, _ := input["kind"].(string)
+		profileID, _ := input["storage_profile_id"].(string)
+		parentID, _ := input["parent_snapshot_id"].(string)
+		includeMedia, _ := input["include_media_blobs"].(bool)
+		includeResources, _ := input["include_resources"].(bool)
+		sys := &rawadmin.Principal{ID: "mvc-continuity", TenantID: tenantID, IsSuperAdmin: true}
+		return a.AdminPanel.CreateBackupSnapshot(ctx, sys, rawadmin.BackupCreateRequest{
+			Label:             label,
+			Note:              note,
+			Kind:              rawadmin.BackupSnapshotKind(kindStr),
+			StorageProfileID:  profileID,
+			ParentSnapshotID:  parentID,
+			IncludeMediaBlobs: includeMedia,
+			IncludeResources:  includeResources,
+		})
+	})
+
+	app.RegisterOperation("admin.continuity.verify_snapshot", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		tenantID, _ := input["tenant_id"].(string)
+		snapshotID, _ := input["snapshot_id"].(string)
+		sys := &rawadmin.Principal{ID: "mvc-continuity", TenantID: tenantID, IsSuperAdmin: true}
+		return a.AdminPanel.VerifyBackupSnapshot(ctx, sys, snapshotID)
+	})
+
+	app.RegisterOperation("admin.continuity.restore_snapshot", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		tenantID, _ := input["tenant_id"].(string)
+		snapshotID, _ := input["snapshot_id"].(string)
+		dryRun, _ := input["dry_run"].(bool)
+		skipSafety, _ := input["skip_safety_checkpoint"].(bool)
+		restoreContent, _ := input["restore_content"].(bool)
+		restoreSchemas, _ := input["restore_schemas_and_themes"].(bool)
+		restoreSettings, _ := input["restore_settings_and_menus"].(bool)
+		restoreMedia, _ := input["restore_media"].(bool)
+		restoreResources, _ := input["restore_resources"].(bool)
+		sys := &rawadmin.Principal{ID: "mvc-continuity", TenantID: tenantID, IsSuperAdmin: true}
+		return a.AdminPanel.RestoreBackupSnapshot(ctx, sys, rawadmin.BackupRestoreOptions{
+			SnapshotID:              snapshotID,
+			DryRun:                  dryRun,
+			SkipSafetyCheckpoint:    skipSafety,
+			RestoreContent:          restoreContent,
+			RestoreSchemasAndThemes: restoreSchemas,
+			RestoreSettingsAndMenus: restoreSettings,
+			RestoreMedia:            restoreMedia,
+			RestoreResources:        restoreResources,
+		})
+	})
+
+	app.RegisterOperation("admin.staging.promote", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		tenantID, _ := input["tenant_id"].(string)
+		envID, _ := input["env_id"].(string)
+		allowConflicts, _ := input["allow_overwrite_conflicts"].(bool)
+		preserveLive := true
+		if explicit, ok := input["preserve_live_operational_data"].(bool); ok {
+			preserveLive = explicit
+		}
+		sys := &rawadmin.Principal{ID: "mvc-staging", TenantID: tenantID, IsSuperAdmin: true}
+		return a.AdminPanel.PromoteStagingEnvironment(ctx, sys, rawadmin.StagingPromoteRequest{
+			EnvID:                       envID,
+			EntityKeys:                  adminpack.ParseStringSliceArg(input["entity_keys"]),
+			AllowOverwriteConflicts:     allowConflicts,
+			PreserveLiveOperationalData: preserveLive,
+		})
+	})
+
+	app.RegisterOperation("admin.edge.purge_tags", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		tenantID, _ := input["tenant_id"].(string)
+		tags := adminpack.ParseStringSliceArg(input["tags"])
+		sys := &rawadmin.Principal{ID: "mvc-edge", TenantID: tenantID, IsSuperAdmin: true}
+		purged, pErr := a.AdminPanel.InvalidateEdgeCacheByTags(ctx, sys, tags...)
+		if pErr != nil {
+			return nil, pErr
+		}
+		return map[string]any{"purged": purged, "tags": tags}, nil
+	})
+
+	app.RegisterOperation("admin.edge.warm", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		tenantID, _ := input["tenant_id"].(string)
+		extraPaths := adminpack.ParseStringSliceArg(input["paths"])
+		var h http.Handler
+		if customH, ok := input["handler"].(http.Handler); ok {
+			h = customH
+		}
+		sys := &rawadmin.Principal{ID: "mvc-edge", TenantID: tenantID, IsSuperAdmin: true}
+		return a.AdminPanel.WarmEdgeCache(ctx, sys, h, extraPaths...)
+	})
+
+	// V11 Dynamic Schema-Driven GraphQL Bridge (/_rawgo/admin/graphql) + Schema/Migration Operations
+	gqlBridge := adminpack.NewAdminGraphQLBridge(adminpack.AdminGraphQLBridgeOptions{
+		Panel: panel,
+		Authenticator: func(r *http.Request) (*rawadmin.Principal, error) {
+			return app.resolveMVCAdminPrincipal(r)
+		},
+	})
+	if c := app.Container(); c != nil {
+		_ = ProvideTyped[*adminpack.AdminGraphQLBridge](
+			c,
+			"admin.graphql_bridge",
+			LifetimeSingleton,
+			nil,
+			func(_ context.Context, _ *Container) (*adminpack.AdminGraphQLBridge, error) {
+				return gqlBridge, nil
+			},
+			nil,
+		)
+		_, _ = c.Resolve(context.Background(), "admin.graphql_bridge")
+	}
+	app.Router.Mount("/_rawgo/admin/graphql", gqlBridge)
+
+	app.RegisterOperation("admin.schema.graph", func(_ context.Context, a *App, input map[string]any) (any, error) {
+		tenantID, _ := input["tenant_id"].(string)
+		return a.AdminPanel.BuildSchemaGraph(tenantID), nil
+	})
+
+	app.RegisterOperation("admin.schema.openapi", func(_ context.Context, a *App, input map[string]any) (any, error) {
+		siteURL, _ := input["site_url"].(string)
+		tenantID, _ := input["tenant_id"].(string)
+		return a.AdminPanel.BuildDeliveryOpenAPISpec(siteURL, tenantID), nil
+	})
+
+	app.RegisterOperation("admin.graphql.sdl", func(_ context.Context, a *App, input map[string]any) (any, error) {
+		tenantID, _ := input["tenant_id"].(string)
+		gb := a.AdminGraphQLBridge()
+		if gb == nil {
+			return map[string]any{"sdl": ""}, nil
+		}
+		return map[string]any{"sdl": gb.SDL(tenantID)}, nil
+	})
+
+	app.RegisterOperation("admin.acf.migrate_field", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		tenantID, _ := input["tenant_id"].(string)
+		groupSlug, _ := input["group_slug"].(string)
+		oldName, _ := input["old_name"].(string)
+		newName, _ := input["new_name"].(string)
+		newType, _ := input["new_type"].(string)
+		dryRun, _ := input["dry_run"].(bool)
+		sys := &rawadmin.Principal{ID: "mvc-schema-migrator", TenantID: tenantID, IsSuperAdmin: true}
+		return a.AdminPanel.MigrateFieldSchema(ctx, sys, rawadmin.FieldMigrationRequest{
+			GroupSlug: groupSlug,
+			OldName:   oldName,
+			NewName:   newName,
+			NewType:   rawadmin.ACFFieldType(newType),
+			DryRun:    dryRun,
+		})
+	})
+
+	app.RegisterOperation("admin.acf.import_wp_json", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		tenantID, _ := input["tenant_id"].(string)
+		rawJSON, _ := input["json"].(string)
+		dryRun, _ := input["dry_run"].(bool)
+		sys := &rawadmin.Principal{ID: "mvc-schema-importer", TenantID: tenantID, IsSuperAdmin: true}
+		return a.AdminPanel.ImportWordPressPluginSchemas(ctx, sys, []byte(rawJSON), dryRun)
+	})
+
 	return nil
+}
+
+// AdminGraphQLBridge returns the V11 dynamic schema-driven AdminGraphQLBridge mounted on /_rawgo/admin/graphql.
+func (app *App) AdminGraphQLBridge() *adminpack.AdminGraphQLBridge {
+	if app == nil {
+		return nil
+	}
+	c := app.Container()
+	if c == nil {
+		return nil
+	}
+	raw, err := c.Resolve(context.Background(), "admin.graphql_bridge")
+	if err != nil {
+		return nil
+	}
+	b, _ := raw.(*adminpack.AdminGraphQLBridge)
+	return b
+}
+
+// RegisterContentType registers a code-first Custom Post Type on app.AdminPanel.
+func (app *App) RegisterContentType(spec rawadmin.ContentTypeSpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not initialized")
+	}
+	return app.AdminPanel.RegisterContentType(spec)
+}
+
+// RegisterTaxonomy registers a code-first Taxonomy on app.AdminPanel.
+func (app *App) RegisterTaxonomy(spec rawadmin.TaxonomySpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not initialized")
+	}
+	return app.AdminPanel.RegisterTaxonomy(spec)
+}
+
+// RegisterFieldGroup registers a code-first FieldGroupSpec on app.AdminPanel.
+func (app *App) RegisterFieldGroup(spec rawadmin.FieldGroupSpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not initialized")
+	}
+	return app.AdminPanel.RegisterFieldGroup(spec)
+}
+
+// RegisterMetaBox registers a programmatic MetaBoxSpec on app.AdminPanel.
+func (app *App) RegisterMetaBox(spec rawadmin.MetaBoxSpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not initialized")
+	}
+	return app.AdminPanel.RegisterMetaBox(spec)
+}
+
+// RegisterOptionsPage registers a code-first OptionsPageSpec on app.AdminPanel.
+func (app *App) RegisterOptionsPage(spec rawadmin.OptionsPageSpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not initialized")
+	}
+	return app.AdminPanel.RegisterOptionsPage(spec)
+}
+
+// RegisterPublicSubmissionForm registers a code-first front-end submission form on app.AdminPanel.
+func (app *App) RegisterPublicSubmissionForm(spec rawadmin.PublicSubmissionFormSpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not initialized")
+	}
+	return app.AdminPanel.RegisterPublicSubmissionForm(spec)
+}
+
+// QueryAdminContent executes a typed ContentQuery (MetaQuery, TaxQuery, RelQuery, Facets, Preload) on app.AdminPanel.
+func (app *App) QueryAdminContent(ctx context.Context, pr *rawadmin.Principal, q rawadmin.ContentQuery) (rawadmin.ContentQueryResult, error) {
+	if app == nil || app.AdminPanel == nil {
+		return rawadmin.ContentQueryResult{}, fmt.Errorf("mvc: AdminPanel is not initialized")
+	}
+	return app.AdminPanel.ExecuteContentQuery(ctx, pr, q)
+}
+
+// AdminOptions returns the structured OptionsPage values for (tenantID, pageSlug).
+func (app *App) AdminOptions(tenantID, pageSlug string) rawadmin.Record {
+	if app == nil || app.AdminPanel == nil {
+		return rawadmin.Record{}
+	}
+	return app.AdminPanel.GetOptionsValues(tenantID, pageSlug)
+}
+
+// AdminContinuityBridge returns the V10 PackContinuityEdgeBridge wired onto app.AdminPanel.
+func (app *App) AdminContinuityBridge() *adminpack.PackContinuityEdgeBridge {
+	if app == nil {
+		return nil
+	}
+	c := app.Container()
+	if c == nil {
+		return nil
+	}
+	raw, err := c.Resolve(context.Background(), "admin.continuity_edge_bridge")
+	if err != nil {
+		return nil
+	}
+	b, _ := raw.(*adminpack.PackContinuityEdgeBridge)
+	return b
 }
 
 func (app *App) syncAdminResourceToPanel(spec AdminResourceSpec) {
@@ -360,6 +936,12 @@ func (app *App) resolveMVCAdminPrincipal(r *http.Request) (*rawadmin.Principal, 
 			}
 		}
 	}
+	var attrs map[string]string
+	if sess := session.FromContext(r.Context()); sess != nil && sess.SecurityEpoch() > 0 {
+		attrs = map[string]string{"session_epoch": strconv.FormatUint(sess.SecurityEpoch(), 10)}
+	} else if ap, ok := auth.PrincipalFromContext(r.Context()); ok && ap != nil && ap.SecurityEpoch > 0 {
+		attrs = map[string]string{"session_epoch": strconv.FormatInt(ap.SecurityEpoch, 10)}
+	}
 	return &rawadmin.Principal{
 		ID:           uid,
 		Name:         uid,
@@ -367,7 +949,30 @@ func (app *App) resolveMVCAdminPrincipal(r *http.Request) (*rawadmin.Principal, 
 		Roles:        slices.Clone(roles),
 		Permissions:  perms,
 		IsSuperAdmin: isAdmin,
+		Attributes:   attrs,
 	}, nil
+}
+
+type mvcAdminLivePresenceComponent struct {
+	live.ComponentBase `live:"-"`
+	app                *App
+}
+
+func (c *mvcAdminLivePresenceComponent) Name() string { return "admin-live-presence" }
+
+func (c *mvcAdminLivePresenceComponent) Render(_ context.Context) (live.HTML, error) {
+	if c.app == nil || c.app.AdminPanel == nil {
+		return live.HTML(`<div class="rg-live-presence" data-live-admin="idle"></div>`), nil
+	}
+	st := c.app.AdminPanel.SDSPAStats()
+	locks := len(c.app.AdminPanel.ActiveContentLocks("", ""))
+	return live.RenderTemplate("admin-live-presence",
+		`<div class="rg-live-presence" data-live-admin="active"><span>SPA Swaps: {{.Swaps}}</span> &middot; <span>Active Locks: {{.Locks}}</span> &middot; <span>SSE Clients: {{.SSE}}</span></div>`,
+		map[string]any{
+			"Swaps": st.PartialExtractions,
+			"Locks": locks,
+			"SSE":   st.ActiveSSEClients,
+		})
 }
 
 type mvcPanelAuditSink struct {
@@ -519,4 +1124,69 @@ func (s *mvcStoreDataStore) Count(ctx context.Context, table, tenantID string) (
 		return 0, err
 	}
 	return res.Total, nil
+}
+
+// RegisterAdminCPT registers a Custom Post Type on the full-stack MVC app's AdminPanel.
+func (app *App) RegisterAdminCPT(spec rawadmin.ContentTypeSpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not configured")
+	}
+	return app.AdminPanel.RegisterContentType(spec)
+}
+
+// RegisterAdminTaxonomy registers a Custom Taxonomy on the full-stack MVC app's AdminPanel.
+func (app *App) RegisterAdminTaxonomy(spec rawadmin.TaxonomySpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not configured")
+	}
+	return app.AdminPanel.RegisterTaxonomy(spec)
+}
+
+// RegisterAdminFieldGroup registers a structured Custom Field Group on the full-stack MVC app's AdminPanel.
+func (app *App) RegisterAdminFieldGroup(spec rawadmin.FieldGroupSpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not configured")
+	}
+	return app.AdminPanel.RegisterFieldGroup(spec)
+}
+
+// RegisterAdminMetaBox registers a Universal MetaBoxSpec on the full-stack MVC app's AdminPanel.
+func (app *App) RegisterAdminMetaBox(spec rawadmin.MetaBoxSpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not configured")
+	}
+	return app.AdminPanel.RegisterMetaBox(spec)
+}
+
+// GetAdminOptions retrieves typed Options Page values from the full-stack MVC app's AdminPanel.
+func (app *App) GetAdminOptions(tenantID, pageSlug string) rawadmin.Record {
+	if app == nil || app.AdminPanel == nil {
+		return rawadmin.Record{}
+	}
+	return app.AdminPanel.GetOptionsValues(tenantID, pageSlug)
+}
+
+// RegisterAdminTheme registers or updates a ThemeSpec on the full-stack MVC app's AdminPanel.
+func (app *App) RegisterAdminTheme(spec rawadmin.ThemeSpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not configured")
+	}
+	app.AdminPanel.RegisterTheme(spec)
+	return nil
+}
+
+// RegisterAdminPlugin registers a WordPress-parity PluginSpec on the full-stack MVC app's AdminPanel.
+func (app *App) RegisterAdminPlugin(spec rawadmin.PluginSpec) error {
+	if app == nil || app.AdminPanel == nil {
+		return fmt.Errorf("mvc: AdminPanel is not configured")
+	}
+	return app.AdminPanel.RegisterPlugin(spec)
+}
+
+// IsAdminPluginActive reports whether a registered or installed plugin is currently active for tenantID.
+func (app *App) IsAdminPluginActive(tenantID, slug string) bool {
+	if app == nil || app.AdminPanel == nil {
+		return false
+	}
+	return app.AdminPanel.IsPluginActive(tenantID, slug)
 }

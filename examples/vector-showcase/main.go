@@ -15,10 +15,29 @@ func NewShowcaseHandler() http.Handler {
 		Metric:      vector.MetricCosine,
 		QuantizeSQ8: true,
 	})
-	_ = idx.Upsert(vector.Record{ID: "doc-auth", Vector: []float32{0.95, 0.05, 0, 0}, Metadata: map[string]string{"title": "WebAuthn Passkeys"}})
-	_ = idx.Upsert(vector.Record{ID: "doc-search", Vector: []float32{0.05, 0.95, 0, 0}, Metadata: map[string]string{"title": "Okapi BM25F Search"}})
+	_ = idx.UpsertBatch([]vector.Record{
+		{ID: "doc-auth", Vector: []float32{0.95, 0.05, 0, 0}, Metadata: map[string]string{"title": "WebAuthn Passkeys"}},
+		{ID: "doc-search", Vector: []float32{0.05, 0.95, 0, 0}, Metadata: map[string]string{"title": "Okapi BM25F Search"}},
+	})
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /batch", func(w http.ResponseWriter, r *http.Request) {
+		var records []vector.Record
+		if err := json.NewDecoder(r.Body).Decode(&records); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := idx.UpsertBatch(records); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{"upserted": len(records), "stats": idx.Stats()})
+	})
+	mux.HandleFunc("GET /inspect", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{"stats": idx.Stats(), "graph": idx.InspectGraph()})
+	})
 	mux.HandleFunc("POST /search", func(w http.ResponseWriter, r *http.Request) {
 		var req vector.SearchRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

@@ -10,19 +10,23 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/ericsonweah/rawgo/mvc/core"
+	"github.com/ericsonweah/rawgo/mvc/packs/admin"
 	"github.com/ericsonweah/rawgo/primitives/access"
 	rawadmin "github.com/ericsonweah/rawgo/primitives/admin"
 	"github.com/ericsonweah/rawgo/primitives/ai"
@@ -101,117 +105,117 @@ type IntegratedPrimitive struct {
 }
 
 var integratedPrimitivePatchOverrides = map[string]string{
-	"absinterp": "v0.2.1",
-	"acme": "v0.2.1",
-	"ahujaorlinradix": "v0.1.1",
-	"anomaly": "v0.1.1",
-	"assets": "v0.1.1",
-	"auction": "v0.2.1",
-	"aumanncep": "v0.1.1",
-	"auth": "v0.16.1",
-	"bannai": "v0.1.1",
-	"bft": "v0.2.1",
-	"biconnected": "v0.1.2",
-	"bplustree": "v0.1.1",
-	"bridge": "v0.2.1",
-	"buchi": "v0.2.1",
-	"cas": "v0.1.1",
-	"causal": "v0.2.1",
-	"cdc": "v0.2.1",
-	"colussi": "v0.1.1",
-	"colussigalil": "v0.1.1",
-	"console": "v0.1.1",
-	"control": "v0.3.1",
-	"crdt": "v0.3.1",
-	"crypto": "v0.3.1",
-	"css": "v0.1.1",
-	"cvares": "v0.1.1",
-	"datalog": "v0.2.1",
-	"delaunay": "v0.1.1",
-	"deploy": "v0.7.1",
-	"discovery": "v0.2.1",
-	"dominator": "v0.1.1",
-	"duval": "v0.1.1",
-	"editor": "v0.1.1",
-	"egraph": "v0.3.1",
-	"erasure": "v0.2.1",
-	"event": "v0.2.1",
-	"feature": "v0.1.1",
-	"fhe": "v0.2.1",
-	"galeshapley": "v0.1.1",
-	"geo": "v0.1.1",
-	"highlight": "v0.1.1",
-	"html": "v0.1.1",
-	"http": "v0.2.1",
-	"iam": "v0.2.1",
-	"journal": "v0.2.1",
-	"jwt": "v0.3.1",
-	"kellycriterion": "v0.1.1",
+	"absinterp":         "v0.2.1",
+	"acme":              "v0.2.1",
+	"ahujaorlinradix":   "v0.1.1",
+	"anomaly":           "v0.1.1",
+	"assets":            "v0.1.1",
+	"auction":           "v0.2.1",
+	"aumanncep":         "v0.1.1",
+	"auth":              "v0.16.1",
+	"bannai":            "v0.1.1",
+	"bft":               "v0.2.1",
+	"biconnected":       "v0.1.2",
+	"bplustree":         "v0.1.1",
+	"bridge":            "v0.2.1",
+	"buchi":             "v0.2.1",
+	"cas":               "v0.1.1",
+	"causal":            "v0.2.1",
+	"cdc":               "v0.2.1",
+	"colussi":           "v0.1.1",
+	"colussigalil":      "v0.1.1",
+	"console":           "v0.1.1",
+	"control":           "v0.3.1",
+	"crdt":              "v0.3.1",
+	"crypto":            "v0.3.1",
+	"css":               "v0.1.1",
+	"cvares":            "v0.1.1",
+	"datalog":           "v0.2.1",
+	"delaunay":          "v0.1.1",
+	"deploy":            "v0.7.1",
+	"discovery":         "v0.2.1",
+	"dominator":         "v0.1.1",
+	"duval":             "v0.1.1",
+	"editor":            "v0.1.1",
+	"egraph":            "v0.3.1",
+	"erasure":           "v0.2.1",
+	"event":             "v0.2.1",
+	"feature":           "v0.1.1",
+	"fhe":               "v0.2.1",
+	"galeshapley":       "v0.1.1",
+	"geo":               "v0.1.1",
+	"highlight":         "v0.1.1",
+	"html":              "v0.1.1",
+	"http":              "v0.2.1",
+	"iam":               "v0.2.1",
+	"journal":           "v0.2.1",
+	"jwt":               "v0.3.1",
+	"kellycriterion":    "v0.1.1",
 	"kirkpatrickseidel": "v0.1.1",
-	"live": "v0.2.1",
-	"lsp": "v0.2.1",
-	"meanpayoff": "v0.1.1",
-	"merkle": "v0.1.1",
-	"mime": "v0.1.1",
-	"monotonechain": "v0.1.1",
-	"mpc": "v0.2.1",
-	"nagamochiibaraki": "v0.1.2",
-	"nexosjs": "v0.2.1",
-	"observe": "v0.2.1",
-	"olap": "v0.2.1",
-	"oram": "v0.2.1",
-	"padbergrao": "v0.1.2",
-	"payment": "v0.1.1",
-	"pdf": "v0.1.1",
-	"petri": "v0.2.1",
-	"pm": "v0.1.1",
-	"policy": "v0.2.1",
-	"pqc": "v0.2.1",
-	"privacy": "v0.2.1",
-	"proxy": "v0.2.1",
-	"push": "v0.1.1",
-	"pwa": "v0.1.1",
-	"quic": "v0.3.1",
-	"quickhull": "v0.1.1",
-	"raft": "v0.3.1",
-	"realtime": "v0.1.1",
-	"reconcile": "v0.3.2",
-	"redblack": "v0.1.1",
-	"redis": "v0.2.1",
-	"resilience": "v0.2.1",
-	"rpc": "v0.1.1",
-	"sbom": "v0.2.1",
-	"scheduler": "v0.2.1",
-	"sde": "v0.4.1",
-	"sdspa": "v0.2.1",
-	"security": "v0.2.1",
-	"servicemesh": "v0.2.1",
-	"sessiontype": "v0.2.1",
-	"sim": "v0.3.1",
-	"simplex": "v0.1.1",
-	"sinkhorn": "v0.3.1",
-	"sketch": "v0.1.1",
+	"live":              "v0.2.1",
+	"lsp":               "v0.2.1",
+	"meanpayoff":        "v0.1.1",
+	"merkle":            "v0.1.1",
+	"mime":              "v0.1.1",
+	"monotonechain":     "v0.1.1",
+	"mpc":               "v0.2.1",
+	"nagamochiibaraki":  "v0.1.2",
+	"nexosjs":           "v0.2.1",
+	"observe":           "v0.2.1",
+	"olap":              "v0.2.1",
+	"oram":              "v0.2.1",
+	"padbergrao":        "v0.1.2",
+	"payment":           "v0.1.1",
+	"pdf":               "v0.1.1",
+	"petri":             "v0.2.1",
+	"pm":                "v0.1.1",
+	"policy":            "v0.2.1",
+	"pqc":               "v0.2.1",
+	"privacy":           "v0.2.1",
+	"proxy":             "v0.2.1",
+	"push":              "v0.1.1",
+	"pwa":               "v0.1.1",
+	"quic":              "v0.3.1",
+	"quickhull":         "v0.1.1",
+	"raft":              "v0.3.1",
+	"realtime":          "v0.1.1",
+	"reconcile":         "v0.3.2",
+	"redblack":          "v0.1.1",
+	"redis":             "v0.2.1",
+	"resilience":        "v0.2.1",
+	"rpc":               "v0.1.1",
+	"sbom":              "v0.2.1",
+	"scheduler":         "v0.2.1",
+	"sde":               "v0.4.1",
+	"sdspa":             "v0.2.1",
+	"security":          "v0.2.1",
+	"servicemesh":       "v0.2.1",
+	"sessiontype":       "v0.2.1",
+	"sim":               "v0.3.1",
+	"simplex":           "v0.1.1",
+	"sinkhorn":          "v0.3.1",
+	"sketch":            "v0.1.1",
 	"sleatortarjanflow": "v0.1.1",
-	"smt": "v0.3.1",
-	"sql": "v0.4.1",
-	"sqlite": "v0.17.1",
-	"storage": "v0.3.1",
-	"subgradient": "v0.1.1",
-	"tda": "v0.3.1",
-	"telemetry": "v0.2.1",
-	"tfqmr": "v0.1.1",
-	"timedauto": "v0.2.1",
-	"udp": "v0.1.1",
-	"unified": "v0.12.1",
-	"validation": "v0.2.1",
-	"vault": "v0.2.1",
-	"waf": "v0.2.1",
-	"wasm": "v0.2.1",
-	"waveletrg": "v0.1.1",
-	"workflow": "v0.2.1",
-	"ws": "v0.2.1",
-	"wumanber": "v0.1.2",
-	"zkp": "v0.2.1",
+	"smt":               "v0.3.1",
+	"sql":               "v0.4.1",
+	"sqlite":            "v0.17.1",
+	"storage":           "v0.3.1",
+	"subgradient":       "v0.1.1",
+	"tda":               "v0.3.1",
+	"telemetry":         "v0.2.1",
+	"tfqmr":             "v0.1.1",
+	"timedauto":         "v0.2.1",
+	"udp":               "v0.1.1",
+	"unified":           "v0.12.1",
+	"validation":        "v0.2.1",
+	"vault":             "v0.2.1",
+	"waf":               "v0.2.1",
+	"wasm":              "v0.2.1",
+	"waveletrg":         "v0.1.1",
+	"workflow":          "v0.2.1",
+	"ws":                "v0.2.1",
+	"wumanber":          "v0.1.2",
+	"zkp":               "v0.2.1",
 }
 
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
@@ -304,30 +308,38 @@ type OperationFunc func(ctx context.Context, app *App, input map[string]any) (an
 
 // Options configures an MVC App instance.
 type Options struct {
-	Config                    *config.Config
-	DotEnvDir                 string
-	DotEnvFiles               []dotenv.FileSpec
-	DotEnvLayer               *dotenv.LayerOptions
-	DotEnvExampleFile         string
-	DotEnvApplyToProcess      bool
-	DotEnvOverrideProcess     bool
-	DataDir                   string
-	ViewsDir                  string
-	ReactiveDir               string
-	FrontendDir               string
-	LogWriter                 io.Writer
-	PrincipalResolver         PrincipalResolver
-	TemplateFuncs             template.FuncMap
-	EnableRateLimit           bool
-	RateLimitPerMin           int
-	CacheOptions              *cache.Options
-	EnablePersistentFileCache bool
-	RedisOptions              *redis.Options
-	EnableRedisCacheTier      bool
-	EnableRedisSessionStore   bool
+	Config                     *config.Config
+	DotEnvDir                  string
+	DotEnvFiles                []dotenv.FileSpec
+	DotEnvLayer                *dotenv.LayerOptions
+	DotEnvExampleFile          string
+	DotEnvApplyToProcess       bool
+	DotEnvOverrideProcess      bool
+	DataDir                    string
+	ViewsDir                   string
+	ReactiveDir                string
+	FrontendDir                string
+	LogWriter                  io.Writer
+	PrincipalResolver          PrincipalResolver
+	TemplateFuncs              template.FuncMap
+	EnableRateLimit            bool
+	RateLimitPerMin            int
+	CacheOptions               *cache.Options
+	EnablePersistentFileCache  bool
+	RedisOptions               *redis.Options
+	EnableRedisCacheTier       bool
+	EnableRedisSessionStore    bool
+	EnableRedisQueueBroker     bool
+	EnableRedisSchedulerLeases bool
 	// SessionStore overrides the default file/Redis selection. The caller owns
 	// its lifecycle; sharing a store requires consistent cookie keys across apps.
-	SessionStore              session.Store
+	SessionStore session.Store
+	// QueueBroker overrides the default local WAL file queue with a shared
+	// multi-worker DistributedBroker (e.g. *queue.SQLBroker or *queue.KVBroker).
+	QueueBroker queue.DistributedBroker
+	// SchedulerLeaseCoordinator enables multi-host OnOneServer fencing across
+	// Scheduler instances (e.g. *scheduler.SQLLeaseCoordinator or *scheduler.KVLeaseCoordinator).
+	SchedulerLeaseCoordinator scheduler.LeaseCoordinator
 	MongoOptions              *rawmongo.ClientOptions
 	MongoDatabase             string
 	PasswordConfig            *hash.PasswordConfig
@@ -343,6 +355,9 @@ type Options struct {
 	SQLConfig                 *rawsql.Config
 	CSSOptions                *css.BundleOptions
 	HighlightOptions          *highlight.Options
+	ViewsFS                   fs.FS
+	ThemesFS                  fs.FS
+	ActiveThemeID             string
 	EditorConfig              *editor.ServerConfig
 	AIConfig                  *ai.ClientConfig
 	SearchOptions             *search.Options
@@ -379,381 +394,384 @@ type LiveEnvelope struct {
 // App is an integrated RawGo MVC application instance with explicit resource ownership
 // and zero global state so multiple instances can run concurrently in complete isolation.
 type App struct {
-	DotEnv                  *dotenv.Environment
-	DotEnvApplied           *dotenv.AppliedChanges
-	Config                  *config.Config
-	DataDir                 string
-	ViewsDir                string
-	FrontendDir             string
-	Logger                  *observe.Logger
-	Metrics                 *observe.MetricsRegistry
-	Health                  *observe.HealthChecker
-	Inspector               *observe.InspectorHub
-	Hasher                  *security.PasswordHasher
-	Passwords               *hash.PasswordManager
-	KeyHierarchy            *hash.KeyHierarchy
-	WebhookSigner           *hash.WebhookSigner
-	TokenSigner             *security.TokenSigner
-	JWT                     *security.JWTManager
-	JWTService              *jwt.Manager
-	JWTKeyRing              *jwt.KeyRing
-	JWTRevocations          *jwt.MemoryRevocationList
-	JWTReuseDetector        *jwt.RefreshReuseDetector
-	AESCipher               *security.AESCipher
-	TOTP                    *security.TOTPManager
-	CSRF                    *security.CSRFProtector
-	RateLimiter             *security.RateLimiter
-	Gate                    *security.Gate
-	SecurityAuditor         *security.SecurityAuditor
-	TokenBucketLimiter      *security.TokenBucketLimiter
-	ConcurrencyLimiter      *security.ConcurrencyLimiter
-	SecurityPolicyEngine    *security.PolicyEngine
-	SecurityNonceStore      *security.NonceStore
-	SecurityWebhookSigner   *security.WebhookSigner
-	SecurityWebhookVerifier *security.WebhookVerifier
-	SignedRequestAuth       *security.SignedRequestAuth
-	SSRFSafeClient          *http.Client
-	Access                  *access.Engine
-	AccessStore             access.Store
-	AccessFileStore         *access.FileStore
-	AccessGuard             *access.OperationGuard
-	ReBAC                   *ReBACEngine
-	Faker                   *faker.Faker
-	Auth                    *auth.Authenticator
-	AuthGate                *auth.Gate
-	AuthBridge              auth.SessionBridge
-	AuthInbox               *auth.MemoryChallengeInbox
-	Sessions                *session.Manager
-	Router                  *router.Router
-	MessageDispatcher       *router.Dispatcher[map[string]any]
-	CommandDispatcher       *router.Dispatcher[map[string]any]
-	DB                      *store.DB
-	Migrator                *store.Migrator
-	Seeders                 *store.SeederRunner
-	SQL                     *rawsql.DB
-	SQLMigrator             *rawsql.Migrator
-	MongoClient             *rawmongo.Client
-	MongoDB                 *rawmongo.Database
-	MongoMigrator           *rawmongo.Migrator
-	Cache                   *cache.Cache
-	Redis                   *cache.RedisEngine
-	RedisPool               *redis.Client
-	Assets                  *view.AssetManager
-	AssetServer             *rawassets.Server
-	AssetResolver           *rawassets.Resolver
-	CSSBundle               *css.Bundle
-	CSSHandler              *css.Handler
-	Colors                  *colors.Renderer
-	Highlighter             *highlight.Highlighter
-	HighlightOptions        *highlight.Options
-	EditorServer            *editor.Server
-	EditorStore             editor.DocumentStore
-	EditorRegistry          *editor.ExtensionRegistry
-	AI                      *ai.Client
-	AIBudget                *ai.BudgetTracker
-	Agents                  *AgentWorkflowEngine
-	Search                  *search.Engine
-	I18n                    *i18n.Catalog
-	Features                *feature.Engine
-	Vectors                 *vector.Index
-	PDFOptions              pdf.Options
-	ImageProcessor          *rawimage.Processor
-	GraphQL                 *GraphQLEngine
-	Cluster                 *ClusterMesh
-	Telemetry               *telemetry.Tracer
-	Crypto                  *crypto.KeyRing
-	Analytics               *analytics.Engine
-	Outbox                  *CDCOutboxEngine
-	MIMERegistry            *rawmime.Registry
-	Views                   *view.Engine
-	SDSPA                   *sdspa.Engine
-	Queue                   *queue.Queue
-	Scheduler               *scheduler.Scheduler
-	Events                  *event.Bus
-	CEP                     *CEPEngine
-	EventFabricSecret       []byte
-	EventFabricSeen         *event.SeenEventWindow
-	Realtime                *realtime.Broker
-	Presence                *realtime.PresenceHub
-	Live                    *realtime.LiveHub
-	LiveEngine              *live.Engine
-	LiveStore               *MVCLiveStore
-	Mailer                  *mail.SMTPClient
-	MailTemplates           *mail.TemplateRegistry
-	MailQueue               *mail.MailQueue
-	MailCapture             *mail.MemoryTransport
-	Notifications           *notify.Dispatcher
-	Notifier                *notify.Dispatcher
-	NotificationPreferences *notify.MemoryPreferenceStore
-	NotificationOutbox      *notify.MemoryOutboxStore
-	Push                    *push.Sender
-	PushKeyRing             *push.VAPIDKeyRing
-	PushSubscriptions       *MVCSubscriptionRegistry
-	Storage                 *storage.Storage
-	ServiceRegistry         *microservice.InMemoryRegistry
-	ServiceClient           *microservice.Client
-	ServiceAuth             *microservice.ServiceAuthenticator
-	ServiceBroker           *microservice.EventBroker
-	Saga                    *microservice.SagaOrchestrator
-	PhoneRegistry           *phone.MetadataRegistry
-	PhoneProvider           *phone.MemoryTelephonyProvider
-	PhoneVerifier           *phone.VerificationService
-	Monitor                 *monitor.Monitor
-	MonitorExporter         *monitor.MemoryExporter
-	ValidatorEngine         *validation.Engine
-	SupportSingleflight     *support.Group[string, any]
-	CICD                    *cicd.Engine
-	HTTPServer              *rawhttp.Server
-	TCPServer               *rawtcp.Server
-	UDPServer               *rawudp.Server
-	WSServer                *rawws.Server
-	UnifiedServer           *rawunified.Server
-	ModelEventHub           *MultiprotocolModelEventHub
-	Payment                 *payment.Engine
-	PaymentDeterministic    *payment.DeterministicProvider
-	ProcessManager          *pm.Supervisor
-	Console                 *console.App
-	Discovery               *discovery.Registry
-	DiscoveryCache          *discovery.CachingResolver
-	DiscoveryServer         *discovery.Server
-	DiscoveryAgent          *discovery.Agent
-	Journal                 *journal.Journal
-	Reconcile               *reconcile.Engine
-	ReconcileLedger         *reconcile.FileEffectLedger
-	ReconcileRouter         *ReconcileRouter
-	Sagas                   *SagaEngine
-	Geo                     *GeoEngine
-	Workflows               *WorkflowEngine
-	Wasm                    *WasmEngine
-	Chaos                   *ChaosCoordinator
-	Raft                    *RaftCoordinator
-	HybridSearch            *HybridRAGCoordinator
-	OTLP                    *OTLPProfilerCoordinator
-	LSM                     *LSMManager
-	Streams                 *StreamManager
-	Policy                  *PolicyManager
-	Mesh                    *MeshManager
-	Graph                   *GraphManager
-	CRDT                    *CRDTManager
-	WAF                     *WAFManager
-	Deploy                  *DeployManager
-	TSDB                    *TSDBManager
-	Actors                  *ActorManager
-	VCS                     *VCSManager
-	Vault                   *VaultManager
-	OLAP                    *OLAPManager
-	ServiceMesh             *ServiceMeshManager
-	EventSourcing           *EventSourcingManager
-	Solver                  *SolverManager
-	Tensor                  *TensorManager
-	WebRTC                  *WebRTCManager
-	Ledger                  *LedgerManager
-	Analyzer                *AnalyzerManager
-	Roaring                 *RoaringManager
-	QUIC                    *QUICManager
-	Privacy                 *PrivacyManager
-	Formula                 *FormulaManager
-	PQC                     *PQCManager
-	Sketch                  *SketchManager
-	TwoPC                   *TwoPCManager
-	Wire                    *WireManager
-	Parquet                 *ParquetManager
-	STM                     *STMManager
-	ZKP                     *ZKPManager
-	Sharding                *ShardingManager
-	Erasure                 *ErasureManager
-	BFT                     *BFTManager
-	CDCDedup                *CDCDedupManager
-	Petri                   *PetriManager
-	FHE                     *FHEManager
-	Datalog                 *DatalogManager
-	Anomaly                 *AnomalyManager
-	WASI                    *WASIManager
-	MPC                     *MPCManager
-	Spatial                 *SpatialManager
-	Sim                     *SimManager
-	FMIndex                 *FMIndexManager
-	BDD                     *BDDManager
-	DSP                     *DSPManager
-	Automata                *AutomataManager
-	Gossip                  *GossipManager
-	PGM                     *PGMManager
-	Opt                     *OptManager
-	Wavelet                 *WaveletManager
-	ORAM                    *ORAMManager
-	TDA                     *TDAManager
-	Mechanism               *MechanismManager
-	Entropy                 *EntropyManager
-	Pareto                  *ParetoManager
-	CAS                     *CASManager
-	Quantum                 *QuantumManager
-	SessionType             *SessionTypeManager
-	Causal                  *CausalManager
-	AbsInterp               *AbsInterpManager
-	ODE                     *ODEManager
-	NetCalc                 *NetCalcManager
-	Succinct                *SuccinctManager
-	OT                      *OTManager
-	Fountain                *FountainManager
-	EGraph                  *EGraphManager
-	DKG                     *DKGManager
-	ProcessMine             *ProcessMineManager
-	SDE                     *SDEManager
-	GameTheory              *GameTheoryManager
-	CSA                     *CSAManager
-	Control                 *ControlManager
-	IPA                     *IPAManager
-	Spectral                *SpectralManager
-	MTL                     *MTLManager
-	InfoGeo                 *InfoGeoManager
-	VASS                    *VASSManager
-	ReedSolomon             *ReedSolomonManager
-	OrderBook               *OrderBookManager
-	Lattice                 *LatticeManager
-	Provenance              *ProvenanceManager
-	Queueing                *QueueingManager
-	Delaunay                *DelaunayManager
-	FCA                     *FCAManager
-	EVT                     *EVTManager
-	Tucker                  *TuckerManager
-	TimedAuto               *TimedAutoManager
-	GP                      *GPManager
-	Matroid                 *MatroidManager
-	Ukkonen                 *UkkonenManager
-	Shapley                 *ShapleyManager
-	Copula                  *CopulaManager
-	Treewidth               *TreewidthManager
-	Matching                *MatchingManager
-	Tropical                *TropicalManager
-	Ergodic                 *ErgodicManager
-	Chordal                 *ChordalManager
-	KalmanSmooth            *KalmanSmoothManager
-	Kolmogorov              *KolmogorovManager
-	LBM                     *LBMManager
-	Tutte                   *TutteManager
-	ParticleFilter          *ParticleFilterManager
-	Aho                     *AhoManager
-	FEM                     *FEMManager
-	Auction                 *AuctionManager
-	Changepoint             *ChangepointManager
-	Hypergraph              *HypergraphManager
-	Grobner                 *GrobnerManager
-	Belief                  *BeliefManager
-	MinCostFlow             *MinCostFlowManager
-	WaveEq                  *WaveEqManager
-	CDCL                    *CDCLManager
-	BaumWelch               *BaumWelchManager
-	Multigrid               *MultigridManager
-	Lyapunov                *LyapunovManager
-	PushRelabel             *PushRelabelManager
-	ICA                     *ICAManager
-	Earley                  *EarleyManager
-	FVM                     *FVMManager
-	Christofides            *ChristofidesManager
-	Nystrom                 *NystromManager
-	Kripke                  *KripkeManager
-	BEM                     *BEMManager
-	GomoryHu                *GomoryHuManager
-	CCA                     *CCAManager
-	CYK                     *CYKManager
-	SPH                     *SPHManager
-	StoerWagner             *StoerWagnerManager
-	NMF                     *NMFManager
-	LR1                     *LR1Manager
-	Eikonal                 *EikonalManager
-	Hopcroft                *HopcroftManager
-	ADMM                    *ADMMManager
-	Dominator               *DominatorManager
-	Vortex                  *VortexManager
-	Angluin                 *AngluinManager
-	Sinkhorn                *SinkhornManager
-	Pegger                  *PeggerManager
-	DMD                     *DMDManager
-	Karger                  *KargerManager
-	RPCA                    *RPCAManager
-	Glushkov                *GlushkovManager
-	RK45                    *RK45Manager
-	Blossom                 *BlossomManager
-	FrankWolfe              *FrankWolfeManager
-	BWT                     *BWTManager
-	Symplectic              *SymplecticManager
-	Tarjan                  *TarjanManager
-	LBFGS                   *LBFGSManager
-	LZ77                    *LZ77Manager
-	Chebyshev               *ChebyshevManager
-	Dinic                   *DinicManager
-	Lanczos                 *LanczosManager
-	KnuthBendix             *KnuthBendixManager
-	WENO                    *WENOManager
-	Johnson                 *JohnsonManager
-	Arnoldi                 *ArnoldiManager
-	ArithCode               *ArithCodeManager
-	BDF                     *BDFManager
-	Voronoi                 *VoronoiManager
-	Riccati                 *RiccatiManager
-	ChowLiu                 *ChowLiuManager
-	MCTS                    *MCTSManager
-	Nexos                   *nexosjs.Server
-	IAM                     *IAMManager
-	Compliance              *ComplianceManager
-	SBOM                    *SBOMManager
-	Disruptor               *DisruptorManager
-	SchemaReg               *SchemaRegManager
-	GeoDB                   *GeoDBManager
-	ChuLiu                  *ChuLiuManager
-	Mehrotra                *MehrotraManager
-	Buchi                   *BuchiManager
-	LDPC                    *LDPCManager
-	Suurballe               *SuurballeManager
-	BiCGSTAB                *BiCGSTABManager
-	MyersDiff               *MyersDiffManager
-	Radau                   *RadauManager
-	HopcroftKarp            *HopcroftKarpManager
-	FISTA                   *FISTAManager
-	SAIS                    *SAISManager
-	Rosenbrock              *RosenbrockManager
-	Yen                     *YenManager
-	CMAES                   *CMAESManager
-	Manacher                *ManacherManager
-	DIRK                    *DIRKManager
-	NetworkSimplex          *NetworkSimplexManager
-	TrustRegion             *TrustRegionManager
-	Lyndon                  *LyndonManager
-	IMEX                    *IMEXManager
-	VF2                     *VF2Manager
-	Pade                    *PadeManager
-	PDR                     *PDRManager
-	Polar                   *PolarManager
-	DLX                     *DLXManager
-	Broyden                 *BroydenManager
-	SMT                     *SMTManager
-	EpistemicAI             *EpistemicAIManager
-	QuantRisk               *QuantRiskManager
-	SciComp                 *SciCompManager
-	NTT                     *NTTManager
-	Gomory                  *GomoryManager
-	SQP                     *SQPManager
-	Bitap                   *BitapManager
-	RKC                     *RKCManager
-	Benders                 *BendersManager
-	LOBPCG                  *LOBPCGManager
-	RePair                  *RePairManager
-	ETDRK4                  *ETDRK4Manager
-	Planarity               *PlanarityManager
-	SDP                     *SDPManager
-	FST                     *FSTManager
-	DG                      *DGManager
-	SQLite                  *SQLiteManager
-	MCP                     *MCPManager
-	LSP                     *LSPManager
-	BronKerbosch            *BronKerboschManager
-	PDHG                    *PDHGManager
-	BCH                     *BCHManager
-	FMM                     *FMMManager
-	Sylvester               *SylvesterManager
-	Gentzen                 *GentzenManager
-	GaussQuad               *GaussQuadManager
-	Parareal                *PararealManager
+	DotEnv                     *dotenv.Environment
+	DotEnvApplied              *dotenv.AppliedChanges
+	Config                     *config.Config
+	DataDir                    string
+	ViewsDir                   string
+	FrontendDir                string
+	Logger                     *observe.Logger
+	Metrics                    *observe.MetricsRegistry
+	Health                     *observe.HealthChecker
+	Inspector                  *observe.InspectorHub
+	Hasher                     *security.PasswordHasher
+	Passwords                  *hash.PasswordManager
+	KeyHierarchy               *hash.KeyHierarchy
+	WebhookSigner              *hash.WebhookSigner
+	TokenSigner                *security.TokenSigner
+	JWT                        *security.JWTManager
+	JWTService                 *jwt.Manager
+	JWTKeyRing                 *jwt.KeyRing
+	JWTRevocations             *jwt.MemoryRevocationList
+	JWTReuseDetector           *jwt.RefreshReuseDetector
+	AESCipher                  *security.AESCipher
+	TOTP                       *security.TOTPManager
+	CSRF                       *security.CSRFProtector
+	RateLimiter                *security.RateLimiter
+	Gate                       *security.Gate
+	SecurityAuditor            *security.SecurityAuditor
+	TokenBucketLimiter         *security.TokenBucketLimiter
+	ConcurrencyLimiter         *security.ConcurrencyLimiter
+	SecurityPolicyEngine       *security.PolicyEngine
+	SecurityNonceStore         *security.NonceStore
+	SecurityWebhookSigner      *security.WebhookSigner
+	SecurityWebhookVerifier    *security.WebhookVerifier
+	SignedRequestAuth          *security.SignedRequestAuth
+	SSRFSafeClient             *http.Client
+	Access                     *access.Engine
+	AccessStore                access.Store
+	AccessFileStore            *access.FileStore
+	AccessGuard                *access.OperationGuard
+	ReBAC                      *ReBACEngine
+	Faker                      *faker.Faker
+	Auth                       *auth.Authenticator
+	AuthGate                   *auth.Gate
+	AuthBridge                 auth.SessionBridge
+	AuthInbox                  *auth.MemoryChallengeInbox
+	Sessions                   *session.Manager
+	Router                     *router.Router
+	MessageDispatcher          *router.Dispatcher[map[string]any]
+	CommandDispatcher          *router.Dispatcher[map[string]any]
+	DB                         *store.DB
+	Migrator                   *store.Migrator
+	Seeders                    *store.SeederRunner
+	SQL                        *rawsql.DB
+	SQLMigrator                *rawsql.Migrator
+	MongoClient                *rawmongo.Client
+	MongoDB                    *rawmongo.Database
+	MongoMigrator              *rawmongo.Migrator
+	Cache                      *cache.Cache
+	Redis                      *cache.RedisEngine
+	RedisPool                  *redis.Client
+	Assets                     *view.AssetManager
+	AssetServer                *rawassets.Server
+	AssetResolver              *rawassets.Resolver
+	VirtualAssets              *rawassets.DynamicSource
+	CSSBundle                  *css.Bundle
+	CSSHandler                 *css.Handler
+	ThemeRegistry              *css.ThemeRegistry
+	Themes                     *core.ThemeCoordinator
+	Colors                     *colors.Renderer
+	Highlighter                *highlight.Highlighter
+	HighlightOptions           *highlight.Options
+	EditorServer               *editor.Server
+	EditorStore                editor.DocumentStore
+	EditorRegistry             *editor.ExtensionRegistry
+	AI                         *ai.Client
+	AIBudget                   *ai.BudgetTracker
+	Agents                     *AgentWorkflowEngine
+	Search                     *search.Engine
+	I18n                       *i18n.Catalog
+	Features                   *feature.Engine
+	Vectors                    *vector.Index
+	PDFOptions                 pdf.Options
+	ImageProcessor             *rawimage.Processor
+	GraphQL                    *GraphQLEngine
+	Cluster                    *ClusterMesh
+	Telemetry                  *telemetry.Tracer
+	Crypto                     *crypto.KeyRing
+	Analytics                  *analytics.Engine
+	Outbox                     *CDCOutboxEngine
+	MIMERegistry               *rawmime.Registry
+	Views                      *view.Engine
+	SDSPA                      *sdspa.Engine
+	Queue                      *queue.Queue
+	Scheduler                  *scheduler.Scheduler
+	Events                     *event.Bus
+	CEP                        *CEPEngine
+	EventFabricSecret          []byte
+	EventFabricSeen            *event.SeenEventWindow
+	Realtime                   *realtime.Broker
+	Presence                   *realtime.PresenceHub
+	Live                       *realtime.LiveHub
+	LiveEngine                 *live.Engine
+	LiveStore                  *MVCLiveStore
+	Mailer                     *mail.SMTPClient
+	MailTemplates              *mail.TemplateRegistry
+	MailQueue                  *mail.MailQueue
+	MailCapture                *mail.MemoryTransport
+	Notifications              *notify.Dispatcher
+	Notifier                   *notify.Dispatcher
+	NotificationPreferences    *notify.MemoryPreferenceStore
+	NotificationOutbox         *notify.MemoryOutboxStore
+	Push                       *push.Sender
+	PushKeyRing                *push.VAPIDKeyRing
+	PushSubscriptions          *MVCSubscriptionRegistry
+	Storage                    *storage.Storage
+	ServiceRegistry            *microservice.InMemoryRegistry
+	ServiceClient              *microservice.Client
+	ServiceAuth                *microservice.ServiceAuthenticator
+	ServiceBroker              *microservice.EventBroker
+	Saga                       *microservice.SagaOrchestrator
+	PhoneRegistry              *phone.MetadataRegistry
+	PhoneProvider              *phone.MemoryTelephonyProvider
+	PhoneVerifier              *phone.VerificationService
+	Monitor                    *monitor.Monitor
+	MonitorExporter            *monitor.MemoryExporter
+	ValidatorEngine            *validation.Engine
+	SupportSingleflight        *support.Group[string, any]
+	CICD                       *cicd.Engine
+	HTTPServer                 *rawhttp.Server
+	TCPServer                  *rawtcp.Server
+	UDPServer                  *rawudp.Server
+	WSServer                   *rawws.Server
+	UnifiedServer              *rawunified.Server
+	ModelEventHub              *MultiprotocolModelEventHub
+	Payment                    *payment.Engine
+	PaymentDeterministic       *payment.DeterministicProvider
+	ProcessManager             *pm.Supervisor
+	Console                    *console.App
+	Discovery                  *discovery.Registry
+	DiscoveryCache             *discovery.CachingResolver
+	DiscoveryServer            *discovery.Server
+	DiscoveryAgent             *discovery.Agent
+	Journal                    *journal.Journal
+	Reconcile                  *reconcile.Engine
+	ReconcileLedger            *reconcile.FileEffectLedger
+	ReconcileRouter            *ReconcileRouter
+	Sagas                      *SagaEngine
+	Geo                        *GeoEngine
+	Workflows                  *WorkflowEngine
+	Wasm                       *WasmEngine
+	Chaos                      *ChaosCoordinator
+	Raft                       *RaftCoordinator
+	HybridSearch               *HybridRAGCoordinator
+	OTLP                       *OTLPProfilerCoordinator
+	LSM                        *LSMManager
+	Streams                    *StreamManager
+	Policy                     *PolicyManager
+	Mesh                       *MeshManager
+	Graph                      *GraphManager
+	CRDT                       *CRDTManager
+	WAF                        *WAFManager
+	Deploy                     *DeployManager
+	TSDB                       *TSDBManager
+	Actors                     *ActorManager
+	VCS                        *VCSManager
+	Vault                      *VaultManager
+	OLAP                       *OLAPManager
+	ServiceMesh                *ServiceMeshManager
+	EventSourcing              *EventSourcingManager
+	Solver                     *SolverManager
+	Tensor                     *TensorManager
+	WebRTC                     *WebRTCManager
+	Ledger                     *LedgerManager
+	Analyzer                   *AnalyzerManager
+	Roaring                    *RoaringManager
+	QUIC                       *QUICManager
+	Privacy                    *PrivacyManager
+	Formula                    *FormulaManager
+	PQC                        *PQCManager
+	Sketch                     *SketchManager
+	TwoPC                      *TwoPCManager
+	Wire                       *WireManager
+	Parquet                    *ParquetManager
+	STM                        *STMManager
+	ZKP                        *ZKPManager
+	Sharding                   *ShardingManager
+	Erasure                    *ErasureManager
+	BFT                        *BFTManager
+	CDCDedup                   *CDCDedupManager
+	Petri                      *PetriManager
+	FHE                        *FHEManager
+	Datalog                    *DatalogManager
+	Anomaly                    *AnomalyManager
+	WASI                       *WASIManager
+	MPC                        *MPCManager
+	Spatial                    *SpatialManager
+	Sim                        *SimManager
+	FMIndex                    *FMIndexManager
+	BDD                        *BDDManager
+	DSP                        *DSPManager
+	Automata                   *AutomataManager
+	Gossip                     *GossipManager
+	PGM                        *PGMManager
+	Opt                        *OptManager
+	Wavelet                    *WaveletManager
+	ORAM                       *ORAMManager
+	TDA                        *TDAManager
+	Mechanism                  *MechanismManager
+	Entropy                    *EntropyManager
+	Pareto                     *ParetoManager
+	CAS                        *CASManager
+	Quantum                    *QuantumManager
+	SessionType                *SessionTypeManager
+	Causal                     *CausalManager
+	AbsInterp                  *AbsInterpManager
+	ODE                        *ODEManager
+	NetCalc                    *NetCalcManager
+	Succinct                   *SuccinctManager
+	OT                         *OTManager
+	Fountain                   *FountainManager
+	EGraph                     *EGraphManager
+	DKG                        *DKGManager
+	ProcessMine                *ProcessMineManager
+	SDE                        *SDEManager
+	GameTheory                 *GameTheoryManager
+	CSA                        *CSAManager
+	Control                    *ControlManager
+	IPA                        *IPAManager
+	Spectral                   *SpectralManager
+	MTL                        *MTLManager
+	InfoGeo                    *InfoGeoManager
+	VASS                       *VASSManager
+	ReedSolomon                *ReedSolomonManager
+	OrderBook                  *OrderBookManager
+	Lattice                    *LatticeManager
+	Provenance                 *ProvenanceManager
+	Queueing                   *QueueingManager
+	Delaunay                   *DelaunayManager
+	FCA                        *FCAManager
+	EVT                        *EVTManager
+	Tucker                     *TuckerManager
+	TimedAuto                  *TimedAutoManager
+	GP                         *GPManager
+	Matroid                    *MatroidManager
+	Ukkonen                    *UkkonenManager
+	Shapley                    *ShapleyManager
+	Copula                     *CopulaManager
+	Treewidth                  *TreewidthManager
+	Matching                   *MatchingManager
+	Tropical                   *TropicalManager
+	Ergodic                    *ErgodicManager
+	Chordal                    *ChordalManager
+	KalmanSmooth               *KalmanSmoothManager
+	Kolmogorov                 *KolmogorovManager
+	LBM                        *LBMManager
+	Tutte                      *TutteManager
+	ParticleFilter             *ParticleFilterManager
+	Aho                        *AhoManager
+	FEM                        *FEMManager
+	Auction                    *AuctionManager
+	Changepoint                *ChangepointManager
+	Hypergraph                 *HypergraphManager
+	Grobner                    *GrobnerManager
+	Belief                     *BeliefManager
+	MinCostFlow                *MinCostFlowManager
+	WaveEq                     *WaveEqManager
+	CDCL                       *CDCLManager
+	BaumWelch                  *BaumWelchManager
+	Multigrid                  *MultigridManager
+	Lyapunov                   *LyapunovManager
+	PushRelabel                *PushRelabelManager
+	ICA                        *ICAManager
+	Earley                     *EarleyManager
+	FVM                        *FVMManager
+	Christofides               *ChristofidesManager
+	Nystrom                    *NystromManager
+	Kripke                     *KripkeManager
+	BEM                        *BEMManager
+	GomoryHu                   *GomoryHuManager
+	CCA                        *CCAManager
+	CYK                        *CYKManager
+	SPH                        *SPHManager
+	StoerWagner                *StoerWagnerManager
+	NMF                        *NMFManager
+	LR1                        *LR1Manager
+	Eikonal                    *EikonalManager
+	Hopcroft                   *HopcroftManager
+	ADMM                       *ADMMManager
+	Dominator                  *DominatorManager
+	Vortex                     *VortexManager
+	Angluin                    *AngluinManager
+	Sinkhorn                   *SinkhornManager
+	Pegger                     *PeggerManager
+	DMD                        *DMDManager
+	Karger                     *KargerManager
+	RPCA                       *RPCAManager
+	Glushkov                   *GlushkovManager
+	RK45                       *RK45Manager
+	Blossom                    *BlossomManager
+	FrankWolfe                 *FrankWolfeManager
+	BWT                        *BWTManager
+	Symplectic                 *SymplecticManager
+	Tarjan                     *TarjanManager
+	LBFGS                      *LBFGSManager
+	LZ77                       *LZ77Manager
+	Chebyshev                  *ChebyshevManager
+	Dinic                      *DinicManager
+	Lanczos                    *LanczosManager
+	KnuthBendix                *KnuthBendixManager
+	WENO                       *WENOManager
+	Johnson                    *JohnsonManager
+	Arnoldi                    *ArnoldiManager
+	ArithCode                  *ArithCodeManager
+	BDF                        *BDFManager
+	Voronoi                    *VoronoiManager
+	Riccati                    *RiccatiManager
+	ChowLiu                    *ChowLiuManager
+	MCTS                       *MCTSManager
+	Nexos                      *nexosjs.Server
+	IAM                        *IAMManager
+	Compliance                 *ComplianceManager
+	SBOM                       *SBOMManager
+	Disruptor                  *DisruptorManager
+	SchemaReg                  *SchemaRegManager
+	GeoDB                      *GeoDBManager
+	ChuLiu                     *ChuLiuManager
+	Mehrotra                   *MehrotraManager
+	Buchi                      *BuchiManager
+	LDPC                       *LDPCManager
+	Suurballe                  *SuurballeManager
+	BiCGSTAB                   *BiCGSTABManager
+	MyersDiff                  *MyersDiffManager
+	Radau                      *RadauManager
+	HopcroftKarp               *HopcroftKarpManager
+	FISTA                      *FISTAManager
+	SAIS                       *SAISManager
+	Rosenbrock                 *RosenbrockManager
+	Yen                        *YenManager
+	CMAES                      *CMAESManager
+	Manacher                   *ManacherManager
+	DIRK                       *DIRKManager
+	NetworkSimplex             *NetworkSimplexManager
+	TrustRegion                *TrustRegionManager
+	Lyndon                     *LyndonManager
+	IMEX                       *IMEXManager
+	VF2                        *VF2Manager
+	Pade                       *PadeManager
+	PDR                        *PDRManager
+	Polar                      *PolarManager
+	DLX                        *DLXManager
+	Broyden                    *BroydenManager
+	SMT                        *SMTManager
+	EpistemicAI                *EpistemicAIManager
+	QuantRisk                  *QuantRiskManager
+	SciComp                    *SciCompManager
+	NTT                        *NTTManager
+	Gomory                     *GomoryManager
+	SQP                        *SQPManager
+	Bitap                      *BitapManager
+	RKC                        *RKCManager
+	Benders                    *BendersManager
+	LOBPCG                     *LOBPCGManager
+	RePair                     *RePairManager
+	ETDRK4                     *ETDRK4Manager
+	Planarity                  *PlanarityManager
+	SDP                        *SDPManager
+	FST                        *FSTManager
+	DG                         *DGManager
+	SQLite                     *SQLiteManager
+	MCP                        *MCPManager
+	LSP                        *LSPManager
+	BronKerbosch               *BronKerboschManager
+	PDHG                       *PDHGManager
+	BCH                        *BCHManager
+	FMM                        *FMMManager
+	Sylvester                  *SylvesterManager
+	Gentzen                    *GentzenManager
+	GaussQuad                  *GaussQuadManager
+	Parareal                   *PararealManager
 	Concurrency                *concurrency.Executor
 	ConcurrencyBudget          *concurrency.Budget
 	Resilience                 *resilience.Pipeline
@@ -764,64 +782,72 @@ type App struct {
 	ResilienceKeyedBreakers    *resilience.KeyedCircuitBreakers
 	ResilienceKeyedBulkheads   *resilience.KeyedBulkheads
 	StructuredLogger           *rawlogger.Logger
-	LogLevel                *rawlogger.DynamicLevel
-	RotatingLogPath         string
-	RPCServer               *rpc.Server
-	RPCClient               *rpc.Client
-	RPCEpochFence           *rpc.FileEpochFenceStore
-	Proxy                   *proxy.Proxy
-	PWA                     *pwa.Engine
-	OAuth2Server            *auth.OAuth2Server
-	GNAP                    *auth.GNAPServer
-	PQHybridPubKey          *auth.X25519MLKEM768PublicKey
-	PQHybridPrivKey         *auth.X25519MLKEM768PrivateKey
-	SCIM                    *auth.SCIMServer
-	SSF                     *auth.SSFStreamServer
-	AdminResources          *AdminResourceRegistry
-	AdminPanel              *rawadmin.Panel
-	MailSuppressions        *mail.SuppressionList
-	NotificationInbox       notify.InboxStore
-	HybridOutbox            *HybridOutboxManager
-	CPUBudget               *rawunified.CPUExecutionBudget
-	subprocessPoolsMu       sync.Mutex
-	subprocessPools         []*rawunified.SubprocessExecutionPool
-	adaptiveLimitersMu      sync.RWMutex
-	adaptiveLimiters        map[string]*rawunified.AdaptiveConcurrencyLimiter
-	hitlessCoordsMu         sync.RWMutex
-	hitlessCoords           map[string]*rawunified.HitlessHandoffCoordinator
-	drainControllersMu      sync.RWMutex
-	drainControllers        map[string]*rawunified.DrainController
-	fairQueueSchedulersMu   sync.RWMutex
-	fairQueueSchedulers     map[string]*rawunified.TenantFairQueueScheduler
-	deadlineControllersMu   sync.RWMutex
-	deadlineControllers     map[string]*rawunified.DeadlineBudgetController
-	codelControllersMu      sync.RWMutex
-	codelControllers        map[string]*rawunified.CoDelLifoAdmissionController
-	costLimitersMu          sync.RWMutex
-	costLimiters            map[string]*rawunified.CostWeightedTokenLimiter
-	oauthCredSigKey         *ecdsa.PrivateKey
-	httpSigNonceCache       *auth.HTTPSignatureNonceCache
-	eventMetricLimiter      *event.TopicMetricsLimiter
-	logWriter               io.Writer
+	LogLevel                   *rawlogger.DynamicLevel
+	RotatingLogPath            string
+	RPCServer                  *rpc.Server
+	RPCClient                  *rpc.Client
+	RPCEpochFence              *rpc.FileEpochFenceStore
+	Proxy                      *proxy.Proxy
+	PWA                        *pwa.Engine
+	OAuth2Server               *auth.OAuth2Server
+	GNAP                       *auth.GNAPServer
+	PQHybridPubKey             *auth.X25519MLKEM768PublicKey
+	PQHybridPrivKey            *auth.X25519MLKEM768PrivateKey
+	SCIM                       *auth.SCIMServer
+	SSF                        *auth.SSFStreamServer
+	AdminResources             *AdminResourceRegistry
+	AdminPanel                 *rawadmin.Panel
+	AdminThemeBridge           *admin.UnifiedThemeBridge
+	MailSuppressions           *mail.SuppressionList
+	NotificationInbox          notify.InboxStore
+	HybridOutbox               *HybridOutboxManager
+	CPUBudget                  *rawunified.CPUExecutionBudget
+	subprocessPoolsMu          sync.Mutex
+	subprocessPools            []*rawunified.SubprocessExecutionPool
+	adaptiveLimitersMu         sync.RWMutex
+	adaptiveLimiters           map[string]*rawunified.AdaptiveConcurrencyLimiter
+	hitlessCoordsMu            sync.RWMutex
+	hitlessCoords              map[string]*rawunified.HitlessHandoffCoordinator
+	drainControllersMu         sync.RWMutex
+	drainControllers           map[string]*rawunified.DrainController
+	fairQueueSchedulersMu      sync.RWMutex
+	fairQueueSchedulers        map[string]*rawunified.TenantFairQueueScheduler
+	deadlineControllersMu      sync.RWMutex
+	deadlineControllers        map[string]*rawunified.DeadlineBudgetController
+	codelControllersMu         sync.RWMutex
+	codelControllers           map[string]*rawunified.CoDelLifoAdmissionController
+	costLimitersMu             sync.RWMutex
+	costLimiters               map[string]*rawunified.CostWeightedTokenLimiter
+	oauthCredSigKey            *ecdsa.PrivateKey
+	httpSigNonceCache          *auth.HTTPSignatureNonceCache
+	eventMetricLimiter         *event.TopicMetricsLimiter
+	logWriter                  io.Writer
 
-	localServicesMu   sync.RWMutex
-	localServices     map[string]*microservice.Service
-	principalResolver PrincipalResolver
-	operationsMu      sync.RWMutex
-	operations        map[string]OperationFunc
+	localServicesMu           sync.RWMutex
+	localServices             map[string]*microservice.Service
+	principalResolver         PrincipalResolver
+	operationsMu              sync.RWMutex
+	operations                map[string]OperationFunc
+	operationSpanNames        map[string]string
+	wsSessionsMu              sync.RWMutex
+	wsSessions                map[string]trackedWSSession
+	builtInProtectedRoutes    map[string]map[string]bool
+	builtInInspectorEventSubs atomic.Int64
+	cachedNodeID              string
+	eventsPublishedCounter    *observe.Counter
+	opCompletedEventCounter   *observe.Counter
+	eventByNameCountersMu     sync.Mutex
+	eventByNameCounters       atomic.Pointer[map[string]*observe.Counter]
 
-	wsSessionsMu           sync.RWMutex
-	wsSessions             map[string]trackedWSSession
-	builtInProtectedRoutes map[string]bool
+	broadcastMu          sync.RWMutex
+	broadcastPatterns    []string
+	hasBroadcastPatterns atomic.Bool
 
-	broadcastMu       sync.RWMutex
-	broadcastPatterns []string
-
-	redisPoolActive      bool
-	enableRedisCacheTier bool
-	cacheFileBackend     *cache.FileBackend
-	mongoActive          bool
-	mongoMigrationsCount int
+	redisPoolActive        bool
+	enableRedisCacheTier   bool
+	cacheFileBackend       *cache.FileBackend
+	mongoActive            bool
+	mongoMigrationsCount   int
 	disableAutoVaultUnseal bool
 
 	lifecycleMu     sync.Mutex
@@ -1242,6 +1268,7 @@ func New(opts Options) (*App, error) {
 			prevSessKeys = append(prevSessKeys, pk)
 		}
 	}
+	sessionEventsCounter := metrics.Counter("rawgo_session_events_total")
 	sessMgr, err := session.NewManager(session.Options{
 		Store:            sessStore,
 		Secret:           sessKey,
@@ -1253,7 +1280,7 @@ func New(opts Options) (*App, error) {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			metrics.Counter("rawgo_session_events_total").Inc()
+			sessionEventsCounter.Inc()
 			meta := map[string]any{
 				"kind":              string(evt.Kind),
 				"session_id_prefix": evt.SessionIDPrefix,
@@ -1474,21 +1501,36 @@ func New(opts Options) (*App, error) {
 		health.Register("redis_pool", redisPool.HealthCheck)
 	}
 
-	// Queue & Scheduler primitives
-	jobQueue, err := queue.New(queue.Options{
+	// Queue & Scheduler primitives (local WAL by default, or distributed SQL/Redis broker & fenced lease coordinator)
+	qOpts := queue.Options{
 		StoragePath:       filepath.Join(dataDir, "queue", "jobs.json"),
 		MaxPending:        500,
 		DefaultMaxRetries: 3,
 		RetryBackoff:      25 * time.Millisecond,
 		PollInterval:      20 * time.Millisecond,
-	})
+	}
+	if opts.QueueBroker != nil {
+		qOpts.Broker = opts.QueueBroker
+		qOpts.StoragePath = ""
+	} else if opts.EnableRedisQueueBroker && redisPoolActive {
+		qOpts.Broker = NewRedisQueueBroker(redisPool, "rawgo:queue:")
+		qOpts.StoragePath = ""
+	}
+	jobQueue, err := queue.New(qOpts)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+	var schedLeaseCoord scheduler.LeaseCoordinator
+	if opts.SchedulerLeaseCoordinator != nil {
+		schedLeaseCoord = opts.SchedulerLeaseCoordinator
+	} else if opts.EnableRedisSchedulerLeases && redisPoolActive {
+		schedLeaseCoord = NewRedisSchedulerLeaseCoordinator(redisPool, cfg.String("APP_NAME", ""))
+	}
 	appScheduler, err := scheduler.New(scheduler.Options{
-		DefaultTimeZone: cfg.String("APP_TIMEZONE", "UTC"),
-		Dispatcher:      NewQueueDispatcher(jobQueue),
+		DefaultTimeZone:  cfg.String("APP_TIMEZONE", "UTC"),
+		Dispatcher:       NewQueueDispatcher(jobQueue),
+		LeaseCoordinator: schedLeaseCoord,
 	})
 	if err != nil {
 		_ = db.Close()
@@ -1586,14 +1628,16 @@ func New(opts Options) (*App, error) {
 	notifier.RegisterChannel(notify.NewWebhookChannel(secretBytes, 5*time.Second))
 
 	// Router & View Engine primitives
+	routerReqsCounter := metrics.Counter("rawgo_router_requests_total")
+	routerErrsCounter := metrics.Counter("rawgo_router_errors_total")
 	rt := router.New(router.Options{
 		MaxBodyBytes:           int64(maxUpload) + (1 << 20),
 		EnableMethodSpoofing:   true,
 		RecordMatchedRouteInfo: true,
 		Observer: func(ev router.RouteEvent) {
-			metrics.Counter("rawgo_router_requests_total").Inc()
+			routerReqsCounter.Inc()
 			if ev.Status >= 500 || ev.Outcome == router.OutcomePanicked {
-				metrics.Counter("rawgo_router_errors_total").Inc()
+				routerErrsCounter.Inc()
 			}
 		},
 	})
@@ -2008,67 +2052,67 @@ func New(opts Options) (*App, error) {
 	appFaker := faker.NewWithConfig(fakerCfg)
 
 	app := &App{
-		DotEnv:               loadedEnv,
-		DotEnvApplied:        appliedEnv,
-		Config:               cfg,
-		DataDir:              dataDir,
-		ViewsDir:             viewsDir,
-		Logger:               logger,
-		Metrics:              metrics,
-		Health:               health,
-		Hasher:               hasher,
-		Passwords:            passwords,
-		KeyHierarchy:         keyHierarchy,
-		WebhookSigner:        webhookSigner,
-		TokenSigner:          signer,
-		JWT:                  jwtMgr,
-		JWTService:           rawJWTService,
-		JWTKeyRing:           rawJWTKeyRing,
-		JWTRevocations:       rawJWTRevocations,
-		JWTReuseDetector:     rawJWTReuseDetector,
-		AESCipher:            aesCipher,
-		TOTP:                 totp,
-		CSRF:                 csrf,
-		RateLimiter:          limiter,
-		Gate:                 gate,
-		Access:               accessEngine,
-		AccessStore:          accessStore,
-		AccessFileStore:      accessFileStore,
-		AccessGuard:          accessGuard,
-		Faker:                appFaker,
-		Auth:                 authSvc,
-		AuthGate:             authGate,
-		AuthInbox:            authInbox,
-		Sessions:             sessMgr,
-		Router:               rt,
-		DB:                   db,
-		Seeders:              store.NewSeederRunner(db),
-		MongoClient:          mongoClient,
-		MongoDB:              mongoDB,
-		MongoMigrator:        mongoMigrator,
-		Cache:                appCache,
-		Redis:                redisEngine,
-		RedisPool:            redisPool,
-		Assets:               assets,
-		HighlightOptions:     opts.HighlightOptions,
-		Views:                views,
-		SDSPA:                sdspaEngine,
-		Queue:                jobQueue,
-		Scheduler:            appScheduler,
-		Events:               events,
-		Realtime:             rtBroker,
-		Presence:             presenceHub,
-		Live:                 liveHub,
-		LiveEngine:           liveEngine,
-		LiveStore:            liveStore,
-		Mailer:               mailer,
-		Notifications:        notifier,
-		Notifier:             notifier,
-		Storage:              fileStorage,
-		principalResolver:    opts.PrincipalResolver,
-		operations:           make(map[string]OperationFunc),
-		redisPoolActive:      redisPoolActive,
-		enableRedisCacheTier: opts.EnableRedisCacheTier,
+		DotEnv:                 loadedEnv,
+		DotEnvApplied:          appliedEnv,
+		Config:                 cfg,
+		DataDir:                dataDir,
+		ViewsDir:               viewsDir,
+		Logger:                 logger,
+		Metrics:                metrics,
+		Health:                 health,
+		Hasher:                 hasher,
+		Passwords:              passwords,
+		KeyHierarchy:           keyHierarchy,
+		WebhookSigner:          webhookSigner,
+		TokenSigner:            signer,
+		JWT:                    jwtMgr,
+		JWTService:             rawJWTService,
+		JWTKeyRing:             rawJWTKeyRing,
+		JWTRevocations:         rawJWTRevocations,
+		JWTReuseDetector:       rawJWTReuseDetector,
+		AESCipher:              aesCipher,
+		TOTP:                   totp,
+		CSRF:                   csrf,
+		RateLimiter:            limiter,
+		Gate:                   gate,
+		Access:                 accessEngine,
+		AccessStore:            accessStore,
+		AccessFileStore:        accessFileStore,
+		AccessGuard:            accessGuard,
+		Faker:                  appFaker,
+		Auth:                   authSvc,
+		AuthGate:               authGate,
+		AuthInbox:              authInbox,
+		Sessions:               sessMgr,
+		Router:                 rt,
+		DB:                     db,
+		Seeders:                store.NewSeederRunner(db),
+		MongoClient:            mongoClient,
+		MongoDB:                mongoDB,
+		MongoMigrator:          mongoMigrator,
+		Cache:                  appCache,
+		Redis:                  redisEngine,
+		RedisPool:              redisPool,
+		Assets:                 assets,
+		HighlightOptions:       opts.HighlightOptions,
+		Views:                  views,
+		SDSPA:                  sdspaEngine,
+		Queue:                  jobQueue,
+		Scheduler:              appScheduler,
+		Events:                 events,
+		Realtime:               rtBroker,
+		Presence:               presenceHub,
+		Live:                   liveHub,
+		LiveEngine:             liveEngine,
+		LiveStore:              liveStore,
+		Mailer:                 mailer,
+		Notifications:          notifier,
+		Notifier:               notifier,
+		Storage:                fileStorage,
+		principalResolver:      opts.PrincipalResolver,
+		operations:             make(map[string]OperationFunc),
+		redisPoolActive:        redisPoolActive,
+		enableRedisCacheTier:   opts.EnableRedisCacheTier,
 		cacheFileBackend:       cacheFileBackend,
 		mongoActive:            mongoActive,
 		disableAutoVaultUnseal: opts.DisableAutoVaultUnseal,
@@ -3221,7 +3265,7 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := app.configureAdminPanelIntegration(secretBytes); err != nil {
+	if err := app.configureAdminPanelIntegration(secretBytes, opts); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -3349,14 +3393,6 @@ func New(opts Options) (*App, error) {
 	if app.PWA != nil {
 		rt.Use(app.PWA.Wrap)
 	}
-	rt.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if matched, ok := router.MatchedRouteFromContext(r.Context()); ok {
-				setMatchedHTTPRouteInContext(r.Context(), matched.Pattern, matched.Name)
-			}
-			next.ServeHTTP(w, r)
-		})
-	})
 
 	// Register standard MVC middleware aliases & groups via rawgo-routes public API
 	app.configureMVCRoutingDefaults()
@@ -3391,8 +3427,18 @@ func New(opts Options) (*App, error) {
 
 	app.registerTestOperations()
 	app.sealBuiltInProtectedRoutes()
+	if app.Events != nil {
+		app.builtInInspectorEventSubs.Store(int64(app.Events.MatchingSubscriberCount("inspector.trace")))
+	}
 
 	return app, nil
+}
+
+func firstReqHeader(h http.Header, canonicalKey string) string {
+	if vals := h[canonicalKey]; len(vals) > 0 {
+		return vals[0]
+	}
+	return ""
 }
 
 func isStandardsNonSessionProtocolPath(r *http.Request) bool {
@@ -3403,7 +3449,7 @@ func isStandardsNonSessionProtocolPath(r *http.Request) bool {
 		return true
 	}
 	// RFC 9421 HTTP Message Signatures on non-session machine-to-machine requests
-	if strings.TrimSpace(r.Header.Get("Signature")) != "" && strings.TrimSpace(r.Header.Get("Signature-Input")) != "" {
+	if strings.TrimSpace(firstReqHeader(r.Header, "Signature")) != "" && strings.TrimSpace(firstReqHeader(r.Header, "Signature-Input")) != "" {
 		return true
 	}
 	p := r.URL.Path
@@ -3458,12 +3504,17 @@ func (app *App) sealBuiltInProtectedRoutes() {
 	if app == nil || app.Router == nil {
 		return
 	}
-	protected := make(map[string]bool)
+	protected := make(map[string]map[string]bool)
 	for _, ri := range app.Router.Routes() {
 		if isPublicBuiltInRoutePattern(ri.Pattern) {
 			continue
 		}
-		protected[ri.Method+" "+ri.Pattern] = true
+		byMethod := protected[ri.Method]
+		if byMethod == nil {
+			byMethod = make(map[string]bool)
+			protected[ri.Method] = byMethod
+		}
+		byMethod[ri.Pattern] = true
 	}
 	app.builtInProtectedRoutes = protected
 }
@@ -3472,7 +3523,12 @@ func (app *App) builtInEndpointAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if app != nil && len(app.builtInProtectedRoutes) > 0 {
 			matched, ok := router.MatchedRouteFromContext(r.Context())
-			isProtected := ok && app.builtInProtectedRoutes[matched.Method+" "+matched.Pattern]
+			isProtected := false
+			if ok {
+				if byMethod := app.builtInProtectedRoutes[matched.Method]; byMethod != nil {
+					isProtected = byMethod[matched.Pattern]
+				}
+			}
 			if !isProtected && strings.HasPrefix(r.URL.Path, "/_rawgo/") && !strings.HasPrefix(r.URL.Path, "/_rawgo/admin/thumbs/") {
 				isProtected = true
 			}
@@ -3522,18 +3578,39 @@ func resolveFrontendDir(explicit string) string {
 	return ""
 }
 
+var liveEnvRngPool = sync.Pool{
+	New: func() any {
+		var seed [32]byte
+		_, _ = rand.Read(seed[:])
+		return mathrand.NewChaCha8(seed)
+	},
+}
+
+func newLiveEnvelopeID() string {
+	rng := liveEnvRngPool.Get().(*mathrand.ChaCha8)
+	v := rng.Uint64()
+	liveEnvRngPool.Put(rng)
+	const hexDigits = "0123456789abcdef"
+	var out [21]byte
+	copy(out[:5], "live_")
+	for i := 0; i < 8; i++ {
+		b := byte(v >> (56 - i*8))
+		out[5+i*2] = hexDigits[b>>4]
+		out[5+i*2+1] = hexDigits[b&0x0f]
+	}
+	return string(out[:])
+}
+
 // PublishLiveEnvelope publishes a @rawgo/reactive LiveProtocol v2 envelope to topic over the SSE broker,
 // propagating the active W3C TraceID if present in ctx.
 func (app *App) PublishLiveEnvelope(ctx context.Context, topic, eventType, componentID string, payload any) (int, error) {
-	var idBytes [8]byte
-	_, _ = rand.Read(idBytes[:])
 	var traceID string
 	if tc, ok := observe.TraceContextFromContext(ctx); ok {
 		traceID = tc.TraceID
 	}
 	env := LiveEnvelope{
 		Version:     2,
-		ID:          "live_" + hex.EncodeToString(idBytes[:]),
+		ID:          newLiveEnvelopeID(),
 		Type:        eventType,
 		ComponentID: componentID,
 		Timestamp:   time.Now().UTC().UnixMilli(),
@@ -3575,16 +3652,34 @@ func (app *App) IsStopped() bool {
 
 type verifiedRequestTokenKey struct{}
 
+var boxedTrueTokenFlag any = true
+
+type mvcVerifiedTokenCtx struct {
+	context.Context
+	principal security.Principal
+}
+
+func (c *mvcVerifiedTokenCtx) Value(key any) any {
+	if key == (verifiedRequestTokenKey{}) {
+		return boxedTrueTokenFlag
+	}
+	return c.Context.Value(key)
+}
+
 func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origCtx := r.Context()
+		ctx := origCtx
+
 		var userID string
 		var authPrincipal *auth.Principal
 		var tokenScopes string
 		var bearerTenant string
+		var hasVerifiedReqToken bool
 
-		if sess := session.FromContext(r.Context()); sess != nil {
+		if sess := session.FromContext(ctx); sess != nil {
 			cand := sess.UserID()
-			if app.isSessionAccountActive(r.Context(), sess, cand) {
+			if app.isSessionAccountActive(ctx, sess, cand) {
 				userID = cand
 			}
 		}
@@ -3592,54 +3687,55 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 			if bp, err := app.AuthBridge.LoadPrincipal(r); err == nil && bp != nil {
 				authPrincipal = bp
 				userID = bp.AccountID
-				r = r.WithContext(auth.WithPrincipal(r.Context(), bp))
+				ctx = auth.WithPrincipal(ctx, bp)
 			}
 		}
 		if userID == "" {
-			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+			authHeader := strings.TrimSpace(firstReqHeader(r.Header, "Authorization"))
 			if len(authHeader) >= 7 && strings.EqualFold(authHeader[:7], "Bearer ") {
 				tok := strings.TrimSpace(authHeader[7:])
 				if strings.HasPrefix(tok, "rgo_live_") && app.Auth != nil {
-					if patP, _, err := app.Auth.VerifyAPIKey(r.Context(), tok); err == nil && patP != nil {
+					if patP, _, err := app.Auth.VerifyAPIKey(ctx, tok); err == nil && patP != nil {
 						authPrincipal = patP
 						userID = patP.AccountID
 						tokenScopes = strings.Join(patP.Scopes, " ")
 						bearerTenant = strings.TrimSpace(patP.TenantID)
-						r = r.WithContext(auth.WithPrincipal(r.Context(), patP))
+						ctx = auth.WithPrincipal(ctx, patP)
 						app.Metrics.Counter("rawgo_sanctum_pat_verified_total").Inc()
 					}
-				} else if app.OAuth2Server != nil {
-					if oaP, claims, err := app.OAuth2Server.VerifyAccessTokenPrincipal(r.Context(), tok, "", "", nil); err == nil && claims != nil && (claims.Confirmation == nil || claims.Confirmation.JKT == "") {
-						if oaP != nil {
-							authPrincipal = oaP
-							userID = oaP.AccountID
-							r = r.WithContext(auth.WithPrincipal(r.Context(), oaP))
-						} else {
-							userID = claims.Subject
+				} else {
+					dotCount := strings.Count(tok, ".")
+					if dotCount == 2 {
+						if app.OAuth2Server != nil {
+							if oaP, claims, err := app.OAuth2Server.VerifyAccessTokenPrincipal(ctx, tok, "", "", nil); err == nil && claims != nil && (claims.Confirmation == nil || claims.Confirmation.JKT == "") {
+								if oaP != nil {
+									authPrincipal = oaP
+									userID = oaP.AccountID
+									ctx = auth.WithPrincipal(ctx, oaP)
+								} else {
+									userID = claims.Subject
+								}
+								ctx = auth.WithAccessTokenClaims(ctx, claims)
+								tokenScopes = strings.TrimSpace(claims.Scope)
+								bearerTenant = strings.TrimSpace(claims.TenantID)
+								app.Metrics.Counter("rawgo_oauth2_token_verified_total").Inc()
+							}
 						}
-						r = r.WithContext(auth.WithAccessTokenClaims(r.Context(), claims))
-						tokenScopes = strings.TrimSpace(claims.Scope)
-						bearerTenant = strings.TrimSpace(claims.TenantID)
-						app.Metrics.Counter("rawgo_oauth2_token_verified_total").Inc()
-					}
-				}
-				if userID == "" {
-					if strings.Count(tok, ".") == 2 {
-						if app.JWTService != nil {
-							if vt, err := app.JWTService.VerifyAccessToken(r.Context(), tok); err == nil {
-								r = r.WithContext(jwt.WithVerifiedClaims(r.Context(), vt))
+						if userID == "" && app.JWTService != nil {
+							if vt, err := app.JWTService.VerifyAccessToken(ctx, tok); err == nil {
+								ctx = jwt.WithVerifiedClaims(ctx, vt)
 								userID = vt.Registered.Subject
 								app.Metrics.Counter("rawgo_jwt_verified_total").Inc()
 							}
 						}
 						if userID == "" && app.JWT != nil {
 							if jwtClaims, _, err := app.JWT.VerifyRegistered(tok); err == nil && jwtClaims.TokenUse != "refresh" {
-								r = r.WithContext(security.WithJWTClaims(r.Context(), jwtClaims))
+								ctx = security.WithJWTClaims(ctx, jwtClaims)
 								userID = jwtClaims.Subject
 							}
 						}
-					} else if !strings.HasPrefix(tok, "rgo_live_") && app.TokenSigner != nil {
-						if claims, err := app.TokenSigner.Verify(tok); err == nil {
+					} else if dotCount == 1 && app.TokenSigner != nil {
+						if claims, err := app.TokenSigner.VerifyClaims(tok); err == nil {
 							userID = claims.Subject
 						}
 					}
@@ -3647,13 +3743,13 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 			} else if len(authHeader) >= 5 && strings.EqualFold(authHeader[:5], "DPoP ") &&
 				!strings.HasPrefix(r.URL.Path, "/oauth/") && app.OAuth2Server != nil {
 				tok := strings.TrimSpace(authHeader[5:])
-				if oaP, claims, err := app.OAuth2Server.VerifyAccessTokenPrincipal(r.Context(), tok, "", "", nil); err == nil &&
+				if oaP, claims, err := app.OAuth2Server.VerifyAccessTokenPrincipal(ctx, tok, "", "", nil); err == nil &&
 					claims != nil && claims.Confirmation != nil && claims.Confirmation.JKT != "" {
 					if proof, pErr := app.OAuth2Server.VerifyRequestDPoP(r, auth.DPoPVerifyOptions{
 						ExpectedAccessToken: tok,
 						ExpectedJKT:         claims.Confirmation.JKT,
 					}); pErr == nil && proof != nil {
-						ctx := auth.WithAccessTokenClaims(r.Context(), claims)
+						ctx = auth.WithAccessTokenClaims(ctx, claims)
 						ctx = auth.WithDPoPProof(ctx, proof)
 						if oaP != nil {
 							oaP.Method = auth.MethodDPoP
@@ -3663,27 +3759,28 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 						} else {
 							userID = claims.Subject
 						}
-						r = r.WithContext(ctx)
 						tokenScopes = strings.TrimSpace(claims.Scope)
 						bearerTenant = strings.TrimSpace(claims.TenantID)
 						app.Metrics.Counter("rawgo_oauth2_dpop_verified_total").Inc()
 					}
 				}
-			} else if (r.Method == http.MethodGet || r.Method == http.MethodHead) && app.TokenSigner != nil {
+			} else if (r.Method == http.MethodGet || r.Method == http.MethodHead) && app.TokenSigner != nil && r.URL.RawQuery != "" {
 				if qTok := strings.TrimSpace(r.URL.Query().Get("access_token")); qTok != "" {
-					if claims, err := app.TokenSigner.Verify(qTok); err == nil {
+					if claims, err := app.TokenSigner.VerifyClaims(qTok); err == nil {
 						userID = claims.Subject
 					}
 				}
 			}
-			if userID != "" && ((len(authHeader) >= 7 && strings.EqualFold(authHeader[:7], "Bearer ")) || (len(authHeader) >= 5 && strings.EqualFold(authHeader[:5], "DPoP "))) {
-				r = r.WithContext(context.WithValue(r.Context(), verifiedRequestTokenKey{}, true))
+			hasVerifiedReqToken = userID != "" && ((len(authHeader) >= 7 && strings.EqualFold(authHeader[:7], "Bearer ")) || (len(authHeader) >= 5 && strings.EqualFold(authHeader[:5], "DPoP ")))
+			if hasVerifiedReqToken && !(app.principalResolver == nil && authPrincipal == nil && app.Auth == nil && bearerTenant == "" && tokenScopes == "") {
+				ctx = context.WithValue(ctx, verifiedRequestTokenKey{}, boxedTrueTokenFlag)
 			}
 		}
 
 		var resolvedSecPrincipal *security.Principal
+		var fusedBearerCtx *mvcVerifiedTokenCtx
 		if userID != "" && app.principalResolver != nil {
-			if p, err := app.principalResolver(r.Context(), userID); err == nil && p != nil {
+			if p, err := app.principalResolver(ctx, userID); err == nil && p != nil {
 				resolvedSecPrincipal = p
 			}
 		}
@@ -3705,7 +3802,7 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 			}
 		}
 		if resolvedSecPrincipal == nil && userID != "" && app.Auth != nil {
-			if acct, err := app.Auth.Store().GetAccountByID(r.Context(), userID); err == nil && acct != nil && acct.Status == auth.StatusActive {
+			if acct, err := app.Auth.Store().GetAccountByID(ctx, userID); err == nil && acct != nil && acct.Status == auth.StatusActive {
 				verified := acct.EmailVerified || !acct.EmailVerifiedAt.IsZero()
 				if authPrincipal == nil {
 					pAttrs := map[string]string{}
@@ -3723,7 +3820,7 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 						Attributes:      pAttrs,
 					}
 					authPrincipal = ap
-					r = r.WithContext(auth.WithPrincipal(r.Context(), ap))
+					ctx = auth.WithPrincipal(ctx, ap)
 				}
 				attrs := map[string]string{}
 				if acct.TenantID != "" {
@@ -3743,16 +3840,29 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 			}
 		}
 		if resolvedSecPrincipal == nil && userID != "" && app.principalResolver == nil {
-			attrs := map[string]string{}
-			if bearerTenant != "" {
-				attrs["tenant_id"] = bearerTenant
-			}
-			if tokenScopes != "" {
-				attrs["token_scopes"] = tokenScopes
-			}
-			resolvedSecPrincipal = &security.Principal{
-				ID:         userID,
-				Attributes: attrs,
+			if bearerTenant == "" && tokenScopes == "" {
+				if hasVerifiedReqToken && ctx == origCtx {
+					fusedBearerCtx = &mvcVerifiedTokenCtx{
+						Context:   ctx,
+						principal: security.Principal{ID: userID},
+					}
+					ctx = fusedBearerCtx
+					resolvedSecPrincipal = &fusedBearerCtx.principal
+				} else {
+					resolvedSecPrincipal = &security.Principal{ID: userID}
+				}
+			} else {
+				attrs := make(map[string]string, 2)
+				if bearerTenant != "" {
+					attrs["tenant_id"] = bearerTenant
+				}
+				if tokenScopes != "" {
+					attrs["token_scopes"] = tokenScopes
+				}
+				resolvedSecPrincipal = &security.Principal{
+					ID:         userID,
+					Attributes: attrs,
+				}
 			}
 		}
 		if resolvedSecPrincipal != nil {
@@ -3762,13 +3872,13 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 				}
 				resolvedSecPrincipal.Attributes["token_scopes"] = tokenScopes
 			}
-			r = r.WithContext(security.WithPrincipal(r.Context(), resolvedSecPrincipal))
+			ctx = security.WithPrincipal(ctx, resolvedSecPrincipal)
 		}
 
 		// A request header can confirm tenant selection, never confer membership.
 		// An outer middleware may bind a tenant after its own authorization check.
-		tenantID := store.CurrentTenantID(r.Context())
-		if tenantID == "" && resolvedSecPrincipal != nil {
+		tenantID := store.CurrentTenantID(ctx)
+		if tenantID == "" && resolvedSecPrincipal != nil && len(resolvedSecPrincipal.Attributes) > 0 {
 			tenantID = strings.TrimSpace(resolvedSecPrincipal.Attributes["tenant_id"])
 		}
 		if tenantID == "" && authPrincipal != nil {
@@ -3778,19 +3888,24 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 			tenantID = bearerTenant
 		}
 		if tenantID == "" && userID != "" {
-			if sess := session.FromContext(r.Context()); sess != nil {
+			if sess := session.FromContext(ctx); sess != nil {
 				tenantID = strings.TrimSpace(sess.Get("tenant_id"))
 			}
 		}
-		for _, header := range []string{"X-Tenant-ID", "X-RawGo-Tenant"} {
-			if requested := strings.TrimSpace(r.Header.Get(header)); requested != "" && requested != tenantID {
-				http.Error(w, "403 unauthorized tenant selection", http.StatusForbidden)
+		if requested := strings.TrimSpace(firstReqHeader(r.Header, "X-Tenant-Id")); requested != "" && requested != tenantID {
+			http.Error(w, "403 unauthorized tenant selection", http.StatusForbidden)
 			return
-			}
+		}
+		if requested := strings.TrimSpace(firstReqHeader(r.Header, "X-Rawgo-Tenant")); requested != "" && requested != tenantID {
+			http.Error(w, "403 unauthorized tenant selection", http.StatusForbidden)
+			return
 		}
 		if tenantID != "" {
-			r = r.WithContext(store.WithTenant(r.Context(), tenantID))
+			ctx = store.WithTenant(ctx, tenantID)
 			w.Header().Set("X-Tenant-ID", tenantID)
+		}
+		if ctx != origCtx {
+			r = r.WithContext(ctx)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -3843,9 +3958,17 @@ func (app *App) RegisterLiveComponent(name string, factory live.Factory) {
 // RegisterOperation registers a reusable business operation by name so it can be called
 // from HTTP controllers, CLI commands, and background queue jobs without duplication.
 func (app *App) RegisterOperation(name string, fn OperationFunc) {
+	clean := strings.TrimSpace(name)
 	app.operationsMu.Lock()
 	defer app.operationsMu.Unlock()
-	app.operations[strings.TrimSpace(name)] = fn
+	if app.operations == nil {
+		app.operations = make(map[string]OperationFunc)
+	}
+	if app.operationSpanNames == nil {
+		app.operationSpanNames = make(map[string]string)
+	}
+	app.operations[clean] = fn
+	app.operationSpanNames[clean] = "Operation " + clean
 }
 
 // ExecuteOperation invokes a registered business operation by name and emits
@@ -3854,18 +3977,22 @@ func (app *App) ExecuteOperation(ctx context.Context, name string, input map[str
 	opName := strings.TrimSpace(name)
 	app.operationsMu.RLock()
 	fn, ok := app.operations[opName]
+	spanName := app.operationSpanNames[opName]
 	app.operationsMu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("mvc: unknown operation %q", name)
 	}
 	var opSpan *telemetry.Span
 	if app.Telemetry != nil {
-		ctx, opSpan = app.Telemetry.Start(ctx, "Operation "+opName,
-			telemetry.WithSpanKind(telemetry.SpanKindInternal),
-			telemetry.WithTransport("internal"),
-			telemetry.WithOperation(opName),
-			telemetry.WithNodeID(app.NodeID()),
-		)
+		if spanName == "" {
+			spanName = "Operation " + opName
+		}
+		ctx, opSpan = app.Telemetry.StartWithConfig(ctx, spanName, telemetry.StartConfig{
+			Kind:      telemetry.SpanKindInternal,
+			Transport: "internal",
+			Operation: opName,
+			NodeID:    app.NodeID(),
+		})
 	}
 	start := time.Now()
 	res, err := fn(ctx, app, input)
@@ -3877,14 +4004,29 @@ func (app *App) ExecuteOperation(ctx context.Context, name string, input map[str
 		}
 		opSpan.End()
 	}
-	durMS := float64(time.Since(start).Microseconds()) / 1000.0
 	evName := "operation.completed"
+	if err != nil {
+		evName = "operation.failed"
+	}
+	if err == nil && !app.hasBroadcastPatterns.Load() && !app.Events.HasPublishObserver(evName, 1) {
+		if rErr := app.Events.RecordUnmatchedFast(ctx); rErr == nil {
+			if app.eventsPublishedCounter != nil {
+				app.eventsPublishedCounter.Inc()
+			}
+			if app.opCompletedEventCounter != nil {
+				app.opCompletedEventCounter.Inc()
+			} else {
+				app.incrementEventByNameCounter(evName)
+			}
+		}
+		return res, nil
+	}
+	durMS := float64(time.Since(start).Microseconds()) / 1000.0
 	meta := map[string]any{
 		"operation":   opName,
 		"duration_ms": durMS,
 	}
 	if err != nil {
-		evName = "operation.failed"
 		meta["error"] = err.Error()
 	}
 	_ = app.Events.Publish(ctx, event.Event{
@@ -3905,6 +4047,7 @@ func (app *App) EnableEventBroadcasting(patterns ...string) {
 	for _, p := range patterns {
 		if trimmed := strings.TrimSpace(p); trimmed != "" {
 			app.broadcastPatterns = append(app.broadcastPatterns, trimmed)
+			app.hasBroadcastPatterns.Store(true)
 		}
 	}
 }
@@ -3925,6 +4068,9 @@ func (app *App) shouldBroadcastEvent(ev event.Event) bool {
 	if ev.Broadcast {
 		return true
 	}
+	if !app.hasBroadcastPatterns.Load() {
+		return false
+	}
 	app.broadcastMu.RLock()
 	defer app.broadcastMu.RUnlock()
 	for _, pat := range app.broadcastPatterns {
@@ -3935,7 +4081,46 @@ func (app *App) shouldBroadcastEvent(ev event.Event) bool {
 	return false
 }
 
+func (app *App) incrementEventByNameCounter(normName string) {
+	if m := app.eventByNameCounters.Load(); m != nil {
+		if c, ok := (*m)[normName]; ok {
+			c.Inc()
+			return
+		}
+	}
+	c := app.Metrics.Counter(fmt.Sprintf("rawgo_events_by_name_total{event=%q}", normName))
+	app.eventByNameCountersMu.Lock()
+	cur := app.eventByNameCounters.Load()
+	curLen := 0
+	if cur != nil {
+		if existing, ok := (*cur)[normName]; ok {
+			app.eventByNameCountersMu.Unlock()
+			existing.Inc()
+			return
+		}
+		curLen = len(*cur)
+	}
+	if curLen < 4096 {
+		nextMap := make(map[string]*observe.Counter, curLen+8)
+		if cur != nil {
+			for k, v := range *cur {
+				nextMap[k] = v
+			}
+		}
+		nextMap[normName] = c
+		app.eventByNameCounters.Store(&nextMap)
+	}
+	app.eventByNameCountersMu.Unlock()
+	c.Inc()
+}
+
 func (app *App) wireEventDrivenTelemetry() {
+	app.eventsPublishedCounter = app.Metrics.Counter("rawgo_events_published_total")
+	normOpCompleted := "operation.completed"
+	if app.eventMetricLimiter != nil {
+		normOpCompleted, _ = app.eventMetricLimiter.Record("operation.completed")
+	}
+	app.opCompletedEventCounter = app.Metrics.Counter(fmt.Sprintf("rawgo_events_by_name_total{event=%q}", normOpCompleted))
 	app.Events.Use(func(next event.HandlerFunc) event.HandlerFunc {
 		return func(ctx context.Context, ev event.Event) error {
 			if tc, ok := observe.TraceContextFromContext(ctx); ok {
@@ -3950,8 +4135,8 @@ func (app *App) wireEventDrivenTelemetry() {
 			if app.eventMetricLimiter != nil {
 				normName, _ = app.eventMetricLimiter.Record(ev.Name)
 			}
-			app.Metrics.Counter("rawgo_events_published_total").Inc()
-			app.Metrics.Counter(fmt.Sprintf("rawgo_events_by_name_total{event=%q}", normName)).Inc()
+			app.eventsPublishedCounter.Inc()
+			app.incrementEventByNameCounter(normName)
 
 			err := next(ctx, ev)
 
@@ -3975,14 +4160,29 @@ func (app *App) wireEventDrivenTelemetry() {
 	})
 
 	publishPrimitiveTelemetry := func(source string, metricCounter string) func(ctx context.Context, eventName string, meta map[string]any) {
+		counter := app.Metrics.Counter(metricCounter)
+		isStore := source == "store"
 		return func(ctx context.Context, eventName string, meta map[string]any) {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			if source == "store" {
+			if isStore {
 				app.recordStoreTelemetrySpan(ctx, eventName, meta)
 			}
-			app.Metrics.Counter(metricCounter).Inc()
+			counter.Inc()
+			if !app.hasBroadcastPatterns.Load() && !app.Events.HasPublishObserver(eventName, 1) {
+				if rErr := app.Events.RecordUnmatchedFast(ctx); rErr == nil {
+					if app.eventsPublishedCounter != nil {
+						app.eventsPublishedCounter.Inc()
+					}
+					normName := eventName
+					if app.eventMetricLimiter != nil {
+						normName, _ = app.eventMetricLimiter.Record(eventName)
+					}
+					app.incrementEventByNameCounter(normName)
+				}
+				return
+			}
 			ev := app.EnrichEventEnvelopeFromContext(ctx, event.Event{
 				Name:     eventName,
 				Source:   source,
@@ -4198,6 +4398,11 @@ func (app *App) shutdownLocked(ctx context.Context) error {
 	}
 	if app.SDSPA != nil {
 		if err := app.SDSPA.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.AdminPanel != nil {
+		if err := app.AdminPanel.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}

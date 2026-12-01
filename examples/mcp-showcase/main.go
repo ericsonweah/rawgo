@@ -25,8 +25,10 @@ func runDemo() (string, string, string, error) {
 
 func runDemoWithProtocol(protocolVersion string) (string, string, string, error) {
 	srv := mcp.NewServer(mcp.ServerConfig{
-		Name:    "rawgo-commerce-mcp",
-		Version: "1.0.0",
+		Name:                    "rawgo-commerce-mcp",
+		Version:                 "1.0.0",
+		MaxBatchSize:            32,
+		MaxConcurrentBatchCalls: 8,
 	})
 
 	if err := mcp.RegisterTypedTool(srv, mcp.ToolSpec{
@@ -72,15 +74,19 @@ func runDemoWithProtocol(protocolVersion string) (string, string, string, error)
 
 	const apiToken = "mcp-showcase-secret-token"
 	handler := mcp.NewHTTPHandler(srv, mcp.HTTPConfig{
-		AllowedOrigins: []string{"https://studio.rawgo.local"},
-		Authenticator:  mcp.BearerTokenAuthenticator(apiToken, "agent-runner"),
+		AllowedOrigins:     []string{"https://studio.rawgo.local"},
+		Authenticator:      mcp.BearerTokenAuthenticator(apiToken, "agent-runner"),
+		SessionIdleTimeout: 5 * time.Minute,
 	})
 	defer handler.Close()
-	httpSrv := httptest.NewServer(handler)
-	defer httpSrv.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	stopReaper := handler.StartIdleReaper(ctx, time.Minute)
+	defer stopReaper()
+
+	httpSrv := httptest.NewServer(handler)
+	defer httpSrv.Close()
 
 	client, err := mcp.DialHTTP(ctx, httpSrv.URL, mcp.HTTPClientConfig{
 		ProtocolVersion: protocolVersion,

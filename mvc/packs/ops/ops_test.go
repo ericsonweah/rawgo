@@ -9,6 +9,7 @@ import (
 	opspack "github.com/ericsonweah/rawgo/mvc/packs/ops"
 	"github.com/ericsonweah/rawgo/primitives/config"
 	"github.com/ericsonweah/rawgo/primitives/mtl"
+	"github.com/ericsonweah/rawgo/primitives/raft"
 	"github.com/ericsonweah/rawgo/primitives/sessiontype"
 	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
@@ -171,5 +172,44 @@ func TestVerifyDeterministicWasmPluginAndRaftReadIndex(t *testing.T) {
 		rep.RaftReadIndexRounds < 1 ||
 		rep.RaftEpochValue != "ops-pack-v030-epoch" {
 		t.Fatalf("unexpected Wasm + WASI + Raft guard report: %+v", rep)
+	}
+}
+
+func TestOpsPackDurableGroupCommitRaftBatchOperation(t *testing.T) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", "OpsRaftBatchTest")
+	cfg.Set("APP_SECRET", "ops-raft-batch-secret-2026-test-key")
+	cfg.Set("DATA_DIR", t.TempDir())
+
+	pack := opspack.New()
+	app, err := core.New(core.Options{
+		Config:     cfg,
+		Extensions: []core.Extension{pack},
+	})
+	if err != nil {
+		t.Fatalf("core.New: %v", err)
+	}
+	ctx := context.Background()
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	out, err := app.ExecuteOperation(ctx, "ops.raft.propose_batch", map[string]any{
+		"ops": []raft.CommandOp{
+			{Op: "kv_put", Key: "cluster:region", Value: []byte("us-east")},
+			{Op: "kv_put", Key: "cluster:state", Value: []byte("ready")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteOperation ops.raft.propose_batch: %v", err)
+	}
+	resSlice, ok := out.([]raft.ApplyResult)
+	if !ok || len(resSlice) != 2 || !resSlice[0].Applied || !resSlice[1].Applied {
+		t.Fatalf("unexpected batch ApplyResults: %+v", out)
+	}
+	val, _, found, err := pack.RaftNode.LinearizableGet(ctx, "cluster:state")
+	if err != nil || !found || string(val) != "ready" {
+		t.Fatalf("LinearizableGet failed: val=%q found=%v err=%v", string(val), found, err)
 	}
 }

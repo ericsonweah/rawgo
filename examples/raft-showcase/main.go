@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/ericsonweah/rawgo/primitives/raft"
@@ -37,13 +40,14 @@ func runShowcase() (string, error) {
 
 	for _, id := range nodeIDs {
 		n, err := raft.OpenNode(raft.Config{
-			NodeID:           id,
-			Peers:            nodeIDs,
-			DataDir:          filepath.Join(baseDir, id),
-			WALOptions:       raft.WALOptions{SyncPolicy: raft.SyncAlways},
-			PreVote:          true,
-			LeaseReadEnabled: true,
-			LeaseDuration:    2 * time.Second,
+			NodeID:               id,
+			Peers:                nodeIDs,
+			DataDir:              filepath.Join(baseDir, id),
+			WALOptions:           raft.WALOptions{SyncPolicy: raft.SyncGroupCommit},
+			MaxProposalBatchSize: 32,
+			PreVote:              true,
+			LeaseReadEnabled:     true,
+			LeaseDuration:        2 * time.Second,
 		})
 		if err != nil {
 			closeAll()
@@ -97,6 +101,36 @@ func runShowcase() (string, error) {
 		return "", fmt.Errorf("expected deduplicated session retry, got %+v err=%v", resDup, err)
 	}
 
+	// Atomic ProposeBatch + concurrent group-commit proposals
+	batchRes, err := leader.ProposeBatch(ctx, []raft.CommandOp{
+		{Op: "kv_put", Key: "batch:1", Value: []byte("b1")},
+		{Op: "kv_put", Key: "batch:2", Value: []byte("b2")},
+	})
+	if err != nil || len(batchRes) != 2 {
+		closeAll()
+		return "", fmt.Errorf("ProposeBatch failed: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, pErr := leader.ProposeKV(ctx, fmt.Sprintf("conc:%d", i), []byte("ok"))
+			errCh <- pErr
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for pErr := range errCh {
+		if pErr != nil {
+			closeAll()
+			return "", pErr
+		}
+	}
+
 	lock, err := leader.AcquireLock(ctx, "scheduler:leader", "node-a", 15*time.Second, nil)
 	if err != nil {
 		closeAll()
@@ -112,12 +146,17 @@ func runShowcase() (string, error) {
 		return "", err
 	}
 
+	var cliOut, cliErr bytes.Buffer
+	if code := raft.RunCLI(ctx, []string{"inspect", "--dir", filepath.Join(baseDir, "node-a"), "--json"}, &cliOut, &cliErr); code != 0 || !strings.Contains(cliOut.String(), `"has_snapshot": true`) {
+		return "", fmt.Errorf("raft.RunCLI inspect failed: code=%d err=%s", code, cliErr.String())
+	}
+
 	insp, err := raft.InspectWALDir(filepath.Join(baseDir, "node-a"))
 	if err != nil || !insp.HasSnapshot {
 		return "", fmt.Errorf("expected durable WAL snapshot, got insp=%+v err=%v", insp, err)
 	}
 
-	return fmt.Sprintf("leader=%s val=%s readIdx=%d fencingToken=%d snapIdx=%d transport=tcp+hmac",
+	return fmt.Sprintf("leader=%s val=%s readIdx=%d fencingToken=%d snapIdx=%d transport=tcp+hmac+groupcommit",
 		"node-a", string(val), readIdx, lock.FencingToken, insp.SnapshotMetadata.LastIncludedIndex), nil
 }
 

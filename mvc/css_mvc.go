@@ -42,6 +42,18 @@ func (app *App) configureCSSIntegration(opts *css.BundleOptions) error {
 
 	app.CSSBundle = bundle
 	app.CSSHandler = handler
+	if opts != nil {
+		reg := css.NewThemeRegistry(opts.Profile)
+		_ = reg.SetAppOverrides(css.ThemeCustomizations{
+			SharedTokens:  opts.Theme.SharedTokens,
+			LightTokens:   opts.Theme.LightTokens,
+			DarkTokens:    opts.Theme.DarkTokens,
+			AdditionalCSS: opts.AppendCustomCSS,
+		})
+		app.ThemeRegistry = reg
+	} else {
+		app.ThemeRegistry = css.NewThemeRegistry(css.ProfileFull)
+	}
 
 	if app.Assets != nil {
 		// Register canonical rawgo-css bundles directly into the MVC AssetManager

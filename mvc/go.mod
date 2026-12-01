@@ -64,6 +64,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/blackwell v0.1.0
 	github.com/ericsonweah/rawgo/primitives/blossom v0.1.0
 	github.com/ericsonweah/rawgo/primitives/bndm v0.1.0
+	github.com/ericsonweah/rawgo/primitives/booking v0.1.0
 	github.com/ericsonweah/rawgo/primitives/booth v0.1.0
 	github.com/ericsonweah/rawgo/primitives/boruvka v0.1.0
 	github.com/ericsonweah/rawgo/primitives/borwein v0.1.0
@@ -683,6 +684,7 @@ replace (
 	github.com/ericsonweah/rawgo/primitives/blackwell => ../primitives/blackwell
 	github.com/ericsonweah/rawgo/primitives/blossom => ../primitives/blossom
 	github.com/ericsonweah/rawgo/primitives/bndm => ../primitives/bndm
+	github.com/ericsonweah/rawgo/primitives/booking => ../primitives/booking
 	github.com/ericsonweah/rawgo/primitives/booth => ../primitives/booth
 	github.com/ericsonweah/rawgo/primitives/boruvka => ../primitives/boruvka
 	github.com/ericsonweah/rawgo/primitives/borwein => ../primitives/borwein

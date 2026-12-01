@@ -21,11 +21,13 @@ import (
 // RaftCoordinator integrates primitives/raft (leader election, log replication, compacted snapshots,
 // linearizable ReadIndex/lease reads, durable CRC32C WAL, and fenced distributed locks) with store.DB, app.Cluster, and app.Workflows.
 type RaftCoordinator struct {
-	mu      sync.RWMutex
-	app     *App
-	Node    *raft.Node
-	Cluster *raft.Cluster
-	DataDir string
+	mu               sync.RWMutex
+	persistMu        sync.Mutex
+	lastCompactedIdx uint64
+	app              *App
+	Node             *raft.Node
+	Cluster          *raft.Cluster
+	DataDir          string
 }
 
 func (app *App) configureRaftIntegration(opts Options) error {
@@ -136,20 +138,24 @@ func (rc *RaftCoordinator) persistCommittedEntry(ctx context.Context, nodeID str
 		return
 	}
 	hs := node.HardState()
+	rc.persistMu.Lock()
+	defer rc.persistMu.Unlock()
 	_ = app.DB.SaveRaftHardState(ctx, store.RaftHardStateRecord{
 		NodeID:      nodeID,
 		Term:        hs.Term,
 		VotedFor:    hs.VotedFor,
 		CommitIndex: hs.CommitIndex,
 	})
-	_ = app.DB.AppendRaftLogEntry(ctx, store.RaftLogRecord{
-		NodeID:      nodeID,
-		Index:       entry.Index,
-		Term:        entry.Term,
-		EntryType:   string(entry.Type),
-		Key:         entry.Key,
-		CommandJSON: entry.Command,
-	})
+	if entry.Index > rc.lastCompactedIdx {
+		_ = app.DB.AppendRaftLogEntry(ctx, store.RaftLogRecord{
+			NodeID:      nodeID,
+			Index:       entry.Index,
+			Term:        entry.Term,
+			EntryType:   string(entry.Type),
+			Key:         entry.Key,
+			CommandJSON: entry.Command,
+		})
+	}
 	if res.Lock != nil {
 		_ = app.DB.SaveRaftLease(ctx, store.RaftLeaseRecord{
 			Resource:          res.Lock.Resource,
@@ -321,13 +327,32 @@ func (rc *RaftCoordinator) TakeSnapshot(ctx context.Context, trailingLogs int) (
 		return raft.Snapshot{}, err
 	}
 	if rc.app != nil && rc.app.DB != nil {
+		leaderID := leader.Status().NodeID
+		trailing := leader.LogEntries()
+		rc.persistMu.Lock()
+		if snap.Metadata.LastIncludedIndex > rc.lastCompactedIdx {
+			rc.lastCompactedIdx = snap.Metadata.LastIncludedIndex
+		}
 		_ = rc.app.DB.SaveRaftSnapshot(ctx, store.RaftSnapshotRecord{
-			NodeID:            leader.Status().NodeID,
+			NodeID:            leaderID,
 			LastIncludedIndex: snap.Metadata.LastIncludedIndex,
 			LastIncludedTerm:  snap.Metadata.LastIncludedTerm,
 			Peers:             snap.Metadata.Peers,
 			StateJSON:         snap.Data,
 		})
+		for _, entry := range trailing {
+			if entry.Index > snap.Metadata.LastIncludedIndex {
+				_ = rc.app.DB.AppendRaftLogEntry(ctx, store.RaftLogRecord{
+					NodeID:      leaderID,
+					Index:       entry.Index,
+					Term:        entry.Term,
+					EntryType:   string(entry.Type),
+					Key:         entry.Key,
+					CommandJSON: entry.Command,
+				})
+			}
+		}
+		rc.persistMu.Unlock()
 	}
 	_, _ = leader.BroadcastAppendEntries(ctx)
 	rc.broadcastLive("raft.snapshot", map[string]any{
@@ -463,7 +488,21 @@ func (app *App) registerRaftRoutes() {
 		}
 	}
 	snapshotHandler := func(w http.ResponseWriter, r *http.Request) {
-		snap, err := app.Raft.TakeSnapshot(r.Context(), 0)
+		var req struct {
+			TrailingLogs *int `json:"trailing_logs"`
+		}
+		trailing := 2
+		if r.Body != nil {
+			reader := http.MaxBytesReader(w, r.Body, 1<<20)
+			raw, rErr := io.ReadAll(reader)
+			_ = reader.Close()
+			if rErr == nil && strings.TrimSpace(string(raw)) != "" {
+				if jErr := json.Unmarshal(raw, &req); jErr == nil && req.TrailingLogs != nil && *req.TrailingLogs >= 0 {
+					trailing = *req.TrailingLogs
+				}
+			}
+		}
+		snap, err := app.Raft.TakeSnapshot(r.Context(), trailing)
 		if err != nil {
 			_ = rawhttp.JSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return

@@ -39,6 +39,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/console v0.1.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/crdt v0.3.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/csa v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/css v0.1.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/datalog v0.2.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/dijkstra v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/disruptor v0.2.0 // indirect
@@ -68,6 +69,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/parquet v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/polar v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pomdp v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/proxy v0.2.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/repair v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/roaring v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0 // indirect

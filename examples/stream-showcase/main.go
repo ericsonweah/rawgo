@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/ericsonweah/rawgo/primitives/stream"
@@ -21,7 +24,7 @@ func runStreamShowcase() (int, uint64, error) {
 
 	b1, err := stream.OpenBroker(stream.BrokerOptions{
 		DataDir:             dir,
-		SyncPolicy:          stream.SyncAlways,
+		SyncPolicy:          stream.SyncGroupCommit,
 		DefaultPartitions:   2,
 		MaxDeliveryAttempts: 2,
 	})
@@ -37,19 +40,43 @@ func runStreamShowcase() (int, uint64, error) {
 		_ = b1.Close()
 		return 0, 0, err
 	}
-	for i := 0; i < 6; i++ {
-		if _, err := b1.PublishContext(ctx, stream.PublishRequest{
-			Topic:          "orders.stream",
-			Key:            fmt.Sprintf("k-%d", i),
-			Value:          []byte(fmt.Sprintf(`{"seq":%d}`, i)),
-			ProducerID:     "p-1",
-			ProducerEpoch:  1,
-			SequenceNumber: uint64(i + 1),
-		}); err != nil {
+
+	// Publish 2 records atomically via PublishBatchContext + 4 concurrent records via group-commit PublishContext
+	if _, err := b1.PublishBatchContext(ctx, []stream.PublishRequest{
+		{Topic: "orders.stream", Key: "k-0", Value: []byte(`{"seq":0}`), ProducerID: "p-1", ProducerEpoch: 1, SequenceNumber: 1},
+		{Topic: "orders.stream", Key: "k-1", Value: []byte(`{"seq":1}`), ProducerID: "p-1", ProducerEpoch: 1, SequenceNumber: 2},
+	}); err != nil {
+		_ = b1.Close()
+		return 0, 0, err
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 4)
+	for i := 2; i < 6; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, pErr := b1.PublishContext(ctx, stream.PublishRequest{
+				Topic:          "orders.stream",
+				Key:            fmt.Sprintf("k-%d", i),
+				Value:          []byte(fmt.Sprintf(`{"seq":%d}`, i)),
+				ProducerID:     fmt.Sprintf("p-conc-%d", i),
+				ProducerEpoch:  1,
+				SequenceNumber: 1,
+			})
+			errCh <- pErr
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for pErr := range errCh {
+		if pErr != nil {
 			_ = b1.Close()
-			return 0, 0, err
+			return 0, 0, pErr
 		}
 	}
+
 	// Stage an uncommitted transaction before closing to prove crash recovery rolls it back on reopen.
 	_ = b1.BeginTransaction("tx-uncommitted-crash", "p-tx", 1)
 	_, _ = b1.PublishContext(ctx, stream.PublishRequest{
@@ -64,9 +91,14 @@ func runStreamShowcase() (int, uint64, error) {
 		return 0, 0, err
 	}
 
+	var cliOut, cliErr bytes.Buffer
+	if code := stream.RunCLI(ctx, []string{"inspect", "--dir", dir, "--json"}, &cliOut, &cliErr); code != 0 || !strings.Contains(cliOut.String(), `"orders.stream"`) {
+		return 0, 0, fmt.Errorf("stream.RunCLI inspect failed: code=%d err=%s", code, cliErr.String())
+	}
+
 	b2, err := stream.OpenBroker(stream.BrokerOptions{
 		DataDir:             dir,
-		SyncPolicy:          stream.SyncAlways,
+		SyncPolicy:          stream.SyncGroupCommit,
 		DefaultPartitions:   2,
 		MaxDeliveryAttempts: 2,
 	})

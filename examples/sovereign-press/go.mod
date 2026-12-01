@@ -14,6 +14,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/search v0.2.0
 	github.com/ericsonweah/rawgo/primitives/security v0.2.1
 	github.com/ericsonweah/rawgo/primitives/session v0.2.0
+	github.com/ericsonweah/rawgo/primitives/store v0.2.0
 )
 
 require (
@@ -23,25 +24,32 @@ require (
 	github.com/ericsonweah/rawgo/primitives/cache v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/console v0.1.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/crdt v0.3.1 // indirect
+	github.com/ericsonweah/rawgo/primitives/css v0.1.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/dotenv v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/editor v0.1.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/event v0.2.1 // indirect
+	github.com/ericsonweah/rawgo/primitives/graphql v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/hash v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/i18n v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/image v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/jwt v0.3.1 // indirect
+	github.com/ericsonweah/rawgo/primitives/ledger v0.14.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/mcp v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/notify v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/observe v0.2.1 // indirect
+	github.com/ericsonweah/rawgo/primitives/payment v0.1.1 // indirect
+	github.com/ericsonweah/rawgo/primitives/pdf v0.1.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/raft v0.3.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/scheduler v0.2.1 // indirect
+	github.com/ericsonweah/rawgo/primitives/sql v0.4.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/sqlite v0.17.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/storage v0.3.1 // indirect
-	github.com/ericsonweah/rawgo/primitives/store v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/validation v0.2.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/vector v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/wasi v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/wasm v0.2.1 // indirect
+	github.com/ericsonweah/rawgo/primitives/webrtc v0.2.0 // indirect
 )
 
 replace (

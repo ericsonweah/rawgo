@@ -37,7 +37,7 @@ func (app *App) configureStreamIntegration(opts Options) error {
 	brokerOpts := stream.BrokerOptions{
 		DefaultPartitions:   4,
 		MaxDeliveryAttempts: 3,
-		SyncPolicy:          stream.SyncAlways,
+		SyncPolicy:          stream.SyncGroupCommit,
 	}
 	persistentWAL := opts.EnablePersistentStreams || strings.EqualFold(app.Config.String("STREAM_PERSISTENT", ""), "true")
 	var streamDir string
@@ -98,6 +98,11 @@ func (m *StreamManager) BeginTransaction(txID, producerID string, epoch uint64) 
 // and broadcasts live stream events over /ws/live.
 func (m *StreamManager) Publish(ctx context.Context, req stream.PublishRequest) (stream.PublishAck, error) {
 	return m.Broker.PublishContext(ctx, req)
+}
+
+// PublishBatch appends multiple records in a single atomic binary WAL group-commit transition.
+func (m *StreamManager) PublishBatch(ctx context.Context, reqs []stream.PublishRequest) ([]stream.PublishAck, error) {
+	return m.Broker.PublishBatchContext(ctx, reqs)
 }
 
 // CommitTransaction atomically commits all staged records in txID, persists them to store.DB,

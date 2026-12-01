@@ -289,12 +289,38 @@ func TestMVCAdminPanelUnifiedBackOfficeAndCMSStudioEndToEnd(t *testing.T) {
 		t.Fatalf("POST /admin/api/ai/assist failed (%d): %s", aiRec.Code, aiRec.Body.String())
 	}
 
-	// 7. Verify GET /admin Dashboard renders KPIs & Audit Trail
+	// 7. Verify GET /admin Dashboard renders KPIs, Audit Trail, and V13 Native WordPress Appearance & Plugins
+	if err := app.RegisterAdminPlugin(rawadmin.PluginSpec{
+		PluginManifest: rawadmin.PluginManifest{
+			Slug:          "mvc-audit-badge",
+			Name:          "MVC Governance Badge",
+			Description:   "MVC-registered WordPress-parity plugin.",
+			Version:       "1.0.0",
+			Author:        "RawGo MVC",
+			DefaultActive: true,
+		},
+	}); err != nil {
+		t.Fatalf("RegisterAdminPlugin: %v", err)
+	}
+	if !app.IsAdminPluginActive("tenant_mvc", "mvc-audit-badge") {
+		t.Fatal("expected mvc-audit-badge plugin to be active")
+	}
+
 	dashReq := httptest.NewRequest(http.MethodGet, "/admin", nil)
 	dashReq.Header.Set("Authorization", "Bearer "+tok)
 	dashRec := httptest.NewRecorder()
 	app.Router.ServeHTTP(dashRec, dashReq)
-	if dashRec.Code != http.StatusOK || !strings.Contains(dashRec.Body.String(), "Integrated Primitives") {
-		t.Fatalf("GET /admin failed (%d)", dashRec.Code)
+	if dashRec.Code != http.StatusOK || !strings.Contains(dashRec.Body.String(), "Integrated Primitives") || !strings.Contains(dashRec.Body.String(), `id="menu-plugins"`) {
+		t.Fatalf("GET /admin failed (%d) or missing #menu-plugins", dashRec.Code)
+	}
+
+	for _, wpRoute := range []string{"/admin/themes", "/admin/customize", "/admin/widgets", "/admin/menus", "/admin/plugins", "/admin/plugins/install"} {
+		rReq := httptest.NewRequest(http.MethodGet, wpRoute, nil)
+		rReq.Header.Set("Authorization", "Bearer "+tok)
+		rRec := httptest.NewRecorder()
+		app.Router.ServeHTTP(rRec, rReq)
+		if rRec.Code != http.StatusOK {
+			t.Fatalf("MVC GET %s expected 200, got %d: %s", wpRoute, rRec.Code, rRec.Body.String())
+		}
 	}
 }

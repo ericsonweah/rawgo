@@ -150,28 +150,28 @@ type ClusterDeadLetterEntry struct {
 
 // ClusterMetricsSnapshot reports operational counters for UDP discovery/heartbeats, consensus, and TCP WAL replication.
 type ClusterMetricsSnapshot struct {
-	HeartbeatsSent      uint64 `json:"heartbeats_sent"`
-	HeartbeatsReceived  uint64 `json:"heartbeats_received"`
-	WALFramesPushed     uint64 `json:"wal_frames_pushed"`
-	WALFramesReceived   uint64 `json:"wal_frames_received"`
-	WALFramesApplied    uint64 `json:"wal_frames_applied"`
-	ModelEventsPushed   uint64 `json:"model_events_pushed"`
-	ModelEventsReceived uint64 `json:"model_events_received"`
-	ModelEventsApplied  uint64 `json:"model_events_applied"`
-	SnapshotsExported   uint64 `json:"snapshots_exported"`
-	SnapshotsApplied    uint64 `json:"snapshots_applied"`
-	ElectionsStarted    uint64 `json:"elections_started"`
-	ElectionsWon        uint64 `json:"elections_won"`
-	VotesGranted        uint64 `json:"votes_granted"`
-	VotesRejected       uint64 `json:"votes_rejected"`
-	QuorumCommits       uint64 `json:"quorum_commits"`
-	QuorumFailures      uint64 `json:"quorum_failures"`
-	FencingRejections   uint64 `json:"fencing_rejections"`
-	StepDowns           uint64 `json:"step_downs"`
-	JobsStolenIn        uint64 `json:"jobs_stolen_in"`
-	JobsStolenOut       uint64 `json:"jobs_stolen_out"`
-	JobsDispatchedPeer  uint64 `json:"jobs_dispatched_peer"`
-	DLQJobsReplayed     uint64 `json:"dlq_jobs_replayed"`
+	HeartbeatsSent         uint64 `json:"heartbeats_sent"`
+	HeartbeatsReceived     uint64 `json:"heartbeats_received"`
+	WALFramesPushed        uint64 `json:"wal_frames_pushed"`
+	WALFramesReceived      uint64 `json:"wal_frames_received"`
+	WALFramesApplied       uint64 `json:"wal_frames_applied"`
+	ModelEventsPushed      uint64 `json:"model_events_pushed"`
+	ModelEventsReceived    uint64 `json:"model_events_received"`
+	ModelEventsApplied     uint64 `json:"model_events_applied"`
+	SnapshotsExported      uint64 `json:"snapshots_exported"`
+	SnapshotsApplied       uint64 `json:"snapshots_applied"`
+	ElectionsStarted       uint64 `json:"elections_started"`
+	ElectionsWon           uint64 `json:"elections_won"`
+	VotesGranted           uint64 `json:"votes_granted"`
+	VotesRejected          uint64 `json:"votes_rejected"`
+	QuorumCommits          uint64 `json:"quorum_commits"`
+	QuorumFailures         uint64 `json:"quorum_failures"`
+	FencingRejections      uint64 `json:"fencing_rejections"`
+	StepDowns              uint64 `json:"step_downs"`
+	JobsStolenIn           uint64 `json:"jobs_stolen_in"`
+	JobsStolenOut          uint64 `json:"jobs_stolen_out"`
+	JobsDispatchedPeer     uint64 `json:"jobs_dispatched_peer"`
+	DLQJobsReplayed        uint64 `json:"dlq_jobs_replayed"`
 	LocksAcquired          uint64 `json:"locks_acquired"`
 	LocksRejected          uint64 `json:"locks_rejected"`
 	LocksReleased          uint64 `json:"locks_released"`
@@ -233,8 +233,8 @@ type ClusterMesh struct {
 	tcpSubscribers map[uint64]*clusterTCPSubscriber // keyed by TCPConn.ID()
 
 	clientMu       sync.Mutex
-	tcpClients     map[string]*rawunified.TCPClient   // keyed by peer Addr
-	tcpPushCancels map[string]context.CancelFunc      // keyed by peer Addr
+	tcpClients     map[string]*rawunified.TCPClient // keyed by peer Addr
+	tcpPushCancels map[string]context.CancelFunc    // keyed by peer Addr
 
 	walUnsub    func()
 	eventUnsub  func()
@@ -390,7 +390,7 @@ func NewClusterMesh(app *App, cfg ClusterConfig) *ClusterMesh {
 			app.DB.SetReadOnlyReplica(cfg.Role == "replica" || cfg.Role == "candidate")
 		}
 
-		_, cm.walUnsub = app.DB.WALReplication().Subscribe(func(ctx context.Context, frame store.WALReplicationFrame) {
+		_, cm.walUnsub = app.DB.WALReplication().SubscribeReadOnly(func(ctx context.Context, frame store.WALReplicationFrame) {
 			cm.broadcastLocalWALFrame(ctx, frame)
 		})
 
@@ -1129,28 +1129,28 @@ func (cm *ClusterMesh) Status() ClusterStatus {
 		PeerWatermarks:   watermarks,
 		Peers:            peers,
 		Metrics: ClusterMetricsSnapshot{
-			HeartbeatsSent:      cm.heartbeatsSent.Load(),
-			HeartbeatsReceived:  cm.heartbeatsReceived.Load(),
-			WALFramesPushed:     cm.walFramesPushed.Load(),
-			WALFramesReceived:   cm.walFramesReceived.Load(),
-			WALFramesApplied:    cm.walFramesApplied.Load(),
-			ModelEventsPushed:   cm.modelEventsPushed.Load(),
-			ModelEventsReceived: cm.modelEventsReceived.Load(),
-			ModelEventsApplied:  cm.modelEventsApplied.Load(),
-			SnapshotsExported:   cm.snapshotsExported.Load(),
-			SnapshotsApplied:    cm.snapshotsApplied.Load(),
-			ElectionsStarted:    cm.electionsStarted.Load(),
-			ElectionsWon:        cm.electionsWon.Load(),
-			VotesGranted:        cm.votesGranted.Load(),
-			VotesRejected:       cm.votesRejected.Load(),
-			QuorumCommits:       cm.quorumCommits.Load(),
-			QuorumFailures:      cm.quorumFailures.Load(),
-			FencingRejections:   cm.fencingRejections.Load(),
-			StepDowns:           cm.stepDowns.Load(),
-			JobsStolenIn:        cm.jobsStolenIn.Load(),
-			JobsStolenOut:       cm.jobsStolenOut.Load(),
-			JobsDispatchedPeer:  cm.jobsDispatchedPeer.Load(),
-			DLQJobsReplayed:     cm.dlqJobsReplayed.Load(),
+			HeartbeatsSent:         cm.heartbeatsSent.Load(),
+			HeartbeatsReceived:     cm.heartbeatsReceived.Load(),
+			WALFramesPushed:        cm.walFramesPushed.Load(),
+			WALFramesReceived:      cm.walFramesReceived.Load(),
+			WALFramesApplied:       cm.walFramesApplied.Load(),
+			ModelEventsPushed:      cm.modelEventsPushed.Load(),
+			ModelEventsReceived:    cm.modelEventsReceived.Load(),
+			ModelEventsApplied:     cm.modelEventsApplied.Load(),
+			SnapshotsExported:      cm.snapshotsExported.Load(),
+			SnapshotsApplied:       cm.snapshotsApplied.Load(),
+			ElectionsStarted:       cm.electionsStarted.Load(),
+			ElectionsWon:           cm.electionsWon.Load(),
+			VotesGranted:           cm.votesGranted.Load(),
+			VotesRejected:          cm.votesRejected.Load(),
+			QuorumCommits:          cm.quorumCommits.Load(),
+			QuorumFailures:         cm.quorumFailures.Load(),
+			FencingRejections:      cm.fencingRejections.Load(),
+			StepDowns:              cm.stepDowns.Load(),
+			JobsStolenIn:           cm.jobsStolenIn.Load(),
+			JobsStolenOut:          cm.jobsStolenOut.Load(),
+			JobsDispatchedPeer:     cm.jobsDispatchedPeer.Load(),
+			DLQJobsReplayed:        cm.dlqJobsReplayed.Load(),
 			LocksAcquired:          cm.locksAcquired.Load(),
 			LocksRejected:          cm.locksRejected.Load(),
 			LocksReleased:          cm.locksReleased.Load(),
@@ -3598,7 +3598,7 @@ func (cm *ClusterMesh) SyncPresenceFromPeerTCP(ctx context.Context, peerAddr str
 		return err
 	}
 	var out struct {
-		NodeID    string                                  `json:"node_id"`
+		NodeID    string                                   `json:"node_id"`
 		Snapshots map[string]realtime.ChannelStateSnapshot `json:"snapshots"`
 	}
 	if err := json.Unmarshal(resp.Payload, &out); err != nil {
@@ -4337,7 +4337,3 @@ func (cm *ClusterMesh) ScatterGatherHybridRAG(ctx context.Context, req Federated
 
 	return cm.app.fuseShardRAGResponses(ctx, req, shardResponses, !req.LocalOnly)
 }
-
-
-
-

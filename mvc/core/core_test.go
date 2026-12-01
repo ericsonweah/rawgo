@@ -82,11 +82,11 @@ func TestCoreKernelLifecycleExtensionsAndReducedDependencyClosure(t *testing.T) 
 	if err := json.Unmarshal(rec.Body.Bytes(), &manifest); err != nil {
 		t.Fatalf("unmarshal manifest: %v", err)
 	}
-	if int(manifest["core_primitives"].(float64)) != 20 {
-		t.Fatalf("expected 20 core primitives, got %v", manifest["core_primitives"])
+	if int(manifest["core_primitives"].(float64)) != 21 {
+		t.Fatalf("expected 21 core primitives, got %v", manifest["core_primitives"])
 	}
-	if int(manifest["active_primitives"].(float64)) != 21 {
-		t.Fatalf("expected 21 active primitives with extension, got %v", manifest["active_primitives"])
+	if int(manifest["active_primitives"].(float64)) != 22 {
+		t.Fatalf("expected 22 active primitives with extension, got %v", manifest["active_primitives"])
 	}
 
 	// Verify extension route

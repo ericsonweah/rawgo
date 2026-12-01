@@ -891,21 +891,21 @@ func cmdCohesiveInspect(args []string, stdout, stderr io.Writer) int {
 	}
 
 	report := map[string]any{
-		"status":                                  "ok",
-		"cohesive_modal_hott_verified":            cdRep.CohesiveModalSuite.AllChecksPassed,
-		"cohesive_non_collapse_refuted":           cdRep.CohesiveModalSuite.NonCollapseRefuted,
-		"cohesive_modal_univalence_verified":      cdRep.CohesiveModalSuite.ModalUnivalenceVerified && cdRep.CohesiveModalSuite.BoxPathEquivVerified,
-		"del_pal_bms_bisimulation_verified":       cdRep.DELSuite.AllChecksPassed,
-		"del_muddy_4_3_surviving_worlds":          cdRep.CustomMuddyChildren.SurvivingWorldsPerRound,
-		"sheaf_twisted_mobius_dim_h1":             sljHold.TwistedMobiusDimH1,
-		"sheaf_oracle_disagreement_energy":        sljHold.OracleDisagreementEnergy,
-		"sheaf_diffusion_monotone_verified":       sjkRep.SheafDiffusion.MonotoneNonIncreasing,
-		"jko_wasserstein_free_energy_monotone":    sjkRep.JKOFlow.FreeEnergyMonotone,
-		"jko_stationary_gibbs_l1_error":           sjkRep.JKOFlow.StationaryGibbsL1Error,
-		"koopman_edmd_25step_max_err":             sjkRep.KoopmanMaxPredictionErr,
-		"koopman_lqr_closed_loop_terminal_norm":   klRep.ClosedLoopTerminalNorm,
-		"lasserre_rank2_extracted_minimizers":     sljHold.LasserreExtractedMinimizers,
-		"lasserre_constrained_disk_bound":         klRep.ConstrainedLasserre.MomentLowerBound,
+		"status":                                   "ok",
+		"cohesive_modal_hott_verified":             cdRep.CohesiveModalSuite.AllChecksPassed,
+		"cohesive_non_collapse_refuted":            cdRep.CohesiveModalSuite.NonCollapseRefuted,
+		"cohesive_modal_univalence_verified":       cdRep.CohesiveModalSuite.ModalUnivalenceVerified && cdRep.CohesiveModalSuite.BoxPathEquivVerified,
+		"del_pal_bms_bisimulation_verified":        cdRep.DELSuite.AllChecksPassed,
+		"del_muddy_4_3_surviving_worlds":           cdRep.CustomMuddyChildren.SurvivingWorldsPerRound,
+		"sheaf_twisted_mobius_dim_h1":              sljHold.TwistedMobiusDimH1,
+		"sheaf_oracle_disagreement_energy":         sljHold.OracleDisagreementEnergy,
+		"sheaf_diffusion_monotone_verified":        sjkRep.SheafDiffusion.MonotoneNonIncreasing,
+		"jko_wasserstein_free_energy_monotone":     sjkRep.JKOFlow.FreeEnergyMonotone,
+		"jko_stationary_gibbs_l1_error":            sjkRep.JKOFlow.StationaryGibbsL1Error,
+		"koopman_edmd_25step_max_err":              sjkRep.KoopmanMaxPredictionErr,
+		"koopman_lqr_closed_loop_terminal_norm":    klRep.ClosedLoopTerminalNorm,
+		"lasserre_rank2_extracted_minimizers":      sljHold.LasserreExtractedMinimizers,
+		"lasserre_constrained_disk_bound":          klRep.ConstrainedLasserre.MomentLowerBound,
 		"sheaf_lasserre_jko_margin_hold_usd_minor": sljHold.RequiredMarginMinor,
 	}
 	if *jsonOut {
@@ -1002,15 +1002,15 @@ func cmdZKPInspect(args []string, stdout, stderr io.Writer) int {
 	}
 
 	report := map[string]any{
-		"status":                          "ok",
-		"field":                           "F_{2^127-1}",
-		"gkr_layers":                      len(circ.Layers),
-		"gkr_output":                      outs[0].Int64(),
-		"gkr_verified":                    true,
-		"gkr_tampered_output_rejected":    tamperedRejected,
-		"solvency_verified":               true,
-		"liability_inclusions_verified":   len(openings),
-		"liability_merkle_root_sha256":    hex.EncodeToString(solvProof.LiabilityMerkleRoot[:]),
+		"status":                        "ok",
+		"field":                         "F_{2^127-1}",
+		"gkr_layers":                    len(circ.Layers),
+		"gkr_output":                    outs[0].Int64(),
+		"gkr_verified":                  true,
+		"gkr_tampered_output_rejected":  tamperedRejected,
+		"solvency_verified":             true,
+		"liability_inclusions_verified": len(openings),
+		"liability_merkle_root_sha256":  hex.EncodeToString(solvProof.LiabilityMerkleRoot[:]),
 	}
 	if *jsonOut {
 		enc := json.NewEncoder(stdout)
@@ -1150,14 +1150,14 @@ func cmdWasmInspect(args []string, stdout, stderr io.Writer) int {
 	}
 
 	report := map[string]any{
-		"status":                        "ok",
-		"wasm_validated":                true,
-		"invalid_bytecode_rejected":     true,
-		"call_indirect_result":          exec2.Results[0],
-		"snapshot_digest_sha256":        hex.EncodeToString(baseSnap.Digest[:]),
-		"snapshot_restored_exact":       true,
-		"wasi_quotas_enforced":          true,
-		"wasi_state_digest_sha256":      hex.EncodeToString(d1[:]),
+		"status":                    "ok",
+		"wasm_validated":            true,
+		"invalid_bytecode_rejected": true,
+		"call_indirect_result":      exec2.Results[0],
+		"snapshot_digest_sha256":    hex.EncodeToString(baseSnap.Digest[:]),
+		"snapshot_restored_exact":   true,
+		"wasi_quotas_enforced":      true,
+		"wasi_state_digest_sha256":  hex.EncodeToString(d1[:]),
 	}
 	if *jsonOut {
 		enc := json.NewEncoder(stdout)

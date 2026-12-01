@@ -1,9 +1,13 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -172,6 +176,18 @@ func TestStandaloneAdminShowcaseEndToEndWithoutMVC(t *testing.T) {
 		t.Fatalf("expected active dark theme + live settings + primary menu on '/', got: %s", body)
 	}
 
+	// Verify V6 logged-in Front-End #wpadminbar with Edit Post & Edit Site on singular post
+	authPostReq := httptest.NewRequest(http.MethodGet, "/posts/"+postItem.Slug, nil)
+	authPostReq.Header.Set("X-Demo-User", "admin")
+	authPostRec := httptest.NewRecorder()
+	mux.ServeHTTP(authPostRec, authPostReq)
+	if authPostRec.Code != http.StatusOK ||
+		!strings.Contains(authPostRec.Body.String(), `id="wpadminbar"`) ||
+		!strings.Contains(authPostRec.Body.String(), "Edit Post") ||
+		!strings.Contains(authPostRec.Body.String(), "Edit Site") {
+		t.Fatalf("expected logged-in #wpadminbar with Edit Post & Edit Site on /posts/%s, got %d: %s", postItem.Slug, authPostRec.Code, authPostRec.Body.String())
+	}
+
 	// Verify V3 public RSS 2.0 feed, Sitemap, and Public Form submission on showcase mux
 	rssRec := httptest.NewRecorder()
 	mux.ServeHTTP(rssRec, httptest.NewRequest(http.MethodGet, "/feed.xml", nil))
@@ -220,5 +236,284 @@ func TestStandaloneAdminShowcaseEndToEndWithoutMVC(t *testing.T) {
 	mux.ServeHTTP(cmtRec, cmtReq)
 	if cmtRec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 on public /comments submission, got %d: %s", cmtRec.Code, cmtRec.Body.String())
+	}
+
+	// Verify V7 Enterprise CPT Pro + ACF Pro Studio, Options Page, Bidirectional Relationships & Public CPT Archive/Single Theme Bindings
+	custApex, err := panel.SaveContent(context.Background(), superPr, "customer", "", admin.ContentInput{
+		Title:  "Apex Clearing Global",
+		Slug:   "apex-clearing-global",
+		Status: admin.StatusPublished,
+		Fields: map[string]any{
+			"tier":             "sovereign",
+			"headquarters":     "New York & Zurich",
+			"contract_arr_usd": 480000,
+		},
+		Blocks: []admin.ContentBlock{{Type: "paragraph", Text: "Deterministic clearing infrastructure."}},
+	})
+	if err != nil {
+		t.Fatalf("SaveContent customer: %v", err)
+	}
+	csItem, err := panel.SaveContent(context.Background(), superPr, "case-study", "", admin.ContentInput{
+		Title:  "How Apex Cut P99 Settlement Latency by 64% with RawGo",
+		Slug:   "apex-settlement-latency-case-study",
+		Status: admin.StatusPublished,
+		Fields: map[string]any{
+			"client_sector":     "Capital Markets",
+			"has_sla":           true,
+			"sla_uptime_target": "99.999%",
+			"impact_metrics": []map[string]any{
+				{"metric_label": "P99 Settlement Latency", "delta": "-64% (1.8ms -> 0.65ms)"},
+			},
+			"related_customers": []string{custApex.ID},
+		},
+		Blocks: []admin.ContentBlock{{Type: "paragraph", Text: "Zero transitive dependencies in production."}},
+	})
+	if err != nil {
+		t.Fatalf("SaveContent case-study: %v", err)
+	}
+	updatedCust, _, err := panel.GetContent("tenant_studio", "customer", custApex.ID)
+	if err != nil || !strings.Contains(fmt.Sprint(updatedCust.Fields["featured_case_studies"]), csItem.ID) {
+		t.Fatalf("expected bidirectional featured_case_studies sync on customer, got %+v", updatedCust.Fields)
+	}
+
+	for _, route := range []string{
+		"/admin/acf/field-groups",
+		"/admin/acf/field-groups/case-study-dossier",
+		"/admin/acf/post-types",
+		"/admin/acf/taxonomies",
+		"/admin/acf/options-pages",
+		"/admin/acf/tools",
+		"/admin/options/brand-settings",
+		"/admin/cms/case-study",
+		"/case-studies",
+		"/case-studies/apex-settlement-latency-case-study",
+	} {
+		req := httptest.NewRequest(http.MethodGet, route, nil)
+		if strings.HasPrefix(route, "/admin") {
+			req.Header.Set("X-Demo-User", "admin")
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200 OK, got %d", route, rec.Code)
+		}
+		if strings.HasPrefix(route, "/admin") && strings.Contains(rec.Body.String(), `style="`) {
+			t.Fatalf("strict CSP violation: inline style attribute found on %s", route)
+		}
+	}
+
+	csSingleRec := httptest.NewRecorder()
+	mux.ServeHTTP(csSingleRec, httptest.NewRequest(http.MethodGet, "/case-studies/apex-settlement-latency-case-study", nil))
+	csBody := csSingleRec.Body.String()
+	if !strings.Contains(csBody, "P99 Settlement Latency") || !strings.Contains(csBody, "Apex Clearing Global") {
+		t.Fatalf("expected public Case Study single template to render ACF Repeater & Bidirectional Customer Relationship bindings, got:\n%s", csBody)
+	}
+
+	// Verify V8 SDSPA Multi-Outlet Partial Navigation, Cross-Site Fetch Metadata Protection, Edit Locks & Real-Time SSE
+	sdspaReq := httptest.NewRequest(http.MethodGet, "/admin/cms/case-study", nil)
+	sdspaReq.Header.Set("X-Demo-User", "admin")
+	sdspaReq.Header.Set(admin.AdminSPAHeader, "1")
+	sdspaReq.Header.Set(admin.AdminSPALayoutHeader, "wp-admin")
+	sdspaReq.Header.Set(admin.AdminSPAOutletsHeader, "adminmenu,wpbody-content")
+	sdspaRec := httptest.NewRecorder()
+	mux.ServeHTTP(sdspaRec, sdspaReq)
+	if sdspaRec.Code != http.StatusOK || sdspaRec.Header().Get(admin.AdminSPAPartialHeader) != "1" {
+		t.Fatalf("expected SDSPA partial extraction on /admin/cms/case-study, got code=%d headers=%v", sdspaRec.Code, sdspaRec.Header())
+	}
+
+	crossSiteReq := httptest.NewRequest(http.MethodGet, "/admin/cms/case-study", nil)
+	crossSiteReq.Header.Set("X-Demo-User", "admin")
+	crossSiteReq.Header.Set(admin.AdminSPAHeader, "1")
+	crossSiteReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossSiteRec := httptest.NewRecorder()
+	mux.ServeHTTP(crossSiteRec, crossSiteReq)
+	if crossSiteRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden on cross-site SDSPA subrequest, got %d", crossSiteRec.Code)
+	}
+
+	sseReq := httptest.NewRequest(http.MethodGet, "/admin/api/events?once=1", nil)
+	sseReq.Header.Set("X-Demo-User", "admin")
+	sseRec := httptest.NewRecorder()
+	mux.ServeHTTP(sseRec, sseReq)
+	if sseRec.Code != http.StatusOK || !strings.Contains(sseRec.Body.String(), "event: connected") {
+		t.Fatalf("expected 200 SSE connected frame on /admin/api/events?once=1, got %d %s", sseRec.Code, sseRec.Body.String())
+	}
+
+	// Verify V9 Enterprise Storage Profiles, Live SigV4 Probe, Virtual Folders, v1->v2 Versioning,
+	// Public Press Kit + Gated Subscriber Research Vault Document Libraries, Signed Links & Bulk ZIP!
+	profiles := panel.ListStorageProfiles("tenant_studio")
+	if len(profiles) < 3 {
+		t.Fatalf("expected >=3 seeded V9 storage profiles, got %d", len(profiles))
+	}
+	probeReq := httptest.NewRequest(http.MethodPost, "/admin/api/storage/profiles/sp_s3_cdn/probe", nil)
+	probeReq.Header.Set("X-Demo-User", "admin")
+	probeReq.Header.Set("X-CSRF-Token", superCSRF)
+	probeReq.Header.Set("Accept", "application/json")
+	probeRec := httptest.NewRecorder()
+	mux.ServeHTTP(probeRec, probeReq)
+	if probeRec.Code != http.StatusOK || !strings.Contains(probeRec.Body.String(), `"ok":true`) {
+		t.Fatalf("expected live SigV4 S3 probe 200 ok:true, got %d: %s", probeRec.Code, probeRec.Body.String())
+	}
+
+	for _, v9Route := range []string{
+		"/admin/settings-storage",
+		"/admin/media-folders",
+		"/admin/document-libraries",
+		"/admin/dl/public-press-kit",
+	} {
+		req := httptest.NewRequest(http.MethodGet, v9Route, nil)
+		if strings.HasPrefix(v9Route, "/admin/") && !strings.HasPrefix(v9Route, "/admin/dl/") {
+			req.Header.Set("X-Demo-User", "admin")
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200 OK, got %d", v9Route, rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), `style="`) {
+			t.Fatalf("strict CSP violation: inline style attribute found on %s", v9Route)
+		}
+	}
+
+	// Verify Subscriber Research Vault blocks anonymous access (401), allows Subscriber persona (200),
+	// verifies v1->v2 version history on architecture spec, signed download link, and bulk .zip bundle!
+	vaultAnonRec := httptest.NewRecorder()
+	mux.ServeHTTP(vaultAnonRec, httptest.NewRequest(http.MethodGet, "/admin/dl/subscriber-research-vault", nil))
+	if vaultAnonRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on anonymous GET /admin/dl/subscriber-research-vault, got %d", vaultAnonRec.Code)
+	}
+
+	vaultSubReq := httptest.NewRequest(http.MethodGet, "/admin/dl/subscriber-research-vault", nil)
+	vaultSubReq.Header.Set("X-Demo-User", "subscriber")
+	vaultSubRec := httptest.NewRecorder()
+	mux.ServeHTTP(vaultSubRec, vaultSubReq)
+	if vaultSubRec.Code != http.StatusOK || !strings.Contains(vaultSubRec.Body.String(), "RawGo Enterprise Architecture Specification") {
+		t.Fatalf("expected 200 OK for subscriber on /admin/dl/subscriber-research-vault, got %d", vaultSubRec.Code)
+	}
+
+	vaultItems, err := panel.QueryDocumentLibraryItems(ctx, "tenant_studio", "subscriber-research-vault", admin.DocumentLibraryQuery{})
+	if err != nil || len(vaultItems.Items) == 0 {
+		t.Fatalf("QueryDocumentLibraryItems(subscriber-research-vault): err=%v count=%d", err, len(vaultItems.Items))
+	}
+	archMedia := vaultItems.Items[0].Media
+	vers, err := panel.ListMediaVersions(ctx, "tenant_studio", archMedia.ID)
+	if err != nil || len(vers) < 2 {
+		t.Fatalf("expected >=2 versions on seeded architecture specification, got %d err=%v", len(vers), err)
+	}
+
+	signedLink, err := panel.CreateSignedDownloadLink(ctx, superPr, archMedia.ID, "dlib_subscriber_vault", 15*time.Minute, 2)
+	if err != nil {
+		t.Fatalf("CreateSignedDownloadLink: %v", err)
+	}
+	rangeReq := httptest.NewRequest(http.MethodGet, signedLink.URL, nil)
+	rangeReq.Header.Set("Range", "bytes=0-7")
+	rangeRec := httptest.NewRecorder()
+	mux.ServeHTTP(rangeRec, rangeReq)
+	if rangeRec.Code != http.StatusPartialContent || rangeRec.Body.String() != "%PDF-1.4" {
+		t.Fatalf("expected 206 Partial Content '%%PDF-1.4' on encrypted vault signed link, got %d %q", rangeRec.Code, rangeRec.Body.String())
+	}
+
+	pubZipForm := url.Values{"_csrf": {panel.IssueCSRFToken(nil)}}
+	pubZipReq := httptest.NewRequest(http.MethodPost, "/admin/dl/public-press-kit/zip", strings.NewReader(pubZipForm.Encode()))
+	pubZipReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	pubZipRec := httptest.NewRecorder()
+	mux.ServeHTTP(pubZipRec, pubZipReq)
+	if pubZipRec.Code != http.StatusOK || !strings.Contains(pubZipRec.Header().Get("Content-Type"), "application/zip") {
+		t.Fatalf("POST /admin/dl/public-press-kit/zip expected 200 application/zip, got %d: %s", pubZipRec.Code, pubZipRec.Body.String())
+	}
+	if zr, zErr := zip.NewReader(bytes.NewReader(pubZipRec.Body.Bytes()), int64(pubZipRec.Body.Len())); zErr != nil || len(zr.File) < 2 {
+		t.Fatalf("expected >=2 files in public press kit ZIP archive, err=%v", zErr)
+	}
+
+	// Verify V10 Merkle-Verified Incremental Backups, q4-launch-sandbox 3-Way CoW Staging,
+	// Surrogate-Key Edge Cache (MISS -> HIT -> 304 -> Cookie BYPASS -> Surgical Purge) & Strict CSP Screens!
+	snaps := panel.ListBackupSnapshots("tenant_studio")
+	if len(snaps) < 2 {
+		t.Fatalf("expected >=2 seeded V10 Merkle S3 snapshots, got %d", len(snaps))
+	}
+	var incSnap admin.BackupSnapshotManifest
+	for _, s := range snaps {
+		if strings.Contains(s.Label, "Incremental") {
+			incSnap = s
+			break
+		}
+	}
+	if incSnap.ID == "" || incSnap.ReusedLeaves == 0 || !incSnap.LastVerifyOK {
+		t.Fatalf("expected verified incremental S3 snapshot with reused leaves > 0, got %+v", incSnap)
+	}
+
+	stgDiff, err := panel.DiffStagingEnvironment(ctx, superPr, "q4-launch-sandbox")
+	if err != nil || len(stgDiff.Changes) < 3 {
+		t.Fatalf("expected >=3 entity changes in seeded q4-launch-sandbox 3-way diff, err=%v diff=%+v", err, stgDiff)
+	}
+
+	// Cold anonymous request to http://showcase.live/ -> MISS + Cache-Tag + ETag + gzip + LCP fetchpriority="high"
+	edgeMissReq := httptest.NewRequest(http.MethodGet, "http://showcase.live/", nil)
+	edgeMissRec := httptest.NewRecorder()
+	mux.ServeHTTP(edgeMissRec, edgeMissReq)
+	if edgeMissRec.Code != http.StatusOK || edgeMissRec.Header().Get("X-RawGo-Edge-Cache") != "MISS" {
+		t.Fatalf("expected cold anonymous / to return X-RawGo-Edge-Cache: MISS, got %d %q", edgeMissRec.Code, edgeMissRec.Header().Get("X-RawGo-Edge-Cache"))
+	}
+	if !strings.Contains(edgeMissRec.Header().Get("Cache-Tag"), "archive:home") ||
+		!strings.Contains(edgeMissRec.Header().Get("Cache-Tag"), "theme:active") ||
+		edgeMissRec.Header().Get("ETag") == "" ||
+		!strings.Contains(edgeMissRec.Body.String(), `fetchpriority="high"`) {
+		t.Fatalf("expected Cache-Tag, ETag, and LCP fetchpriority=high on /, hdr=%v", edgeMissRec.Header())
+	}
+
+	// Second anonymous request -> HIT + 304 Not Modified on If-None-Match
+	edgeHitRec := httptest.NewRecorder()
+	mux.ServeHTTP(edgeHitRec, httptest.NewRequest(http.MethodGet, "http://showcase.live/", nil))
+	if edgeHitRec.Header().Get("X-RawGo-Edge-Cache") != "HIT" {
+		t.Fatalf("expected warm anonymous / to return HIT, got %q", edgeHitRec.Header().Get("X-RawGo-Edge-Cache"))
+	}
+	etag304Req := httptest.NewRequest(http.MethodGet, "http://showcase.live/", nil)
+	etag304Req.Header.Set("If-None-Match", edgeMissRec.Header().Get("ETag"))
+	etag304Rec := httptest.NewRecorder()
+	mux.ServeHTTP(etag304Rec, etag304Req)
+	if etag304Rec.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified on If-None-Match, got %d", etag304Rec.Code)
+	}
+
+	// Authenticated session cookie -> BYPASS (Web-Cache-Deception guard)
+	cookieBypassReq := httptest.NewRequest(http.MethodGet, "http://showcase.live/", nil)
+	cookieBypassReq.AddCookie(loginRec.Result().Cookies()[0])
+	cookieBypassRec := httptest.NewRecorder()
+	mux.ServeHTTP(cookieBypassRec, cookieBypassReq)
+	if cookieBypassRec.Header().Get("X-RawGo-Edge-Cache") != "BYPASS" {
+		t.Fatalf("expected BYPASS when authenticated session cookie is present, got %q", cookieBypassRec.Header().Get("X-RawGo-Edge-Cache"))
+	}
+
+	// Verify V10, V13 & V14 wp-admin pages render 200 OK with strict CSP (0 inline style= or <style> or on*=)
+	for _, wpRoute := range []string{
+		"/admin/tools-backups",
+		"/admin/tools-staging",
+		"/admin/settings-performance",
+		"/admin/themes",
+		"/admin/customize",
+		"/admin/widgets",
+		"/admin/menus",
+		"/admin/plugins",
+		"/admin/update-core",
+		"/admin/privacy",
+		"/admin/tools/export-personal-data",
+		"/admin/tools/erase-personal-data",
+		"/admin/profile",
+		"/admin/about",
+		"/admin/tools/site-health",
+		"/admin/tools/site-health?tab=debug",
+		"/admin/tools/tax-converter",
+		"/admin/settings?group=permalinks",
+	} {
+		req := httptest.NewRequest(http.MethodGet, wpRoute, nil)
+		req.Header.Set("X-Demo-User", "admin")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200 OK, got %d", wpRoute, rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), `style="`) || strings.Contains(rec.Body.String(), `<style`) {
+			t.Fatalf("strict CSP violation on %s", wpRoute)
+		}
 	}
 }

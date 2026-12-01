@@ -15,13 +15,13 @@ import (
 func cmdMCPInspect(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("mcp-inspect", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	selfTest := fs.Bool("self-test", false, "Run Model Context Protocol (2025-03-26) Stdio/Pipe + Streamable HTTP+SSE self-test")
+	selfTest := fs.Bool("self-test", false, "Run Model Context Protocol Streamable HTTP+SSE, capability attenuation & revocation self-test")
 	asJSON := fs.Bool("json", false, "Emit report as JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if !*selfTest {
-		fmt.Fprintln(stderr, "mcp-inspect: pass --self-test to run MCP 2025-03-26 verification")
+		fmt.Fprintln(stderr, "mcp-inspect: pass --self-test to run MCP verification")
 		return 2
 	}
 
@@ -33,7 +33,15 @@ func cmdMCPInspect(args []string, stdout, stderr io.Writer) int {
 		Sum int `json:"sum" mcp:"required"`
 	}
 
-	srv := mcp.NewServer(mcp.ServerConfig{Name: "rawgo-mcp-selftest", Version: "0.1.0"})
+	secret := []byte("mcp-inspect-selftest-hmac-secret-2026")
+	srv := mcp.NewServer(mcp.ServerConfig{
+		Name:                   "rawgo-mcp-selftest",
+		Version:                "0.2.0",
+		MaxConcurrentToolCalls: 8,
+		DefaultToolTimeout:     3 * time.Second,
+	})
+	guard := mcp.WithCapabilityGuard(srv, secret)
+
 	if err := mcp.RegisterTypedTool(srv, mcp.ToolSpec{
 		Name:        "add",
 		Description: "Adds two integers",
@@ -44,9 +52,34 @@ func cmdMCPInspect(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	now := time.Now()
+	rootTok, err := mcp.NewCapabilityToken(secret, mcp.CapabilityToken{
+		Principal:     "cli-orchestrator",
+		IssuedAtUnix:  now.Unix(),
+		ExpiresAtUnix: now.Add(5 * time.Minute).Unix(),
+		AllowedTools:  []string{"add"},
+		MaxCalls:      4,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "mcp-inspect FAILED NewCapabilityToken: %v\n", err)
+		return 1
+	}
+	childTok, err := mcp.AttenuateCapabilityToken(secret, rootTok, mcp.CapabilityToken{
+		Principal:     "cli-worker",
+		IssuedAtUnix:  now.Unix(),
+		ExpiresAtUnix: now.Add(2 * time.Minute).Unix(),
+		AllowedTools:  []string{"add"},
+		MaxCalls:      2,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "mcp-inspect FAILED AttenuateCapabilityToken: %v\n", err)
+		return 1
+	}
+	bearer, _ := childTok.Encode()
+
 	handler := mcp.NewHTTPHandler(srv, mcp.HTTPConfig{
 		AllowedOrigins: []string{"https://app.rawgo.local"},
-		Authenticator:  mcp.BearerTokenAuthenticator("mcp-selftest-token", "cli-inspector"),
+		Authenticator:  guard.Authenticator(),
 	})
 	defer handler.Close()
 	httpSrv := httptest.NewServer(handler)
@@ -56,7 +89,7 @@ func cmdMCPInspect(args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 
 	cli, err := mcp.DialHTTP(ctx, httpSrv.URL, mcp.HTTPClientConfig{
-		BearerToken: "mcp-selftest-token",
+		BearerToken: bearer,
 		Origin:      "https://app.rawgo.local",
 	})
 	if err != nil {
@@ -71,18 +104,27 @@ func cmdMCPInspect(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	// Verify lineage revocation cascades from rootTok to childTok immediately.
+	guard.RevokeToken(rootTok.TokenID)
+	_, revErr := mcp.CallTypedTool[calcOut](ctx, cli, "add", calcIn{A: 1, B: 1})
+	if revErr == nil {
+		fmt.Fprintln(stderr, "mcp-inspect FAILED: expected lineage revocation to reject attenuated child token")
+		return 1
+	}
+
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(map[string]any{
-			"status":             "ok",
-			"protocol_version":   cli.NegotiatedProtocolVersion(),
-			"session_id_present": cli.SessionID() != "",
-			"typed_tool_sum":     out.Sum,
+			"status":                "ok",
+			"protocol_version":      cli.NegotiatedProtocolVersion(),
+			"session_id_present":    cli.SessionID() != "",
+			"typed_tool_sum":        out.Sum,
+			"lineage_revocation_ok": true,
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "mcp-inspect self-test OK: protocol=%s session_active=%v sum=%d\n",
+	fmt.Fprintf(stdout, "mcp-inspect self-test OK: protocol=%s session_active=%v sum=%d lineage_revocation=true\n",
 		cli.NegotiatedProtocolVersion(), cli.SessionID() != "", out.Sum)
 	return 0
 }

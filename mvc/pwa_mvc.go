@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/ericsonweah/rawgo/primitives/event"
 	"github.com/ericsonweah/rawgo/primitives/notify"
@@ -123,12 +125,44 @@ func (app *App) configurePWAIntegration(customCfg *pwa.Config, secretBytes []byt
 		}
 	}
 	if cfg.ExtractEpoch == nil {
+		var epochCache atomic.Pointer[map[string]string]
+		var epochMu sync.Mutex
+		resolveUserEpoch := func(id string) string {
+			if m := epochCache.Load(); m != nil {
+				if v, ok := (*m)[id]; ok {
+					return v
+				}
+			}
+			ep := "user:" + id
+			epochMu.Lock()
+			cur := epochCache.Load()
+			curLen := 0
+			if cur != nil {
+				if v, ok := (*cur)[id]; ok {
+					epochMu.Unlock()
+					return v
+				}
+				curLen = len(*cur)
+			}
+			if curLen < 4096 {
+				nextMap := make(map[string]string, curLen+8)
+				if cur != nil {
+					for k, v := range *cur {
+						nextMap[k] = v
+					}
+				}
+				nextMap[id] = ep
+				epochCache.Store(&nextMap)
+			}
+			epochMu.Unlock()
+			return ep
+		}
 		cfg.ExtractEpoch = func(r *http.Request) string {
 			if sp, ok := security.PrincipalFromContext(r.Context()); ok && sp != nil && sp.ID != "" {
-				return "user:" + sp.ID
+				return resolveUserEpoch(sp.ID)
 			}
 			if sess := session.FromContext(r.Context()); sess != nil && sess.UserID() != "" {
-				return "user:" + sess.UserID()
+				return resolveUserEpoch(sess.UserID())
 			}
 			return "guest"
 		}

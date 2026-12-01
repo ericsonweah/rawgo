@@ -58,11 +58,11 @@ type CRDTCollabEngine struct {
 }
 
 type crdtCollabRoom struct {
-	seq      uint64
-	tree     *crdt.MoveTree
-	blocks   map[string]*crdt.PeritextRichText
-	peers    map[string]rawadmin.CollabPeer
-	ops      []rawadmin.CollabOperation
+	seq    uint64
+	tree   *crdt.MoveTree
+	blocks map[string]*crdt.PeritextRichText
+	peers  map[string]rawadmin.CollabPeer
+	ops    []rawadmin.CollabOperation
 }
 
 // NewCRDTCollabEngine initializes a Peritext + MoveTree collaborative CMS Studio engine.

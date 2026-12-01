@@ -146,9 +146,11 @@ func NewShowcaseHandler(customProviders ...ai.Provider) (http.Handler, *ai.Clien
 		SetDefaults(defaultProv, ai.DefaultGeminiModel, "Inspect subsystem health and remediate.").
 		SetTools(tools)
 	agentGraph.AddNode(ai.AgentNode{
-		ID:             "diagnose",
-		Kind:           ai.NodeKindLLM,
-		StoreOutputKey: "diagnosis",
+		ID:                 "diagnose",
+		Kind:               ai.NodeKindLLM,
+		MaxToolConcurrency: 4,
+		DeadlineReserve:    100 * time.Millisecond,
+		StoreOutputKey:     "diagnosis",
 	})
 	agentGraph.AddNode(ai.AgentNode{
 		ID:             "approval_gate",
@@ -250,8 +252,10 @@ func NewShowcaseHandler(customProviders ...ai.Provider) (http.Handler, *ai.Clien
 			return
 		}
 		resp, err := ai.RunToolLoop(r.Context(), client, &req, tools, ai.ToolLoopOptions{
-			MaxTurns:       4,
-			PerToolTimeout: 5 * time.Second,
+			MaxTurns:        4,
+			MaxConcurrency:  4,
+			PerToolTimeout:  5 * time.Second,
+			DeadlineReserve: 100 * time.Millisecond,
 		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

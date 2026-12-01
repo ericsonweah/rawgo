@@ -29,4 +29,17 @@ func TestStandaloneVectorShowcase_EndToEnd(t *testing.T) {
 	if len(payload.Hits) != 1 || payload.Hits[0].ID != "doc-auth" {
 		t.Fatalf("expected doc-auth, got %+v", payload)
 	}
+
+	batchBody := bytes.NewBufferString(`[{"id":"doc-raft","vector":[0,0,0.98,0.02],"metadata":{"title":"Raft Group Commit"}}]`)
+	batchRec := httptest.NewRecorder()
+	h.ServeHTTP(batchRec, httptest.NewRequest(http.MethodPost, "/batch", batchBody))
+	if batchRec.Code != http.StatusOK {
+		t.Fatalf("POST /batch failed %d: %s", batchRec.Code, batchRec.Body.String())
+	}
+
+	inspRec := httptest.NewRecorder()
+	h.ServeHTTP(inspRec, httptest.NewRequest(http.MethodGet, "/inspect", nil))
+	if inspRec.Code != http.StatusOK {
+		t.Fatalf("GET /inspect failed %d: %s", inspRec.Code, inspRec.Body.String())
+	}
 }

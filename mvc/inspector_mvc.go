@@ -102,12 +102,70 @@ func (app *App) requireInspectorHTTPAdmin(w http.ResponseWriter, r *http.Request
 	return false
 }
 
+func hasPrefixFoldASCII(s, lowerPrefix string) bool {
+	if len(s) < len(lowerPrefix) {
+		return false
+	}
+	for i := 0; i < len(lowerPrefix); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerPrefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func isInternalInspectorRoute(routeOrPath string) bool {
-	s := strings.ToLower(strings.TrimSpace(routeOrPath))
-	return strings.HasPrefix(s, "/_rawgo/inspector") ||
-		strings.HasPrefix(s, "/api/inspector") ||
-		strings.HasPrefix(s, "inspector.") ||
-		strings.HasPrefix(s, "inspector:")
+	s := trimSpaceFastMVC(routeOrPath)
+	return hasPrefixFoldASCII(s, "/_rawgo/inspector") ||
+		hasPrefixFoldASCII(s, "/api/inspector") ||
+		hasPrefixFoldASCII(s, "inspector.") ||
+		hasPrefixFoldASCII(s, "inspector:")
+}
+
+func formatInspectorAttrValue(v any) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case int:
+		return strconv.Itoa(val)
+	case int64:
+		return strconv.FormatInt(val, 10)
+	case bool:
+		if val {
+			return "true"
+		}
+		return "false"
+	case float64:
+		return strconv.FormatFloat(val, 'f', -1, 64)
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+func (app *App) hasActiveInspectorTraceListeners(hub *observe.InspectorHub) bool {
+	if hub != nil && hub.SubscriberCount() > 1 {
+		return true
+	}
+	if app.Live != nil && app.Live.Stats().ActiveSessions > 0 {
+		return true
+	}
+	if app.Realtime != nil && app.Realtime.Stats().ActiveClients > 0 {
+		return true
+	}
+	if app.CEP != nil && app.CEP.Engine != nil && app.CEP.Engine.ActiveRuleCount() > 0 {
+		return true
+	}
+	if app.hasBroadcastPatterns.Load() {
+		return true
+	}
+	if app.Events != nil && app.Events.MatchingSubscriberCount("inspector.trace") > int(app.builtInInspectorEventSubs.Load()) {
+		return true
+	}
+	return false
 }
 
 func (app *App) configureInspectorIntegration() {
@@ -398,34 +456,55 @@ func (app *App) configureInspectorIntegration() {
 
 	// 5. Wire Live W3C Distributed Trace Spans & Flamegraphs
 	if app.Telemetry != nil {
-		app.Telemetry.SubscribeLocal(func(sp telemetry.SpanData) {
+		app.Telemetry.SubscribeLocalReadOnly(func(sp telemetry.SpanData) {
 			if isInternalInspectorRoute(sp.Name) || isInternalInspectorRoute(sp.Operation) {
 				return
-			}
-			attrs := make(map[string]string, len(sp.Attributes))
-			for k, v := range sp.Attributes {
-				attrs[k] = fmt.Sprint(v)
 			}
 			durMs := sp.DurationMs
 			if durMs <= 0 {
 				durMs = 0.25
 			}
-			hub.RecordSpan(observe.InspectorSpan{
-				TraceID:      sp.TraceID,
-				SpanID:       sp.SpanID,
-				ParentSpanID: sp.ParentSpanID,
-				Name:         sp.Name,
-				Kind:         string(sp.Kind),
-				ServiceName:  sp.ServiceName,
-				Transport:    sp.Transport,
-				Status:       string(sp.Status),
-				StartTime:    sp.StartTime,
-				EndTime:      sp.EndTime,
-				DurationMs:   durMs,
-				Attributes:   attrs,
-				ErrorMessage: sp.StatusMessage,
-			})
-		})
+			if app.hasActiveInspectorTraceListeners(hub) {
+				var attrs map[string]string
+				if len(sp.Attributes) > 0 {
+					attrs = make(map[string]string, len(sp.Attributes))
+					for k, v := range sp.Attributes {
+						attrs[k] = formatInspectorAttrValue(v)
+					}
+				}
+				hub.RecordSpan(observe.InspectorSpan{
+					TraceID:      sp.TraceID,
+					SpanID:       sp.SpanID,
+					ParentSpanID: sp.ParentSpanID,
+					Name:         sp.Name,
+					Kind:         string(sp.Kind),
+					ServiceName:  sp.ServiceName,
+					Transport:    sp.Transport,
+					Status:       string(sp.Status),
+					StartTime:    sp.StartTime,
+					EndTime:      sp.EndTime,
+					DurationMs:   durMs,
+					Attributes:   attrs,
+					ErrorMessage: sp.StatusMessage,
+				})
+			} else {
+				hub.RecordSpanStoreOnlyDiscard(observe.InspectorSpan{
+					TraceID:       sp.TraceID,
+					SpanID:        sp.SpanID,
+					ParentSpanID:  sp.ParentSpanID,
+					Name:          sp.Name,
+					Kind:          string(sp.Kind),
+					ServiceName:   sp.ServiceName,
+					Transport:     sp.Transport,
+					Status:        string(sp.Status),
+					StartTime:     sp.StartTime,
+					EndTime:       sp.EndTime,
+					DurationMs:    durMs,
+					RawAttributes: sp.Attributes,
+					ErrorMessage:  sp.StatusMessage,
+				})
+			}
+		}, false)
 	}
 
 	// 6. Stream all real-time InspectorEvents over /ws/live, SSE, and app.Events
@@ -433,7 +512,7 @@ func (app *App) configureInspectorIntegration() {
 	app.inspectorCancel = cancelInspectorSub
 	go func() {
 		for ev := range ch {
-			if app.Live != nil {
+			if app.Live != nil && app.Live.Stats().ActiveSessions > 0 {
 				// Diagnostics may contain query values, model changes and agent input.
 				// Send only to explicitly subscribed, authorized inspector rooms.
 				app.Live.BroadcastRoom("inspector:events", "inspector.event", ev)
@@ -441,7 +520,7 @@ func (app *App) configureInspectorIntegration() {
 					app.Live.BroadcastRoom(ev.Channel, "inspector."+ev.Category, ev)
 				}
 			}
-			if app.Realtime != nil {
+			if app.Realtime != nil && app.Realtime.Stats().ActiveClients > 0 {
 				_, _ = app.PublishLiveEnvelope(context.Background(), "inspector:events", ev.Action, ev.ID, ev)
 				if ev.Channel != "" {
 					_, _ = app.PublishLiveEnvelope(context.Background(), ev.Channel, ev.Action, ev.ID, ev)

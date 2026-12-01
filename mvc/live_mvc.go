@@ -742,12 +742,12 @@ func (app *App) ValidateLivePrincipal(ctx context.Context, p live.Principal) err
 		return nil
 	}
 	if p.Meta != nil && p.Meta["mvc_session"] == "1" && p.UserID != "" && p.SessionID != "" {
-		devices, err := app.Sessions.ListUserSessions(ctx, p.UserID)
+		devices, err := app.Sessions.ListUserDeviceSessions(ctx, p.UserID, "")
 		if err != nil {
 			return err
 		}
 		for _, dev := range devices {
-			if dev.ID == p.SessionID {
+			if dev.SessionID == p.SessionID {
 				return nil
 			}
 		}

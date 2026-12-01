@@ -65,25 +65,23 @@ func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
 		t.Fatalf("core.New with 6 packs: %v", err)
 	}
 
-	// 20 core + 22 data + 19 ai + 12 protocol + 28 ops (mehrotra shared with commerce) + 3 observability + 24 commerce = 127 active primitives
-	if got := len(app.ActivePrimitives()); got != 360 {
-		t.Fatalf("expected 360 active primitives across core + 6 domain packs, got %d", got)
+	if got := len(app.ActivePrimitives()); got != 364 {
+		t.Fatalf("expected 364 active primitives across core + 6 domain packs, got %d", got)
 	}
-	// Attach 7th domain pack (scicomp): +19 unique primitives (tensor, sim, symplectic, ode, infogeo, eikonal, dg, parareal, fmm, etdrk4, tucker, multigrid, weno, sdp, pdhg, fvm, admm, sqp, lbm; sde, fem, tda, sinkhorn, control & unified shared) = 146
 	sp := scicomppack.New()
 	if err := app.Use(sp); err != nil {
 		t.Fatalf("app.Use(scicomp): %v", err)
 	}
-	if got := len(app.ActivePrimitives()); got != 461 {
-		t.Fatalf("expected 461 active primitives across core + all 7 domain packs, got %d", got)
+	if got := len(app.ActivePrimitives()); got != 465 {
+		t.Fatalf("expected 465 active primitives across core + all 7 domain packs, got %d", got)
 	}
 	// Attach admin before startup so it participates in initialization and cleanup.
 	admp := adminpack.New(adminpack.Options{AllowUnauthenticated: true})
 	if err := app.Use(admp); err != nil {
 		t.Fatalf("app.Use(admin): %v", err)
 	}
-	if got := len(app.ActivePrimitives()); got != 465 {
-		t.Fatalf("expected 465 active primitives across core + all 8 domain packs, got %d", got)
+	if got := len(app.ActivePrimitives()); got != 469 {
+		t.Fatalf("expected 469 active primitives across core + all 8 domain packs, got %d", got)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

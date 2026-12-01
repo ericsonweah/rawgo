@@ -51,12 +51,31 @@ OpsBoard's layout renders `<meta name="live-csrf" content="{{ $csrfToken }}">`.
 `mvc/testkit.AddCSRF(t, app.CSRF, request)` performs the real token exchange for
 Go integration fixtures; it does not bypass the middleware.
 
-Root MVC accepts `Options.SessionStore` for an application-owned shared
-`session.Store`. Nodes receiving the same signed session cookie must use compatible
-cookie keys and access the same session state. Copying a cookie alone does not
-replicate sessions. The caller owns the supplied store's lifecycle. The failover
-test uses one public `session.FileStore` instance across two apps; cross-process
-file coordination and distributed-store failover are separate, unverified claims.
+Both root MVC (`mvc.Options.SessionStore`) and Core MVC (`core.Options.SessionStore`)
+accept an application-owned shared `session.Store`, and `(*data.Pack).NewSQLiteSessionStore`
+bridges pure-Go SQLite into `session.SQLStore`. Nodes receiving the same signed session
+cookie must configure matching `APP_SECRET` / `APP_PREVIOUS_SECRET` key material and
+access shared session state; copying a cookie alone does not replicate sessions, and the
+caller owns the supplied store's lifecycle. Multi-instance failover, barrier-synchronized
+cross-node optimistic CAS (`ConcurrencyLastWriteWins` delta rebasing and
+`ConcurrencyStrictVersion` conflict detection), one-time flash consumption, multi-device
+indexing, and cross-node `SecurityEpoch` HTTP + `/ws/v2` WebSocket revocation are verified
+over networked TCP RESP (`mvc.RedisSessionBackend` implementing `session.AtomicKVBackend`
+with Lua-free `WATCH`/`MULTI`/`EXEC` transactions against `redis.MiniServer`) and over
+relational SQL (`session.SQLStore` + pure-Go SQLite WAL). Cross-host POSIX filesystem lock
+semantics for `FileStore` and multi-host WAN partition chaos remain separate operational
+environment concerns.
+
+Background work and scheduled tasks follow the same single-node-default, explicit
+multi-worker boundary: both root MVC (`mvc.Options{QueueBroker, SchedulerLeaseCoordinator,
+EnableRedisQueueBroker, EnableRedisSchedulerLeases}`) and Core MVC
+(`core.Options{QueueBroker, SchedulerLeaseCoordinator}`, plus `(*data.Pack).NewSQLiteQueueBroker`
+and `(*data.Pack).NewSQLiteSchedulerLeaseCoordinator`) allow web producer nodes
+(`QUEUE_WORKERS=0`) and separate background worker / `OnOneServer` cron nodes to coordinate
+through `queue.SQLBroker` / `queue.KVBroker` (`mvc.NewRedisQueueBroker`) and
+`scheduler.SQLLeaseCoordinator` / `scheduler.KVLeaseCoordinator`
+(`mvc.NewRedisSchedulerLeaseCoordinator`) with monotonic fencing tokens and leased worker
+failover (`TestDistributedQueueAndSchedulerMultiNodeFailover`, `rawgo queue-inspect --self-test`).
 
 Inspector Live events require an explicit `inspector:*` room subscription and an
 authenticated admin principal (`admin` role or `inspector.admin` permission), matching

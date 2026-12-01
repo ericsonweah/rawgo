@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ericsonweah/rawgo/mvc/core"
 	"github.com/ericsonweah/rawgo/primitives/acme"
@@ -19,32 +21,44 @@ import (
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 	"github.com/ericsonweah/rawgo/primitives/mtl"
 	"github.com/ericsonweah/rawgo/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/raft"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
 	"github.com/ericsonweah/rawgo/primitives/vault"
 	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 // Options configures the Infrastructure & Operations Extension pack.
 type Options struct {
-	DeployDir     string
-	PMStateDir    string
-	VaultDir      string
-	DisableUnseal bool
-	ACMEConfig    *acme.ManagerConfig
+	DeployDir            string
+	PMStateDir           string
+	VaultDir             string
+	RaftDataDir          string
+	RaftNodeID           string
+	DisableUnseal        bool
+	GracefulDrainTimeout time.Duration
+	ACMEConfig           *acme.ManagerConfig
 }
 
-// Pack attaches rawgo-deploy, rawgo-pm, rawgo-vault, and rawgo-acme onto a core.App instance.
+// Pack attaches rawgo-deploy, rawgo-pm, rawgo-reconcile, rawgo-vault, rawgo-raft, and rawgo-acme onto a core.App instance.
 type Pack struct {
 	opts            Options
 	app             *core.App
 	Layers          *deploy.LayerStore
 	Rollouts        *deploy.RolloutController
+	Canaries        *CanaryRolloutRegistry
 	SlotTracker     *pm.RolloutSlotTracker
 	CertRotator     *deploy.DynamicCertRotator
 	Supervisor      *pm.Supervisor
+	DrainGate       *pm.DrainController
+	EffectLedger    *reconcile.MemoryEffectLedger
 	Vault           *vault.Vault
 	BootstrapShares []vault.Share
 	ACME            *acme.Manager
+	RaftNode        *raft.Node
 	Workflows       *workflow.Engine
+
+	healMu  sync.RWMutex
+	healers map[string]SelfHealHandler
 }
 
 // New creates an opt-in Operations Extension pack for core.App.
@@ -120,7 +134,9 @@ func (p *Pack) Attach(app *core.App) error {
 	}
 	p.Layers = layers
 	p.SlotTracker = pm.NewRolloutSlotTracker()
+	p.Canaries = NewCanaryRolloutRegistry(p.SlotTracker)
 	p.CertRotator = deploy.NewDynamicCertRotator()
+	p.EffectLedger = reconcile.NewMemoryEffectLedger(512)
 
 	rc, err := deploy.NewDurableRolloutController(
 		filepath.Join(deployBase, "rollouts.json"),
@@ -157,6 +173,7 @@ func (p *Pack) Attach(app *core.App) error {
 		return err
 	}
 	p.Supervisor = sup
+	p.DrainGate = pm.NewDrainController(sup)
 
 	app.Health.Register("ops.pm", func(_ context.Context) error {
 		for _, st := range p.Supervisor.List() {
@@ -192,6 +209,26 @@ func (p *Pack) Attach(app *core.App) error {
 	p.Vault = v
 	p.Workflows = workflow.NewEngine(nil)
 
+	raftDir := strings.TrimSpace(p.opts.RaftDataDir)
+	if raftDir == "" {
+		raftDir = filepath.Join(app.DataDir, "ops", "raft")
+	}
+	raftNodeID := strings.TrimSpace(p.opts.RaftNodeID)
+	if raftNodeID == "" {
+		raftNodeID = "ops-raft-1"
+	}
+	rn, rErr := raft.OpenNode(raft.Config{
+		NodeID:     raftNodeID,
+		Peers:      []string{raftNodeID},
+		DataDir:    raftDir,
+		WALOptions: raft.WALOptions{SyncPolicy: raft.SyncGroupCommit},
+		PreVote:    true,
+	})
+	if rErr != nil {
+		return rErr
+	}
+	p.RaftNode = rn
+
 	if p.opts.ACMEConfig != nil {
 		mgr, aErr := acme.NewManager(*p.opts.ACMEConfig)
 		if aErr != nil {
@@ -203,6 +240,16 @@ func (p *Pack) Attach(app *core.App) error {
 
 	app.RegisterOperation("ops.pm.list", func(_ context.Context, _ *core.App, _ map[string]any) (any, error) {
 		return p.Supervisor.List(), nil
+	})
+	app.RegisterOperation("ops.raft.propose_batch", func(opCtx context.Context, _ *core.App, input map[string]any) (any, error) {
+		rawOps, ok := input["ops"].([]raft.CommandOp)
+		if !ok {
+			rawJSON, _ := json.Marshal(input["ops"])
+			if len(rawJSON) > 0 && string(rawJSON) != "null" {
+				_ = json.Unmarshal(rawJSON, &rawOps)
+			}
+		}
+		return p.RaftNode.ProposeBatch(opCtx, rawOps)
 	})
 	app.RegisterOperation("ops.deploy.profiles", func(_ context.Context, _ *core.App, _ map[string]any) (any, error) {
 		return deploy.BuiltinProfileCatalog(), nil
@@ -453,6 +500,7 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/ops/mls-reconcile-vass", wave10Handler)
 	app.Router.Handle(http.MethodPost, "/api/ops/mls-reconcile-vass", wave10Handler)
+	p.attachControlPlaneCanaryAndDrift(app)
 	return nil
 }
 
@@ -482,6 +530,11 @@ func (p *Pack) VerifyOpsBundle(bundleDir string, pubKey ed25519.PublicKey) error
 }
 
 func (p *Pack) Start(ctx context.Context) error {
+	if p.RaftNode != nil {
+		if err := p.RaftNode.Campaign(ctx); err != nil {
+			return err
+		}
+	}
 	if p.ACME != nil {
 		return p.ACME.Start(ctx)
 	}
@@ -490,6 +543,20 @@ func (p *Pack) Start(ctx context.Context) error {
 
 func (p *Pack) Shutdown(ctx context.Context) error {
 	var firstErr error
+	if p.DrainGate != nil {
+		p.DrainGate.BeginDrain("ops_pack_shutdown")
+		drainCtx := ctx
+		var cancel context.CancelFunc
+		if p.opts.GracefulDrainTimeout > 0 {
+			drainCtx, cancel = context.WithTimeout(ctx, p.opts.GracefulDrainTimeout)
+		}
+		if err := p.DrainGate.WaitForDrain(drainCtx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if cancel != nil {
+			cancel()
+		}
+	}
 	if p.ACME != nil {
 		if err := p.ACME.Shutdown(ctx); err != nil && firstErr == nil {
 			firstErr = err
@@ -497,6 +564,16 @@ func (p *Pack) Shutdown(ctx context.Context) error {
 	}
 	if p.Supervisor != nil {
 		if err := p.Supervisor.Shutdown(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if p.RaftNode != nil {
+		if err := p.RaftNode.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if p.EffectLedger != nil {
+		if err := p.EffectLedger.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}

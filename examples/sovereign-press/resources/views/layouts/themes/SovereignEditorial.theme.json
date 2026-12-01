@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/theme.json",
+  "version": 3,
+  "$rawgo": {
+    "schema": "rawgo-theme.v1",
+    "id": "sovereign-editorial",
+    "title": "Sovereign Editorial",
+    "version": "1.0.0",
+    "palette_tone": "light",
+    "tokens": {
+      "shared": {
+        "--raw-font-serif": "Georgia, Cambria, serif",
+        "--raw-font-sans": "system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
+        "--raw-radius-md": "0.625rem"
+      },
+      "light": {
+        "--raw-bg": "#fdfbf7",
+        "--raw-surface": "#f7f3eb",
+        "--raw-text": "#1c1917",
+        "--raw-muted": "#57534e",
+        "--raw-primary": "#9a3412",
+        "--raw-primary-hover": "#7c2d12",
+        "--raw-border": "#78716c"
+      },
+      "dark": {
+        "--raw-bg": "#0f172a",
+        "--raw-surface": "#1e293b",
+        "--raw-text": "#f1f5f9",
+        "--raw-muted": "#cbd5e1",
+        "--raw-primary": "#38bdf8",
+        "--raw-primary-hover": "#7dd3fc",
+        "--raw-border": "#64748b"
+      }
+    }
+  }
+}

@@ -24,17 +24,26 @@ func (app *App) newCompositeAssetsHandler(legacy *view.AssetManager) http.Handle
 		rel := strings.TrimPrefix(r.URL.Path, "/assets/")
 		rel = strings.TrimPrefix(rel, "/")
 		if app != nil && app.AssetServer != nil && rel != "" {
-			if snap := app.AssetServer.ActiveSnapshot(); snap != nil && snap.Manifest != nil {
-				_, okFp := snap.Manifest.LookupFingerprinted(rel)
-				_, okLog := snap.Manifest.LookupLogical(rel)
-				if okFp || okLog {
-					r2 := *r
-					u2 := *r.URL
-					u2.Path = "/assets/" + rel
-					r2.URL = &u2
-					app.AssetServer.ServeHTTP(w, &r2)
-					return
+			serveFromAssetServer := false
+			if app.VirtualAssets != nil {
+				if _, ok := app.VirtualAssets.Get(rel); ok {
+					serveFromAssetServer = true
 				}
+			}
+			if !serveFromAssetServer {
+				if snap := app.AssetServer.ActiveSnapshot(); snap != nil && snap.Manifest != nil {
+					_, okFp := snap.Manifest.LookupFingerprinted(rel)
+					_, okLog := snap.Manifest.LookupLogical(rel)
+					serveFromAssetServer = okFp || okLog
+				}
+			}
+			if serveFromAssetServer {
+				r2 := *r
+				u2 := *r.URL
+				u2.Path = "/assets/" + rel
+				r2.URL = &u2
+				app.AssetServer.ServeHTTP(w, &r2)
+				return
 			}
 		}
 		if legacy != nil {
@@ -56,7 +65,8 @@ type cachedBuiltinAssets struct {
 
 var getCachedBuiltinAssets = sync.OnceValues(func() (*cachedBuiltinAssets, error) {
 	builtinFS := fstest.MapFS{
-		"rawgo.css":         &fstest.MapFile{Data: []byte(view.BuiltinCSS)},
+		"rawgo.css":         &fstest.MapFile{Data: cachedDefaultCSSBundle().Bytes},
+		"rawgo-scoped.css":  &fstest.MapFile{Data: cachedScopedStylesheetCSS()},
 		"rawgo.js":          &fstest.MapFile{Data: []byte(view.BuiltinJS)},
 		"rawgo-reactive.js": &fstest.MapFile{Data: []byte(view.BuiltinReactiveBootJS)},
 	}
@@ -108,15 +118,22 @@ func (app *App) configureAssetsIntegration() error {
 		mode = assets.ModeDevelopment
 	}
 
+	virtualAssets, err := assets.NewMemorySource("mvc-virtual", nil)
+	if err != nil {
+		return err
+	}
+
 	srv, err := assets.NewServer(assets.ServerConfig{
-		URLPrefix:           "/assets",
-		Mode:                mode,
-		Sources:             []*assets.Source{preparedSrc},
-		Manifest:            prep.Manifest,
-		RequireManifest:     mode == assets.ModeProduction,
-		AllowLogicalURLs:    true,
-		AllowUnlistedAssets: true,
-		EnablePrecompressed: true,
+		URLPrefix:               "/assets",
+		Mode:                    mode,
+		Sources:                 []*assets.Source{virtualAssets.Source(), preparedSrc},
+		PinnedSources:           []*assets.Source{virtualAssets.Source()},
+		AllowedUnlistedPrefixes: []string{"theme.css", "admin-theme.css", "_themes/", "themes/"},
+		Manifest:                prep.Manifest,
+		RequireManifest:         mode == assets.ModeProduction,
+		AllowLogicalURLs:        true,
+		AllowUnlistedAssets:     true,
+		EnablePrecompressed:     true,
 		Observer: func(ctx context.Context, ev assets.RequestEvent) {
 			if app.Metrics != nil {
 				app.Metrics.Counter("rawgo_assets_requests_total").Inc()
@@ -158,6 +175,7 @@ func (app *App) configureAssetsIntegration() error {
 
 	app.AssetServer = srv
 	app.AssetResolver = resolver
+	app.VirtualAssets = virtualAssets
 
 	if app.Health != nil {
 		app.Health.Register("assets", func(_ context.Context) error {

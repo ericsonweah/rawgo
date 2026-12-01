@@ -24,20 +24,33 @@ import (
 	"time"
 )
 
-const devBrowserReloadSnippet = `<script data-rawgo-dev-reload>
-(() => {
+const devBrowserReloadSnippet = `<script src="/_rawgo/dev/client.js" defer data-rawgo-dev-reload></script>`
+
+const devBrowserReloadClientJS = `(() => {
   if (typeof EventSource === "undefined") return;
-  const es = new EventSource("/_rawgo/dev/events");
-  es.addEventListener("css-reload", () => {
+  const reloadStylesheets = () => {
     for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {
       const u = new URL(link.href, location.origin);
       u.searchParams.set("_rawgo_hmr", String(Date.now()));
       link.href = u.toString();
     }
+    for (const id of ["rg-customize-preview-iframe", "rg-customizer-iframe"]) {
+      const iframe = document.getElementById(id);
+      if (iframe && iframe.contentWindow) {
+        iframe.contentWindow.postMessage({ type: "rawgo:css-reload" }, location.origin);
+      }
+    }
+  };
+  window.addEventListener("message", (ev) => {
+    if (ev.origin === location.origin && ev.data && ev.data.type === "rawgo:css-reload") {
+      reloadStylesheets();
+    }
   });
+  const es = new EventSource("/_rawgo/dev/events");
+  es.addEventListener("css-reload", reloadStylesheets);
   es.addEventListener("full-reload", () => location.reload());
 })();
-</script>`
+`
 
 func shouldSkipWatchDir(name string, isRoot bool) bool {
 	if isRoot {
@@ -143,12 +156,12 @@ type DevRunner struct {
 	ProxyAddr string
 	LogWriter io.Writer
 
-	watcher  *nativeFileWatcher
-	hub      *devSSEHub
-	ln       net.Listener
-	httpSrv  *http.Server
-	workTmp  string
-	binSeq   int
+	watcher *nativeFileWatcher
+	hub     *devSSEHub
+	ln      net.Listener
+	httpSrv *http.Server
+	workTmp string
+	binSeq  int
 
 	mu        sync.RWMutex
 	childCmd  *exec.Cmd
@@ -291,6 +304,11 @@ func (d *DevRunner) buildAndSwapChild(ctx context.Context) error {
 func (d *DevRunner) proxyHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/_rawgo/dev/events", d.hub)
+	mux.HandleFunc("/_rawgo/dev/client.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = io.WriteString(w, devBrowserReloadClientJS)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.RLock()
 		addr := d.childAddr
@@ -369,7 +387,10 @@ func (d *DevRunner) debounceLoop(ctx context.Context, changeCh <-chan string) {
 			}
 			return
 		case path := <-changeCh:
-			if !strings.HasSuffix(path, ".css") {
+			isHotStyleOrToken := strings.HasSuffix(path, ".css") ||
+				strings.HasSuffix(path, "theme.json") ||
+				strings.HasSuffix(path, ".theme.json")
+			if !isHotStyleOrToken {
 				onlyCSS = false
 			}
 			pending = true
@@ -523,10 +544,16 @@ func main() {
 	}
 	body1, _ := io.ReadAll(resp1.Body)
 	_ = resp1.Body.Close()
-	if !strings.Contains(string(body1), "v1-ready") || !strings.Contains(string(body1), "data-rawgo-dev-reload") {
+	if !strings.Contains(string(body1), "v1-ready") || !strings.Contains(string(body1), "data-rawgo-dev-reload") || strings.Contains(string(body1), "new EventSource") {
 		fmt.Fprintf(stderr, "dev self-test unexpected v1 body: %s\n", string(body1))
 		return 1
 	}
+	clientJSResp, err := http.Get(baseURL + "/_rawgo/dev/client.js")
+	if err != nil || clientJSResp.StatusCode != http.StatusOK {
+		fmt.Fprintf(stderr, "dev self-test GET /_rawgo/dev/client.js FAILED: err=%v\n", err)
+		return 1
+	}
+	_ = clientJSResp.Body.Close()
 
 	// 2. Connect SSE client to /_rawgo/dev/events
 	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/_rawgo/dev/events", nil)

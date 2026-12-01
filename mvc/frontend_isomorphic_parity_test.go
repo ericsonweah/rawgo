@@ -25,11 +25,45 @@ import (
 	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
+func ensureNodeInPathForTests() {
+	if os.Getenv("RAWGO_SKIP_NODE") == "1" {
+		return
+	}
+	if _, err := exec.LookPath("node"); err == nil {
+		return
+	}
+	candidates := []string{"/usr/local/bin/node", "/opt/homebrew/bin/node"}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if matches, globErr := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "node")); globErr == nil {
+			for i := len(matches) - 1; i >= 0; i-- {
+				candidates = append(candidates, matches[i])
+			}
+		}
+	}
+	for _, cand := range candidates {
+		if st, statErr := os.Stat(cand); statErr == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			dir := filepath.Dir(cand)
+			curPath := os.Getenv("PATH")
+			if curPath == "" {
+				_ = os.Setenv("PATH", dir)
+			} else {
+				_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+curPath)
+			}
+			return
+		}
+	}
+}
+
+func init() {
+	ensureNodeInPathForTests()
+}
+
 func requireNodeAndFrontendRoot(t *testing.T) (string, string) {
 	t.Helper()
 	if os.Getenv("RAWGO_SKIP_NODE") == "1" {
 		t.Skip("skipping supplemental Node.js frontend parity check because RAWGO_SKIP_NODE=1")
 	}
+	ensureNodeInPathForTests()
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("skipping supplemental Node.js frontend parity check because node is not in PATH")
