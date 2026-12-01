@@ -243,6 +243,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdWAFInspect(args[1:], stdout, stderr)
 	case "proxy-inspect":
 		return cmdProxyInspect(args[1:], stdout, stderr)
+	case "openapi":
+		return cmdOpenAPI(args[1:], stdout, stderr)
 	case "federation-canary-inspect":
 		return cmdFederationCanaryInspect(args[1:], stdout, stderr)
 	case "resilience-proxy-cache-inspect":
@@ -269,6 +271,7 @@ Commands:
   doctor         Check Go toolchain and workspace environment
   primitives     List all standalone primitives integrated by MVC
   routes         Inspect built-in MVC system routes
+  openapi        OpenAPI 3.1 contract self-test, breaking-change diff & Vanilla ESM client generator
   env-check      Validate .env layers, variable interpolation, permissions & .env.example (--dir <path>)
   config-check   Validate layered MVC configuration, schema & redacted snapshot (--dir <path> --env <profile>)
   bson-inspect   Validate and convert .bson streams <-> Canonical/Relaxed Extended JSON v2 (--in <file>)

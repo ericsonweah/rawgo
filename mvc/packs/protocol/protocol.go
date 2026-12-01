@@ -27,9 +27,10 @@ type Options struct {
 	EnableDatagrams    bool
 	MicrocachePolicies map[string]proxy.EdgeCachePolicy // Optional host -> EdgeCachePolicy map installed at Attach.
 	EdgeShieldDefault  *proxy.EdgeShieldPolicy          // Optional default EdgeShield admission policy.
+	ContractConfig     *rawhttp.ContractConfig          // Optional OpenAPI 3.1 ContractRegistry configuration.
 }
 
-// Pack attaches rawgo-quic, rawgo-ws, rawgo-rpc, rawgo-proxy, and rawgo-unified onto core.App.
+// Pack attaches rawgo-quic, rawgo-ws, rawgo-rpc, rawgo-proxy, rawgo-http contracts, and rawgo-unified onto core.App.
 type Pack struct {
 	opts       Options
 	app        *core.App
@@ -38,6 +39,7 @@ type Pack struct {
 	Unified    *unified.Server
 	Microcache *proxy.EdgeMicrocache
 	EdgeShield *proxy.EdgeShield
+	Contracts  *rawhttp.ContractRegistry
 
 	mu    sync.Mutex
 	h3Srv *quic.HTTP3Server
@@ -217,12 +219,17 @@ func (p *Pack) Attach(app *core.App) error {
 			"netcalc_pboo_supported":          true,
 			"webrtc_dcep_stun_supported":      true,
 			"qc_ldpc_layered_supported":       true,
-			"cascl_polar_supported":           true,
-			"graphql_apq_defer_supported":     true,
-			"http3_addr":                      p.HTTP3Addr(),
-			"rpc_mount":                      "/_rpc",
+			"cascl_polar_supported":            true,
+			"graphql_apq_defer_supported":      true,
+			"openapi_3_1_contracts_supported":  true,
+			"http3_addr":                       p.HTTP3Addr(),
+			"rpc_mount":                        "/_rpc",
+			"openapi_spec_mount":               "/_packs/protocol/openapi.json",
+			"openapi_explorer_mount":           "/_packs/protocol/docs",
 		})
 	}))
+
+	p.attachOpenAPIContracts(app)
 
 	app.RegisterOperation("protocol.wave8.raptor_disruptor_stm", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
 		return ProbeRaptorDisruptorAndSTMSuite(opCtx)
