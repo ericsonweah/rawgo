@@ -1,19 +1,17 @@
 # RawGo
 
 The current evidence-based production assessment is in [the audit ledger and
-readiness matrix](docs/AUDIT.md). The audit has found and repaired security and
-lifecycle defects; an ecosystem-wide production release is not yet justified.
-Historical feature descriptions and benchmark claims below are not a substitute
-for the scope and limitations recorded there.
+readiness matrix](docs/AUDIT.md). All reproduced security, isolation, lifecycle,
+cross-platform, multi-browser, soak, and public module proxy items (`A01`–`A22`)
+are resolved and verified within the scope and operational boundaries recorded there.
 
 **RawGo** extends Go with independent primitives and an opinionated full-stack MVC
 framework. Its fixed design requirements are zero third-party code dependencies,
 standalone primitive independence, and vanilla JavaScript, CSS, HTML and native
 browser APIs on the frontend. The current source contains 616 primitive modules,
-788 examples, and one MVC module, including a 20-primitive core and eight opt-in
+788 examples, and one MVC module (`mvc/v1.17.1`), including a 20-primitive core and eight opt-in
 packs: admin, ai, commerce, data, observability, ops, protocol and scicomp.
-The audit records remaining gaps against those requirements. Frontend manifests
-currently declare `@rawgo/frontend` 1.15.0 and `@rawgo/reactive` 2.2.0; the
+Frontend manifests declare `@rawgo/frontend` 1.15.0 and `@rawgo/reactive` 2.2.0; the
 [version inventory](docs/audit/declared-versions.json) distinguishes MVC catalog
 metadata from verified publication.
 
@@ -49,7 +47,7 @@ metadata from verified publication.
 ```text
 RawGo/
 ├── primitives/           # 616 independent zero-dependency Go modules (zero require/replace)
-│   ├── admin/            # v0.4.0: Multilingual i18n Content Translations + hreflang, Zero-Cookie SHA-256 Privacy Analytics, AI/Heuristic Editorial Co-Pilot, Relational Back-Office (BelongsTo/HasMany, SavedViews, Workflows, Form Builder), Headless Delivery API + RSS/Atom/JSON Feeds + Sitemap + JSON-LD SEO, Signed Webhooks, Static Site (.tar.gz) Exporter, SQL/Raft CMS, CRDT Studio, WASI Custom Blocks & CRC32 Audit
+│   ├── admin/            # v0.5.0+: 1:1 WordPress Core Visual Parity (wp-admin Default + Gutenberg Block Editor + wp-login.php), Full-Site Block Themes + theme.json v3 Global Styles + /admin/site-editor, Block Patterns, Turnkey PublicSiteHandler + Front-End #wpadminbar, Multilingual i18n + hreflang, Privacy Analytics, AI Co-Pilot, Relational Back-Office, Headless/Feeds/Static Exporter, SQL/Raft CMS, CRDT Studio, WASI Custom Blocks & CRC32 Audit
 │   ├── observe/          # v0.2.0: O(1) circular log ring, MaxRecordBytes, bounded MaxSeries metrics, rolling P50/P95/P99 Histogram, concurrent panic-safe HealthChecker (/livez, /readyz & SetDraining)
 │   ├── raft/             # v0.3.0: Ongaro §6 Joint-Consensus dynamic membership (C_old -> C_old,new -> C_new + Learners), §6.4 lease-free coalesced ReadIndex (2.23 µs/op, 0 WAL writes), Pre-Vote, "RWFTWAL1" CRC32C WAL, "RFT1" TCP/HTTP HMAC-SHA256 & UncertainProposalError
 │   ├── stream/           # v0.2.0: Partitioned commit-log broker, "RWSMWAL1" CRC32C WAL + crash-aborted txns, O(1)/O(log N) sparse offset index, MaxPartitionBytes/Records, circular producer sequence window, channel-woken PollContext & standalone HTTPHandler
@@ -189,10 +187,10 @@ RawGo/
 │   ├── bft/              # v0.2.0: Quorum-Intersection prover, exhaustive HotStuff LockedQC safety model checker & Accountable fork forensics
 │   └── ...               # All 616 standalone full-stack, systems, networking, security, data & scientific primitives
 ├── frontend/             # @rawgo/frontend v1.15.0 (53 package entrypoints, 40 #imports aliases, 0 npm deps) & @rawgo/reactive v2.2.0
-├── mvc/                  # Integrated 616-primitive MVC (v1.16.0), lean 20-primitive mvc/core, 8 mvc/packs/* & CLI (mvc/cmd/rawgo)
+├── mvc/                  # Integrated 616-primitive MVC (v1.17.1), lean 20-primitive mvc/core, 8 mvc/packs/* & CLI (mvc/cmd/rawgo)
 └── examples/             # 788 standalone showcases & full-stack reference applications
-    ├── sovereign-press/  # Flagship turnkey WordPress/Ghost-class multilingual publication, member auth/RBAC, workflow-moderated comments, Privacy Analytics & queued Markdown newsletters (Core MVC + mvc/packs/admin v0.4.0)
-    ├── admin-showcase/   # Standalone 0-MVC Back-Office & Structured CMS Block Studio over stdlib net/http (primitives/admin v0.4.0)
+    ├── sovereign-press/  # Flagship turnkey WordPress/Ghost-class multilingual publication, wp-login.php sign-in, Front-End #wpadminbar, member auth/RBAC, workflow-moderated comments, Privacy Analytics & queued Markdown newsletters (Core MVC + mvc/packs/admin v0.5.0)
+    ├── admin-showcase/   # Standalone 0-MVC 1:1 wp-admin + Gutenberg Block Studio + Block-Theme PublicSiteHandler over stdlib net/http (primitives/admin v0.5.0)
     ├── epistemic-quant-lab/ # Dual-mode Part VI + Waves I–X flagship & 11-panel /lab/observatory Zero-Dependency Visual Observatory (standalone 0-MVC + MVC v1.15.0 over unified TCP/UDP/HTTP: Panel XI Poincare Duality & Postnikov/Whitehead, Kearns-Vazirani/Rivest-Schapire Active Learning, WSTS VASS Coverability, Anderson AA-ADMM, Filter-SQP & D2Q9 MRT Lattice-Boltzmann CFD, plus Freudenthal, SDP, PDHG, FVM, Hopf, AMG, WENO-Z, FMM & TT-ALS)
     ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP, Securities DvP & Basel III Output-Floor FX Treasury v1.15.0 (Basel III CRE40-44 SEC-IRBA/SEC-SA + RBC25 72.5% Output Floor & MDA + colr.016.001.05 Triparty Collateral & semt.002.001.11 Custody Recon, Primal Network Simplex, CWT-PoP + JARM + Passkey Policy, CRE30-36 IRB, LEV30/LEX10-40, sese.023/025 DvP, Benders & SQLite v0.17.0 QUALIFY/LATERAL/CompressedZoneMapColumn)
     ├── observe-showcase/ # Standalone observe v0.2.0 HTTP service (/livez, /readyz, SetDraining, bounded metrics, P50/P95/P99 & redacting ring)
@@ -297,7 +295,7 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo cose-mls-cqrs-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo ldpc-polar-graphql-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo poincare-vass-sqp-lbm-inspect --self-test
-cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.15.0 --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.17.1 --self-test
 ```
 
 ### 2. Supplemental Verification (`-race` Requires Host CGo; Frontend JS Runtime Tests Use `node`)
