@@ -22,8 +22,19 @@ cleanup() {
 trap cleanup EXIT
 
 NODE_STATUS="not installed (canonical pure-Go verification only)"
-if [ "${RAWGO_SKIP_NODE:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
-  NODE_STATUS="$(node --version) (supplemental JS runtime execution enabled)"
+if [ "${RAWGO_SKIP_NODE:-0}" != "1" ]; then
+  if ! command -v node >/dev/null 2>&1; then
+    for cand_dir in /usr/local/bin /opt/homebrew/bin "$HOME"/.nvm/versions/node/*/bin; do
+      if [ -x "$cand_dir/node" ]; then
+        PATH="$cand_dir:$PATH"
+        export PATH
+        break
+      fi
+    done
+  fi
+  if command -v node >/dev/null 2>&1; then
+    NODE_STATUS="$(node --version) (supplemental JS runtime execution enabled)"
+  fi
 fi
 
 echo "=== RawGo Standalone Primitive & Frontend Suite Isolation Proof ==="
@@ -118,7 +129,10 @@ if [ "${RAWGO_SKIP_NODE:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
     node tools/test-i18n.mjs
     node tools/test-feature.mjs
     node tools/test-nexos.mjs
+    node tools/test-scim-ssf-and-crdt.mjs
+    node tools/test-pqc-hybrid-and-resumable.mjs
     node tools/test-admin.mjs
+    node tools/test-booking.mjs
     node tools/test-prf-stepup-and-opfs-wal.mjs
     node tools/test-privacy-pass-dbsc-httpsig.mjs
     node tests/cose_mls_wave10.test.mjs
