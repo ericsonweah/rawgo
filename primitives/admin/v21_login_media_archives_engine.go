@@ -31,6 +31,7 @@ const (
 // ============================================================================
 
 type signedLoginSessionClaims struct {
+	TokenID      string `json:"jti,omitempty"`
 	UserID       string `json:"uid"`
 	TenantID     string `json:"tid,omitempty"`
 	SessionEpoch int    `json:"ep"`
@@ -93,7 +94,9 @@ func (p *Panel) IssueLoginSessionCookie(w http.ResponseWriter, r *http.Request, 
 	if epoch <= 0 {
 		epoch = 1
 	}
+	tokenID := newRandomID("sess")
 	tok, err := p.signLoginSessionClaims(signedLoginSessionClaims{
+		TokenID:      tokenID,
 		UserID:       acct.ID,
 		TenantID:     acct.TenantID,
 		SessionEpoch: epoch,
@@ -102,6 +105,7 @@ func (p *Panel) IssueLoginSessionCookie(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return "", err
 	}
+	p.RegisterIssuedUserSession(acct, tokenID, r, exp)
 	ck := &http.Cookie{
 		Name:     adminLoginSessionCookieName,
 		Value:    tok,
@@ -176,6 +180,9 @@ func (p *Panel) AuthenticateLoginSessionCookie(r *http.Request) (*Principal, boo
 	if claims.SessionEpoch != curEpoch {
 		return nil, false
 	}
+	if claims.TokenID != "" && p.IsUserSessionTokenRevoked(u.TenantID, u.ID, claims.TokenID) {
+		return nil, false
+	}
 
 	isAdmin := slices.Contains(u.Roles, "administrator")
 	return &Principal{
@@ -240,6 +247,7 @@ func (p *Panel) AuthenticateUserCredentials(ctx context.Context, tenantID, login
 		*matched = live
 	}
 	p.cms.mu.Unlock()
+	p.MaybeRehashUserPasswordOnLogin(ctx, matched.TenantID, matched.ID, password)
 
 	_ = p.recordAudit(ctx, &Principal{ID: matched.ID, Name: matched.DisplayName, TenantID: matched.TenantID}, "auth.login.succeeded", "auth", matched.ID,
 		fmt.Sprintf("User %q signed in via wp-login", matched.Username), map[string]any{"ip": ipKey})
@@ -521,20 +529,22 @@ func (p *Panel) HandleMultipartMultiFileUpload(w http.ResponseWriter, r *http.Re
 			return uploaded, qErr
 		}
 
-		item, err := p.media.Put(ctx, tid, hdr.Filename, defaultAlt, "", actor, buf)
+		cleanBuf, exifMeta, scrubbed := p.MaybeScrubUploadedMediaBytes(tid, buf)
+		item, err := p.media.Put(ctx, tid, hdr.Filename, defaultAlt, "", actor, cleanBuf)
 		if err != nil {
 			return uploaded, err
 		}
+		p.RecordMediaEXIFSummary(ctx, pr, item, exifMeta, scrubbed)
 		p.mu.RLock()
 		hooks := slices.Clone(p.mediaHooks)
 		p.mu.RUnlock()
 		for _, fn := range hooks {
-			if hErr := fn(ctx, &item, buf); hErr != nil {
+			if hErr := fn(ctx, &item, cleanBuf); hErr != nil {
 				_ = p.media.Delete(ctx, tid, item.ID)
 				return uploaded, hErr
 			}
 		}
-		if v9Err := p.v9AfterMediaUpload(ctx, &item, buf, v9UploadOptions{FolderID: folderID}); v9Err != nil {
+		if v9Err := p.v9AfterMediaUpload(ctx, &item, cleanBuf, v9UploadOptions{FolderID: folderID}); v9Err != nil {
 			_ = p.media.Delete(ctx, tid, item.ID)
 			p.v9PurgeMediaArtifacts(ctx, item.ID)
 			return uploaded, v9Err

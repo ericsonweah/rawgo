@@ -617,32 +617,44 @@ const v23NetworkStateSettingsKey = "__multisite_network__"
 
 // NetworkSite represents a sub-site (tenant) managed under WordPress Multisite Network Admin (`sites.php`).
 type NetworkSite struct {
-	ID             string    `json:"id"` // Matches TenantID across CMSState & MediaStore
-	Slug           string    `json:"slug"`
-	Title          string    `json:"title"`
-	Domain         string    `json:"domain"`
-	Path           string    `json:"path"`
-	AdminEmail     string    `json:"admin_email"`
-	Language       string    `json:"language"`
-	Public         bool      `json:"public"`
-	Archived       bool      `json:"archived"`
-	Spam           bool      `json:"spam"`
-	Deleted        bool      `json:"deleted"`
-	StorageQuotaMB int       `json:"storage_quota_mb"` // 0 inherits NetworkSettings.BlogUploadSpaceMB
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID                  string    `json:"id"` // Matches TenantID across CMSState & MediaStore
+	Slug                string    `json:"slug"`
+	Title               string    `json:"title"`
+	Domain              string    `json:"domain"`
+	DomainAliases       []string  `json:"domain_aliases,omitempty"`
+	CanonicalRedirect   bool      `json:"canonical_redirect,omitempty"`
+	Path                string    `json:"path"`
+	AdminEmail          string    `json:"admin_email"`
+	Language            string    `json:"language"`
+	Public              bool      `json:"public"`
+	Archived            bool      `json:"archived"`
+	Mature              bool      `json:"mature,omitempty"`
+	Spam                bool      `json:"spam"`
+	Deleted             bool      `json:"deleted"`
+	StorageQuotaMB      int       `json:"storage_quota_mb"`                  // 0 inherits NetworkSettings.BlogUploadSpaceMB
+	MaxUploadFileSizeKB int       `json:"max_upload_file_size_kb,omitempty"` // 0 inherits NetworkSettings.MaxUploadFileSizeKB
+	AllowedThemes       []string  `json:"allowed_themes,omitempty"`          // Per-site theme grants (`site-themes.php`)
+	AllowedPlugins      []string  `json:"allowed_plugins,omitempty"`         // Non-empty restricts sub-site plugin activation
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 // NetworkSiteInput carries creation parameters for `site-new.php` / `CreateNetworkSite`.
 type NetworkSiteInput struct {
-	Slug           string `json:"slug"`
-	Title          string `json:"title"`
-	Domain         string `json:"domain,omitempty"`
-	Path           string `json:"path,omitempty"`
-	AdminEmail     string `json:"admin_email"`
-	Language       string `json:"language,omitempty"`
-	Public         *bool  `json:"public,omitempty"`
-	StorageQuotaMB int    `json:"storage_quota_mb,omitempty"`
+	Slug                string   `json:"slug"`
+	Title               string   `json:"title"`
+	Domain              string   `json:"domain,omitempty"`
+	DomainAliases       []string `json:"domain_aliases,omitempty"`
+	CanonicalRedirect   bool     `json:"canonical_redirect,omitempty"`
+	Path                string   `json:"path,omitempty"`
+	AdminEmail          string   `json:"admin_email"`
+	Language            string   `json:"language,omitempty"`
+	Public              *bool    `json:"public,omitempty"`
+	Mature              bool     `json:"mature,omitempty"`
+	StorageQuotaMB      int      `json:"storage_quota_mb,omitempty"`
+	MaxUploadFileSizeKB int      `json:"max_upload_file_size_kb,omitempty"`
+	AllowedThemes       []string `json:"allowed_themes,omitempty"`
+	AllowedPlugins      []string `json:"allowed_plugins,omitempty"`
 }
 
 // NetworkSettings models WordPress Multisite Network Settings (`network/settings.php`),
@@ -971,17 +983,23 @@ func (p *Panel) CreateNetworkSite(ctx context.Context, pr *Principal, in Network
 	lang := firstNonEmpty(strings.TrimSpace(in.Language), "en_US")
 
 	site := NetworkSite{
-		ID:             slug,
-		Slug:           slug,
-		Title:          title,
-		Domain:         domain,
-		Path:           sitePath,
-		AdminEmail:     email,
-		Language:       lang,
-		Public:         pub,
-		StorageQuotaMB: max(0, in.StorageQuotaMB),
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:                  slug,
+		Slug:                slug,
+		Title:               title,
+		Domain:              normalizeDomainHostOnly(domain),
+		DomainAliases:       normalizeDomainAliasSlice(in.DomainAliases, domain),
+		CanonicalRedirect:   in.CanonicalRedirect,
+		Path:                sitePath,
+		AdminEmail:          email,
+		Language:            lang,
+		Public:              pub,
+		Mature:              in.Mature,
+		StorageQuotaMB:      max(0, in.StorageQuotaMB),
+		MaxUploadFileSizeKB: max(0, in.MaxUploadFileSizeKB),
+		AllowedThemes:       uniqueNormalizedSlugs(in.AllowedThemes),
+		AllowedPlugins:      uniqueNormalizedSlugs(in.AllowedPlugins),
+		CreatedAt:           now,
+		UpdatedAt:           now,
 	}
 	st.Settings.Enabled = true
 	st.Sites[slug] = site
@@ -1296,8 +1314,12 @@ func (p *Panel) CheckSiteUploadQuota(ctx context.Context, tenantID string, incom
 	if !isNetworkSite {
 		return nil
 	}
-	if st.Settings.MaxUploadFileSizeKB > 0 && incomingBytes > int64(st.Settings.MaxUploadFileSizeKB)*1024 {
-		return fmt.Errorf("%w: file exceeds network max upload size (%d KB)", ErrPayloadTooLarge, st.Settings.MaxUploadFileSizeKB)
+	maxKB := site.MaxUploadFileSizeKB
+	if maxKB <= 0 {
+		maxKB = st.Settings.MaxUploadFileSizeKB
+	}
+	if maxKB > 0 && incomingBytes > int64(maxKB)*1024 {
+		return fmt.Errorf("%w: file exceeds max upload size (%d KB)", ErrPayloadTooLarge, maxKB)
 	}
 	if st.Settings.UploadSpaceCheckDisabled {
 		return nil

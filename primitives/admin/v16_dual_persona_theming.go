@@ -124,39 +124,39 @@ type ThemeContrastCheck struct {
 
 // AdminThemeSnapshot is an immutable, precompiled public theme snapshot read lock-free via atomic.Pointer.
 type AdminThemeSnapshot struct {
-	TenantID          string               `json:"tenant_id"`
-	ThemeID           string               `json:"theme_id"`
-	ParentThemeID     string               `json:"parent_theme_id,omitempty"`
-	InheritanceChain  []string             `json:"inheritance_chain"`
-	IsDraft           bool                 `json:"is_draft"`
-	CSS               string               `json:"-"`
-	CSSBytes          []byte               `json:"-"`
-	GzipBytes         []byte               `json:"-"`
-	SHA256Hex         string               `json:"sha256_hex"`
-	ETag              string               `json:"etag"`
-	VersionHash       string               `json:"version_hash"`
-	ResolvedStyles    ThemeGlobalStyles    `json:"resolved_styles"`
-	ResolvedTemplates map[string]string    `json:"-"`
-	ResolvedParts     map[string]string    `json:"-"`
-	ResolvedComponents map[string]string   `json:"-"`
-	ResolvedPatterns  map[string]string    `json:"-"`
-	ResolvedAssets    map[string][]byte    `json:"-"`
-	ContrastChecks    []ThemeContrastCheck `json:"contrast_checks"`
-	ContrastPasses    bool                 `json:"contrast_passes"`
-	CompiledAt        time.Time            `json:"compiled_at"`
+	TenantID           string               `json:"tenant_id"`
+	ThemeID            string               `json:"theme_id"`
+	ParentThemeID      string               `json:"parent_theme_id,omitempty"`
+	InheritanceChain   []string             `json:"inheritance_chain"`
+	IsDraft            bool                 `json:"is_draft"`
+	CSS                string               `json:"-"`
+	CSSBytes           []byte               `json:"-"`
+	GzipBytes          []byte               `json:"-"`
+	SHA256Hex          string               `json:"sha256_hex"`
+	ETag               string               `json:"etag"`
+	VersionHash        string               `json:"version_hash"`
+	ResolvedStyles     ThemeGlobalStyles    `json:"resolved_styles"`
+	ResolvedTemplates  map[string]string    `json:"-"`
+	ResolvedParts      map[string]string    `json:"-"`
+	ResolvedComponents map[string]string    `json:"-"`
+	ResolvedPatterns   map[string]string    `json:"-"`
+	ResolvedAssets     map[string][]byte    `json:"-"`
+	ContrastChecks     []ThemeContrastCheck `json:"contrast_checks"`
+	ContrastPasses     bool                 `json:"contrast_passes"`
+	CompiledAt         time.Time            `json:"compiled_at"`
 }
 
 // AdminBackofficeSnapshot is an immutable, precompiled Admin UI white-label stylesheet snapshot.
 type AdminBackofficeSnapshot struct {
-	TenantID       string               `json:"tenant_id"`
-	CSS            string               `json:"-"`
-	CSSBytes       []byte               `json:"-"`
-	ETag           string               `json:"etag"`
-	VersionHash    string               `json:"version_hash"`
+	TenantID       string                `json:"tenant_id"`
+	CSS            string                `json:"-"`
+	CSSBytes       []byte                `json:"-"`
+	ETag           string                `json:"etag"`
+	VersionHash    string                `json:"version_hash"`
 	WhiteLabel     AdminWhiteLabelConfig `json:"white_label"`
-	ContrastChecks []ThemeContrastCheck `json:"contrast_checks"`
-	ContrastPasses bool                 `json:"contrast_passes"`
-	CompiledAt     time.Time            `json:"compiled_at"`
+	ContrastChecks []ThemeContrastCheck  `json:"contrast_checks"`
+	ContrastPasses bool                  `json:"contrast_passes"`
+	CompiledAt     time.Time             `json:"compiled_at"`
 }
 
 func (p *Panel) initV16ThemeRuntime() {
@@ -1456,6 +1456,15 @@ func (p *Panel) compileTenantThemeSnapshot(tid, themeID string, includeDraft boo
 	if p.cms != nil {
 		gsKey := globalStylesKey(tid, leaf.ID)
 		custKey := v13TenantKey(tid, leaf.ID)
+		// V39: prepare block-type hook state before taking the CMS read lock (applied lock-free below).
+		bhState := p.prepareBlockTypeHookState(tid)
+		tplHookCtx := func(kind, slug string) BlockHookContext {
+			hc := BlockHookContext{TenantID: tid, Kind: kind, TargetKey: kind + ":" + slug}
+			if kind == "template_part" {
+				hc.Container = "core/template-part"
+			}
+			return hc
+		}
 		p.cms.mu.RLock()
 		if savedGS, ok := p.cms.GlobalStyles[gsKey]; ok {
 			mergeSavedGlobalStylesLayer(savedGS, &resolvedStyles)
@@ -1463,7 +1472,7 @@ func (p *Panel) compileTenantThemeSnapshot(tid, themeID string, includeDraft boo
 		for _, pt := range p.ListRegisteredBlockTemplates() {
 			rendered := strings.TrimSpace(pt.HTML)
 			if rendered == "" && len(pt.Blocks) > 0 {
-				rendered = RenderBlocksHTML(pt.Blocks)
+				rendered = RenderBlocksHTML(bhState.applyOrSame(tplHookCtx(firstNonEmpty(pt.Kind, "template"), pt.Slug), pt.Blocks))
 			}
 			if rendered != "" {
 				if pt.Kind == "template_part" {
@@ -1481,7 +1490,7 @@ func (p *Panel) compileTenantThemeSnapshot(tid, themeID string, includeDraft boo
 			if tplRec.TenantID == tid && tplRec.ThemeID == leaf.ID {
 				rendered := strings.TrimSpace(tplRec.HTML)
 				if rendered == "" && len(tplRec.Blocks) > 0 {
-					rendered = RenderBlocksHTML(tplRec.Blocks)
+					rendered = RenderBlocksHTML(bhState.applyOrSame(tplHookCtx(firstNonEmpty(tplRec.Kind, "template"), tplRec.Slug), tplRec.Blocks))
 				}
 				if rendered != "" {
 					if tplRec.Kind == "template_part" {
@@ -1567,6 +1576,9 @@ func (p *Panel) compileTenantThemeSnapshot(tid, themeID string, includeDraft boo
 	}
 	cssBuilder.WriteString(CompileThemeGlobalStylesCSS(resolvedStyles))
 	cssBuilder.WriteString(CompileV29ThemePresetAndSectionStylesCSS(resolvedStyles, p.SectionStyleVariations(tid, leaf.ID)))
+	if vtCSS := p.CompileV31CrossDocumentViewTransitionsCSS(tid); vtCSS != "" {
+		cssBuilder.WriteString(vtCSS)
+	}
 	if fontCSS := p.CompileFontLibraryCSS(tid, leaf.ID, ""); fontCSS != "" {
 		cssBuilder.WriteString(fontCSS)
 	}
@@ -1610,17 +1622,17 @@ func (p *Panel) compileTenantThemeSnapshot(tid, themeID string, includeDraft boo
 	checks, passes := buildStyleContrastChecks(resolvedStyles)
 
 	return &AdminThemeSnapshot{
-		TenantID:          tid,
-		ThemeID:           leaf.ID,
-		ParentThemeID:     parentID,
-		InheritanceChain:  chainIDs,
-		IsDraft:           includeDraft,
-		CSS:               finalCSS,
-		CSSBytes:          finalBytes,
-		GzipBytes:         gzBuf.Bytes(),
-		SHA256Hex:         shaHex,
-		ETag:              `"sha256-` + shortHash + `"`,
-		VersionHash:       shortHash,
+		TenantID:           tid,
+		ThemeID:            leaf.ID,
+		ParentThemeID:      parentID,
+		InheritanceChain:   chainIDs,
+		IsDraft:            includeDraft,
+		CSS:                finalCSS,
+		CSSBytes:           finalBytes,
+		GzipBytes:          gzBuf.Bytes(),
+		SHA256Hex:          shaHex,
+		ETag:               `"sha256-` + shortHash + `"`,
+		VersionHash:        shortHash,
 		ResolvedStyles:     resolvedStyles,
 		ResolvedTemplates:  templates,
 		ResolvedParts:      parts,
@@ -1628,8 +1640,8 @@ func (p *Panel) compileTenantThemeSnapshot(tid, themeID string, includeDraft boo
 		ResolvedPatterns:   patterns,
 		ResolvedAssets:     binaryAssets,
 		ContrastChecks:     checks,
-		ContrastPasses:    passes,
-		CompiledAt:        time.Now().UTC(),
+		ContrastPasses:     passes,
+		CompiledAt:         time.Now().UTC(),
 	}
 }
 

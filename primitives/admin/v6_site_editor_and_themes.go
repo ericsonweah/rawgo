@@ -23,20 +23,20 @@ import (
 // ThemeGlobalStyles models WordPress Full-Site Editing (FSE) theme.json design tokens
 // for clean-room, strict-CSP (zero inline style attributes) public storefront and Site Editor rendering.
 type ThemeGlobalStyles struct {
-	ThemeID              string    `json:"theme_id"`
-	TenantID             string    `json:"tenant_id,omitempty"`
-	BackgroundColor      string    `json:"background_color"`
-	SurfaceColor         string    `json:"surface_color"`
-	TextColor            string    `json:"text_color"`
-	MutedColor           string    `json:"muted_color"`
-	PrimaryColor         string    `json:"primary_color"`
-	PrimaryHoverColor    string    `json:"primary_hover_color"`
-	BorderColor          string    `json:"border_color"`
-	FontFamilyBody       string    `json:"font_family_body"`
-	FontFamilyHeading    string    `json:"font_family_heading"`
-	FontFamilyMono       string    `json:"font_family_mono"`
-	ContentSize          string    `json:"content_size"`
-	WideSize             string    `json:"wide_size"`
+	ThemeID               string            `json:"theme_id"`
+	TenantID              string            `json:"tenant_id,omitempty"`
+	BackgroundColor       string            `json:"background_color"`
+	SurfaceColor          string            `json:"surface_color"`
+	TextColor             string            `json:"text_color"`
+	MutedColor            string            `json:"muted_color"`
+	PrimaryColor          string            `json:"primary_color"`
+	PrimaryHoverColor     string            `json:"primary_hover_color"`
+	BorderColor           string            `json:"border_color"`
+	FontFamilyBody        string            `json:"font_family_body"`
+	FontFamilyHeading     string            `json:"font_family_heading"`
+	FontFamilyMono        string            `json:"font_family_mono"`
+	ContentSize           string            `json:"content_size"`
+	WideSize              string            `json:"wide_size"`
 	BaseFontSize          string            `json:"base_font_size"`
 	LineHeight            string            `json:"line_height"`
 	HeaderTaglineVisible  bool              `json:"header_tagline_visible"`
@@ -1949,10 +1949,10 @@ type PublicTemplateRenderContext struct {
 
 // PublicSiteOptions configures Panel.PublicSiteHandler.
 type PublicSiteOptions struct {
-	BasePath            string // Optional mount prefix (e.g. "" for "/" or "/site" for "/site")
-	SiteURL             string // Canonical public URL for feeds/sitemaps/SEO (falls back to Panel Config.SiteURL)
-	TenantID            string // Optional fixed tenant scope
-	LogoutURL           string // Optional logout endpoint for the Front-End Admin Bar
+	BasePath            string                                          // Optional mount prefix (e.g. "" for "/" or "/site" for "/site")
+	SiteURL             string                                          // Canonical public URL for feeds/sitemaps/SEO (falls back to Panel Config.SiteURL)
+	TenantID            string                                          // Optional fixed tenant scope
+	LogoutURL           string                                          // Optional logout endpoint for the Front-End Admin Bar
 	CSRFTokenFunc       func(r *http.Request) (fieldName, token string) // Optional unified CSRF token provider (e.g. MVC security.CSRFTokenFromContext)
 	ThemeStylesheetHref string                                          // Optional explicit public stylesheet path (defaults to <BasePath>/assets/theme.css)
 	TemplateRenderer    func(w http.ResponseWriter, r *http.Request, tc PublicTemplateRenderContext) (bool, error)
@@ -2001,7 +2001,28 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 			rel = "/"
 		}
 
+		defaultSiteURL := opts.SiteURL
+		if defaultSiteURL == "" {
+			defaultSiteURL = p.cfg.SiteURL
+		}
+		if defaultSiteURL == "" {
+			defaultSiteURL = "http://127.0.0.1" + basePath
+		}
+		siteURL := defaultSiteURL
+
 		tid := strings.TrimSpace(opts.TenantID)
+		if tid == "" {
+			msRes := p.ResolveMultisiteHTTPRequest(r, defaultSiteURL, rel)
+			if msRes.RedirectURL != "" {
+				http.Redirect(w, r, msRes.RedirectURL, msRes.RedirectStatus)
+				return
+			}
+			if msRes.Matched {
+				tid = msRes.EffectiveTenantID
+				siteURL = msRes.SiteOrigin
+				rel = msRes.RelPath
+			}
+		}
 		pr, _ := p.resolvePrincipal(r)
 		if pr != nil && p.enforceAccountActive(pr) != nil {
 			pr = nil
@@ -2021,6 +2042,12 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 		}
 		canCustomize := (pr != nil && (p.PrincipalHasCapability(pr, "edit_theme_options") || p.PrincipalHasCapability(pr, "customize"))) ||
 			p.VerifyCustomizerPreviewToken(tid, targetPreviewTheme, r.URL.Query().Get("pv_sig"))
+		p.EvaluateScheduledCustomizerChangesets(r.Context(), tid)
+		p.MaybeSpawnRequestCron(r.Context(), tid)
+		csUUIDParam := strings.TrimSpace(r.URL.Query().Get("customize_changeset_uuid"))
+		csSigParam := strings.TrimSpace(r.URL.Query().Get("cs_sig"))
+		csPreview, hasCSPreview := p.ResolveAuthorizedChangesetPreview(tid, csUUIDParam, csSigParam, canCustomize)
+
 		if reqThemePreview != "" && (canCustomize || rel == "/assets/theme.css") {
 			for _, cand := range p.ListInstalledThemes(tid) {
 				if cand.ID == reqThemePreview {
@@ -2033,6 +2060,10 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 		// 1. External compiled theme.json + Customizer Additional CSS + Active Plugin CSS stylesheet (strict CSP style-src 'self')
 		// Note: draft=1 is strictly gated behind canCustomize so unpublished drafts never leak to anonymous visitors!
 		if rel == "/assets/theme.css" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			if hasCSPreview {
+				p.ServeChangesetPreviewStylesheetHTTP(w, r, tid, activeTheme.ID, *csPreview)
+				return
+			}
 			wantDraft := canCustomize && r.URL.Query().Get("draft") == "1"
 			p.ServePublicThemeStylesheetHTTP(w, r, tid, activeTheme.ID, wantDraft)
 			return
@@ -2077,20 +2108,26 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 		}
 
 		// 2. Syndication Feeds & Sitemap
-		siteURL := opts.SiteURL
-		if siteURL == "" {
-			siteURL = p.cfg.SiteURL
-		}
-		if siteURL == "" {
-			siteURL = "http://127.0.0.1" + basePath
-		}
-
 		// V24: Native WP REST API v2 (`/wp-json`, `/wp-json/wp/v2/*`, `/wp-json/oembed/1.0/embed`, `/?rest_route=...`) & XML-RPC Pingback (`/xmlrpc.php`)
 		if p.serveWPRESTAndOEmbedFromPublicSite(w, r, siteURL, basePath, tid, rel) {
 			return
 		}
 		if rel == "/xmlrpc.php" {
 			p.ServeXMLRPCPingbackHTTP(w, r, siteURL, tid)
+			return
+		}
+		if rel == "/wp-speculation-rules.json" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			rawRules, ok := p.BuildSpeculationRulesJSON(tid)
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/speculationrules+json; charset=utf-8")
+			w.Header().Set("Cache-Control", "public, max-age=300")
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(rawRules)
+			}
 			return
 		}
 		if rel == "/robots.txt" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
@@ -2143,6 +2180,11 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 			p.servePublicMaintenance503HTTP(w, r, tid, siteTitle, basePath, maintCfg)
 			return
 		}
+		if blockedSite, gateCode, gateTitle, gateMsg := p.CheckPublicSubSiteLifecycleGate(tid); blockedSite && !isCustomizePreview && !p.IsNetworkSuperAdmin(pr) {
+			writeHTML(w, gateCode, fmt.Sprintf(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>%s</title></head><body><main><h1>%s</h1><p>%s</p></main></body></html>`,
+				html.EscapeString(gateTitle), html.EscapeString(gateTitle), html.EscapeString(gateMsg)))
+			return
+		}
 		postsPerPage := rdCfg.PostsPerPage
 		showOnFront := rdCfg.ShowOnFront
 		pageOnFront := rdCfg.PageOnFront
@@ -2152,6 +2194,25 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 		includeDraft := isCustomizePreview && r.URL.Query().Get("draft") == "1"
 		snap := p.ResolveTenantThemeSnapshot(tid, activeTheme.ID, includeDraft)
 		styles := snap.ResolvedStyles
+		if hasCSPreview {
+			w.Header().Set("X-RawGo-Edge-Cache-Control", "bypass")
+			styles = OverlayStylesWithChangesetUUID(styles, *csPreview)
+			if csPreview.SiteTitle != "" {
+				siteTitle = csPreview.SiteTitle
+			}
+			if csPreview.Tagline != "" {
+				tagline = csPreview.Tagline
+			}
+			if csPreview.ShowOnFront != "" {
+				showOnFront = csPreview.ShowOnFront
+			}
+			if csPreview.PageOnFront != "" {
+				pageOnFront = csPreview.PageOnFront
+			}
+			if csPreview.PageForPosts != "" {
+				pageForPosts = csPreview.PageForPosts
+			}
+		}
 		primaryMenu, _ := p.ResolveMenuForLocation(tid, "primary")
 		if len(primaryMenu.Items) == 0 {
 			primaryMenu, _ = p.GetMenu(tid, "primary_header")
@@ -2218,6 +2279,14 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 					sep = "&"
 				}
 			}
+			if hasCSPreview {
+				themeCSSHref += sep + "customize_changeset_uuid=" + url.QueryEscape(csPreview.UUID)
+				sep = "&"
+				if csSigParam != "" {
+					themeCSSHref += sep + "cs_sig=" + url.QueryEscape(csSigParam)
+					sep = "&"
+				}
+			}
 			if snap.VersionHash != "" {
 				themeCSSHref += sep + "ver=" + url.QueryEscape(snap.VersionHash)
 			}
@@ -2255,6 +2324,13 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 			}
 			if pluginHead := p.renderActivePluginsPublicHeadHTML(tid, siteTitle, r.URL.Path); pluginHead != "" {
 				headExtras.WriteString(pluginHead)
+			}
+			if specHead, injectedSpec := p.RenderPublicSpeculationHeadHTML(tid, pr, isCustomizePreview); specHead != "" {
+				headExtras.WriteString(specHead)
+				if injectedSpec {
+					w.Header().Set("Speculation-Rules", fmt.Sprintf("%q", pathHref("/wp-speculation-rules.json")))
+					w.Header().Set("Content-Security-Policy", edgeAllowInlineSpeculationRules(w.Header().Get("Content-Security-Policy")))
+				}
 			}
 
 			var navBuf strings.Builder
@@ -2301,6 +2377,8 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 			switch {
 			case status == http.StatusNotFound:
 				tplSlug = "404"
+			case editType == "media":
+				tplSlug = "attachment"
 			case editType == "page":
 				tplSlug = "page"
 			case editType != "":
@@ -2469,6 +2547,18 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 			}
 			fmt.Fprintf(&doc, `</div><script type="module" src="%s"></script></body></html>`, html.EscapeString(pathHref("/assets/interactivity.js")))
 			writeHTML(w, status, doc.String())
+		}
+
+		// V32: Full-Site Redirects & `410 Gone` Tombstones
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			if rCode, rLoc, rMatched := p.MatchPublicRedirect(tid, basePath, rel, r.URL.RawQuery); rMatched {
+				if rCode == http.StatusGone {
+					renderDoc(http.StatusGone, "410 Gone", "", "", "", `<div class="wp-block-constrained"><h1 class="wp-entry-title">410 Gone</h1><p class="wp-entry-excerpt">This resource has been permanently removed.</p></div>`)
+					return
+				}
+				http.Redirect(w, r, rLoc, rCode)
+				return
+			}
 		}
 
 		// Search query shortcut on /?s=... or /search
@@ -2815,6 +2905,17 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 			}
 		}
 
+		// V32: Top-level Page/Post & Custom Post Type `_wp_old_slug` 301 Auto-Redirect + 404 Monitor Telemetry
+		if len(segs) >= 1 && r.Method == http.MethodGet {
+			if oldLoc := p.ResolveCPTOrPageOldSlugRedirect(tid, basePath, segs, pr); oldLoc != "" {
+				http.Redirect(w, r, oldLoc, http.StatusMovedPermanently)
+				return
+			}
+		}
+		if r.Method == http.MethodGet {
+			p.RecordPublic404Hit(tid, rel, r.Header.Get("Referer"), r.Header.Get("User-Agent"))
+		}
+
 		// Block Theme 404 Template
 		notFoundHTML := `<div class="wp-block-constrained"><h1 class="wp-entry-title">Page not found</h1><p class="wp-entry-excerpt">The page you were looking for could not be found. Try searching below:</p>` +
 			fmt.Sprintf(`<form class="wp-site-search-form" method="get" action="%s"><label class="screen-reader-text" for="nf-s">Search</label><input id="nf-s" type="search" name="s" placeholder="Search..."><button type="submit" class="wp-site-btn">Search</button></form></div>`,
@@ -3064,6 +3165,11 @@ func (p *Panel) servePublicSingleContent(
 	}
 	if rawItem.Type == "post" && ItemPingStatus(rawItem, p.GetDiscussionSettings(tid).DefaultPingStatus) == "open" {
 		extraHead += fmt.Sprintf(`<link rel="pingback" href="%s">`, html.EscapeString(strings.TrimRight(siteURL, "/")+"/xmlrpc.php"))
+		if p.GetMentionAndXMLRPCPolicy(tid).EnableWebmentions {
+			wmURL := strings.TrimRight(siteURL, "/") + "/wp-json/webmention/1.0/endpoint"
+			w.Header().Add("Link", fmt.Sprintf(`<%s>; rel="webmention"`, wmURL))
+			extraHead += fmt.Sprintf(`<link rel="webmention" href="%s">`, html.EscapeString(wmURL))
+		}
 	}
 	if rawItem.Type == "post" && p.IsPostCommentsOpen(tid, rawItem) {
 		extraHead += fmt.Sprintf(`<link rel="alternate" type="application/rss+xml" title="%s &raquo; Comments Feed" href="%s">`,

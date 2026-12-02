@@ -33,9 +33,13 @@ type appPasswordAuthCtxKey struct{}
 // Plaintext passwords are shown once at creation time and never stored.
 type ApplicationPasswordRecord struct {
 	UUID         string     `json:"uuid"`
+	AppID        string     `json:"app_id,omitempty"`
 	UserID       string     `json:"user_id"`
 	TenantID     string     `json:"tenant_id,omitempty"`
 	Name         string     `json:"name"`
+	Scopes       []string   `json:"scopes,omitempty"`
+	AllowedCIDRs []string   `json:"allowed_cidrs,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
 	PasswordHash string     `json:"password_hash,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
 	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
@@ -45,6 +49,8 @@ type ApplicationPasswordRecord struct {
 // PublicView scrubs PasswordHash before returning metadata to callers or JSON endpoints.
 func (r ApplicationPasswordRecord) PublicView() ApplicationPasswordRecord {
 	r.PasswordHash = ""
+	r.Scopes = slices.Clone(r.Scopes)
+	r.AllowedCIDRs = slices.Clone(r.AllowedCIDRs)
 	return r
 }
 
@@ -1087,6 +1093,15 @@ func (p *Panel) AuthenticateApplicationPasswordRequest(r *http.Request) (*Princi
 		p.cms.mu.Unlock()
 		return nil, false
 	}
+	matchedRec := records[matchedIdx]
+	if matchedRec.ExpiresAt != nil && now.After(*matchedRec.ExpiresAt) {
+		p.cms.mu.Unlock()
+		return nil, false
+	}
+	if !matchClientIPAgainstCIDRs(ip, matchedRec.AllowedCIDRs) {
+		p.cms.mu.Unlock()
+		return nil, false
+	}
 	records[matchedIdx].LastUsedAt = &now
 	records[matchedIdx].LastIP = ip
 	p.cms.AppPasswords[key] = records
@@ -1103,6 +1118,10 @@ func (p *Panel) AuthenticateApplicationPasswordRequest(r *http.Request) (*Princi
 		TenantID:     matchedAcct.TenantID,
 		Roles:        slices.Clone(matchedAcct.Roles),
 		IsSuperAdmin: isSuper,
+		Attributes: map[string]string{
+			"app_password_uuid":   matchedRec.UUID,
+			"app_password_scopes": strings.Join(matchedRec.Scopes, ","),
+		},
 	}, true
 }
 
@@ -1169,4 +1188,3 @@ func (p *Panel) serveV14API(w http.ResponseWriter, r *http.Request, pr *Principa
 
 	return false
 }
-

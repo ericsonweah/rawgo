@@ -440,6 +440,10 @@ func (p *Panel) renderWPToolsAvailableScreenHTML() string {
 		html.EscapeString(p.prefix))
 	fmt.Fprintf(&b, `<div class="card"><h2 class="title">Search &amp; Replace &amp; WP-CLI</h2><p>Preview dry-run replacements across posts, meta, and synced blocks or execute transport-agnostic WP-CLI commands on the <a href="%s/tools/search-replace">Search &amp; Replace</a> screen.</p></div>`,
 		html.EscapeString(p.prefix))
+	fmt.Fprintf(&b, `<div class="card"><h2 class="title">Regenerate Thumbnails &amp; EXIF Privacy</h2><p>Batch-regenerate responsive intermediate image sizes and configure lossless GPS/IPTC/EXIF upload scrubbing on the <a href="%s/tools/regenerate-thumbnails">Regenerate Thumbnails</a> screen.</p></div>`,
+		html.EscapeString(p.prefix))
+	fmt.Fprintf(&b, `<div class="card"><h2 class="title">Revisions Diff Studio &amp; Checklists</h2><p>Inspect word-level diffs across Posts, Pages, Templates, and Navigation, schedule updates on live published pages, and configure pre-publish checklists on the <a href="%s/revisions-studio">Revisions Studio</a> screen.</p></div>`,
+		html.EscapeString(p.prefix))
 	fmt.Fprintf(&b, `<div class="card"><h2 class="title">Import &amp; Export</h2><p>Migrate content via <a href="%s/tools/import">WordPress WXR 1.2, RSS/Atom, CSV, or Portable JSON Importers</a>, or <a href="%s/tools/export">download a filtered export archive</a>.</p></div>`,
 		html.EscapeString(p.prefix), html.EscapeString(p.prefix))
 	fmt.Fprintf(&b, `<div class="card"><h2 class="title">Privacy &amp; Continuity</h2><p>Fulfill GDPR requests via <a href="%s/tools/export-personal-data">Export Personal Data</a> and <a href="%s/tools/erase-personal-data">Erase Personal Data</a>, or manage <a href="%s/tools-backups">Incremental Backups</a> and <a href="%s/tools-staging">3-Way Staging</a>.</p></div>`,
@@ -504,8 +508,8 @@ func (p *Panel) renderWPImportScreenHTML(activeImporter string, contentTypes []C
 
 	if rep != nil {
 		b.WriteString(`<div class="notice notice-success" role="status"><p>`)
-		fmt.Fprintf(&b, `<strong>All done (%s, dry_run=%v):</strong> +%d content imported, %d skipped (%d terms, %d comments, %d menus, +%d authors). <a href="%s/cms/post">Have fun! &rarr;</a>`,
-			html.EscapeString(rep.Format), rep.DryRun, rep.ContentImported, rep.ContentSkipped, rep.TermsImported, rep.CommentsImported, rep.MenusImported, rep.AuthorsImported, html.EscapeString(p.prefix))
+		fmt.Fprintf(&b, `<strong>All done (%s, dry_run=%v):</strong> +%d content imported, %d skipped (%d terms, %d media, %d comments, %d menus, +%d authors). <a href="%s/cms/post">Have fun! &rarr;</a>`,
+			html.EscapeString(rep.Format), rep.DryRun, rep.ContentImported, rep.ContentSkipped, rep.TermsImported, rep.MediaImported, rep.CommentsImported, rep.MenusImported, rep.AuthorsImported, html.EscapeString(p.prefix))
 		b.WriteString(`</p></div>`)
 	}
 
@@ -777,6 +781,9 @@ func (p *Panel) serveV15HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *P
 
 			case "search-replace":
 				return p.serveWPSearchReplaceAndCLIScreenHTTP(w, r, pr, csrfToken, flash, flashErr)
+
+			case "regenerate-thumbnails":
+				return p.serveWPRegenerateThumbnailsScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr)
 
 			case "site-health":
 				rep, err := p.RunSiteHealthReport(ctx, pr)

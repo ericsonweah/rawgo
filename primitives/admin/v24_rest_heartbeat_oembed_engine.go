@@ -267,7 +267,9 @@ func (p *Panel) serveWPRESTAndOEmbedFromPublicSite(w http.ResponseWriter, r *htt
 	return false
 }
 
-func (p *Panel) serveWPRESTSubpathHTTP(w http.ResponseWriter, r *http.Request, siteURL, fixedTenantID, restBaseURL, subPath string) {
+// serveWPRESTSubpathCoreHTTP is the route dispatcher wrapped by the V39 transport layer
+// (`serveWPRESTSubpathHTTP`: `_method` override, `_envelope`, `ETag` / `If-None-Match`).
+func (p *Panel) serveWPRESTSubpathCoreHTTP(w http.ResponseWriter, r *http.Request, siteURL, fixedTenantID, restBaseURL, subPath string) {
 	w.Header().Set("Link", fmt.Sprintf(`<%s/>; rel="https://api.w.org/"`, restBaseURL))
 	if r.Method == http.MethodOptions {
 		w.Header().Set("Allow", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
@@ -300,6 +302,36 @@ func (p *Panel) serveWPRESTSubpathHTTP(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 
+	// Namespace 1b (V31): `/wp-json/batch/v1`
+	if len(segs) == 2 && segs[0] == "batch" && segs[1] == "v1" {
+		if pr == nil {
+			writeWPRESTError(w, http.StatusUnauthorized, "rest_not_logged_in", "You are not currently logged in.")
+			return
+		}
+		if !mutAllowed && !viaAppPW {
+			writeWPRESTError(w, http.StatusForbidden, "rest_cookie_invalid_nonce", "Cookie check failed (missing or invalid X-WP-Nonce).")
+			return
+		}
+		p.serveWPRESTBatchV1HTTP(w, r, siteURL, tid, restBaseURL)
+		return
+	}
+
+	// Namespace 1c (V34): `/wp-json/wp-site-health/v1/...`
+	if len(segs) >= 2 && segs[0] == "wp-site-health" && segs[1] == "v1" {
+		if isMutating && pr != nil && !mutAllowed && !viaAppPW {
+			writeWPRESTError(w, http.StatusForbidden, "rest_cookie_invalid_nonce", "Cookie check failed (missing or invalid X-WP-Nonce).")
+			return
+		}
+		p.serveWPSiteHealthV1RESTHTTP(w, r, pr, segs[2:])
+		return
+	}
+
+	// Namespace 1d (V36): `/wp-json/webmention/1.0/endpoint` (W3C Webmention Receiver)
+	if len(segs) == 3 && segs[0] == "webmention" && segs[1] == "1.0" && segs[2] == "endpoint" {
+		p.ServeWebmentionEndpointHTTP(w, r, siteURL, tid)
+		return
+	}
+
 	// Namespace 2: `/wp-json/wp/v2/...`
 	if len(segs) >= 2 && segs[0] == "wp" && segs[1] == "v2" {
 		restSegs := segs[2:]
@@ -310,10 +342,22 @@ func (p *Panel) serveWPRESTSubpathHTTP(w http.ResponseWriter, r *http.Request, s
 					"/wp/v2/posts", "/wp/v2/pages", "/wp/v2/blocks", "/wp/v2/navigation", "/wp/v2/font-families",
 					"/wp/v2/global-styles", "/wp/v2/templates", "/wp/v2/template-parts", "/wp/v2/media",
 					"/wp/v2/categories", "/wp/v2/tags", "/wp/v2/users",
-					"/wp/v2/comments", "/wp/v2/types", "/wp/v2/taxonomies", "/wp/v2/settings",
+					"/wp/v2/comments", "/wp/v2/types", "/wp/v2/statuses", "/wp/v2/taxonomies", "/wp/v2/settings",
+					"/wp/v2/plugins", "/wp/v2/block-renderer", "/wp/v2/search",
+					"/wp/v2/redirects", "/wp/v2/menus", "/wp/v2/menu-items", "/wp/v2/menu-locations",
+					"/wp/v2/sidebars", "/wp/v2/widgets", "/wp/v2/widget-types",
+					"/wp/v2/block-patterns/patterns", "/wp/v2/block-patterns/categories",
+					"/wp/v2/block-types", "/wp/v2/themes", "/wp/v2/block-directory/search",
+					"/wp/v2/sites", "/wp/v2/cron",
 				},
 			})
 			return
+		}
+		if viaAppPW {
+			if allowed, scopeMsg := CheckAppPasswordRESTScope(pr, r.Method, restSegs[0]); !allowed {
+				writeWPRESTError(w, http.StatusForbidden, "rest_app_password_scope_insufficient", scopeMsg)
+				return
+			}
 		}
 		// Require valid auth (App Password OR session + X-WP-Nonce) on mutating WP v2 calls,
 		// except public comment creation when Discussion settings allow anonymous comments.
@@ -349,7 +393,7 @@ func (p *Panel) serveWPRESTRootIndex(w http.ResponseWriter, siteURL, restBaseURL
 		"home":            firstNonEmpty(gen.HomeURL, siteURL),
 		"gmt_offset":      0,
 		"timezone_string": firstNonEmpty(gen.Timezone, "UTC"),
-		"namespaces":      []string{"wp/v2", "oembed/1.0"},
+		"namespaces":      []string{"wp/v2", "oembed/1.0", "batch/v1", "wp-site-health/v1", "webmention/1.0"},
 		"authentication": map[string]any{
 			"application-passwords": map[string]any{
 				"endpoints": map[string]any{
@@ -358,25 +402,50 @@ func (p *Panel) serveWPRESTRootIndex(w http.ResponseWriter, siteURL, restBaseURL
 			},
 		},
 		"routes": map[string]any{
-			"/":                      map[string]any{"namespace": "", "methods": []string{"GET"}},
-			"/wp/v2/posts":           map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
-			"/wp/v2/pages":           map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
-			"/wp/v2/blocks":          map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
-			"/wp/v2/navigation":      map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
-			"/wp/v2/font-families":   map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
-			"/wp/v2/global-styles":   map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST", "PUT"}},
-			"/wp/v2/templates":       map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
-			"/wp/v2/template-parts":  map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
-			"/wp/v2/media":           map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
-			"/wp/v2/categories":      map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
-			"/wp/v2/tags":            map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
-			"/wp/v2/users":           map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
-			"/wp/v2/users/me":        map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
-			"/wp/v2/comments":        map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
-			"/wp/v2/types":           map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
-			"/wp/v2/taxonomies":      map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
-			"/wp/v2/settings":        map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST", "PUT", "PATCH"}},
-			"/oembed/1.0/embed":      map[string]any{"namespace": "oembed/1.0", "methods": []string{"GET"}},
+			"/":                                  map[string]any{"namespace": "", "methods": []string{"GET"}},
+			"/batch/v1":                          map[string]any{"namespace": "batch/v1", "methods": []string{"POST"}},
+			"/wp-site-health/v1/directory-sizes": map[string]any{"namespace": "wp-site-health/v1", "methods": []string{"GET"}},
+			"/wp-site-health/v1/tests/background-updates": map[string]any{"namespace": "wp-site-health/v1", "methods": []string{"GET"}},
+			"/wp-site-health/v1/tests/loopback-requests":  map[string]any{"namespace": "wp-site-health/v1", "methods": []string{"GET"}},
+			"/wp-site-health/v1/tests/https-status":       map[string]any{"namespace": "wp-site-health/v1", "methods": []string{"GET"}},
+			"/wp-site-health/v1/tests/page-cache":         map[string]any{"namespace": "wp-site-health/v1", "methods": []string{"GET"}},
+			"/wp/v2/statuses":                             map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/posts":                                map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/pages":                                map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/blocks":                               map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/navigation":                           map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/font-families":                        map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/global-styles":                        map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST", "PUT"}},
+			"/wp/v2/templates":                            map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/template-parts":                       map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/media":                                map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/categories":                           map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/tags":                                 map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/users":                                map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/users/me":                             map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST", "PUT", "PATCH"}},
+			"/webmention/1.0/endpoint":                    map[string]any{"namespace": "webmention/1.0", "methods": []string{"GET", "POST"}},
+			"/wp/v2/comments":                             map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/types":                                map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/taxonomies":                           map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/settings":                             map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST", "PUT", "PATCH"}},
+			"/wp/v2/plugins":                              map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/block-renderer":                       map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/search":                               map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/redirects":                            map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/menus":                                map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/menu-items":                           map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/menu-locations":                       map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/sidebars":                             map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/widgets":                              map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/widget-types":                         map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/block-patterns/patterns":              map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/block-patterns/categories":            map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/block-types":                          map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/themes":                               map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/block-directory/search":               map[string]any{"namespace": "wp/v2", "methods": []string{"GET"}},
+			"/wp/v2/sites":                                map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/wp/v2/cron":                                 map[string]any{"namespace": "wp/v2", "methods": []string{"GET", "POST"}},
+			"/oembed/1.0/embed":                           map[string]any{"namespace": "oembed/1.0", "methods": []string{"GET"}},
 		},
 		"_links": map[string]any{
 			"self": []map[string]any{{"href": restBaseURL + "/"}},
@@ -524,7 +593,7 @@ func (p *Panel) resolveRESTTaxonomy(restBase string) (TaxonomySpec, bool) {
 		}
 	default:
 		for _, tx := range p.Taxonomies() {
-			if !boolPtrOrTrue(tx.Public) {
+			if !boolPtrOrTrue(tx.Public) || !boolPtrOrTrue(tx.ShowInREST) {
 				continue
 			}
 			if tx.Slug == restBase || tx.RewriteSlug == restBase {
@@ -615,27 +684,28 @@ func (p *Panel) formatWPRESTContentItem(ctx context.Context, tid, siteURL, restB
 	}
 
 	out := map[string]any{
-		"id":              it.ID,
-		"date":            pubDate.Format("2006-01-02T15:04:05"),
-		"date_gmt":        pubDate.Format("2006-01-02T15:04:05"),
-		"modified":        it.UpdatedAt.UTC().Format("2006-01-02T15:04:05"),
-		"modified_gmt":    it.UpdatedAt.UTC().Format("2006-01-02T15:04:05"),
-		"slug":            it.Slug,
-		"status":          toRESTStatus(it.Status),
-		"type":            it.Type,
-		"link":            permalink,
-		"title":           titleObj,
-		"content":         contentObj,
-		"excerpt":         excerptObj,
-		"author":          it.AuthorID,
-		"featured_media":  it.FeaturedMediaID,
-		"comment_status":  cmtStatus,
-		"ping_status":     pingStatus,
-		"sticky":          it.Sticky,
-		"format":          PostFormatOf(it),
-		"categories":      catIDs,
-		"tags":            tagIDs,
-		"_links":          links,
+		"id":             it.ID,
+		"date":           pubDate.Format("2006-01-02T15:04:05"),
+		"date_gmt":       pubDate.Format("2006-01-02T15:04:05"),
+		"modified":       it.UpdatedAt.UTC().Format("2006-01-02T15:04:05"),
+		"modified_gmt":   it.UpdatedAt.UTC().Format("2006-01-02T15:04:05"),
+		"slug":           it.Slug,
+		"status":         toRESTStatus(it.Status),
+		"type":           it.Type,
+		"link":           permalink,
+		"title":          titleObj,
+		"content":        contentObj,
+		"excerpt":        excerptObj,
+		"author":         it.AuthorID,
+		"featured_media": it.FeaturedMediaID,
+		"comment_status": cmtStatus,
+		"ping_status":    pingStatus,
+		"sticky":         it.Sticky,
+		"format":         PostFormatOf(it),
+		"categories":     catIDs,
+		"tags":           tagIDs,
+		"meta":           p.BuildRESTMetaProjection(tid, "post", ct.Slug, it.ID, it.Fields),
+		"_links":         links,
 	}
 	if ct.Hierarchical || ct.Slug == "page" {
 		out["parent"] = it.ParentID
@@ -694,7 +764,7 @@ func (p *Panel) formatWPRESTMediaItem(siteURL, restBaseURL string, m MediaItem) 
 		"media_type":    strings.Split(m.MIMEType, "/")[0],
 		"mime_type":     m.MIMEType,
 		"source_url":    srcURL,
-		"media_details": map[string]any{"width": m.Width, "height": m.Height, "filesize": m.SizeBytes, "file": m.Filename},
+		"media_details": p.BuildWPRESTMediaDetails(m.TenantID, siteURL, m),
 		"_links": map[string]any{
 			"self":       []map[string]any{{"href": fmt.Sprintf("%s/wp/v2/media/%s", restBaseURL, url.PathEscape(m.ID))}},
 			"collection": []map[string]any{{"href": fmt.Sprintf("%s/wp/v2/media", restBaseURL)}},
@@ -728,6 +798,7 @@ func (p *Panel) formatWPRESTTerm(siteURL, restBaseURL, restBase string, tm Term)
 		"slug":        tm.Slug,
 		"taxonomy":    tm.Taxonomy,
 		"parent":      tm.ParentID,
+		"meta":        p.BuildRESTMetaProjection(tm.TenantID, "term", tm.Taxonomy, tm.ID, nil),
 		"_links": map[string]any{
 			"self":       []map[string]any{{"href": fmt.Sprintf("%s/wp/v2/%s/%s", restBaseURL, restBase, url.PathEscape(tm.ID))}},
 			"collection": []map[string]any{{"href": fmt.Sprintf("%s/wp/v2/%s", restBaseURL, restBase)}},
@@ -900,38 +971,15 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 
 	// 1. `/wp/v2/types` & `/wp/v2/types/{slug}`
 	if segs[0] == "types" {
-		out := make(map[string]any)
-		for _, ct := range p.ContentTypes() {
-			if !boolPtrOrTrue(ct.Public) && (pr == nil || !p.PrincipalHasCapability(pr, "edit_posts")) {
-				continue
-			}
-			restBase := ct.Slug
-			if ct.Slug == "post" {
-				restBase = "posts"
-			} else if ct.Slug == "page" {
-				restBase = "pages"
-			} else if ct.RewriteSlug != "" {
-				restBase = ct.RewriteSlug
-			}
-			entry := map[string]any{
-				"name":         ct.Title,
-				"slug":         ct.Slug,
-				"description":  ct.Description,
-				"hierarchical": ct.Hierarchical,
-				"rest_base":    restBase,
-				"taxonomies":   ct.Taxonomies,
-			}
-			if len(segs) == 2 && segs[1] == ct.Slug {
-				writeWPRESTJSON(w, http.StatusOK, entry)
-				return
-			}
-			out[ct.Slug] = entry
-		}
-		if len(segs) == 2 {
-			writeWPRESTError(w, http.StatusNotFound, "rest_type_invalid", "Invalid post type.")
-			return
-		}
-		writeWPRESTJSON(w, http.StatusOK, out)
+		p.serveV37WPRESTTypesRoute(w, r, pr, tid, restBaseURL, reqContext, segs)
+		return
+	}
+	if segs[0] == "sites" {
+		p.serveV37WPRESTSitesRoute(w, r, pr, restBaseURL, segs, page, perPage)
+		return
+	}
+	if segs[0] == "cron" && len(segs) == 1 {
+		p.serveV38WPRESTCronRoute(w, r, pr, tid, restBaseURL)
 		return
 	}
 
@@ -958,6 +1006,7 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 				"title":                  map[string]any{"raw": sb.Title, "rendered": sb.Title},
 				"content":                map[string]any{"raw": rawContent, "rendered": rendered, "protected": false, "block_version": 1},
 				"blocks":                 sb.Blocks,
+				"overridable_slots":      ListSyncedBlockOverridableSlots(sb),
 				"_links": map[string]any{
 					"self":       []map[string]any{{"href": fmt.Sprintf("%s/wp/v2/blocks/%s", restBaseURL, url.PathEscape(sb.ID))}},
 					"collection": []map[string]any{{"href": fmt.Sprintf("%s/wp/v2/blocks", restBaseURL)}},
@@ -1081,11 +1130,11 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 				"id":     fc.ID,
 				"parent": fc.FontFamilyID,
 				"font_face_settings": map[string]any{
-					"fontFamily": fc.FontFamily,
-					"fontStyle":  fc.FontStyle,
-					"fontWeight": fc.FontWeight,
+					"fontFamily":  fc.FontFamily,
+					"fontStyle":   fc.FontStyle,
+					"fontWeight":  fc.FontWeight,
 					"fontDisplay": fc.FontDisplay,
-					"src":        src,
+					"src":         src,
 				},
 			}
 		}
@@ -1381,30 +1430,7 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 		if len(segs) >= 3 && segs[1] == "themes" {
 			thID := resolveGSTheme(segs[2])
 			if len(segs) == 4 && segs[3] == "variations" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-				var vars []map[string]any
-				for _, pal := range DefaultColorPaletteVariations() {
-					vars = append(vars, map[string]any{
-						"version": 3,
-						"title":   pal.Title,
-						"slug":    pal.Slug,
-						"kind":    "color",
-						"styles": map[string]any{
-							"color": map[string]any{"background": pal.BackgroundColor, "text": pal.TextColor},
-						},
-					})
-				}
-				for _, tp := range DefaultTypographyPresets() {
-					vars = append(vars, map[string]any{
-						"version": 3,
-						"title":   tp.Title,
-						"slug":    tp.Slug,
-						"kind":    "typography",
-						"styles": map[string]any{
-							"typography": map[string]any{"fontFamily": tp.FontFamilyBody, "fontSize": tp.BaseFontSize, "lineHeight": tp.LineHeight},
-						},
-					})
-				}
-				writeWPRESTJSON(w, http.StatusOK, vars)
+				writeWPRESTJSON(w, http.StatusOK, p.ListThemeStyleVariations(tid, thID))
 				return
 			}
 			if len(segs) == 3 && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
@@ -1517,7 +1543,13 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 			}
 			rawContent := tpl.HTML
 			if rawContent == "" && len(tpl.Blocks) > 0 {
-				rawContent = RenderBlocksHTML(tpl.Blocks)
+				// V39: WordPress injects hooked blocks into template `content.raw` so editors see them.
+				hc := BlockHookContext{TenantID: tid, Kind: wantKind, TargetKey: wantKind + ":" + tpl.Slug}
+				if wantKind == "template_part" {
+					hc.Container = "core/template-part"
+				}
+				blocks, _ := p.ApplyBlockTypeHooks(hc, tpl.Blocks)
+				rawContent = RenderBlocksHTML(blocks)
 			}
 			targetHookKey := wantKind + ":" + tpl.Slug
 			return map[string]any{
@@ -1527,7 +1559,7 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 				"plugin":                tpl.PluginSlug,
 				"type":                  wpType,
 				"source":                firstNonEmpty(tpl.Source, "theme"),
-				"origin":                 map[bool]string{true: "plugin", false: "theme"}[tpl.PluginSlug != ""],
+				"origin":                map[bool]string{true: "plugin", false: "theme"}[tpl.PluginSlug != ""],
 				"is_custom":             tpl.IsCustom || tpl.Customized,
 				"area":                  tpl.Area,
 				"title":                 map[string]any{"raw": tpl.Title, "rendered": tpl.Title},
@@ -1638,26 +1670,26 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 	}
 
 	// 2. `/wp/v2/taxonomies` & `/wp/v2/taxonomies/{slug}`
+	if segs[0] == "statuses" {
+		p.serveWPRESTStatusesRoute(w, r, pr, tid, restBaseURL, segs)
+		return
+	}
 	if segs[0] == "taxonomies" {
+		canManageTax := pr != nil && p.PrincipalHasCapability(pr, "manage_categories")
+		if reqContext == "edit" && !canManageTax {
+			writeWPRESTError(w, http.StatusForbidden, "rest_forbidden_context", "Sorry, you are not allowed to manage terms in this taxonomy.")
+			return
+		}
+		typeFlt := Slugify(r.URL.Query().Get("type"))
 		out := make(map[string]any)
 		for _, tx := range p.Taxonomies() {
-			if !boolPtrOrTrue(tx.Public) && (pr == nil || !p.PrincipalHasCapability(pr, "manage_categories")) {
+			if (!boolPtrOrTrue(tx.Public) || !boolPtrOrTrue(tx.ShowInREST)) && !canManageTax {
 				continue
 			}
-			restBase := tx.Slug
-			if tx.Slug == "category" {
-				restBase = "categories"
-			} else if tx.Slug == "tag" {
-				restBase = "tags"
+			if typeFlt != "" && !slices.Contains(tx.ObjectTypes, typeFlt) {
+				continue
 			}
-			entry := map[string]any{
-				"name":         tx.Title,
-				"slug":         tx.Slug,
-				"description":  tx.Description,
-				"hierarchical": tx.Hierarchical,
-				"rest_base":    restBase,
-				"types":        tx.ObjectTypes,
-			}
+			entry := p.formatWPRESTTaxonomySpec(restBaseURL, tx, reqContext == "edit" && canManageTax)
 			if len(segs) == 2 && segs[1] == tx.Slug {
 				writeWPRESTJSON(w, http.StatusOK, entry)
 				return
@@ -1760,7 +1792,46 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 	if segs[0] == "users" {
 		if len(segs) >= 3 && segs[2] == "application-passwords" {
 			targetUID := segs[1]
-			if len(segs) == 3 && r.Method == http.MethodGet {
+			parseAppPWOpts := func(body map[string]any) ApplicationPasswordMintOptions {
+				opts := ApplicationPasswordMintOptions{
+					Name:  strOrEmpty(body["name"]),
+					AppID: strOrEmpty(body["app_id"]),
+				}
+				if rawScopes, hasS := body["scopes"]; hasS {
+					switch sv := rawScopes.(type) {
+					case []any:
+						opts.Scopes = make([]string, 0, len(sv))
+						for _, elem := range sv {
+							opts.Scopes = append(opts.Scopes, fmt.Sprint(elem))
+						}
+					case string:
+						opts.Scopes = strings.FieldsFunc(sv, func(c rune) bool { return c == ',' || c == ' ' })
+					}
+				}
+				if rawCIDRs, hasC := body["allowed_cidrs"]; hasC {
+					switch cv := rawCIDRs.(type) {
+					case []any:
+						opts.AllowedCIDRs = make([]string, 0, len(cv))
+						for _, elem := range cv {
+							opts.AllowedCIDRs = append(opts.AllowedCIDRs, fmt.Sprint(elem))
+						}
+					case string:
+						opts.AllowedCIDRs = strings.FieldsFunc(cv, func(c rune) bool { return c == ',' || c == ' ' })
+					}
+				}
+				if expStr := strings.TrimSpace(strOrEmpty(body["expires_at"])); expStr != "" {
+					if parsed, tErr := time.Parse(time.RFC3339, expStr); tErr == nil {
+						u := parsed.UTC()
+						opts.ExpiresAt = &u
+					}
+				} else if days, dErr := strconv.Atoi(strings.TrimSpace(fmt.Sprint(body["expires_in_days"]))); dErr == nil && days > 0 {
+					u := time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour)
+					opts.ExpiresAt = &u
+				}
+				return opts
+			}
+
+			if len(segs) == 3 && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 				list, err := p.ListApplicationPasswordsForUser(ctx, pr, targetUID)
 				if err != nil {
 					if errors.Is(err, ErrUnauthenticated) {
@@ -1770,7 +1841,11 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 					}
 					return
 				}
-				writeWPRESTJSON(w, http.StatusOK, list)
+				formatted := make([]map[string]any, 0, len(list))
+				for _, item := range list {
+					formatted = append(formatted, formatWPRESTApplicationPassword(restBaseURL, targetUID, item))
+				}
+				writeWPRESTJSON(w, http.StatusOK, formatted)
 				return
 			}
 			if len(segs) == 3 && r.Method == http.MethodPost {
@@ -1779,100 +1854,95 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 					writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_json", err.Error())
 					return
 				}
-				secret, rec, err := p.MintApplicationPasswordForUser(ctx, pr, targetUID, strOrEmpty(body["name"]))
+				secret, rec, err := p.MintScopedApplicationPasswordForUser(ctx, pr, targetUID, parseAppPWOpts(body))
 				if err != nil {
 					writeWPRESTError(w, http.StatusBadRequest, "rest_cannot_create_application_passwords", err.Error())
 					return
 				}
 				writeWPRESTJSON(w, http.StatusCreated, map[string]any{
-					"uuid":       rec.UUID,
-					"name":       rec.Name,
-					"password":   secret,
-					"created":    rec.CreatedAt.UTC().Format(time.RFC3339),
+					"uuid":          rec.UUID,
+					"app_id":        rec.AppID,
+					"name":          rec.Name,
+					"password":      secret,
+					"scopes":        rec.Scopes,
+					"allowed_cidrs": rec.AllowedCIDRs,
+					"expires_at":    rec.ExpiresAt,
+					"created":       rec.CreatedAt.UTC().Format(time.RFC3339),
 				})
 				return
 			}
-			if len(segs) == 4 && r.Method == http.MethodDelete {
-				if err := p.RevokeApplicationPasswordForUser(ctx, pr, targetUID, segs[3]); err != nil {
-					if errors.Is(err, ErrNotFound) {
-						writeWPRESTError(w, http.StatusNotFound, "rest_application_password_not_found", err.Error())
-					} else {
-						writeWPRESTError(w, http.StatusForbidden, "rest_cannot_delete_application_password", err.Error())
-					}
+			if len(segs) == 3 && r.Method == http.MethodDelete {
+				count, err := p.RevokeAllApplicationPasswordsForUser(ctx, pr, targetUID)
+				if err != nil {
+					writeWPRESTError(w, http.StatusForbidden, "rest_cannot_delete_application_passwords", err.Error())
 					return
 				}
-				writeWPRESTJSON(w, http.StatusOK, map[string]any{"deleted": true})
+				writeWPRESTJSON(w, http.StatusOK, map[string]any{"deleted": true, "count": count})
 				return
+			}
+			if len(segs) == 4 && segs[3] == "introspect" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+				curUUID := ""
+				if pr != nil && pr.Attributes != nil {
+					curUUID = pr.Attributes["app_password_uuid"]
+				}
+				if curUUID == "" {
+					writeWPRESTError(w, http.StatusNotFound, "rest_no_authenticated_app_password", "Not authenticated via an Application Password.")
+					return
+				}
+				rec, err := p.GetApplicationPasswordForUser(ctx, pr, targetUID, curUUID)
+				if err != nil {
+					writeWPRESTError(w, http.StatusNotFound, "rest_application_password_not_found", err.Error())
+					return
+				}
+				writeWPRESTJSON(w, http.StatusOK, formatWPRESTApplicationPassword(restBaseURL, targetUID, rec))
+				return
+			}
+			if len(segs) == 4 {
+				pwUUID := segs[3]
+				if r.Method == http.MethodGet || r.Method == http.MethodHead {
+					rec, err := p.GetApplicationPasswordForUser(ctx, pr, targetUID, pwUUID)
+					if err != nil {
+						writeWPRESTError(w, http.StatusNotFound, "rest_application_password_not_found", err.Error())
+						return
+					}
+					writeWPRESTJSON(w, http.StatusOK, formatWPRESTApplicationPassword(restBaseURL, targetUID, rec))
+					return
+				}
+				if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
+					body, err := decodeRESTJSONBody(w, r)
+					if err != nil {
+						writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_json", err.Error())
+						return
+					}
+					updated, uErr := p.UpdateApplicationPasswordForUser(ctx, pr, targetUID, pwUUID, parseAppPWOpts(body))
+					if uErr != nil {
+						if errors.Is(uErr, ErrNotFound) {
+							writeWPRESTError(w, http.StatusNotFound, "rest_application_password_not_found", uErr.Error())
+						} else {
+							writeWPRESTError(w, http.StatusBadRequest, "rest_cannot_edit_application_password", uErr.Error())
+						}
+						return
+					}
+					writeWPRESTJSON(w, http.StatusOK, formatWPRESTApplicationPassword(restBaseURL, targetUID, updated))
+					return
+				}
+				if r.Method == http.MethodDelete {
+					prev, _ := p.GetApplicationPasswordForUser(ctx, pr, targetUID, pwUUID)
+					if err := p.RevokeApplicationPasswordForUser(ctx, pr, targetUID, pwUUID); err != nil {
+						if errors.Is(err, ErrNotFound) {
+							writeWPRESTError(w, http.StatusNotFound, "rest_application_password_not_found", err.Error())
+						} else {
+							writeWPRESTError(w, http.StatusForbidden, "rest_cannot_delete_application_password", err.Error())
+						}
+						return
+					}
+					writeWPRESTJSON(w, http.StatusOK, map[string]any{"deleted": true, "previous": formatWPRESTApplicationPassword(restBaseURL, targetUID, prev)})
+					return
+				}
 			}
 		}
 
-		canListUsers := pr != nil && p.PrincipalHasCapability(pr, "list_users")
-		if len(segs) == 2 && segs[1] == "me" {
-			if pr == nil {
-				writeWPRESTError(w, http.StatusUnauthorized, "rest_not_logged_in", "You are not currently logged in.")
-				return
-			}
-			acct := p.EnsurePrincipalUserAccount(pr)
-			writeWPRESTJSON(w, http.StatusOK, map[string]any{
-				"id":          acct.ID,
-				"username":    acct.Username,
-				"name":        firstNonEmpty(acct.DisplayName, acct.Username),
-				"email":       acct.Email,
-				"url":         acct.Website,
-				"description": acct.Bio,
-				"slug":        Slugify(acct.Username),
-				"roles":       acct.Roles,
-				"link":        strings.TrimRight(siteURL, "/") + "/author/" + url.PathEscape(acct.Username),
-			})
-			return
-		}
-		if reqContext == "edit" && !canListUsers {
-			writeWPRESTError(w, http.StatusForbidden, "rest_forbidden_context", "Sorry, you are not allowed to list users in edit context.")
-			return
-		}
-		pubPostAuthors := make(map[string]bool)
-		for _, pt := range p.listVisiblePublishedContent(tid, "post", nil) {
-			if pt.AuthorID != "" {
-				pubPostAuthors[pt.AuthorID] = true
-			}
-		}
-		var usersOut []map[string]any
-		p.cms.mu.RLock()
-		for _, u := range p.cms.Users {
-			if tid != "" && u.TenantID != "" && u.TenantID != tid {
-				continue
-			}
-			if !canListUsers && !pubPostAuthors[u.ID] {
-				continue
-			}
-			item := map[string]any{
-				"id":          u.ID,
-				"name":        firstNonEmpty(u.DisplayName, u.Username),
-				"url":         u.Website,
-				"description": u.Bio,
-				"slug":        Slugify(u.Username),
-				"link":        strings.TrimRight(siteURL, "/") + "/author/" + url.PathEscape(u.Username),
-			}
-			if reqContext == "edit" && canListUsers {
-				item["username"] = u.Username
-				item["email"] = u.Email
-				item["roles"] = u.Roles
-			}
-			if len(segs) == 2 && (segs[1] == u.ID || Slugify(segs[1]) == Slugify(u.Username)) {
-				p.cms.mu.RUnlock()
-				writeWPRESTJSON(w, http.StatusOK, item)
-				return
-			}
-			usersOut = append(usersOut, item)
-		}
-		p.cms.mu.RUnlock()
-		if len(segs) == 2 {
-			writeWPRESTError(w, http.StatusNotFound, "rest_user_invalid_id", "Invalid user ID.")
-			return
-		}
-		sort.Slice(usersOut, func(i, j int) bool { return fmt.Sprint(usersOut[i]["slug"]) < fmt.Sprint(usersOut[j]["slug"]) })
-		paged := paginateSliceREST(w, usersOut, page, perPage)
-		writeWPRESTJSON(w, http.StatusOK, paged)
+		p.serveV36WPRESTUsersRoute(w, r, pr, tid, siteURL, restBaseURL, reqContext, segs, page, perPage)
 		return
 	}
 
@@ -1941,12 +2011,87 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 				actor = pr.ID
 			}
 			_ = mimeType
-			saved, err := p.media.Put(ctx, tid, filename, altText, caption, actor, rawBytes)
+			cleanBytes, exifMeta, scrubbed := p.MaybeScrubUploadedMediaBytes(tid, rawBytes)
+			saved, err := p.media.Put(ctx, tid, filename, altText, caption, actor, cleanBytes)
 			if err != nil {
 				writeWPRESTError(w, http.StatusBadRequest, "rest_upload_error", err.Error())
 				return
 			}
+			p.RecordMediaEXIFSummary(ctx, pr, saved, exifMeta, scrubbed)
+			_, _ = p.RegenerateMediaThumbnails(ctx, pr, saved.ID)
 			writeWPRESTJSON(w, http.StatusCreated, p.formatWPRESTMediaItem(siteURL, restBaseURL, saved))
+			return
+		}
+		if len(segs) == 3 && segs[2] == "post-process" && r.Method == http.MethodPost {
+			if err := p.checkCapability(ctx, pr, "media.regenerate", "media", "upload_files"); err != nil {
+				writeWPRESTError(w, http.StatusForbidden, "rest_cannot_edit", err.Error())
+				return
+			}
+			mid := segs[1]
+			if _, err := p.RegenerateMediaThumbnails(ctx, pr, mid); err != nil {
+				if errors.Is(err, ErrNotFound) {
+					writeWPRESTError(w, http.StatusNotFound, "rest_post_invalid_id", "Invalid media ID.")
+				} else {
+					writeWPRESTError(w, http.StatusBadRequest, "rest_cannot_edit", err.Error())
+				}
+				return
+			}
+			mItem, _, err := p.media.Get(ctx, tid, mid)
+			if err != nil {
+				writeWPRESTError(w, http.StatusNotFound, "rest_post_invalid_id", "Invalid media ID.")
+				return
+			}
+			writeWPRESTJSON(w, http.StatusOK, p.formatWPRESTMediaItem(siteURL, restBaseURL, mItem))
+			return
+		}
+		if len(segs) == 3 && segs[2] == "edit" && r.Method == http.MethodPost {
+			if err := p.checkCapability(ctx, pr, "media.edit_image", "media", "upload_files"); err != nil {
+				writeWPRESTError(w, http.StatusForbidden, "rest_cannot_edit_image", err.Error())
+				return
+			}
+			mid := segs[1]
+			body, err := decodeRESTJSONBody(w, r)
+			if err != nil {
+				writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_json", err.Error())
+				return
+			}
+			var editIn ImageEditInput
+			editIn.Action = strOrEmpty(body["action"])
+			if mods, ok := body["modifiers"].([]any); ok && len(mods) > 0 {
+				if modMap, ok := mods[0].(map[string]any); ok {
+					mType := strings.ToLower(strOrEmpty(modMap["type"]))
+					argsMap, _ := modMap["args"].(map[string]any)
+					switch mType {
+					case "rotate":
+						ang, _ := strconv.Atoi(fmt.Sprint(argsMap["angle"]))
+						if ang == -90 || ang == 270 {
+							editIn.Action = "rotate_ccw"
+						} else {
+							editIn.Action = "rotate_cw"
+						}
+					case "crop":
+						editIn.Action = "crop"
+						editIn.CropX, _ = strconv.Atoi(fmt.Sprint(argsMap["left"]))
+						editIn.CropY, _ = strconv.Atoi(fmt.Sprint(argsMap["top"]))
+						editIn.CropW, _ = strconv.Atoi(fmt.Sprint(argsMap["width"]))
+						editIn.CropH, _ = strconv.Atoi(fmt.Sprint(argsMap["height"]))
+						editIn.AspectPreset = strOrEmpty(argsMap["aspect"])
+					case "scale":
+						editIn.Action = "scale"
+						editIn.TargetWidth, _ = strconv.Atoi(fmt.Sprint(argsMap["width"]))
+						editIn.TargetHeight, _ = strconv.Atoi(fmt.Sprint(argsMap["height"]))
+					}
+				}
+			}
+			if editIn.Action == "" {
+				editIn.Action = "rotate_cw"
+			}
+			updated, eErr := p.EditMediaImage(ctx, pr, mid, editIn)
+			if eErr != nil {
+				writeWPRESTError(w, http.StatusBadRequest, "rest_image_crop_failed", eErr.Error())
+				return
+			}
+			writeWPRESTJSON(w, http.StatusCreated, p.formatWPRESTMediaItem(siteURL, restBaseURL, updated))
 			return
 		}
 		if len(segs) == 2 {
@@ -2006,126 +2151,8 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 
 	// 6. `/wp/v2/comments` & `/wp/v2/comments/{id}`
 	if segs[0] == "comments" {
-		canMod := pr != nil && p.PrincipalHasCapability(pr, "moderate_comments")
-		if len(segs) == 1 && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-			stFlt := strings.TrimSpace(r.URL.Query().Get("status"))
-			if stFlt == "" || stFlt == "approve" {
-				stFlt = "approved"
-			}
-			if stFlt != "approved" && !canMod {
-				writeWPRESTError(w, http.StatusForbidden, "rest_forbidden_param", "Status parameter requires moderation capability.")
-				return
-			}
-			postFlt := strings.TrimSpace(r.URL.Query().Get("post"))
-			res := p.QueryComments(pr, CommentQuery{
-				TenantID:  tid,
-				Status:    stFlt,
-				ContentID: postFlt,
-				Search:    strings.TrimSpace(r.URL.Query().Get("search")),
-				Page:      1,
-				PerPage:   500,
-			})
-			out := make([]map[string]any, 0, len(res.Items))
-			for _, cm := range res.Items {
-				out = append(out, p.formatWPRESTComment(siteURL, restBaseURL, cm, canMod && reqContext == "edit"))
-			}
-			writeWPRESTJSON(w, http.StatusOK, paginateSliceREST(w, out, page, perPage))
-			return
-		}
-		if len(segs) == 1 && r.Method == http.MethodPost {
-			body, err := decodeRESTJSONBody(w, r)
-			if err != nil {
-				writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_json", err.Error())
-				return
-			}
-			contentStr, _ := extractRESTStringOrRendered(body["content"])
-			clientIP := r.RemoteAddr
-			if host, _, ipErr := net.SplitHostPort(r.RemoteAddr); ipErr == nil && host != "" {
-				clientIP = host
-			}
-			cIn := CommentInput{
-				ContentID:     strings.TrimSpace(fmt.Sprint(body["post"])),
-				ParentID:      strOrEmpty(body["parent"]),
-				AuthorName:    strOrEmpty(body["author_name"]),
-				AuthorEmail:   strOrEmpty(body["author_email"]),
-				AuthorURL:     strOrEmpty(body["author_url"]),
-				Body:          contentStr,
-				HoneypotValue: strOrEmpty(body["_hp_comment_url"]),
-				AuthorIP:      clientIP,
-				UserAgent:     r.Header.Get("User-Agent"),
-			}
-			if pr != nil && pr.ID != "" {
-				cIn.AuthorID = pr.ID
-				if cIn.AuthorName == "" {
-					cIn.AuthorName = firstNonEmpty(pr.Name, pr.ID)
-				}
-				if cIn.AuthorEmail == "" {
-					cIn.AuthorEmail = pr.Email
-				}
-			}
-			created, err := p.SubmitComment(ctx, tid, cIn)
-			if err != nil {
-				if errors.Is(err, ErrUnauthenticated) {
-					writeWPRESTError(w, http.StatusUnauthorized, "rest_comment_login_required", err.Error())
-				} else if errors.Is(err, ErrForbidden) {
-					writeWPRESTError(w, http.StatusForbidden, "rest_comment_closed", err.Error())
-				} else {
-					writeWPRESTError(w, http.StatusBadRequest, "rest_comment_invalid_data", err.Error())
-				}
-				return
-			}
-			writeWPRESTJSON(w, http.StatusCreated, p.formatWPRESTComment(siteURL, restBaseURL, created, canMod))
-			return
-		}
-		if len(segs) == 2 {
-			cid := segs[1]
-			p.cms.mu.RLock()
-			cm, exists := p.cms.Comments[cid]
-			p.cms.mu.RUnlock()
-			if !exists || (tid != "" && cm.TenantID != "" && cm.TenantID != tid) {
-				writeWPRESTError(w, http.StatusNotFound, "rest_comment_invalid_id", "Invalid comment ID.")
-				return
-			}
-			if r.Method == http.MethodGet || r.Method == http.MethodHead {
-				if cm.Status != "approved" && !canMod {
-					writeWPRESTError(w, http.StatusForbidden, "rest_cannot_read", "Sorry, you are not allowed to read this comment.")
-					return
-				}
-				writeWPRESTJSON(w, http.StatusOK, p.formatWPRESTComment(siteURL, restBaseURL, cm, canMod && reqContext == "edit"))
-				return
-			}
-			if !canMod {
-				writeWPRESTError(w, http.StatusForbidden, "rest_cannot_edit", "Sorry, you are not allowed to moderate comments.")
-				return
-			}
-			if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-				body, _ := decodeRESTJSONBody(w, r)
-				if stRaw, ok := body["status"].(string); ok && stRaw != "" {
-					if stRaw == "approve" {
-						stRaw = "approved"
-					} else if stRaw == "hold" {
-						stRaw = "pending"
-					}
-					_, _ = p.ModerateComment(ctx, pr, cid, stRaw)
-				}
-				if cBody, ok := extractRESTStringOrRendered(body["content"]); ok && cBody != "" {
-					_, _ = p.QuickUpdateComment(ctx, pr, cid, strOrEmpty(body["author_name"]), strOrEmpty(body["author_email"]), strOrEmpty(body["author_url"]), cBody)
-				}
-				p.cms.mu.RLock()
-				updated := p.cms.Comments[cid]
-				p.cms.mu.RUnlock()
-				writeWPRESTJSON(w, http.StatusOK, p.formatWPRESTComment(siteURL, restBaseURL, updated, true))
-				return
-			}
-			if r.Method == http.MethodDelete {
-				if err := p.DeleteComment(ctx, pr, cid, true); err != nil {
-					writeWPRESTError(w, http.StatusForbidden, "rest_cannot_delete", err.Error())
-					return
-				}
-				writeWPRESTJSON(w, http.StatusOK, map[string]any{"deleted": true, "previous": p.formatWPRESTComment(siteURL, restBaseURL, cm, true)})
-				return
-			}
-		}
+		p.serveV37WPRESTCommentsRoute(w, r, pr, tid, siteURL, restBaseURL, reqContext, segs, page, perPage)
+		return
 	}
 
 	// 7. `/wp/v2/categories`, `/wp/v2/tags`, or custom public Taxonomy `rest_base`
@@ -2154,7 +2181,17 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 				writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_json", err.Error())
 				return
 			}
-			created, err := p.CreateTerm(ctx, pr, tx.Slug, strOrEmpty(body["name"]), strOrEmpty(body["slug"]), strOrEmpty(body["description"]), strOrEmpty(body["parent"]))
+			var sanTermMeta map[string]any
+			if rawMeta, ok := body["meta"].(map[string]any); ok && len(rawMeta) > 0 {
+				var stCode int
+				var restCode string
+				sanTermMeta, stCode, restCode, err = p.ValidateRESTMetaInput(ctx, pr, tid, "term", tx.Slug, "", rawMeta)
+				if err != nil {
+					writeWPRESTError(w, stCode, restCode, err.Error())
+					return
+				}
+			}
+			created, err := p.CreateTerm(ctx, pr, tx.Slug, strOrEmpty(body["name"]), strOrEmpty(body["slug"]), strOrEmpty(body["parent"]), strOrEmpty(body["description"]))
 			if err != nil {
 				if errors.Is(err, ErrForbidden) {
 					writeWPRESTError(w, http.StatusForbidden, "rest_cannot_create", err.Error())
@@ -2162,6 +2199,9 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 					writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_param", err.Error())
 				}
 				return
+			}
+			if len(sanTermMeta) > 0 {
+				_, _ = p.SaveObjectMeta(ctx, pr, ObjectMetaTarget{Kind: "taxonomy_term", Subtype: tx.Slug, ObjectID: created.ID, TenantID: tid}, Record(sanTermMeta))
 			}
 			writeWPRESTJSON(w, http.StatusCreated, p.formatWPRESTTerm(siteURL, restBaseURL, restBase, created))
 			return
@@ -2186,6 +2226,17 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 			}
 			if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
 				body, _ := decodeRESTJSONBody(w, r)
+				var sanTermMeta map[string]any
+				if rawMeta, ok := body["meta"].(map[string]any); ok && len(rawMeta) > 0 {
+					var stCode int
+					var restCode string
+					var mErr error
+					sanTermMeta, stCode, restCode, mErr = p.ValidateRESTMetaInput(ctx, pr, tid, "term", tx.Slug, found.ID, rawMeta)
+					if mErr != nil {
+						writeWPRESTError(w, stCode, restCode, mErr.Error())
+						return
+					}
+				}
 				name := firstNonEmpty(strOrEmpty(body["name"]), found.Name)
 				slug := firstNonEmpty(strOrEmpty(body["slug"]), found.Slug)
 				desc := found.Description
@@ -2200,6 +2251,9 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 				if err != nil {
 					writeWPRESTError(w, http.StatusForbidden, "rest_cannot_update", err.Error())
 					return
+				}
+				if len(sanTermMeta) > 0 {
+					_, _ = p.SaveObjectMeta(ctx, pr, ObjectMetaTarget{Kind: "taxonomy_term", Subtype: tx.Slug, ObjectID: found.ID, TenantID: tid}, Record(sanTermMeta))
 				}
 				writeWPRESTJSON(w, http.StatusOK, p.formatWPRESTTerm(siteURL, restBaseURL, restBase, updated))
 				return
@@ -2229,6 +2283,7 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 		}
 
 		if len(segs) == 1 && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			p.MaybeSpawnRequestCron(ctx, tid)
 			statusQ := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
 			if statusQ == "" {
 				statusQ = "publish"
@@ -2276,7 +2331,20 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 				writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_json", err.Error())
 				return
 			}
+			var sanPostMeta map[string]any
+			if rawMeta, ok := body["meta"].(map[string]any); ok && len(rawMeta) > 0 {
+				var stCode int
+				var restCode string
+				sanPostMeta, stCode, restCode, err = p.ValidateRESTMetaInput(ctx, pr, tid, "post", ct.Slug, "", rawMeta)
+				if err != nil {
+					writeWPRESTError(w, stCode, restCode, err.Error())
+					return
+				}
+			}
 			in := p.parseRESTContentInput(tid, ct, nil, body)
+			for k, v := range sanPostMeta {
+				in.Fields[k] = v
+			}
 			saved, err := p.SaveContent(ctx, pr, ct.Slug, "", in)
 			if err != nil {
 				if errors.Is(err, ErrForbidden) {
@@ -2288,6 +2356,10 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 			}
 			w.Header().Set("Location", fmt.Sprintf("%s/wp/v2/%s/%s", restBaseURL, restBase, url.PathEscape(saved.ID)))
 			writeWPRESTJSON(w, http.StatusCreated, p.formatWPRESTContentItem(ctx, tid, siteURL, restBaseURL, restBase, ct, saved, true, embed))
+			return
+		}
+
+		if len(segs) >= 3 && p.serveWPRESTContentSubresourceRoute(w, r, pr, tid, siteURL, restBaseURL, restBase, ct, canEdit, segs, page, perPage) {
 			return
 		}
 
@@ -2312,10 +2384,25 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 					writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_json", err.Error())
 					return
 				}
+				var sanPostMeta map[string]any
+				if rawMeta, ok := body["meta"].(map[string]any); ok && len(rawMeta) > 0 {
+					var stCode int
+					var restCode string
+					sanPostMeta, stCode, restCode, err = p.ValidateRESTMetaInput(ctx, pr, tid, "post", ct.Slug, id, rawMeta)
+					if err != nil {
+						writeWPRESTError(w, stCode, restCode, err.Error())
+						return
+					}
+				}
 				in := p.parseRESTContentInput(tid, ct, &it, body)
+				for k, v := range sanPostMeta {
+					in.Fields[k] = v
+				}
 				saved, err := p.SaveContent(ctx, pr, ct.Slug, id, in)
 				if err != nil {
-					if errors.Is(err, ErrForbidden) {
+					if errors.Is(err, ErrBlockLockViolation) {
+						writeWPRESTError(w, http.StatusForbidden, "rest_block_locked", err.Error())
+					} else if errors.Is(err, ErrForbidden) {
 						writeWPRESTError(w, http.StatusForbidden, "rest_cannot_edit", err.Error())
 					} else {
 						writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_param", err.Error())
@@ -2347,6 +2434,222 @@ func (p *Panel) serveWPRESTV2Route(w http.ResponseWriter, r *http.Request, pr *P
 		}
 	}
 
+	// 9. V31 `/wp/v2/plugins` & `/wp/v2/plugins/{plugin}` (WordPress 6.5+ Plugin REST CRUD)
+	if segs[0] == "plugins" {
+		canPlugins := pr != nil && (p.PrincipalHasCapability(pr, "activate_plugins") || p.PrincipalHasCapability(pr, "manage_options"))
+		if !canPlugins {
+			if pr == nil {
+				writeWPRESTError(w, http.StatusUnauthorized, "rest_not_logged_in", "Sorry, you are not allowed to manage plugins for this site.")
+			} else {
+				writeWPRESTError(w, http.StatusForbidden, "rest_cannot_view_plugins", "Sorry, you are not allowed to manage plugins for this site.")
+			}
+			return
+		}
+		if len(segs) == 1 && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			stFlt := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+			searchQ := strings.TrimSpace(r.URL.Query().Get("search"))
+			var combined []PluginView
+			allPlgs, _ := p.ListPlugins(tid, firstNonEmpty(stFlt, "all"), searchQ)
+			combined = append(combined, allPlgs...)
+			if stFlt == "" || stFlt == "must-use" || stFlt == "mustuse" {
+				muPlgs, _ := p.ListPlugins(tid, "mustuse", searchQ)
+				combined = append(combined, muPlgs...)
+			}
+			if stFlt == "" || stFlt == "drop-in" || stFlt == "dropins" {
+				diPlgs, _ := p.ListPlugins(tid, "dropins", searchQ)
+				combined = append(combined, diPlgs...)
+			}
+			out := make([]map[string]any, 0, len(combined))
+			for _, pv := range combined {
+				out = append(out, formatPluginForWPREST(pv, restBaseURL))
+			}
+			writeWPRESTJSON(w, http.StatusOK, out)
+			return
+		}
+		if len(segs) == 1 && r.Method == http.MethodPost {
+			body, err := decodeRESTJSONBody(w, r)
+			if err != nil {
+				writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_json", err.Error())
+				return
+			}
+			slug := Slugify(strOrEmpty(body["slug"]))
+			if slug == "" {
+				writeWPRESTError(w, http.StatusBadRequest, "rest_missing_callback_param", "Missing parameter(s): slug")
+				return
+			}
+			pv, iErr := p.InstallCatalogPlugin(ctx, pr, slug)
+			if iErr != nil {
+				if errors.Is(iErr, ErrNotFound) {
+					writeWPRESTError(w, http.StatusNotFound, "rest_plugin_not_found", iErr.Error())
+				} else {
+					writeWPRESTError(w, http.StatusForbidden, "rest_cannot_install_plugin", iErr.Error())
+				}
+				return
+			}
+			if strings.EqualFold(strOrEmpty(body["status"]), "active") {
+				activated, aErr := p.ActivatePlugin(ctx, pr, slug)
+				if aErr != nil {
+					writeWPRESTError(w, http.StatusConflict, "rest_cannot_activate_plugin", aErr.Error())
+					return
+				}
+				pv = activated
+			}
+			writeWPRESTJSON(w, http.StatusCreated, formatPluginForWPREST(pv, restBaseURL))
+			return
+		}
+		if len(segs) >= 2 {
+			targetSlug := Slugify(segs[len(segs)-1])
+			pv := p.getPluginView(tid, targetSlug)
+			if pv.Slug == "" {
+				writeWPRESTError(w, http.StatusNotFound, "rest_plugin_not_found", "Unable to find plugin.")
+				return
+			}
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				writeWPRESTJSON(w, http.StatusOK, formatPluginForWPREST(pv, restBaseURL))
+				return
+			}
+			if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
+				body, err := decodeRESTJSONBody(w, r)
+				if err != nil {
+					writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_json", err.Error())
+					return
+				}
+				desired := strings.ToLower(strings.TrimSpace(strOrEmpty(body["status"])))
+				switch desired {
+				case "active":
+					updated, aErr := p.ActivatePlugin(ctx, pr, targetSlug)
+					if aErr != nil {
+						writeWPRESTError(w, http.StatusConflict, "rest_cannot_activate_plugin", aErr.Error())
+						return
+					}
+					pv = updated
+				case "inactive":
+					updated, dErr := p.DeactivatePlugin(ctx, pr, targetSlug)
+					if dErr != nil {
+						writeWPRESTError(w, http.StatusConflict, "rest_cannot_deactivate_plugin", dErr.Error())
+						return
+					}
+					pv = updated
+				}
+				writeWPRESTJSON(w, http.StatusOK, formatPluginForWPREST(pv, restBaseURL))
+				return
+			}
+			if r.Method == http.MethodDelete {
+				prev := formatPluginForWPREST(pv, restBaseURL)
+				if dErr := p.DeletePlugin(ctx, pr, targetSlug); dErr != nil {
+					writeWPRESTError(w, http.StatusConflict, "rest_cannot_delete_plugin", dErr.Error())
+					return
+				}
+				writeWPRESTJSON(w, http.StatusOK, map[string]any{"deleted": true, "previous": prev})
+				return
+			}
+		}
+	}
+
+	// 10. V31 `/wp/v2/block-renderer/{namespace}/{name}` (WordPress 6.7+ Server-Side Dynamic Block Preview)
+	if segs[0] == "block-renderer" && len(segs) >= 2 && (r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodPost) {
+		if pr == nil || !p.PrincipalHasCapability(pr, "edit_posts") {
+			if pr == nil {
+				writeWPRESTError(w, http.StatusUnauthorized, "rest_not_logged_in", "Sorry, you are not allowed to render blocks.")
+			} else {
+				writeWPRESTError(w, http.StatusForbidden, "rest_block_cannot_read", "Sorry, you are not allowed to render blocks.")
+			}
+			return
+		}
+		blockName := strings.Join(segs[1:], "/")
+		attrs := make(map[string]string)
+		for k, vs := range r.URL.Query() {
+			if len(vs) == 0 {
+				continue
+			}
+			if strings.HasPrefix(k, "attributes[") && strings.HasSuffix(k, "]") {
+				attrKey := k[len("attributes[") : len(k)-1]
+				if attrKey != "" {
+					attrs[attrKey] = vs[0]
+				}
+			}
+		}
+		postID := strings.TrimSpace(r.URL.Query().Get("post_id"))
+		if r.Method == http.MethodPost {
+			body, err := decodeRESTJSONBody(w, r)
+			if err != nil {
+				writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_json", err.Error())
+				return
+			}
+			if postID == "" && body["post_id"] != nil {
+				postID = strings.TrimSpace(fmt.Sprint(body["post_id"]))
+			}
+			if rawAttrs, ok := body["attributes"].(map[string]any); ok {
+				for k, v := range rawAttrs {
+					if v != nil {
+						attrs[k] = fmt.Sprint(v)
+					}
+				}
+			}
+		}
+		rendered, err := p.RenderDynamicBlockPreviewHTML(ctx, tid, siteURL, blockName, postID, attrs)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeWPRESTError(w, http.StatusNotFound, "rest_block_type_invalid", "Invalid block type.")
+				return
+			}
+			writeWPRESTError(w, http.StatusBadRequest, "rest_invalid_param", err.Error())
+			return
+		}
+		writeWPRESTJSON(w, http.StatusOK, map[string]any{"rendered": rendered})
+		return
+	}
+
+	// 11. V31 `/wp/v2/search` (WordPress Unified Cross-Type Search: `type=post|term|post-format`)
+	if segs[0] == "search" && len(segs) == 1 && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		hits := p.ExecuteWPRESTSearch(
+			tid,
+			siteURL,
+			restBaseURL,
+			r.URL.Query().Get("search"),
+			r.URL.Query().Get("type"),
+			r.URL.Query().Get("subtype"),
+		)
+		writeWPRESTJSON(w, http.StatusOK, paginateSliceREST(w, hits, page, perPage))
+		return
+	}
+
+	// 12. V32 `/wp/v2/redirects`, `/wp/v2/menus`, `/wp/v2/menu-items`, `/wp/v2/menu-locations`, `/wp/v2/sidebars`, `/wp/v2/widgets`, `/wp/v2/widget-types`
+	if p.serveV32WPRESTRoutes(w, r, pr, tid, siteURL, restBaseURL, segs, page, perPage) {
+		return
+	}
+
+	// 13. V33 `/wp/v2/block-patterns/patterns` & `/wp/v2/block-patterns/categories`
+	if segs[0] == "block-patterns" && len(segs) == 2 && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if pr == nil || !p.PrincipalHasCapability(pr, "edit_posts") {
+			if pr == nil {
+				writeWPRESTError(w, http.StatusUnauthorized, "rest_not_logged_in", "Sorry, you are not allowed to browse block patterns.")
+			} else {
+				writeWPRESTError(w, http.StatusForbidden, "rest_cannot_view", "Sorry, you are not allowed to browse block patterns.")
+			}
+			return
+		}
+		switch segs[1] {
+		case "patterns":
+			catFlt := strings.TrimSpace(r.URL.Query().Get("category"))
+			list := p.ListAllPatterns(tid, catFlt)
+			out := make([]map[string]any, 0, len(list))
+			for _, pat := range list {
+				out = append(out, FormatPatternForWPREST(pat))
+			}
+			writeWPRESTJSON(w, http.StatusOK, out)
+			return
+		case "categories":
+			writeWPRESTJSON(w, http.StatusOK, p.ListBlockPatternCategories(tid))
+			return
+		}
+	}
+
+	// 14. V35 `/wp/v2/block-types`, `/wp/v2/themes`, & `/wp/v2/block-directory/search`
+	if p.serveV35WPRESTRoutes(w, r, pr, tid, siteURL, restBaseURL, segs, page, perPage) {
+		return
+	}
+
 	writeWPRESTError(w, http.StatusNotFound, "rest_no_route", "No route was found matching the URL and request method.")
 }
 
@@ -2362,16 +2665,17 @@ func (p *Panel) formatWPRESTComment(siteURL, restBaseURL string, cm Comment, inc
 		typ = "trackback"
 	}
 	out := map[string]any{
-		"id":           cm.ID,
-		"post":         cm.ContentID,
-		"parent":       cm.ParentID,
-		"author_name":  cm.AuthorName,
-		"author_url":   cm.AuthorURL,
-		"date":         cm.CreatedAt.UTC().Format("2006-01-02T15:04:05"),
-		"date_gmt":     cm.CreatedAt.UTC().Format("2006-01-02T15:04:05"),
-		"content":      map[string]any{"rendered": `<p>` + html.EscapeString(cm.Body) + `</p>`},
-		"status":       st,
-		"type":         typ,
+		"id":          cm.ID,
+		"post":        cm.ContentID,
+		"parent":      cm.ParentID,
+		"author_name": cm.AuthorName,
+		"author_url":  cm.AuthorURL,
+		"date":        cm.CreatedAt.UTC().Format("2006-01-02T15:04:05"),
+		"date_gmt":    cm.CreatedAt.UTC().Format("2006-01-02T15:04:05"),
+		"content":     map[string]any{"rendered": `<p>` + html.EscapeString(cm.Body) + `</p>`},
+		"status":      st,
+		"type":        typ,
+		"meta":        p.BuildRESTMetaProjection(cm.TenantID, "comment", "", cm.ID, cm.Meta),
 		"_links": map[string]any{
 			"self":       []map[string]any{{"href": fmt.Sprintf("%s/wp/v2/comments/%s", restBaseURL, url.PathEscape(cm.ID))}},
 			"collection": []map[string]any{{"href": fmt.Sprintf("%s/wp/v2/comments", restBaseURL)}},
@@ -2962,11 +3266,11 @@ func (p *Panel) ReceiveTrackbackOrPingback(ctx context.Context, tenantID, postSl
 	if !p.formLimiter.allow("ping:"+ipKey, 15, time.Now().UTC()) {
 		return Comment{}, ErrOverloaded
 	}
-	cleanSrc := strings.TrimSpace(sourceURL)
-	parsedSrc, err := url.Parse(cleanSrc)
-	if err != nil || (parsedSrc.Scheme != "http" && parsedSrc.Scheme != "https") || parsedSrc.Host == "" {
-		return Comment{}, errors.New("admin: valid http/https source URL is required")
+	parsedSrc, err := ValidateOutboundMentionSourceURL(sourceURL)
+	if err != nil {
+		return Comment{}, err
 	}
+	cleanSrc := parsedSrc.String()
 
 	var target ContentItem
 	var found bool
@@ -3101,71 +3405,97 @@ func (pr xmlrpcParam) text() string {
 	return strings.TrimSpace(pr.Value.CharData)
 }
 
-// ServeXMLRPCPingbackHTTP handles bounded, safe `POST /xmlrpc.php` requests for `pingback.ping`
-// and `system.listMethods` (explicitly disabling `system.multicall` amplification and credential methods).
+// ServeXMLRPCPingbackHTTP handles bounded, hardened `POST /xmlrpc.php` requests:
+// - Permanently blocks `system.multicall` brute-force amplification (`faultCode 403`).
+// - Enforces `MentionAndXMLRPCPolicy` (`DisableXMLRPCAll`, `AllowPingbacks`, and disabled-by-default `EnableXMLRPCPublishing`).
+// - Enforces SSRF loopback/private/IMDS IP blocking on `pingback.ping`.
 func (p *Panel) ServeXMLRPCPingbackHTTP(w http.ResponseWriter, r *http.Request, siteURL, tenantID string) {
-	writeFault := func(code int, msg string) {
-		w.Header().Set("Content-Type", "text/xml; charset=UTF-8")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprintf(w,
-			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<methodResponse><fault><value><struct>"+
-				"<member><name>faultCode</name><value><int>%d</int></value></member>"+
-				"<member><name>faultString</name><value><string>%s</string></value></member>"+
-				"</struct></value></fault></methodResponse>\n",
-			code, html.EscapeString(msg),
-		)
-	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		http.Error(w, "XML-RPC server accepts POST requests only.", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 32768)
-	defer r.Body.Close()
-	var call xmlrpcMethodCall
-	dec := xml.NewDecoder(r.Body)
-	dec.Strict = true
-	if err := dec.Decode(&call); err != nil {
-		writeFault(-32700, "parse error. not well formed")
+	pol := p.GetMentionAndXMLRPCPolicy(tenantID)
+	if pol.DisableXMLRPCAll {
+		writeXMLRPCFaultResponse(w, 405, "XML-RPC services are disabled on this site.")
 		return
 	}
 
-	switch strings.TrimSpace(call.MethodName) {
+	r.Body = http.MaxBytesReader(w, r.Body, 128*1024)
+	defer r.Body.Close()
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeXMLRPCFaultResponse(w, -32700, "parse error. not well formed")
+		return
+	}
+	methodName, params, err := decodeV36XMLRPCMethodCall(rawBody)
+	if err != nil {
+		writeXMLRPCFaultResponse(w, -32700, "parse error. not well formed")
+		return
+	}
+
+	switch methodName {
+	case "system.multicall":
+		writeXMLRPCFaultResponse(w, 403, "system.multicall is disabled on this site to prevent brute-force amplification.")
+		return
+
 	case "system.listMethods":
-		w.Header().Set("Content-Type", "text/xml; charset=UTF-8")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<methodResponse><params><param><value><array><data><value><string>system.listMethods</string></value><value><string>pingback.ping</string></value></data></array></value></param></params></methodResponse>\n"))
+		methods := []string{"system.listMethods"}
+		if pol.AllowPingbacks {
+			methods = append(methods, "pingback.ping")
+		}
+		if pol.EnableXMLRPCPublishing {
+			methods = append(methods,
+				"wp.getUsersBlogs", "wp.getProfile", "wp.getPost", "wp.getPosts",
+				"wp.newPost", "wp.editPost", "wp.deletePost", "wp.getTerms",
+				"wp.newTerm", "wp.getTaxonomies", "wp.getOptions",
+			)
+		}
+		writeXMLRPCSuccessResponse(w, methods)
+		return
+
 	case "pingback.ping":
-		if len(call.Params) < 2 {
-			writeFault(-32602, "server error. invalid method parameters")
+		if !pol.AllowPingbacks {
+			writeXMLRPCFaultResponse(w, 33, "The specified target URI cannot be used as a target (pingbacks are disabled).")
 			return
 		}
-		sourceURI := call.Params[0].text()
-		targetURI := call.Params[1].text()
+		if len(params) < 2 {
+			writeXMLRPCFaultResponse(w, -32602, "server error. invalid method parameters")
+			return
+		}
+		sourceURI := params[0].asString()
+		targetURI := params[1].asString()
+		if _, sErr := ValidateOutboundMentionSourceURL(sourceURI); sErr != nil {
+			writeXMLRPCFaultResponse(w, 16, sErr.Error())
+			return
+		}
 		targetItem, ok := p.resolvePublishedPublicItemFromURL(tenantID, siteURL, targetURI)
 		if !ok {
-			writeFault(32, "The specified target URI does not exist.")
+			writeXMLRPCFaultResponse(w, 32, "The specified target URI does not exist.")
 			return
 		}
 		_, err := p.ReceiveTrackbackOrPingback(r.Context(), tenantID, targetItem.Slug, "pingback", sourceURI, "", "", r.RemoteAddr)
 		if err != nil {
 			switch {
+			case errors.Is(err, ErrMentionSSRFBlocked):
+				writeXMLRPCFaultResponse(w, 16, err.Error())
 			case errors.Is(err, errPingClosed):
-				writeFault(33, "The specified target URI cannot be used as a target (pingbacks are closed).")
+				writeXMLRPCFaultResponse(w, 33, "The specified target URI cannot be used as a target (pingbacks are closed).")
 			case errors.Is(err, errPingDuplicate):
-				writeFault(48, "The pingback has already been registered.")
+				writeXMLRPCFaultResponse(w, 48, "The pingback has already been registered.")
 			default:
-				writeFault(0, err.Error())
+				writeXMLRPCFaultResponse(w, 0, err.Error())
 			}
 			return
 		}
-		w.Header().Set("Content-Type", "text/xml; charset=UTF-8")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<methodResponse><params><param><value><string>Pingback registered.</string></value></param></params></methodResponse>\n"))
+		writeXMLRPCSuccessResponse(w, "Pingback registered.")
+		return
+
 	default:
-		writeFault(-32601, "server error. requested method not found")
+		if strings.HasPrefix(methodName, "wp.") {
+			p.serveV36AuthenticatedXMLRPCMethod(w, r, siteURL, tenantID, methodName, params)
+			return
+		}
+		writeXMLRPCFaultResponse(w, -32601, "server error. requested method not found")
 	}
 }

@@ -39,14 +39,14 @@ type InstalledThemeRecord struct {
 // CustomizerChangeset models WordPress Live Customizer (customize.php) settings,
 // supporting both Draft changesets and Published live site configuration.
 type CustomizerChangeset struct {
-	ThemeID           string            `json:"theme_id"`
-	TenantID          string            `json:"tenant_id,omitempty"`
-	Status            string            `json:"status"` // published | draft
-	SiteTitle         string            `json:"site_title,omitempty"`
-	Tagline           string            `json:"tagline,omitempty"`
-	DisplayHeaderText bool              `json:"display_header_text"`
-	SiteIconText      string            `json:"site_icon_text,omitempty"`
-	LogoMediaID       string            `json:"logo_media_id,omitempty"`
+	ThemeID                string            `json:"theme_id"`
+	TenantID               string            `json:"tenant_id,omitempty"`
+	Status                 string            `json:"status"` // published | draft
+	SiteTitle              string            `json:"site_title,omitempty"`
+	Tagline                string            `json:"tagline,omitempty"`
+	DisplayHeaderText      bool              `json:"display_header_text"`
+	SiteIconText           string            `json:"site_icon_text,omitempty"`
+	LogoMediaID            string            `json:"logo_media_id,omitempty"`
 	BackgroundColor        string            `json:"background_color,omitempty"`
 	SurfaceColor           string            `json:"surface_color,omitempty"`
 	TextColor              string            `json:"text_color,omitempty"`
@@ -69,13 +69,13 @@ type CustomizerChangeset struct {
 	BackgroundImageMediaID string            `json:"background_image_media_id,omitempty"`
 	BackgroundSize         string            `json:"background_size,omitempty"`
 	FooterCreditText       string            `json:"footer_credit_text,omitempty"`
-	ShowOnFront       string            `json:"show_on_front,omitempty"` // posts | page
-	PageOnFront       string            `json:"page_on_front,omitempty"`
-	PageForPosts      string            `json:"page_for_posts,omitempty"`
-	MenuLocations     map[string]string `json:"menu_locations,omitempty"`
-	AdditionalCSS     string            `json:"additional_css,omitempty"`
-	DraftChangeset    *CustomizerDraft  `json:"draft_changeset,omitempty"`
-	UpdatedAt         time.Time         `json:"updated_at"`
+	ShowOnFront            string            `json:"show_on_front,omitempty"` // posts | page
+	PageOnFront            string            `json:"page_on_front,omitempty"`
+	PageForPosts           string            `json:"page_for_posts,omitempty"`
+	MenuLocations          map[string]string `json:"menu_locations,omitempty"`
+	AdditionalCSS          string            `json:"additional_css,omitempty"`
+	DraftChangeset         *CustomizerDraft  `json:"draft_changeset,omitempty"`
+	UpdatedAt              time.Time         `json:"updated_at"`
 }
 
 // CustomizerDraft stores unpublished Customizer draft edits without mutating live site state.
@@ -107,12 +107,12 @@ type CustomizerDraft struct {
 	BackgroundImageMediaID string            `json:"background_image_media_id,omitempty"`
 	BackgroundSize         string            `json:"background_size,omitempty"`
 	FooterCreditText       string            `json:"footer_credit_text,omitempty"`
-	ShowOnFront       string            `json:"show_on_front,omitempty"`
-	PageOnFront       string            `json:"page_on_front,omitempty"`
-	PageForPosts      string            `json:"page_for_posts,omitempty"`
-	MenuLocations     map[string]string `json:"menu_locations,omitempty"`
-	AdditionalCSS     string            `json:"additional_css,omitempty"`
-	SavedAt           time.Time         `json:"saved_at"`
+	ShowOnFront            string            `json:"show_on_front,omitempty"`
+	PageOnFront            string            `json:"page_on_front,omitempty"`
+	PageForPosts           string            `json:"page_for_posts,omitempty"`
+	MenuLocations          map[string]string `json:"menu_locations,omitempty"`
+	AdditionalCSS          string            `json:"additional_css,omitempty"`
+	SavedAt                time.Time         `json:"saved_at"`
 }
 
 // WidgetAreaSpec defines a registered theme widget area (sidebar, footer column, banner).
@@ -182,7 +182,7 @@ type ThemeTemplateRecord struct {
 	Source      string         `json:"source,omitempty"` // theme | plugin | custom
 	Title       string         `json:"title"`
 	Description string         `json:"description,omitempty"`
-	Kind        string         `json:"kind"` // template | template_part
+	Kind        string         `json:"kind"`           // template | template_part
 	Area        string         `json:"area,omitempty"` // header | footer | general
 	Customized  bool           `json:"customized,omitempty"`
 	IsCustom    bool           `json:"is_custom,omitempty"`
@@ -486,14 +486,10 @@ func (p *Panel) ListInstalledThemes(tenantID string) []ThemeSpec {
 	if tid == "" || len(all) == 0 {
 		return all
 	}
-	netCfg := p.GetNetworkSettings()
-	if len(netCfg.NetworkEnabledThemes) == 0 {
-		return all
-	}
 	activeID := all[0].ID
 	var out []ThemeSpec
 	for _, th := range all {
-		if th.ID == activeID || slices.Contains(netCfg.NetworkEnabledThemes, th.ID) {
+		if th.ID == activeID || p.IsThemeAllowedForSite(tid, th.ID) {
 			out = append(out, th)
 		}
 	}
@@ -596,6 +592,9 @@ func (p *Panel) ActivateThemeForTenant(ctx context.Context, pr *Principal, theme
 	}
 	tid := effectiveTenantID(pr, true)
 	id := Slugify(themeID)
+	if tid != "" && !p.IsNetworkSuperAdmin(pr) && !p.IsThemeAllowedForSite(tid, id) {
+		return ThemeSpec{}, fmt.Errorf("%w: theme %q is not enabled for site %q", ErrForbidden, id, tid)
+	}
 	installed := p.ListInstalledThemes(tid)
 	var target *ThemeSpec
 	for i := range installed {
@@ -655,6 +654,9 @@ func (p *Panel) ToggleThemeAutoUpdate(ctx context.Context, pr *Principal, themeI
 	}
 	tid := effectiveTenantID(pr, true)
 	id := Slugify(themeID)
+	if tid != "" && !p.IsNetworkSuperAdmin(pr) && !p.IsThemeAllowedForSite(tid, id) {
+		return ThemeSpec{}, fmt.Errorf("%w: theme %q is not enabled for site %q", ErrForbidden, id, tid)
+	}
 	installed := p.ListInstalledThemes(tid)
 	var found *ThemeSpec
 	for i := range installed {
@@ -694,6 +696,9 @@ func (p *Panel) UpdateTheme(ctx context.Context, pr *Principal, themeID string) 
 	}
 	tid := effectiveTenantID(pr, true)
 	id := Slugify(themeID)
+	if tid != "" && !p.IsNetworkSuperAdmin(pr) && !p.IsThemeAllowedForSite(tid, id) {
+		return ThemeSpec{}, fmt.Errorf("%w: theme %q is not enabled for site %q", ErrForbidden, id, tid)
+	}
 	installed := p.ListInstalledThemes(tid)
 	var found *ThemeSpec
 	for i := range installed {
@@ -1210,6 +1215,9 @@ func (p *Panel) SaveThemeFile(ctx context.Context, pr *Principal, themeID, relPa
 	}
 	tid := effectiveTenantID(pr, true)
 	id := Slugify(themeID)
+	if tid != "" && !p.IsNetworkSuperAdmin(pr) && !p.IsThemeAllowedForSite(tid, id) {
+		return fmt.Errorf("%w: theme %q is not enabled for site %q", ErrForbidden, id, tid)
+	}
 	installed := p.ListInstalledThemes(tid)
 	found := false
 	for _, th := range installed {

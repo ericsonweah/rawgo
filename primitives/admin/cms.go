@@ -352,14 +352,7 @@ func RenderBlocksHTMLWithCustom(ctx context.Context, blocks []ContentBlock, cust
 			fmt.Fprintf(&blkBuf, "<aside class=\"rg-callout rg-callout-%s\" role=\"note\"><p>%s</p></aside>\n",
 				html.EscapeString(tone), html.EscapeString(blk.Text))
 		case "image":
-			if IsSafeHrefOrSrc(blk.URL) && blk.URL != "" {
-				blkBuf.WriteString("<figure>")
-				fmt.Fprintf(&blkBuf, "<img src=%q alt=%q loading=\"lazy\">", html.EscapeString(blk.URL), html.EscapeString(blk.Alt))
-				if blk.Caption != "" {
-					fmt.Fprintf(&blkBuf, "<figcaption>%s</figcaption>", html.EscapeString(blk.Caption))
-				}
-				blkBuf.WriteString("</figure>\n")
-			}
+			blkBuf.WriteString(RenderResponsiveImageBlockHTML(blk, false))
 		case "divider":
 			blkBuf.WriteString("<hr>\n")
 		case "table":
@@ -793,8 +786,8 @@ type CMSState struct {
 	UpdateCoreStatus map[string]CoreUpdateCheckState        `json:"update_core_status,omitempty"`
 
 	// V16 Dual-Persona Theming: Multi-revision history & Admin Back-Office White-Labeling.
-	AppearanceRevisions map[string][]ThemeRevisionRecord   `json:"appearance_revisions,omitempty"`
-	AdminWhiteLabel     map[string]AdminWhiteLabelConfig   `json:"admin_white_label,omitempty"`
+	AppearanceRevisions map[string][]ThemeRevisionRecord `json:"appearance_revisions,omitempty"`
+	AdminWhiteLabel     map[string]AdminWhiteLabelConfig `json:"admin_white_label,omitempty"`
 }
 
 // NewCMSState creates an in-memory CMSState, optionally persisted atomically to jsonPath when non-empty.

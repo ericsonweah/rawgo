@@ -819,27 +819,27 @@ type ChecksumEntry struct {
 
 // ChecksumVerificationReport summarizes a cryptographic SHA-256 integrity scan.
 type ChecksumVerificationReport struct {
-	Scope          string          `json:"scope"`
-	Clean          bool            `json:"clean"`
-	VerifiedCount  int             `json:"verified_count"`
-	ModifiedCount  int             `json:"modified_count"`
-	UnexpectedCount int            `json:"unexpected_count"`
-	Entries        []ChecksumEntry `json:"entries"`
-	CheckedAt      time.Time       `json:"checked_at"`
+	Scope           string          `json:"scope"`
+	Clean           bool            `json:"clean"`
+	VerifiedCount   int             `json:"verified_count"`
+	ModifiedCount   int             `json:"modified_count"`
+	UnexpectedCount int             `json:"unexpected_count"`
+	Entries         []ChecksumEntry `json:"entries"`
+	CheckedAt       time.Time       `json:"checked_at"`
 }
 
 // UpgradeRollbackSnapshot captures a point-in-time state before applying plugin/theme updates.
 type UpgradeRollbackSnapshot struct {
-	ID            string                          `json:"id"`
-	Label         string                          `json:"label"`
-	TenantID      string                          `json:"tenant_id,omitempty"`
-	ActiveThemeID string                          `json:"active_theme_id"`
-	PluginVersions map[string][2]string           `json:"plugin_versions"` // slug -> [installedVer, availVer]
-	PluginStates  map[string]PluginStateRecord    `json:"plugin_states"`
-	ThemeVersions map[string][2]string            `json:"theme_versions"` // id -> [ver, availVer]
-	ThemeRecords  map[string]InstalledThemeRecord `json:"theme_records"`
-	GlobalStyles  map[string]ThemeGlobalStyles    `json:"global_styles"`
-	CreatedAt     time.Time                       `json:"created_at"`
+	ID             string                          `json:"id"`
+	Label          string                          `json:"label"`
+	TenantID       string                          `json:"tenant_id,omitempty"`
+	ActiveThemeID  string                          `json:"active_theme_id"`
+	PluginVersions map[string][2]string            `json:"plugin_versions"` // slug -> [installedVer, availVer]
+	PluginStates   map[string]PluginStateRecord    `json:"plugin_states"`
+	ThemeVersions  map[string][2]string            `json:"theme_versions"` // id -> [ver, availVer]
+	ThemeRecords   map[string]InstalledThemeRecord `json:"theme_records"`
+	GlobalStyles   map[string]ThemeGlobalStyles    `json:"global_styles"`
+	CreatedAt      time.Time                       `json:"created_at"`
 }
 
 // DropInDescriptor describes a WordPress Drop-In (`object-cache.php`, `maintenance.php`, `sunrise.php`) or Must-Use plugin.
@@ -1407,14 +1407,15 @@ func (p *Panel) InspectDropInsAndMUPlugins(tenantID string) []DropInDescriptor {
 	msEnabled := p.IsMultisiteEnabled()
 	netCfg := p.GetNetworkSettings()
 
+	ocStats := p.ObjectCacheStats(tid)
 	out := []DropInDescriptor{
 		{
 			Filename:    "object-cache.php",
 			Title:       "External / Atomic Snapshot Object Cache",
 			Kind:        "drop-in",
 			Active:      true,
-			StatusLabel: "Active (atomic.Pointer + Surrogate-Key Edge Cache)",
-			Description: "Lock-free in-memory theme/route snapshot cache with surgical surrogate-key invalidation.",
+			StatusLabel: fmt.Sprintf("Active (16 shards, %d keys, %.1f%% hit ratio)", ocStats.ActiveEntries, ocStats.HitRatioPct),
+			Description: "Lock-free in-memory theme/route snapshot + 16-shard O(1) group-invalidatable Object Cache.",
 		},
 		{
 			Filename:    "maintenance.php",
@@ -1478,6 +1479,14 @@ type BlockHookSpec struct {
 	Block        ContentBlock `json:"block,omitempty"`
 	HTML         string       `json:"html,omitempty"`
 	MenuItem     *MenuItem    `json:"menu_item,omitempty"`
+
+	// V39 block-type anchors (WordPress `blockHooks` in block.json): when AnchorBlock is set (e.g. "core/heading"),
+	// the hook is applied inside parsed block trees of templates, template parts, patterns and (opt-in) post content.
+	AnchorBlock string   `json:"anchor_block,omitempty"`
+	Contexts    []string `json:"contexts,omitempty"` // template | template_part | pattern | navigation | post_content (empty = WordPress defaults)
+	Source      string   `json:"source,omitempty"`   // code | operator
+	// Mutate mirrors the `hooked_block_{type}` filter: adjust the hooked block, or return false to suppress it.
+	Mutate func(blk ContentBlock, hc BlockHookContext) (ContentBlock, bool) `json:"-"`
 }
 
 // PluginBlockTemplateSpec defines a default overrideable `wp_template` or `wp_template_part`
@@ -1513,20 +1522,24 @@ type SavedDataView struct {
 
 // RegisterBlockHook registers a WordPress 6.7+ Block Hook (`before`, `after`, `first_child`, `last_child`).
 func (p *Panel) RegisterBlockHook(spec BlockHookSpec) error {
+	anchorBlock := ""
+	if strings.TrimSpace(spec.AnchorBlock) != "" {
+		anchorBlock = CanonicalWPBlockName(spec.AnchorBlock)
+	}
 	id := Slugify(spec.ID)
 	if id == "" {
-		id = Slugify(spec.PluginSlug + "-" + spec.BlockType + "-" + spec.AnchorTarget + "-" + spec.Position)
+		id = Slugify(spec.PluginSlug + "-" + spec.BlockType + "-" + spec.AnchorTarget + anchorBlock + "-" + spec.Position)
 	}
 	target := strings.ToLower(strings.TrimSpace(spec.AnchorTarget))
-	if id == "" || target == "" {
-		return errors.New("admin: block hook id and anchor_target are required")
+	if id == "" || (target == "" && anchorBlock == "") {
+		return errors.New("admin: block hook id and anchor_target (or anchor_block) are required")
 	}
-	pos := strings.ToLower(strings.TrimSpace(spec.Position))
-	switch pos {
-	case "before", "after", "first_child", "last_child":
-	default:
-		pos = "after"
+	spec.AnchorBlock = anchorBlock
+	spec.Contexts = normalizeBlockHookContexts(spec.Contexts)
+	if spec.Source == "" {
+		spec.Source = "code"
 	}
+	pos := normalizeBlockHookPosition(spec.Position)
 	spec.ID = id
 	spec.AnchorTarget = target
 	spec.Position = pos

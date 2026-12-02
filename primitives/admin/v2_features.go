@@ -62,6 +62,7 @@ type CustomBlockRenderer func(ctx context.Context, block ContentBlock) (string, 
 // into Block Studio.
 type CustomBlockSpec struct {
 	Type        string              `json:"type"`
+	WPName      string              `json:"wp_name,omitempty"`
 	Label       string              `json:"label"`
 	Description string              `json:"description,omitempty"`
 	Render      CustomBlockRenderer `json:"-"`
@@ -192,21 +193,21 @@ func DefaultThemes() []ThemeSpec {
 			Tags:        []string{"block-patterns", "full-site-editing", "dark-mode", "custom-colors", "two-columns"},
 		},
 		{
-			ID:          "warm-paper",
-			Title:       "Warm Archival Paper",
-			Description: "Long-form essay and research monograph reading experience with classic serif typography and sidebar widget support.",
-			Version:     "2.3.1",
-			Author:      "RawGo Editorial Desk",
-			AuthorURI:   "https://rawgo.dev",
-			ThemeURI:    "https://rawgo.dev/themes/warm-paper",
-			PaletteTone: "warm",
-			BlockTheme:  true,
-			RequiresWP:  "6.7",
-			RequiresGo:  "1.23",
+			ID:               "warm-paper",
+			Title:            "Warm Archival Paper",
+			Description:      "Long-form essay and research monograph reading experience with classic serif typography and sidebar widget support.",
+			Version:          "2.3.1",
+			Author:           "RawGo Editorial Desk",
+			AuthorURI:        "https://rawgo.dev",
+			ThemeURI:         "https://rawgo.dev/themes/warm-paper",
+			PaletteTone:      "warm",
+			BlockTheme:       true,
+			RequiresWP:       "6.7",
+			RequiresGo:       "1.23",
 			HasUpdate:        true,
 			AvailableVersion: "2.4.0",
-			Templates:   []string{"default", "essay", "single", "page", "archive", "404"},
-			Tags:        []string{"blog", "one-column", "accessibility-ready", "custom-logo", "featured-images", "threaded-comments"},
+			Templates:        []string{"default", "essay", "single", "page", "archive", "404"},
+			Tags:             []string{"blog", "one-column", "accessibility-ready", "custom-logo", "featured-images", "threaded-comments"},
 		},
 	}
 }

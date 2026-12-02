@@ -967,12 +967,23 @@ func (p *Panel) SaveObjectMeta(ctx context.Context, pr *Principal, target Object
 		return nil, uVerr
 	}
 
+	modeled := make(map[string]bool)
+	for _, g := range groups {
+		for _, f := range g.Fields {
+			modeled[f.Name] = true
+		}
+	}
 	merged := cloneRecord(existing)
 	if merged == nil {
 		merged = make(Record)
 	}
 	for k, v := range normalized {
 		merged[k] = v
+	}
+	for k, v := range rawInput {
+		if k != "" && !modeled[k] {
+			merged[k] = cloneAnyValue(v)
+		}
 	}
 
 	now := time.Now().UTC()

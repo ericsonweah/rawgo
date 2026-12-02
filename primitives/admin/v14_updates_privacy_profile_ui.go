@@ -488,6 +488,12 @@ func (p *Panel) renderWPProfileV14HTML(pr *Principal, acct UserAccount, prefs Sc
 	// Auxiliary Sessions Form
 	fmt.Fprintf(&b, `<form id="rg-revoke-sessions-form" method="post" action="%s/profile" hidden><input type="hidden" name="_csrf" value="%s"><input type="hidden" name="_intent" value="revoke_sessions"></form>`,
 		html.EscapeString(p.prefix), html.EscapeString(csrfToken))
+	if activeSessHTML := p.RenderProfileActiveSessionsSectionHTML(pr, csrfToken); activeSessHTML != "" {
+		b.WriteString(activeSessHTML)
+	}
+	if passkeysHTML := p.RenderProfilePasskeysSectionHTML(nil, pr, csrfToken); passkeysHTML != "" {
+		b.WriteString(passkeysHTML)
+	}
 
 	// Section 6: Application Passwords (WordPress 5.6+ REST API Basic Auth)
 	b.WriteString(`<div class="application-passwords hide-if-no-js" id="application-passwords-section">`)
@@ -499,6 +505,9 @@ func (p *Panel) renderWPProfileV14HTML(pr *Principal, acct UserAccount, prefs Sc
 	b.WriteString(`<div class="form-field"><label for="new_application_password_name">New Application Password Name</label>`)
 	b.WriteString(`<input type="text" size="30" id="new_application_password_name" name="new_application_password_name" class="input regular-text" placeholder="e.g., RawGo CLI or Headless Sync" required>`)
 	b.WriteString(`<p class="description">Required to create an Application Password, but not to update the user.</p></div>`)
+	b.WriteString(`<div class="form-field"><label for="app_password_scopes">Optional Scopes (comma-separated)</label><input type="text" id="app_password_scopes" name="app_password_scopes" class="input regular-text code" placeholder="read, posts, media (blank = full access)" autocorrect="off" autocapitalize="none" spellcheck="false"></div>`)
+	b.WriteString(`<div class="form-field"><label for="app_password_cidrs">Optional Allowed IP/CIDRs</label><input type="text" id="app_password_cidrs" name="app_password_cidrs" class="input regular-text code" placeholder="127.0.0.1/32, 10.0.0.0/8" autocorrect="off" autocapitalize="none" spellcheck="false"></div>`)
+	b.WriteString(`<div class="form-field"><label for="app_password_expires_days">Optional Expiry (days)</label><input type="number" id="app_password_expires_days" name="app_password_expires_days" class="small-text" min="1" max="3650" placeholder="90"></div>`)
 	b.WriteString(`<button type="submit" class="button button-secondary">Add New Application Password</button></form>`)
 
 	if len(appPasswords) > 0 {
@@ -728,7 +737,7 @@ func (p *Panel) serveV14HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *P
 			intent := r.FormValue("_intent")
 			switch intent {
 			case "create_app_password":
-				secret, rec, err := p.MintApplicationPassword(ctx, pr, r.FormValue("new_application_password_name"))
+				secret, rec, err := p.MintScopedApplicationPasswordForUser(ctx, pr, "me", parseAppPasswordFormPolicyFields(r))
 				if err != nil {
 					http.Redirect(w, r, p.prefix+"/profile?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 					return true
@@ -764,6 +773,27 @@ func (p *Panel) serveV14HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *P
 					return true
 				}
 				http.Redirect(w, r, p.prefix+"/profile?flash="+url.QueryEscape(fmt.Sprintf("You are now logged out everywhere else (epoch %d).", epoch)), http.StatusSeeOther)
+				return true
+			case "revoke_session_token":
+				if err := p.RevokeUserSessionToken(ctx, pr, "me", r.FormValue("token_id")); err != nil {
+					http.Redirect(w, r, p.prefix+"/profile?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+					return true
+				}
+				http.Redirect(w, r, p.prefix+"/profile?flash="+url.QueryEscape("Revoked selected session."), http.StatusSeeOther)
+				return true
+			case "rename_passkey":
+				if _, err := p.RenameUserPasskey(ctx, pr, "me", r.FormValue("cred_id"), r.FormValue("passkey_name")); err != nil {
+					http.Redirect(w, r, p.prefix+"/profile?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+					return true
+				}
+				http.Redirect(w, r, p.prefix+"/profile?flash="+url.QueryEscape("Renamed passkey."), http.StatusSeeOther)
+				return true
+			case "delete_passkey":
+				if err := p.DeleteUserPasskey(ctx, pr, "me", r.FormValue("cred_id")); err != nil {
+					http.Redirect(w, r, p.prefix+"/profile?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+					return true
+				}
+				http.Redirect(w, r, p.prefix+"/profile?flash="+url.QueryEscape("Deleted passkey."), http.StatusSeeOther)
 				return true
 			}
 

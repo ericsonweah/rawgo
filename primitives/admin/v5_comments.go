@@ -479,6 +479,14 @@ func (p *Panel) ModerateComment(ctx context.Context, pr *Principal, id, action s
 	}
 	p.cms.mu.Unlock()
 
+	// V35 Online Local Naive Bayes Training on operator spam / approve actions (after releasing p.cms.mu!)
+	effTenant := firstNonEmpty(cmt.TenantID, tid)
+	if cmt.Status == "spam" && prev.Status != "spam" {
+		p.TrainLocalSpamClassifier(ctx, effTenant, cmt.Body, cmt.AuthorName, cmt.AuthorEmail, cmt.AuthorURL, true)
+	} else if cmt.Status == "approved" && prev.Status != "approved" {
+		p.TrainLocalSpamClassifier(ctx, effTenant, cmt.Body, cmt.AuthorName, cmt.AuthorEmail, cmt.AuthorURL, false)
+	}
+
 	if err := p.recordAudit(ctx, pr, "comment."+cmt.Status, "comments", id, fmt.Sprintf("Moderated comment %s -> %s", prev.Status, cmt.Status), nil); err != nil {
 		return Comment{}, err
 	}

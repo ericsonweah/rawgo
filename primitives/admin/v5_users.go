@@ -232,8 +232,11 @@ func HashAdminPassword(password string) (string, error) {
 	), nil
 }
 
-// VerifyAdminPassword verifies a plaintext password against a HashAdminPassword digest in constant time.
+// VerifyAdminPassword verifies a plaintext password against a `$wp$pbkdf2-sha512$` or `pbkdf2_sha256$` digest in constant time.
 func VerifyAdminPassword(encodedHash, password string) bool {
+	if strings.HasPrefix(strings.TrimSpace(encodedHash), wp68PBKDF2SHA512Prefix) {
+		return verifyWP68PBKDF2SHA512Hash(encodedHash, password)
+	}
 	parts := strings.Split(strings.TrimSpace(encodedHash), "$")
 	if len(parts) != 4 || parts[0] != "pbkdf2_sha256" {
 		return false
@@ -874,7 +877,7 @@ func (p *Panel) CreateUser(ctx context.Context, pr *Principal, in UserInput) (Us
 
 	var pwHash string
 	if strings.TrimSpace(in.Password) != "" {
-		h, err := HashAdminPassword(in.Password)
+		h, err := p.HashPasswordForTenant(tid, in.Password)
 		if err != nil {
 			verr.Add("password", err.Error())
 		} else {
@@ -989,6 +992,7 @@ func (p *Panel) UpdateUser(ctx context.Context, pr *Principal, id string, in Use
 	}
 	tid := effectiveTenantID(pr, true)
 	rm := p.effectiveRoleMap(tid)
+	canPromote := p.PrincipalHasCapability(pr, "promote_users")
 
 	p.cms.mu.Lock()
 	existing, ok := p.cms.Users[id]
@@ -1031,7 +1035,7 @@ func (p *Panel) UpdateUser(ctx context.Context, pr *Principal, id string, in Use
 			}
 		}
 		if len(nextRoles) > 0 && !slices.Equal(roles, nextRoles) {
-			if !p.PrincipalHasCapability(pr, "promote_users") {
+			if !canPromote {
 				p.cms.mu.Unlock()
 				return UserAccount{}, fmt.Errorf("%w: missing capability \"promote_users\" to change user roles", ErrForbidden)
 			}
@@ -1147,6 +1151,7 @@ func (p *Panel) UpdateOwnProfile(ctx context.Context, pr *Principal, in ProfileI
 	tid := effectiveTenantID(pr, true)
 	now := time.Now().UTC()
 	fallbackBase := p.EnsurePrincipalUserAccount(pr)
+	pwPolicy := p.GetPasswordSecurityPolicy(tid)
 
 	p.cms.mu.Lock()
 	if p.cms.Users == nil {
@@ -1173,7 +1178,7 @@ func (p *Panel) UpdateOwnProfile(ctx context.Context, pr *Principal, in ProfileI
 		if acct.PasswordHash != "" && !VerifyAdminPassword(acct.PasswordHash, in.CurrentPassword) {
 			verr.Add("current_password", "Current password is incorrect")
 		} else {
-			h, err := HashAdminPassword(in.NewPassword)
+			h, err := hashPasswordWithPolicy(pwPolicy, in.NewPassword)
 			if err != nil {
 				verr.Add("new_password", err.Error())
 			} else {
@@ -1352,7 +1357,7 @@ func (p *Panel) AuthenticateUserPassword(ctx context.Context, tenantID, identifi
 		if tenantID != "" && u.TenantID != "" && u.TenantID != tenantID {
 			continue
 		}
-		if u.Username == ident || strings.EqualFold(u.Email, ident) {
+		if u.Username == ident || Slugify(ident) == u.Username || strings.EqualFold(u.Email, ident) {
 			cp := p.cms.Users[id]
 			matched = &cp
 			break
@@ -1372,6 +1377,7 @@ func (p *Panel) AuthenticateUserPassword(ctx context.Context, tenantID, identifi
 	_ = p.cms.persistLocked()
 	p.cms.mu.Unlock()
 
+	p.MaybeRehashUserPasswordOnLogin(ctx, matched.TenantID, matched.ID, password)
 	pr := p.PrincipalForUser(*matched)
 	_ = p.recordAudit(ctx, pr, "user.authenticated", "users", matched.ID, fmt.Sprintf("User %q signed in", matched.Username), nil)
 	return pr, nil

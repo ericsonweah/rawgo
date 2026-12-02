@@ -767,9 +767,17 @@ func (p *Panel) ResolvePublicPermalinkOrOldSlug(
 ) (matched *ContentItem, redirectLocation string) {
 	prefix := strings.TrimRight(basePath, "/")
 	canonicalTarget := func(it ContentItem) string {
-		full := p.FormatConfiguredPostPermalink("http://placeholder.local", tenantID, it)
+		var full string
+		if it.Type == "post" {
+			full = p.FormatConfiguredPostPermalink("http://placeholder.local", tenantID, it)
+		} else {
+			full = p.ContentPermalinkURL("http://placeholder.local", tenantID, it)
+		}
 		u, err := url.Parse(full)
 		if err != nil {
+			if it.Type == "page" {
+				return prefix + "/pages/" + url.PathEscape(it.Slug)
+			}
 			return prefix + "/posts/" + url.PathEscape(it.Slug)
 		}
 		if u.RawQuery != "" {
@@ -1127,6 +1135,18 @@ func inspectImageDimensionsStdlib(data []byte, mimeType string) (int, int) {
 }
 
 func computeWordPressIntermediateSizes(baseURL string, origW, origH int) []MediaIntermediateSize {
+	return computeWordPressIntermediateSizesWithSettings(baseURL, origW, origH, MediaLibrarySettings{
+		ThumbnailWidth:  150,
+		ThumbnailHeight: 150,
+		ThumbnailCrop:   true,
+		MediumMaxWidth:  300,
+		MediumMaxHeight: 300,
+		LargeMaxWidth:   1024,
+		LargeMaxHeight:  1024,
+	})
+}
+
+func computeWordPressIntermediateSizesWithSettings(baseURL string, origW, origH int, md MediaLibrarySettings) []MediaIntermediateSize {
 	if origW <= 0 || origH <= 0 {
 		return nil
 	}
@@ -1134,16 +1154,37 @@ func computeWordPressIntermediateSizes(baseURL string, origW, origH int) []Media
 	if strings.Contains(baseURL, "?") {
 		sep = "&"
 	}
+	tw, th := md.ThumbnailWidth, md.ThumbnailHeight
+	if tw <= 0 {
+		tw = 150
+	}
+	if th <= 0 {
+		th = 150
+	}
+	mw, mh := md.MediumMaxWidth, md.MediumMaxHeight
+	if mw <= 0 {
+		mw = 300
+	}
+	if mh <= 0 {
+		mh = 300
+	}
+	lw, lh := md.LargeMaxWidth, md.LargeMaxHeight
+	if lw <= 0 {
+		lw = 1024
+	}
+	if lh <= 0 {
+		lh = 1024
+	}
 	specs := []struct {
 		name string
 		maxW int
 		maxH int
 		crop bool
 	}{
-		{"thumbnail", 150, 150, true},
-		{"medium", 300, 300, false},
+		{"thumbnail", tw, th, md.ThumbnailCrop},
+		{"medium", mw, mh, false},
 		{"medium_large", 768, 0, false},
-		{"large", 1024, 1024, false},
+		{"large", lw, lh, false},
 	}
 	var out []MediaIntermediateSize
 	for _, sp := range specs {
@@ -1231,7 +1272,7 @@ func (p *Panel) RegenerateMediaThumbnails(ctx context.Context, pr *Principal, me
 		if h <= 0 {
 			h = 800
 		}
-		sizes := computeWordPressIntermediateSizes(m.URL, w, h)
+		sizes := p.ComputeAllMediaSubsizes(tid, m.URL, w, h)
 		rep.SizesByMedia[m.ID] = sizes
 		rep.SizesGenerated += len(sizes)
 		rep.Updated++
@@ -1291,7 +1332,7 @@ func (p *Panel) GetMediaIntermediateSizes(tenantID string, m MediaItem) []MediaI
 			return sizes
 		}
 	}
-	return computeWordPressIntermediateSizes(m.URL, max(1, m.Width), max(1, m.Height))
+	return p.ComputeAllMediaSubsizes(tenantID, m.URL, max(1, m.Width), max(1, m.Height))
 }
 
 var _ = http.StatusMovedPermanently

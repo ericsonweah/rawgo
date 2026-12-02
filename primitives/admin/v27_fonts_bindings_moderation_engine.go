@@ -29,13 +29,13 @@ type FontFace struct {
 	ID           string    `json:"id"`
 	FontFamilyID string    `json:"font_family_id"`
 	FontFamily   string    `json:"fontFamily"`
-	FontStyle    string    `json:"fontStyle"`             // normal | italic | oblique
-	FontWeight   string    `json:"fontWeight"`            // e.g. "400", "700", "100 900"
-	FontDisplay  string    `json:"fontDisplay"`           // swap (default) | optional | fallback | block
-	SizeAdjust   string    `json:"sizeAdjust,omitempty"`  // optional @font-face size-adjust (e.g. "100%")
+	FontStyle    string    `json:"fontStyle"`            // normal | italic | oblique
+	FontWeight   string    `json:"fontWeight"`           // e.g. "400", "700", "100 900"
+	FontDisplay  string    `json:"fontDisplay"`          // swap (default) | optional | fallback | block
+	SizeAdjust   string    `json:"sizeAdjust,omitempty"` // optional @font-face size-adjust (e.g. "100%")
 	UnicodeRange string    `json:"unicodeRange,omitempty"`
-	Format       string    `json:"format"`                // woff2 | woff | truetype | opentype
-	Extension    string    `json:"extension"`             // woff2 | woff | ttf | otf
+	Format       string    `json:"format"`    // woff2 | woff | truetype | opentype
+	Extension    string    `json:"extension"` // woff2 | woff | ttf | otf
 	MIMEType     string    `json:"mime_type"`
 	SrcURL       string    `json:"src"`
 	Filename     string    `json:"filename"`
@@ -925,14 +925,31 @@ var wpCommentBlockBindingRe = regexp.MustCompile(`(?is)<!--\s*wp:([a-z0-9_-]+)\s
 // block comments against `item`, producing sanitized HTML ready for shortcode & footnote expansion.
 func (p *Panel) RenderItemBodyWithBlockBindings(ctx context.Context, tenantID, siteURL string, item ContentItem) string {
 	rendered := item.RenderedHTML
-	if resolvedBlocks, changed := p.ResolveContentBlocksBindings(ctx, tenantID, siteURL, item); changed {
+	resolvedBlocks, changed := p.ResolveContentBlocksBindings(ctx, tenantID, siteURL, item)
+	if !changed {
+		resolvedBlocks = item.Blocks
+	}
+	enrichedBlocks := p.EnrichContentBlocksWithMediaSrcset(ctx, tenantID, siteURL, resolvedBlocks)
+	// V39: block-type hooks that opt into "post_content" (`core/post-content` container).
+	if hooked, ok := p.ApplyBlockTypeHooks(BlockHookContext{TenantID: tenantID, Kind: "post_content", TargetKey: "post:" + item.ID, Container: "core/post-content"}, enrichedBlocks); ok {
+		enrichedBlocks = hooked
+		changed = true
+	}
+	hasMediaImg := false
+	for i := range enrichedBlocks {
+		if enrichedBlocks[i].Type == "image" && len(enrichedBlocks[i].Attrs) > 0 && enrichedBlocks[i].Attrs["srcset"] != "" {
+			hasMediaImg = true
+			break
+		}
+	}
+	if changed || hasMediaImg {
 		p.mu.RLock()
 		customSpecs := make(map[string]CustomBlockSpec, len(p.customBlocks))
 		for k, v := range p.customBlocks {
 			customSpecs[k] = v
 		}
 		p.mu.RUnlock()
-		if freshHTML, err := RenderBlocksHTMLWithCustom(ctx, resolvedBlocks, customSpecs); err == nil {
+		if freshHTML, err := RenderBlocksHTMLWithCustom(ctx, enrichedBlocks, customSpecs); err == nil {
 			rendered = freshHTML
 		}
 	} else if rendered == "" && len(item.Blocks) > 0 {
@@ -1142,10 +1159,10 @@ func replaceOutsideCodeBlocks(src string, fn func(string) string) string {
 
 // CommentModerationDecision captures the deterministic outcome of WordPress Discussion rules + Local Heuristic Spam Scorer.
 type CommentModerationDecision struct {
-	Status       string   `json:"status"`        // approved | pending | spam | trash
-	Score        int      `json:"score"`         // 0..100 heuristic spam score
+	Status       string   `json:"status"` // approved | pending | spam | trash
+	Score        int      `json:"score"`  // 0..100 heuristic spam score
 	LinkCount    int      `json:"link_count"`
-	MatchedRule  string   `json:"matched_rule"`  // e.g. "disallowed_keys", "moderation_keys", "max_links", "previously_approved", "heuristic_spam", "approved"
+	MatchedRule  string   `json:"matched_rule"` // e.g. "disallowed_keys", "moderation_keys", "max_links", "previously_approved", "heuristic_spam", "approved"
 	Reasons      []string `json:"reasons"`
 	TrustedPrior bool     `json:"trusted_prior"`
 }
@@ -1300,6 +1317,23 @@ func (p *Panel) EvaluateCommentModeration(tenantID string, in CommentInput) Comm
 
 	score, reasons := ScoreCommentSpamHeuristics(in, linkCount, hasPriorApproved)
 
+	// V35 Local Naive Bayes fusion when tenant corpus has both spam and ham training examples
+	if dc.EnableHeuristicSpamScorer {
+		if bayesProb, topSpamToks, trained := p.ComputeCommentBayesSpamProb(tenantID, in); trained {
+			bayesScore := int(bayesProb*100.0 + 0.5)
+			if bayesProb >= 0.72 {
+				score = max(score, bayesScore)
+				tokHint := "bayes_spam_classifier"
+				if len(topSpamToks) > 0 {
+					tokHint = "bayes_spam:" + strings.Join(topSpamToks, "+")
+				}
+				reasons = append(slices.Clone(reasons), tokHint)
+			} else if bayesProb <= 0.25 && score < 70 {
+				score = max(0, score-15)
+			}
+		}
+	}
+
 	// 1. Honeypot trap
 	if strings.TrimSpace(in.HoneypotValue) != "" {
 		return CommentModerationDecision{
@@ -1322,9 +1356,9 @@ func (p *Panel) EvaluateCommentModeration(tenantID string, in CommentInput) Comm
 		strings.TrimSpace(in.Body),
 	}, "\n"))
 
-	// 2. Disallowed Comment Keys (`disallowed_keys`) -> `trash` or `spam` (per DisallowedAction; defaults to `"trash"` / `"spam"`)
+	// 2. Disallowed Comment Keys (`disallowed_keys` + CIDR subnet support) -> `trash` or `spam`
 	disallowed := splitModerationKeywords(dc.DisallowedKeys)
-	if kw, matched := firstMatchedKeyword(haystack, disallowed); matched {
+	if kw, matched := matchesKeywordOrCIDR(haystack, in.AuthorIP, disallowed); matched {
 		targetStatus := "spam"
 		if dc.DisallowedAction == "trash" {
 			targetStatus = "trash"
@@ -1339,7 +1373,7 @@ func (p *Panel) EvaluateCommentModeration(tenantID string, in CommentInput) Comm
 		}
 	}
 
-	// 3. Local Heuristic Spam Scorer high-confidence quarantine (`EnableHeuristicSpamScorer`)
+	// 3. Local Heuristic + Bayes Spam Scorer high-confidence quarantine (`EnableHeuristicSpamScorer`)
 	spamThreshold := dc.SpamAutoQuarantineScore
 	if spamThreshold <= 0 {
 		spamThreshold = 70
@@ -1379,9 +1413,9 @@ func (p *Panel) EvaluateCommentModeration(tenantID string, in CommentInput) Comm
 		}
 	}
 
-	// 6. Comment Moderation Keys (`moderation_keys`)
+	// 6. Comment Moderation Keys (`moderation_keys` + CIDR subnet support)
 	modKeys := splitModerationKeywords(dc.ModerationKeys)
-	if kw, matched := firstMatchedKeyword(haystack, modKeys); matched {
+	if kw, matched := matchesKeywordOrCIDR(haystack, in.AuthorIP, modKeys); matched {
 		return CommentModerationDecision{
 			Status:       "pending",
 			Score:        score,

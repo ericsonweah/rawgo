@@ -8847,6 +8847,680 @@
   wireV29DataViewsAndToolbars(document);
   document.addEventListener('rg:sdspa-navigated', () => wireV29DataViewsAndToolbars(document));
 
+  // V30: Switch ARIA role fallback (`switch`) & synchronized `:user-invalid` <-> `aria-invalid` / `data-error` bridge (`accessible-error-announcement`)
+  const v30ErrorFlagged = new WeakSet();
+  const v30ErrorAnnounced = new WeakSet();
+  let v30AnnounceTimer;
+
+  function linkFieldErrorID(el, shown) {
+    const errorId = el.dataset ? el.dataset.error : '';
+    if (!errorId) return;
+    const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter((id) => id && id !== errorId);
+    if (shown) ids.push(errorId);
+    if (ids.length > 0) {
+      el.setAttribute('aria-describedby', ids.join(' '));
+    } else {
+      el.removeAttribute('aria-describedby');
+    }
+  }
+
+  function syncV30FieldAriaInvalid(el, announce = false) {
+    if (!(el instanceof HTMLElement) || !el.matches('input, select, textarea')) return;
+    if (!el.dataset.error) return;
+    let isInvalid = false;
+    if (typeof CSS !== 'undefined' && CSS.supports && CSS.supports('selector(:user-invalid)')) {
+      isInvalid = el.matches(':user-invalid');
+    } else if ('validity' in el && el.validity) {
+      isInvalid = !el.validity.valid && el.dataset.rgDirty === '1';
+      el.classList.toggle('user-invalid-fallback', isInvalid);
+    }
+    if (isInvalid) {
+      if (announce && !v30ErrorAnnounced.has(el)) {
+        const errNode = document.getElementById(el.dataset.error);
+        const announcer = document.getElementById('rg-v30-error-announcer');
+        if (errNode && announcer) {
+          clearTimeout(v30AnnounceTimer);
+          announcer.textContent = '';
+          v30AnnounceTimer = setTimeout(() => {
+            announcer.textContent = (errNode.textContent || '').trim();
+          }, 400);
+        }
+        v30ErrorAnnounced.add(el);
+      }
+      el.setAttribute('aria-invalid', 'true');
+      linkFieldErrorID(el, true);
+      v30ErrorFlagged.add(el);
+    } else if (v30ErrorFlagged.has(el) || el.getAttribute('aria-invalid') !== 'true') {
+      el.setAttribute('aria-invalid', 'false');
+      linkFieldErrorID(el, false);
+      v30ErrorFlagged.delete(el);
+      v30ErrorAnnounced.delete(el);
+    }
+  }
+
+  function wireV30SwitchesAndValidation(root = document) {
+    if (typeof HTMLInputElement !== 'undefined' && !('switch' in HTMLInputElement.prototype)) {
+      for (const sw of root.querySelectorAll('input[type="checkbox"][switch]')) {
+        if (!sw.hasAttribute('role')) {
+          sw.setAttribute('role', 'switch');
+        }
+      }
+    }
+    for (const fld of root.querySelectorAll('[data-error]')) {
+      syncV30FieldAriaInvalid(fld, false);
+    }
+  }
+
+  document.addEventListener('blur', (ev) => {
+    if (ev.target instanceof HTMLElement && ev.target.dataset && ev.target.dataset.error) {
+      ev.target.dataset.rgDirty = '1';
+      syncV30FieldAriaInvalid(ev.target, true);
+    }
+  }, true);
+  document.addEventListener('change', (ev) => {
+    if (ev.target instanceof HTMLElement && ev.target.dataset && ev.target.dataset.error) {
+      ev.target.dataset.rgDirty = '1';
+      syncV30FieldAriaInvalid(ev.target, true);
+    }
+  }, true);
+  document.addEventListener('input', (ev) => {
+    if (ev.target instanceof HTMLElement && ev.target.dataset && ev.target.dataset.error) {
+      syncV30FieldAriaInvalid(ev.target, false);
+    }
+  });
+  document.addEventListener('invalid', (ev) => {
+    if (ev.target instanceof HTMLElement && ev.target.dataset && ev.target.dataset.error) {
+      ev.target.dataset.rgDirty = '1';
+      v30ErrorAnnounced.add(ev.target);
+      syncV30FieldAriaInvalid(ev.target, false);
+    }
+  }, true);
+
+  wireV30SwitchesAndValidation(document);
+  document.addEventListener('rg:sdspa-navigated', () => wireV30SwitchesAndValidation(document));
+
+  // V33 WebAuthn Passkeys Controller (Login Conditional UI + Profile Registration/Signal API)
+  function isValidUnpaddedBase64URL(val) {
+    return typeof val === 'string' && val.length > 0 && val.length % 4 !== 1 && /^[A-Za-z0-9_-]+$/.test(val);
+  }
+  function b64urlToUint8(str) {
+    const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
+    const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function bufToB64url(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+  function parseCreationOpts(jsonOpts) {
+    if (typeof PublicKeyCredential !== 'undefined' && PublicKeyCredential.parseCreationOptionsFromJSON) {
+      return PublicKeyCredential.parseCreationOptionsFromJSON(jsonOpts);
+    }
+    return {
+      ...jsonOpts,
+      challenge: b64urlToUint8(jsonOpts.challenge),
+      user: { ...jsonOpts.user, id: b64urlToUint8(jsonOpts.user.id) },
+      excludeCredentials: (jsonOpts.excludeCredentials || []).map((c) => ({ ...c, id: b64urlToUint8(c.id) })),
+    };
+  }
+  function parseRequestOpts(jsonOpts) {
+    if (typeof PublicKeyCredential !== 'undefined' && PublicKeyCredential.parseRequestOptionsFromJSON) {
+      return PublicKeyCredential.parseRequestOptionsFromJSON(jsonOpts);
+    }
+    return {
+      ...jsonOpts,
+      challenge: b64urlToUint8(jsonOpts.challenge),
+      allowCredentials: (jsonOpts.allowCredentials || []).map((c) => ({ ...c, id: b64urlToUint8(c.id) })),
+    };
+  }
+  function serializeCredentialJSON(cred) {
+    if (cred && typeof cred.toJSON === 'function') return cred.toJSON();
+    const r = cred.response;
+    if (r.attestationObject) {
+      return {
+        id: cred.id,
+        rawId: bufToB64url(cred.rawId),
+        type: cred.type,
+        response: {
+          clientDataJSON: bufToB64url(r.clientDataJSON),
+          attestationObject: bufToB64url(r.attestationObject),
+          transports: typeof r.getTransports === 'function' ? r.getTransports() : [],
+        },
+      };
+    }
+    return {
+      id: cred.id,
+      rawId: bufToB64url(cred.rawId),
+      type: cred.type,
+      response: {
+        clientDataJSON: bufToB64url(r.clientDataJSON),
+        authenticatorData: bufToB64url(r.authenticatorData),
+        signature: bufToB64url(r.signature),
+        userHandle: r.userHandle ? bufToB64url(r.userHandle) : '',
+      },
+    };
+  }
+
+  async function detectPasskeyCapabilities() {
+    if (typeof window === 'undefined' || !window.PublicKeyCredential) {
+      return { conditionalGet: false, passkeyPlatformAuthenticator: false };
+    }
+    if (typeof PublicKeyCredential.getClientCapabilities === 'function') {
+      try {
+        const caps = await PublicKeyCredential.getClientCapabilities();
+        return {
+          conditionalGet: Boolean(caps.conditionalGet),
+          passkeyPlatformAuthenticator: Boolean(caps.passkeyPlatformAuthenticator),
+        };
+      } catch {
+        return { conditionalGet: false, passkeyPlatformAuthenticator: false };
+      }
+    }
+    let conditionalGet = false;
+    let passkeyPlatformAuthenticator = false;
+    try {
+      if (PublicKeyCredential.isConditionalMediationAvailable) {
+        conditionalGet = await PublicKeyCredential.isConditionalMediationAvailable();
+      }
+      if (PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable) {
+        passkeyPlatformAuthenticator = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+      }
+    } catch {
+      // Ignore feature-detection errors
+    }
+    return { conditionalGet, passkeyPlatformAuthenticator };
+  }
+
+  async function syncSignalAcceptedCredentials(rpId, userId, credIds) {
+    if (typeof window === 'undefined' || !window.PublicKeyCredential || !PublicKeyCredential.signalAllAcceptedCredentials) return;
+    if (!rpId || !isValidUnpaddedBase64URL(userId) || !credIds.every(isValidUnpaddedBase64URL)) {
+      console.warn('SignalAllAcceptedCredentials skipped: server rpId and unpadded Base64URL IDs required.');
+      return;
+    }
+    try {
+      await PublicKeyCredential.signalAllAcceptedCredentials({
+        rpId,
+        userId,
+        allAcceptedCredentialIds: credIds,
+      });
+    } catch (e) {
+      console.warn('SignalAllAcceptedCredentials sync warning:', e);
+    }
+  }
+
+  let passkeyConditionalAbort = null;
+
+  async function wireV33PasskeysUI() {
+    const caps = await detectPasskeyCapabilities();
+
+    // 1. Login form (`/admin/login`): Conditional UI + explicit button trigger
+    const loginForm = document.getElementById('loginform');
+    const loginBtn = document.getElementById('rg-login-passkey-btn');
+    const loginStatus = document.getElementById('rg-login-passkey-status');
+    if (loginForm && loginBtn && typeof window.PublicKeyCredential !== 'undefined') {
+      const adminPfx = loginForm.getAttribute('data-rg-login-prefix') || '/admin';
+      const csrfIn = loginForm.querySelector('input[name="_csrf"]');
+      const redirIn = loginForm.querySelector('input[name="redirect_to"]');
+      const remIn = loginForm.querySelector('input[name="rememberme"]');
+      const userIn = document.getElementById('user_login');
+      const csrfTok = csrfIn ? csrfIn.value : '';
+      loginBtn.hidden = false;
+
+      const verifyLoginAssertion = async (publicKeyOpts, serverRpId, ticket, cred) => {
+        const encoded = serializeCredentialJSON(cred);
+        try {
+          const vRes = await fetch(`${adminPfx}/login/passkey/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfTok },
+            body: JSON.stringify({
+              ...encoded,
+              ceremony_ticket: ticket,
+              rememberme: Boolean(remIn && remIn.checked),
+              redirect_to: redirIn ? redirIn.value : adminPfx,
+            }),
+          });
+          if (!vRes.ok) {
+            if (vRes.status === 404 && PublicKeyCredential.signalUnknownCredential && serverRpId && isValidUnpaddedBase64URL(encoded.id)) {
+              try {
+                await PublicKeyCredential.signalUnknownCredential({ rpId: serverRpId, credentialId: encoded.id });
+              } catch (sigErr) {
+                console.warn('signalUnknownCredential warning:', sigErr);
+              }
+            }
+            if (loginStatus) loginStatus.textContent = 'Passkey verification failed. Try another passkey or enter your password.';
+            return;
+          }
+          const data = await vRes.json();
+          window.location.assign(data.redirect_to || adminPfx);
+        } catch {
+          if (loginStatus) loginStatus.textContent = 'Network error while verifying passkey.';
+        }
+      };
+
+      const startConditionalGet = async () => {
+        if (!caps.conditionalGet) return;
+        passkeyConditionalAbort = new AbortController();
+        try {
+          const optRes = await fetch(`${adminPfx}/login/passkey/options`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfTok },
+            body: JSON.stringify({}),
+          });
+          if (!optRes.ok) return;
+          const { publicKey: rawOpts, ceremony_ticket: ticket } = await optRes.json();
+          const publicKey = parseRequestOpts(rawOpts);
+          const cred = await navigator.credentials.get({
+            publicKey,
+            mediation: 'conditional',
+            signal: passkeyConditionalAbort.signal,
+          });
+          if (cred) await verifyLoginAssertion(publicKey, rawOpts.rpId, ticket, cred);
+        } catch (err) {
+          if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) return;
+        }
+      };
+
+      if (!loginBtn.dataset.rgBound) {
+        loginBtn.dataset.rgBound = '1';
+        loginBtn.addEventListener('click', async () => {
+          if (passkeyConditionalAbort) {
+            passkeyConditionalAbort.abort();
+            passkeyConditionalAbort = null;
+          }
+          passkeyConditionalAbort = new AbortController();
+          let rawOpts = null;
+          let ticket = '';
+          try {
+            const optRes = await fetch(`${adminPfx}/login/passkey/options`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfTok },
+              body: JSON.stringify({ username: userIn ? userIn.value : '' }),
+            });
+            if (!optRes.ok) return;
+            const parsed = await optRes.json();
+            rawOpts = parsed.publicKey;
+            ticket = parsed.ceremony_ticket;
+          } catch {
+            return;
+          }
+          const publicKey = parseRequestOpts(rawOpts);
+          let cred = null;
+          try {
+            cred = await navigator.credentials.get({ publicKey, signal: passkeyConditionalAbort.signal });
+          } catch (err) {
+            if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) {
+              startConditionalGet();
+              return;
+            }
+            return;
+          }
+          if (cred) await verifyLoginAssertion(publicKey, rawOpts.rpId, ticket, cred);
+        });
+        startConditionalGet();
+      }
+    }
+
+    // 2. Profile Passkey Management (`/admin/profile#passkeys-section`)
+    const pkRoot = document.querySelector('[data-rg-passkeys-root="1"]');
+    if (pkRoot) {
+      const rpId = pkRoot.getAttribute('data-rg-passkey-rpid') || '';
+      const userId = pkRoot.getAttribute('data-rg-passkey-userid') || '';
+      const rawAccepted = pkRoot.getAttribute('data-rg-accepted-creds') || '';
+      const acceptedIds = rawAccepted ? rawAccepted.split(',').filter(Boolean) : [];
+      const createBtn = document.getElementById('rg-create-passkey-btn');
+      const statusEl = document.getElementById('rg-passkey-status');
+      const nickIn = document.getElementById('rg-passkey-nickname');
+
+      if (!caps.passkeyPlatformAuthenticator && createBtn) {
+        createBtn.hidden = true;
+      }
+      if (!pkRoot.dataset.rgSynced) {
+        pkRoot.dataset.rgSynced = '1';
+        syncSignalAcceptedCredentials(rpId, userId, acceptedIds);
+      }
+
+      if (createBtn && !createBtn.dataset.rgBound) {
+        createBtn.dataset.rgBound = '1';
+        createBtn.addEventListener('click', async () => {
+          const pfx = document.body.getAttribute('data-admin-prefix') || '/admin';
+          const csrf = document.body.getAttribute('data-rg-csrf') || '';
+          let rawOpts = null;
+          let ticket = '';
+          try {
+            const oRes = await fetch(`${pfx}/api/profile/passkeys/register-options`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+              body: JSON.stringify({ promotion: false }),
+            });
+            if (!oRes.ok) return;
+            const payload = await oRes.json();
+            rawOpts = payload.publicKey;
+            ticket = payload.ceremony_ticket;
+          } catch {
+            return;
+          }
+          const publicKey = parseCreationOpts(rawOpts);
+          let cred = null;
+          try {
+            cred = await navigator.credentials.create({ publicKey });
+          } catch (err) {
+            if (err && err.name === 'InvalidStateError' && statusEl) {
+              statusEl.textContent = 'A passkey is already registered on this device/account.';
+            }
+            return;
+          }
+          if (!cred) return;
+          const encoded = serializeCredentialJSON(cred);
+          const serverRpId = rawOpts && rawOpts.rp ? rawOpts.rp.id : rpId;
+          try {
+            const vRes = await fetch(`${pfx}/api/profile/passkeys/register-verify`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+              body: JSON.stringify({
+                ...encoded,
+                ceremony_ticket: ticket,
+                nickname: nickIn ? nickIn.value : '',
+              }),
+            });
+            if (!vRes.ok) {
+              if (PublicKeyCredential.signalUnknownCredential && serverRpId && isValidUnpaddedBase64URL(encoded.id)) {
+                try {
+                  await PublicKeyCredential.signalUnknownCredential({ rpId: serverRpId, credentialId: encoded.id });
+                } catch (sigErr) {
+                  console.warn('signalUnknownCredential warning:', sigErr);
+                }
+              }
+              if (statusEl) statusEl.textContent = 'Server could not verify passkey registration.';
+              return;
+            }
+            window.location.reload();
+          } catch {
+            if (PublicKeyCredential.signalUnknownCredential && serverRpId && isValidUnpaddedBase64URL(encoded.id)) {
+              try {
+                await PublicKeyCredential.signalUnknownCredential({ rpId: serverRpId, credentialId: encoded.id });
+              } catch (sigErr) {
+                console.warn('signalUnknownCredential warning:', sigErr);
+              }
+            }
+          }
+        });
+      }
+    }
+  }
+
+  wireV33PasskeysUI();
+  document.addEventListener('rg:sdspa-navigated', () => wireV33PasskeysUI());
+
+  // V35 Controls: `slider` aria-valuetext/output sync & `ime-safe-enter-submit` on live probe textarea
+  function wireV35AdminControls() {
+    document.querySelectorAll('input[type="range"][data-v35-slider]').forEach((slider) => {
+      if (slider.getAttribute('data-v35-bound') === '1') return;
+      slider.setAttribute('data-v35-bound', '1');
+      const row = slider.closest('.rg-v35-slider-row');
+      const out = row ? row.querySelector('[data-v35-slider-output]') : null;
+      const sync = () => {
+        const maxVal = slider.max || '100';
+        if (out) out.textContent = `${slider.value} / ${maxVal}`;
+        slider.setAttribute('aria-valuetext', `${slider.value} out of ${maxVal}`);
+      };
+      sync();
+      slider.addEventListener('input', sync);
+    });
+
+    document.querySelectorAll('textarea[data-v35-enter-submit]').forEach((ta) => {
+      if (ta.getAttribute('data-v35-bound') === '1') return;
+      ta.setAttribute('data-v35-bound', '1');
+      const form = ta.form || ta.closest('form');
+      ta.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          if (event.isComposing || event.keyCode === 229) {
+            return;
+          }
+          if (form && typeof form.requestSubmit === 'function') {
+            form.requestSubmit();
+          }
+        }
+      });
+    });
+  }
+
+  wireV35AdminControls();
+  document.addEventListener('rg:sdspa-navigated', () => wireV35AdminControls());
+
+  // V36 `child-state-based-styling` & `card` fallback for older engines lacking `selector(:has(*))`
+  function wireV36HasFallbacks() {
+    if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('selector(:has(*))')) {
+      return;
+    }
+    document.querySelectorAll('.rg-v36-gate-toggle').forEach((toggle) => {
+      if (toggle.getAttribute('data-v36-bound') === '1') return;
+      toggle.setAttribute('data-v36-bound', '1');
+      const card = toggle.closest('.rg-v36-gate-card');
+      if (!card) return;
+      toggle.addEventListener('change', (e) => {
+        card.classList.toggle('is-active', Boolean(e.target.checked));
+      });
+    });
+    document.querySelectorAll('.rg-v36-choice-card > input[type="radio"]').forEach((radio) => {
+      if (radio.getAttribute('data-v36-bound') === '1') return;
+      radio.setAttribute('data-v36-bound', '1');
+      radio.addEventListener('change', () => {
+        const form = radio.form || document;
+        form.querySelectorAll('.rg-v36-choice-card').forEach((lbl) => {
+          const inp = lbl.querySelector('input[type="radio"]');
+          lbl.classList.toggle('is-selected', Boolean(inp && inp.checked));
+        });
+      });
+    });
+  }
+
+  wireV36HasFallbacks();
+  document.addEventListener('rg:sdspa-navigated', () => wireV36HasFallbacks());
+
+  // V37 `validate-input-after-interaction`: sync `aria-invalid` + dynamic `aria-describedby` (`data-error`)
+  // only while invalid, polite live-region announcements, and WeakMap fallback when `:user-invalid` is absent.
+  const v37DirtyState = new WeakMap();
+  const v37Flagged = new WeakSet();
+  const v37Announced = new WeakSet();
+  let v37Announcer = null;
+  let v37AnnounceTimer = null;
+  let v37AnnouncedField = null;
+
+  function ensureV37Announcer() {
+    if (v37Announcer || typeof document === 'undefined' || !document.body) return v37Announcer;
+    v37Announcer = document.createElement('div');
+    v37Announcer.setAttribute('aria-live', 'polite');
+    v37Announcer.className = 'screen-reader-text';
+    document.body.appendChild(v37Announcer);
+    return v37Announcer;
+  }
+
+  function linkV37Error(el, shown) {
+    const errorId = el && el.dataset ? el.dataset.error : '';
+    if (!errorId) return;
+    const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter((id) => id && id !== errorId);
+    if (shown) ids.push(errorId);
+    if (ids.length) el.setAttribute('aria-describedby', ids.join(' '));
+    else el.removeAttribute('aria-describedby');
+  }
+
+  function announceV37Error(el) {
+    const errorId = el && el.dataset ? el.dataset.error : '';
+    const errNode = errorId ? document.getElementById(errorId) : null;
+    const live = ensureV37Announcer();
+    if (!errNode || !live) return;
+    const labelTxt = el.labels && el.labels[0] ? `${el.labels[0].textContent.trim()}: ` : '';
+    clearTimeout(v37AnnounceTimer);
+    live.textContent = '';
+    v37AnnouncedField = el;
+    v37AnnounceTimer = setTimeout(() => {
+      live.textContent = labelTxt + errNode.textContent.replace(/\s+/g, ' ').trim();
+    }, 450);
+  }
+
+  function syncV37FieldAria(el, announce = false) {
+    if (!el || typeof el.matches !== 'function' || !el.matches('.rg-v37-form input, .rg-v37-form select, .rg-v37-form textarea')) {
+      return;
+    }
+    const supportsUserInvalid = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('selector(:user-invalid)');
+    let invalid = false;
+    if (supportsUserInvalid) {
+      invalid = el.matches(':user-invalid');
+    } else {
+      const st = v37DirtyState.get(el);
+      if (st && st.hasInteracted && st.hasBlurred && el.validity) {
+        invalid = !el.validity.valid;
+        el.classList.toggle('user-invalid-fallback', invalid);
+        el.classList.toggle('user-valid-fallback', !invalid);
+      }
+    }
+    if (invalid) {
+      if (announce && !v37Announced.has(el)) {
+        announceV37Error(el);
+        v37Announced.add(el);
+      }
+      el.setAttribute('aria-invalid', 'true');
+      linkV37Error(el, true);
+      v37Flagged.add(el);
+    } else if (v37Flagged.has(el) || el.getAttribute('aria-invalid') !== 'true') {
+      el.setAttribute('aria-invalid', 'false');
+      linkV37Error(el, false);
+      v37Flagged.delete(el);
+      v37Announced.delete(el);
+      if (v37AnnouncedField === el && v37Announcer) {
+        clearTimeout(v37AnnounceTimer);
+        v37Announcer.textContent = '';
+      }
+    }
+  }
+
+  function wireV37ValidationSync() {
+    document.querySelectorAll('.rg-v37-form input, .rg-v37-form select, .rg-v37-form textarea').forEach((el) => {
+      syncV37FieldAria(el, false);
+    });
+  }
+
+  document.addEventListener('blur', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.rg-v37-form')) {
+      const st = v37DirtyState.get(e.target) || { hasInteracted: false, hasBlurred: false };
+      st.hasBlurred = true;
+      v37DirtyState.set(e.target, st);
+      syncV37FieldAria(e.target, true);
+    }
+  }, true);
+
+  document.addEventListener('input', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.rg-v37-form')) {
+      const st = v37DirtyState.get(e.target) || { hasInteracted: false, hasBlurred: false };
+      st.hasInteracted = true;
+      v37DirtyState.set(e.target, st);
+      syncV37FieldAria(e.target, false);
+    }
+  });
+
+  document.addEventListener('invalid', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.rg-v37-form')) {
+      v37DirtyState.set(e.target, { hasInteracted: true, hasBlurred: true });
+      v37Announced.add(e.target);
+      syncV37FieldAria(e.target, false);
+    }
+  }, true);
+
+  wireV37ValidationSync();
+  document.addEventListener('rg:sdspa-navigated', () => wireV37ValidationSync());
+
+  // V38 `single-line-overflow`: ResizeObserver `.truncated` class fallback (`scrollWidth > clientWidth`)
+  // so engines without scroll-driven animations / container style queries still reveal truncated labels.
+  let v38TruncObserver = null;
+  function wireV38SingleLineOverflow() {
+    if (typeof ResizeObserver === 'undefined') return;
+    if (!v38TruncObserver) {
+      v38TruncObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const el = entry.target;
+          el.classList.toggle('truncated', el.scrollWidth > el.clientWidth);
+        }
+      });
+    }
+    document.querySelectorAll('.rg-v38-trunc-label').forEach((el) => {
+      if (el.getAttribute('data-v38-observed') === '1') return;
+      el.setAttribute('data-v38-observed', '1');
+      el.classList.toggle('truncated', el.scrollWidth > el.clientWidth);
+      v38TruncObserver.observe(el);
+    });
+  }
+
+  wireV38SingleLineOverflow();
+  document.addEventListener('rg:sdspa-navigated', () => wireV38SingleLineOverflow());
+
+  // V39 `highlight-text-ranges`: network search-replace dry-run previews register server-computed UTF-16
+  // ranges with the CSS Custom Highlight API; engines without it fall back to <mark> wrapping via textContent.
+  function parseV39Ranges(raw) {
+    const out = [];
+    for (const part of String(raw || '').split(',')) {
+      const [a, b] = part.split('-').map((n) => Number.parseInt(n, 10));
+      if (Number.isInteger(a) && Number.isInteger(b) && a < b) out.push([a, b]);
+    }
+    return out;
+  }
+
+  function wireV39SearchReplaceHighlights() {
+    const supportsHighlights = typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight === 'function';
+    if (supportsHighlights) {
+      // Clear only this screen's highlight names so stale ranges never persist after navigation.
+      CSS.highlights.delete('rg-v39-sr-before');
+      CSS.highlights.delete('rg-v39-sr-after');
+    }
+    const snippets = document.querySelectorAll('.rg-v39-sr-snippet[data-rg-sr-ranges]');
+    if (!snippets.length) return;
+    const beforeRanges = [];
+    const afterRanges = [];
+    for (const el of snippets) {
+      if (el.dataset.rgSrMarked === '1') continue;
+      const kind = el.dataset.rgSrKind === 'after' ? 'after' : 'before';
+      const spans = parseV39Ranges(el.dataset.rgSrRanges);
+      const textNode = el.firstChild;
+      if (!spans.length || !textNode || textNode.nodeType !== Node.TEXT_NODE) continue;
+      const text = textNode.textContent;
+      if (supportsHighlights) {
+        for (const [start, end] of spans) {
+          if (end > text.length) continue;
+          const range = new Range();
+          range.setStart(textNode, start);
+          range.setEnd(textNode, end);
+          (kind === 'after' ? afterRanges : beforeRanges).push(range);
+        }
+        continue;
+      }
+      const frag = document.createDocumentFragment();
+      let last = 0;
+      for (const [start, end] of spans) {
+        if (start < last || end > text.length) continue;
+        frag.append(text.slice(last, start));
+        const mark = document.createElement('mark');
+        mark.className = `rg-v39-sr-mark-${kind}`;
+        mark.textContent = text.slice(start, end);
+        frag.append(mark);
+        last = end;
+      }
+      frag.append(text.slice(last));
+      textNode.replaceWith(frag);
+      el.dataset.rgSrMarked = '1';
+    }
+    if (supportsHighlights) {
+      if (beforeRanges.length) CSS.highlights.set('rg-v39-sr-before', new Highlight(...beforeRanges));
+      if (afterRanges.length) CSS.highlights.set('rg-v39-sr-after', new Highlight(...afterRanges));
+    }
+  }
+
+  wireV39SearchReplaceHighlights();
+  document.addEventListener('rg:sdspa-navigated', () => wireV39SearchReplaceHighlights());
+
   window.RawGoAdminSDSPA = Object.freeze({
     version: 'admin-v8',
     navigate: (url, opts) => navigateAdminSDSPA(url, opts),

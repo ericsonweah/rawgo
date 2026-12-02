@@ -21,67 +21,67 @@ import (
 
 // PluginManifest defines declarative, serializable metadata and extensions for a RawGo Plugin.
 type PluginManifest struct {
-	Slug              string             `json:"slug"`
-	Name              string             `json:"name"`
-	PluginURI         string             `json:"plugin_uri,omitempty"`
-	Description       string             `json:"description"`
-	Version           string             `json:"version"`
-	Author            string             `json:"author"`
-	AuthorURI         string             `json:"author_uri,omitempty"`
-	RequiresWP        string             `json:"requires_wp,omitempty"`
-	RequiresGo        string             `json:"requires_go,omitempty"`
-	RequiresPlugins   []string           `json:"requires_plugins,omitempty"` // WordPress 6.5+ plugin dependencies
-	MustUse           bool               `json:"must_use,omitempty"`         // mu-plugins
-	DropIn            bool               `json:"drop_in,omitempty"`          // drop-ins (e.g., advanced-cache.go)
-	DefaultActive     bool               `json:"default_active,omitempty"`
-	HasUpdate         bool               `json:"has_update,omitempty"`
-	AvailableVersion  string             `json:"available_version,omitempty"`
-	Rating            float64            `json:"rating,omitempty"`
-	NumRatings        int                `json:"num_ratings,omitempty"`
-	ActiveInstalls    string             `json:"active_installs,omitempty"`
-	LastUpdated       string             `json:"last_updated,omitempty"`
-	Tags              []string           `json:"tags,omitempty"`
-	IconSlug          string             `json:"icon_slug,omitempty"`
-	Installation      string             `json:"installation,omitempty"`
-	FAQ               string             `json:"faq,omitempty"`
-	Changelog         string             `json:"changelog,omitempty"`
-	MenuParent        string             `json:"menu_parent,omitempty"` // "" (top-level), "settings", "tools", "appearance", "dashboard"
-	MenuTitle         string             `json:"menu_title,omitempty"`
-	MenuIcon          string             `json:"menu_icon,omitempty"`
-	SettingsFields    []FieldSpec        `json:"settings_fields,omitempty"`
-	PublicCSS         string             `json:"public_css,omitempty"`
-	PublicBanner      string             `json:"public_banner,omitempty"`
-	Shortcodes        map[string]string  `json:"shortcodes,omitempty"`
-	Patterns          []BlockPatternSpec `json:"patterns,omitempty"`
-	WidgetTypes       []WidgetTypeSpec   `json:"widget_types,omitempty"`
-	Files             map[string]string  `json:"files,omitempty"`
-	CustomUploaded    bool               `json:"custom_uploaded,omitempty"`
+	Slug             string             `json:"slug"`
+	Name             string             `json:"name"`
+	PluginURI        string             `json:"plugin_uri,omitempty"`
+	Description      string             `json:"description"`
+	Version          string             `json:"version"`
+	Author           string             `json:"author"`
+	AuthorURI        string             `json:"author_uri,omitempty"`
+	RequiresWP       string             `json:"requires_wp,omitempty"`
+	RequiresGo       string             `json:"requires_go,omitempty"`
+	RequiresPlugins  []string           `json:"requires_plugins,omitempty"` // WordPress 6.5+ plugin dependencies
+	MustUse          bool               `json:"must_use,omitempty"`         // mu-plugins
+	DropIn           bool               `json:"drop_in,omitempty"`          // drop-ins (e.g., advanced-cache.go)
+	DefaultActive    bool               `json:"default_active,omitempty"`
+	HasUpdate        bool               `json:"has_update,omitempty"`
+	AvailableVersion string             `json:"available_version,omitempty"`
+	Rating           float64            `json:"rating,omitempty"`
+	NumRatings       int                `json:"num_ratings,omitempty"`
+	ActiveInstalls   string             `json:"active_installs,omitempty"`
+	LastUpdated      string             `json:"last_updated,omitempty"`
+	Tags             []string           `json:"tags,omitempty"`
+	IconSlug         string             `json:"icon_slug,omitempty"`
+	Installation     string             `json:"installation,omitempty"`
+	FAQ              string             `json:"faq,omitempty"`
+	Changelog        string             `json:"changelog,omitempty"`
+	MenuParent       string             `json:"menu_parent,omitempty"` // "" (top-level), "settings", "tools", "appearance", "dashboard"
+	MenuTitle        string             `json:"menu_title,omitempty"`
+	MenuIcon         string             `json:"menu_icon,omitempty"`
+	SettingsFields   []FieldSpec        `json:"settings_fields,omitempty"`
+	PublicCSS        string             `json:"public_css,omitempty"`
+	PublicBanner     string             `json:"public_banner,omitempty"`
+	Shortcodes       map[string]string  `json:"shortcodes,omitempty"`
+	Patterns         []BlockPatternSpec `json:"patterns,omitempty"`
+	WidgetTypes      []WidgetTypeSpec   `json:"widget_types,omitempty"`
+	Files            map[string]string  `json:"files,omitempty"`
+	CustomUploaded   bool               `json:"custom_uploaded,omitempty"`
 }
 
 // PluginSpec registers a code-first or manifest-driven plugin on a Panel.
 type PluginSpec struct {
 	PluginManifest
-	OnActivate         func(ctx context.Context, p *Panel, tenantID string) error                 `json:"-"`
-	OnDeactivate       func(ctx context.Context, p *Panel, tenantID string) error                 `json:"-"`
-	PublicHeadHook     func(tenantID, siteTitle, reqPath string, settings Record) string          `json:"-"`
-	PublicBannerHook   func(tenantID string, settings Record) string                              `json:"-"`
-	PublicBodyFilter   func(tenantID, htmlBody string, settings Record) string                    `json:"-"`
-	AdminNoticeHook    func(tenantID string, settings Record) string                              `json:"-"`
-	RenderWidgetHook   func(tenantID string, w WidgetInstance, settings Record) string            `json:"-"`
+	OnActivate       func(ctx context.Context, p *Panel, tenantID string) error        `json:"-"`
+	OnDeactivate     func(ctx context.Context, p *Panel, tenantID string) error        `json:"-"`
+	PublicHeadHook   func(tenantID, siteTitle, reqPath string, settings Record) string `json:"-"`
+	PublicBannerHook func(tenantID string, settings Record) string                     `json:"-"`
+	PublicBodyFilter func(tenantID, htmlBody string, settings Record) string           `json:"-"`
+	AdminNoticeHook  func(tenantID string, settings Record) string                     `json:"-"`
+	RenderWidgetHook func(tenantID string, w WidgetInstance, settings Record) string   `json:"-"`
 }
 
 // PluginView represents the resolved per-tenant state of an installed plugin for UI and JSON APIs.
 type PluginView struct {
 	PluginManifest
-	Active            bool     `json:"active"`
-	AutoUpdate        bool     `json:"auto_update"`
-	RecentlyActive    bool     `json:"recently_active"`
-	SettingsURL       string   `json:"settings_url,omitempty"`
-	RequiredByActive  []string `json:"required_by_active,omitempty"`
-	MissingDeps       []string `json:"missing_deps,omitempty"`
-	CanActivate       bool     `json:"can_activate"`
-	CanDeactivate     bool     `json:"can_deactivate"`
-	CanDelete         bool     `json:"can_delete"`
+	Active           bool     `json:"active"`
+	AutoUpdate       bool     `json:"auto_update"`
+	RecentlyActive   bool     `json:"recently_active"`
+	SettingsURL      string   `json:"settings_url,omitempty"`
+	RequiredByActive []string `json:"required_by_active,omitempty"`
+	MissingDeps      []string `json:"missing_deps,omitempty"`
+	CanActivate      bool     `json:"can_activate"`
+	CanDeactivate    bool     `json:"can_deactivate"`
+	CanDelete        bool     `json:"can_delete"`
 }
 
 // PluginCounts summarizes status tab counts in Installed Plugins (plugins.php).
@@ -552,6 +552,7 @@ func (p *Panel) ListPlugins(tenantID, statusFilter, searchQ string) ([]PluginVie
 
 	var views []PluginView
 	var counts PluginCounts
+	depGraph := p.ResolvePluginDependencyGraph(tid)
 
 	for _, sp := range specs {
 		rec := records[sp.Slug]
@@ -595,6 +596,7 @@ func (p *Panel) ListPlugins(tenantID, statusFilter, searchQ string) ([]PluginVie
 			settingsURL = p.prefix + "/plugins/settings/" + manifest.Slug
 		}
 
+		depNode := depGraph[sp.Slug]
 		vw := PluginView{
 			PluginManifest:   manifest,
 			Active:           rec.Active,
@@ -603,9 +605,9 @@ func (p *Panel) ListPlugins(tenantID, statusFilter, searchQ string) ([]PluginVie
 			SettingsURL:      settingsURL,
 			RequiredByActive: requiredByActive,
 			MissingDeps:      missingDeps,
-			CanActivate:      !rec.Active && !manifest.MustUse && !manifest.DropIn && len(missingDeps) == 0,
+			CanActivate:      !rec.Active && !manifest.MustUse && !manifest.DropIn && len(missingDeps) == 0 && !depNode.HasCycle,
 			CanDeactivate:    rec.Active && !manifest.MustUse && !manifest.DropIn && len(requiredByActive) == 0,
-			CanDelete:        !rec.Active && !manifest.MustUse && !manifest.DropIn,
+			CanDelete:        !rec.Active && !manifest.MustUse && !manifest.DropIn && len(depNode.RequiredByInstalled) == 0,
 		}
 
 		// Tab counts (matching WordPress: All/Active/Inactive exclude Must-Use & Drop-ins)
@@ -714,6 +716,12 @@ func (p *Panel) ActivatePlugin(ctx context.Context, pr *Principal, slug string) 
 	}
 	if target.MustUse || target.DropIn {
 		return PluginView{}, fmt.Errorf("%w: must-use and drop-in plugins are always active", ErrConflict)
+	}
+	if err := p.CheckSitePluginAllowed(pr, tid, s); err != nil {
+		return PluginView{}, err
+	}
+	if err := p.CheckPluginCanActivate(tid, s); err != nil {
+		return PluginView{}, err
 	}
 	for _, dep := range target.RequiresPlugins {
 		ds := Slugify(dep)
@@ -1156,6 +1164,9 @@ func (p *Panel) DeletePlugin(ctx context.Context, pr *Principal, slug string) er
 	if vw.Active {
 		return fmt.Errorf("%w: cannot delete active plugin %q — deactivate it first", ErrConflict, vw.Name)
 	}
+	if err := p.CheckPluginCanDelete(tid, s); err != nil {
+		return err
+	}
 
 	if p.cms != nil {
 		p.cms.mu.Lock()
@@ -1206,9 +1217,24 @@ func (p *Panel) ClearRecentlyActivePlugins(ctx context.Context, pr *Principal) e
 
 // BulkPluginAction applies a WordPress bulk action across multiple plugin slugs.
 func (p *Panel) BulkPluginAction(ctx context.Context, pr *Principal, action string, slugs []string) (int, error) {
+	tid := effectiveTenantID(pr, true)
+	orderedSlugs := slugs
+	if action == "activate-selected" {
+		sorted, err := p.TopologicalPluginActivationOrder(tid, slugs)
+		if err != nil {
+			return 0, err
+		}
+		orderedSlugs = sorted
+	} else if action == "deactivate-selected" {
+		if sorted, err := p.TopologicalPluginActivationOrder(tid, slugs); err == nil {
+			slices.Reverse(sorted)
+			orderedSlugs = sorted
+		}
+	}
+
 	applied := 0
 	var firstErr error
-	for _, rawSlug := range slugs {
+	for _, rawSlug := range orderedSlugs {
 		s := Slugify(rawSlug)
 		if s == "" {
 			continue

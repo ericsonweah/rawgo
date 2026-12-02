@@ -114,17 +114,19 @@ func (p *Panel) renderWPLoginDocumentHTML(st wpLoginViewState) string {
 		fmt.Fprintf(&b, `<p id="nav"><a href="%s">Log in</a></p>`, html.EscapeString(loginBase))
 
 	default: // "login"
-		fmt.Fprintf(&b, `<form name="loginform" id="loginform" action="%s" method="post">`, html.EscapeString(loginBase))
+		fmt.Fprintf(&b, `<form name="loginform" id="loginform" action="%s" method="post" data-rg-login-prefix="%s">`, html.EscapeString(loginBase), html.EscapeString(st.AdminPrefix))
 		fmt.Fprintf(&b, `<input type="hidden" name="_csrf" value="%s"><input type="hidden" name="redirect_to" value="%s">`,
 			html.EscapeString(st.CSRFToken), html.EscapeString(st.RedirectTo))
-		fmt.Fprintf(&b, `<p><label for="user_login">Username or Email Address</label><input type="text" name="log" id="user_login" class="input" value="%s" size="20" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username" required></p>`,
+		b.WriteString(`<span id="rg-login-passkey-hint" class="screen-reader-text">Enter your username or email address, or select a saved passkey.</span>`)
+		fmt.Fprintf(&b, `<p><label for="user_login">Username or Email Address</label><input type="text" name="log" id="user_login" class="input" value="%s" size="20" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username webauthn" autofocus aria-describedby="rg-login-passkey-hint" required></p>`,
 			html.EscapeString(st.PrefillLogin))
 		b.WriteString(`<div class="user-pass-wrap"><label for="user_pass">Password</label><div class="wp-pwd">`)
 		b.WriteString(`<input type="password" name="pwd" id="user_pass" class="input password-input" value="" size="20" autocomplete="current-password" spellcheck="false" required>`)
 		b.WriteString(`<button type="button" class="button button-secondary wp-hide-pw" data-rg-toggle-pw="user_pass" aria-pressed="false" aria-label="Show password">Show</button>`)
 		b.WriteString(`</div></div>`)
 		b.WriteString(`<p class="forgetmenot"><input name="rememberme" type="checkbox" id="rememberme" value="forever"> <label for="rememberme">Remember Me</label></p>`)
-		b.WriteString(`<p class="submit"><button type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large">Log In</button></p></form>`)
+		b.WriteString(`<p class="submit"><button type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large">Log In</button> <button type="button" id="rg-login-passkey-btn" class="button button-secondary button-large" data-rg-passkey-signin="1" hidden>Sign in with a Passkey</button></p>`)
+		b.WriteString(`<p id="rg-login-passkey-status" class="description" role="status" aria-live="polite"></p></form>`)
 
 		b.WriteString(`<p id="nav">`)
 		if st.UsersCanRegister {

@@ -160,6 +160,32 @@ type Panel struct {
 	checksumBaselines      map[string]string
 	blockHooks             map[string]BlockHookSpec
 	pluginTemplates        map[string]PluginBlockTemplateSpec
+
+	// V33 WebAuthn Passkeys, Pattern Categories, and 16-Shard Object Cache.
+	patternCategories    map[string]BlockPatternCategorySpec
+	v33ObjCacheOnce      sync.Once
+	v33ObjCache          *v33ShardedObjectCache
+	v33PasskeyReplayMu   sync.Mutex
+	v33PasskeyUsedNonces map[string]int64
+
+	// V36 Webmention Source Verifier & Custom Theme Style Variations.
+	v36WebmentionVerifier   WebmentionSourceVerifier
+	v36ThemeStyleVariations map[string]ThemeStyleVariationSpec
+
+	// V37 Custom Post Statuses (`/wp/v2/statuses`).
+	v37PostStatuses map[string]PostStatusSpec
+
+	// V38 Custom Image Sizes, Registered REST Meta Schemas & WP-Cron Lease Locks.
+	v38ImageSizes     map[string]ImageSizeSpec
+	v38RegisteredMeta map[string]RegisteredMetaSpec
+	v38CronMu         sync.Mutex
+	v38CronLeases     map[string]CronLeaseState
+
+	// V39 Block-Type Hooks (`hooked_block_types` filter + parsed operator hook cache) & REST Batch Policy.
+	v39HookedTypesFilter HookedBlockTypesFilter
+	v39HooksCacheMu      sync.Mutex
+	v39HooksCache        map[string]v39HooksCacheEntry
+	v39BatchPolicy       WPRESTBatchPolicy
 }
 
 // New constructs an explicit *Panel without starting background goroutines or opening sockets.
@@ -339,6 +365,13 @@ func (p *Panel) CMS() *CMSState             { return p.cms }
 
 // RegisterCustomBlock registers an extensible custom ContentBlock type (e.g., WASI-sandboxed widget).
 func (p *Panel) RegisterCustomBlock(spec CustomBlockSpec) error {
+	raw := strings.ToLower(strings.TrimSpace(spec.Type))
+	if spec.WPName == "" && strings.Contains(raw, "/") {
+		parts := strings.SplitN(raw, "/", 2)
+		if ns, sl := Slugify(parts[0]), Slugify(parts[1]); ns != "" && sl != "" {
+			spec.WPName = ns + "/" + sl
+		}
+	}
 	t := Slugify(spec.Type)
 	if t == "" || spec.Render == nil {
 		return errors.New("admin: custom block type and Render function are required")
@@ -1223,6 +1256,12 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 	blocks, blkErr := NormalizeAndValidateBlocksWithCustom(rawBlocks, customSpecs)
 	if blkErr != nil {
 		verr.Add("blocks", blkErr.Error())
+	} else if existingPtr != nil && actorID != "scheduled-updater" {
+		tplLockMode, enforceAdmins := p.ResolveEffectiveTemplateLock(tid, ct.Slug, existingPtr.Fields, in.Fields)
+		bypass := p.CanPrincipalBypassBlockLocks(pr, enforceAdmins)
+		if lockErr := ValidateBlockLockTransition(existingPtr.Blocks, blocks, tplLockMode, bypass); lockErr != nil {
+			return ContentItem{}, lockErr
+		}
 	}
 	var renderedHTML string
 	if blkErr == nil {
@@ -1267,6 +1306,19 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 		pageTpl = strOrEmpty(existingFields["layout_template"])
 	}
 	normalizedTermIDs := p.normalizeContentTermIDs(tid, ct.Slug, in.TermIDs, verr)
+	if effStatus == StatusPublished && actorID != "scheduled-updater" {
+		if chkCfg := p.GetPrePublishChecklistConfig(tid); chkCfg.EnforceOnPublish {
+			evalIn := in
+			evalIn.Blocks = blocks
+			evalIn.TermIDs = normalizedTermIDs
+			rep := p.EvaluatePrePublishChecklist(tid, ct.Slug, evalIn)
+			for _, chk := range rep.Checks {
+				if !chk.Passed {
+					verr.Add("prepublish_"+chk.Rule, chk.Label+": "+chk.Message)
+				}
+			}
+		}
+	}
 	matchedGroups := p.MatchFieldGroups(FieldGroupMatchContext{
 		TenantID:     tid,
 		PostType:     ct.Slug,
@@ -1459,6 +1511,7 @@ func (p *Panel) SaveContent(ctx context.Context, pr *Principal, contentType stri
 		if existing.Status == StatusPublished && existing.Slug != "" && existing.Slug != slug {
 			coercedFields = appendOldSlugToFields(coercedFields, existing.Slug, slug)
 		}
+		coercedFields = pruneLiveSlugFromOldSlugs(coercedFields, slug)
 	}
 
 	// Check slug uniqueness within (type, tenant)
@@ -1873,6 +1926,9 @@ func (p *Panel) PublishDueScheduled(ctx context.Context, pr *Principal, now time
 			return nil, err
 		}
 		_, _ = p.DispatchWebhooks(ctx, it.TenantID, "cms.published", map[string]any{"item": it, "scheduled": true})
+	}
+	if dueUpdates, uErr := p.ApplyDueScheduledContentUpdates(ctx, pr, now); uErr == nil && len(dueUpdates) > 0 {
+		published = append(published, dueUpdates...)
 	}
 	return published, nil
 }
@@ -2575,6 +2631,9 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !isAPI && p.serveWPRecoveryModeEntryHTTP(w, r, rel) {
 		return
 	}
+	if !isAPI && p.serveWPPasskeyLoginEndpointsHTTP(w, r, rel) {
+		return
+	}
 	if !isAPI && p.serveWPLoginAndLogoutHTTP(w, r, rel) {
 		return
 	}
@@ -2798,6 +2857,9 @@ func (p *Panel) serveAPI(w http.ResponseWriter, r *http.Request, pr *Principal, 
 		return
 	}
 	if p.serveV14API(w, r, pr, segs) {
+		return
+	}
+	if p.serveV33PasskeysAPI(w, r, pr, segs) {
 		return
 	}
 	if p.serveV15API(w, r, pr, segs) {
@@ -3657,8 +3719,28 @@ func (p *Panel) serveMediaAPI(w http.ResponseWriter, r *http.Request, pr *Princi
 			writeDomainError(w, err)
 			return
 		}
-		w.Header().Set("Content-Type", item.MIMEType)
-		if !strings.HasPrefix(item.MIMEType, "image/") {
+		outMIME := item.MIMEType
+		if strings.HasPrefix(strings.ToLower(item.MIMEType), "image/") {
+			reqW, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("w")))
+			reqH, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("h")))
+			reqCrop := r.URL.Query().Get("crop") == "1" || r.URL.Query().Get("crop") == "true"
+			if szName := Slugify(r.URL.Query().Get("size")); szName != "" && reqW == 0 && reqH == 0 {
+				for _, sp := range p.ListImageSizes(tid) {
+					if sp.Name == szName {
+						reqW, reqH, reqCrop = sp.Width, sp.Height, sp.Crop
+						break
+					}
+				}
+			}
+			if reqW > 0 || reqH > 0 {
+				if resized, rMIME, _, _, rErr := ResizeImageBytesStdlib(blob, item.MIMEType, reqW, reqH, reqCrop); rErr == nil && len(resized) > 0 {
+					blob = resized
+					outMIME = rMIME
+				}
+			}
+		}
+		w.Header().Set("Content-Type", outMIME)
+		if !strings.HasPrefix(outMIME, "image/") {
 			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", item.Filename))
 		}
 		w.WriteHeader(http.StatusOK)
@@ -3866,6 +3948,73 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 		return
 	}
 	if p.serveWPDataViewsScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V30 HTML Routes: Tools -> Regenerate Thumbnails (`/tools/regenerate-thumbnails`) & Revisions Studio (`/revisions-studio`)
+	if p.serveWPRegenerateThumbnailsScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	if p.serveWPRevisionsStudioScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V31 HTML Routes: Settings -> Speculative Loading (`/speculative-loading`) & Plugins -> Plugin Dependencies (`/plugin-dependencies`)
+	if p.serveWPSpeculativeLoadingScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	if p.serveWPPluginDependencyGraphScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V32 HTML Routes: Tools -> Redirects & 404 Monitor (`/redirects`) & Settings -> Password & Token Security (`/password-security`)
+	if p.serveWPRedirectsAnd404MonitorScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	if p.serveWPPasswordSecurityScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V33 HTML Routes: Appearance -> Pattern Directory (`/pattern-directory`) & Tools -> Object Cache & Transients (`/object-cache`)
+	if p.serveWPPatternDirectoryScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	if p.serveWPObjectCacheScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V34 HTML Routes: Tools -> Site Health Async & Headers (`/site-health-diagnostics`) & Dashboard -> My Sites (`/my-sites`)
+	if p.serveWPSiteHealthDiagnosticsScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	if p.serveWPMySitesScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V35 HTML Routes: Appearance -> Block Registry (`/block-registry`) & Comments -> Spam Shield (`/comment-spam-shield`)
+	if p.serveWPBlockRegistryScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	if p.serveWPCommentSpamShieldScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V36 HTML Routes: Comments -> Mentions & XML-RPC (`/discussion-mentions`) & Appearance -> Starter Content (`/starter-content`)
+	if p.serveWPDiscussionMentionsScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	if p.serveWPStarterContentScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V37 HTML Routes: Appearance -> Pattern Overrides (`/pattern-overrides`) & Network -> Domains & Quotas (`/network-domains`)
+	if p.serveWPPatternOverridesScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	if p.serveWPNetworkDomainsScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V38 HTML Route: Custom Fields -> Post Meta Registry (`/post-meta-registry`)
+	if p.serveWPPostMetaRegistryScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V39 HTML Routes: Appearance -> Block Hooks (`/block-hooks`) & Network -> Search & Replace (`/network-search-replace`)
+	if p.serveWPBlockHooksScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	if p.serveWPNetworkSearchReplaceScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
 		return
 	}
 

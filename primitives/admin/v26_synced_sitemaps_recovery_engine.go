@@ -64,17 +64,47 @@ func (p *Panel) registerV26SyncedBlockSpec() {
 	_ = p.RegisterCustomBlock(CustomBlockSpec{
 		Type:        "synced_block",
 		Label:       "Synced Reusable Block (wp_block)",
-		Description: "Embeds a live-updating reusable wp_block by ID or slug.",
+		Description: "Embeds a live-updating reusable wp_block by ID or slug, with optional core/pattern-overrides.",
 		Render: func(_ context.Context, blk ContentBlock) (string, error) {
 			ref := ""
+			var ovTok string
 			if blk.Attrs != nil {
 				ref = firstNonEmpty(strings.TrimSpace(blk.Attrs["ref"]), strings.TrimSpace(blk.Attrs["slug"]), strings.TrimSpace(blk.Attrs["id"]))
+				if rawOv := strings.TrimSpace(firstNonEmpty(blk.Attrs["overrides_json"], blk.Attrs["overrides"], blk.Attrs["content"])); rawOv != "" {
+					if parsed := DecodePatternOverridesToken(rawOv); len(parsed) > 0 {
+						ovTok = EncodePatternOverridesToken(parsed)
+					}
+				} else {
+					collected := make(map[string]map[string]string)
+					for k, v := range blk.Attrs {
+						if strings.HasPrefix(k, "override:") || strings.HasPrefix(k, "override_") {
+							rest := strings.TrimPrefix(strings.TrimPrefix(k, "override:"), "override_")
+							slot, attr := rest, "text"
+							if dot := strings.IndexByte(rest, '.'); dot > 0 {
+								slot, attr = rest[:dot], rest[dot+1:]
+							}
+							slot = Slugify(slot)
+							if slot != "" {
+								if collected[slot] == nil {
+									collected[slot] = make(map[string]string)
+								}
+								collected[slot][strings.ToLower(strings.TrimSpace(attr))] = v
+							}
+						}
+					}
+					if len(collected) > 0 {
+						ovTok = EncodePatternOverridesToken(collected)
+					}
+				}
 			}
 			if ref == "" {
 				ref = strings.TrimSpace(blk.Text)
 			}
 			if ref == "" {
 				return "", nil
+			}
+			if ovTok != "" {
+				return fmt.Sprintf(`[wp_block id="%s" overrides="%s"]`, html.EscapeString(ref), html.EscapeString(ovTok)), nil
 			}
 			return fmt.Sprintf(`[wp_block id="%s"]`, html.EscapeString(ref)), nil
 		},
@@ -341,7 +371,7 @@ func (p *Panel) ImportSyncedBlockPortableJSON(ctx context.Context, pr *Principal
 
 var (
 	wpBlockShortcodeRe = regexp.MustCompile(`(?is)\[(?:wp_block|reusable_block)([^\]]*)/?\]`)
-	wpBlockCommentRe   = regexp.MustCompile(`(?is)<!--\s*wp:block\s+\{\s*"ref"\s*:\s*"?([a-zA-Z0-9_-]+)"?\s*\}\s*/-->`)
+	wpBlockCommentRe   = regexp.MustCompile(`(?is)(?:<!--|&lt;!--)\s*wp:block\s+(.+?)\s*/(?:-->|--&gt;)`)
 )
 
 // CountSyncedBlockUsages counts how many non-trashed ContentItems reference each SyncedBlock (keyed by SyncedBlock.ID).
@@ -381,7 +411,7 @@ func (p *Panel) expandSyncedBlocksBounded(ctx context.Context, tenantID, siteURL
 	}
 	normalized := normalizeEscapedShortcodeBrackets(rawHTML)
 
-	renderRef := func(ref string) string {
+	renderRef := func(ref string, overrides map[string]map[string]string) string {
 		cleanRef := strings.TrimSpace(ref)
 		if cleanRef == "" {
 			return ""
@@ -396,7 +426,12 @@ func (p *Panel) expandSyncedBlocksBounded(ctx context.Context, tenantID, siteURL
 		}
 		nextVisited[sb.ID] = true
 
-		inner := RenderBlocksHTML(sb.Blocks)
+		effectiveBlocks := ApplyPatternOverridesToBlocks(sb, overrides)
+		// V39: block-type hooks (`blockHooks`) apply inside synced patterns (`core/block` container).
+		if hooked, ok := p.ApplyBlockTypeHooks(BlockHookContext{TenantID: tenantID, Kind: "pattern", TargetKey: "pattern:" + sb.Slug, Container: "core/block"}, effectiveBlocks); ok {
+			effectiveBlocks = hooked
+		}
+		inner := RenderBlocksHTML(effectiveBlocks)
 		inner = p.ExpandCoreShortcodesHTML(ctx, tenantID, inner)
 		inner = p.ExpandEmbedShortcodesHTML(ctx, tenantID, siteURL, inner)
 		inner = p.expandSyncedBlocksBounded(ctx, tenantID, siteURL, inner, depth+1, nextVisited)
@@ -409,7 +444,22 @@ func (p *Panel) expandSyncedBlocksBounded(ctx context.Context, tenantID, siteURL
 		if len(sub) < 2 {
 			return ""
 		}
-		return renderRef(sub[1])
+		var payload map[string]any
+		if json.Unmarshal([]byte(html.UnescapeString(sub[1])), &payload) != nil {
+			return ""
+		}
+		ref := strings.TrimSpace(fmt.Sprint(payload["ref"]))
+		var overrides map[string]map[string]string
+		if rawContent, hasC := payload["content"]; hasC && rawContent != nil {
+			if bJSON, err := json.Marshal(rawContent); err == nil {
+				overrides = DecodePatternOverridesToken(string(bJSON))
+			}
+		} else if rawOv, hasO := payload["overrides"]; hasO && rawOv != nil {
+			if bJSON, err := json.Marshal(rawOv); err == nil {
+				overrides = DecodePatternOverridesToken(string(bJSON))
+			}
+		}
+		return renderRef(ref, overrides)
 	})
 	out = wpBlockShortcodeRe.ReplaceAllStringFunc(out, func(full string) string {
 		sub := wpBlockShortcodeRe.FindStringSubmatch(full)
@@ -418,7 +468,8 @@ func (p *Panel) expandSyncedBlocksBounded(ctx context.Context, tenantID, siteURL
 		}
 		attrs := parseShortcodeAttrs(sub[1])
 		ref := firstNonEmpty(attrs["id"], attrs["ref"], attrs["slug"])
-		return renderRef(ref)
+		overrides := DecodePatternOverridesToken(attrs["overrides"])
+		return renderRef(ref, overrides)
 	})
 	return shortcodeUnautopRe.ReplaceAllString(out, "$1")
 }

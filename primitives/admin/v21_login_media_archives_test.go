@@ -58,7 +58,7 @@ func TestV21NativeLoginMediaMultiUploadDateArchivesPostNavAndRSSParity(t *testin
 	authPanel.ServeHTTP(loginPageRec, httptest.NewRequest(http.MethodGet, "/admin/login", nil))
 	for _, needle := range []string{
 		`id="loginform"`,
-		`autocomplete="username"`,
+		`autocomplete="username webauthn"`,
 		`autocomplete="current-password"`,
 		`data-rg-toggle-pw="user_pass"`,
 		`id="rememberme"`,
@@ -261,12 +261,12 @@ func TestV21NativeLoginMediaMultiUploadDateArchivesPostNavAndRSSParity(t *testin
 	stickyTrue := true
 
 	post1, err := panel.SaveContent(ctx, bootAdmin, "post", "", admin.ContentInput{
-		Title:       "Genesis Kernel Notes",
-		Slug:        "genesis-kernel-notes",
-		Status:      admin.StatusPublished,
-		PublishAt:   &t2025,
-		Excerpt:     "Short summary one.",
-		Blocks:      []admin.ContentBlock{{Type: "paragraph", Text: "Full body paragraph of post one."}},
+		Title:     "Genesis Kernel Notes",
+		Slug:      "genesis-kernel-notes",
+		Status:    admin.StatusPublished,
+		PublishAt: &t2025,
+		Excerpt:   "Short summary one.",
+		Blocks:    []admin.ContentBlock{{Type: "paragraph", Text: "Full body paragraph of post one."}},
 	})
 	if err != nil {
 		t.Fatalf("SaveContent post1: %v", err)

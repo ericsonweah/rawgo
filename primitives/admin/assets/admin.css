@@ -10897,6 +10897,840 @@ input[type="checkbox"][switch][role="switch"]:checked::before {
     inset-block-start: 0;
   }
 }
+
+/* V30: Native Styled `<progress>` (`progress`), Accessible Switch (`switch`),
+   Error Bridge (`accessible-error-announcement`), and High-Contrast Word Diffs (`color`) */
+.rg-v30-progress-block {
+  display: grid;
+  gap: 0.45rem;
+  margin-block: 0.75rem 1rem;
+}
+progress.rg-v30-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  container-type: inline-size;
+  inline-size: 100%;
+  block-size: 0.85rem;
+  --progress-bar-radius: 1e5px;
+  --progress-bar-track: #e2e8f0;
+  --progress-bar-fill: var(--wp-accent, #2271b1);
+  --progress-bar-indeterminate-size: 30%;
+  --progress-bar-indeterminate-animation-duration: 1.5s;
+  border-radius: var(--progress-bar-radius);
+  background: var(--progress-bar-track);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12);
+}
+@media (prefers-reduced-motion: reduce) {
+  progress.rg-v30-progress {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+}
+progress.rg-v30-progress:indeterminate {
+  --progress-bar-animation: var(
+    --progress-bar-indeterminate-animation,
+    rg-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear
+  );
+}
+progress.rg-v30-progress:dir(rtl) {
+  --progress-bar-indeterminate-animation: rg-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+}
+progress.rg-v30-progress::-webkit-progress-bar {
+  background: transparent;
+}
+progress.rg-v30-progress::-webkit-progress-value {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+progress.rg-v30-progress::-moz-progress-bar {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+@keyframes rg-progress-indeterminate {
+  from, to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from { translate: -100%; }
+  to { translate: 100cqi; }
+}
+
+/* Native HTML `switch` controls (`switch`) */
+.rg-v30-switch-stack {
+  display: grid;
+  gap: 0.65rem;
+  margin-block: 0.5rem 1rem;
+}
+.rg-v30-switch-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  cursor: pointer;
+}
+input[type="checkbox"][switch] {
+  accent-color: var(--wp-accent, #2271b1);
+  margin: 0;
+  cursor: pointer;
+  min-inline-size: 1.25rem;
+  min-block-size: 1.25rem;
+}
+input[type="checkbox"][switch]:focus-visible {
+  outline: 3px solid var(--wp-accent, #2271b1);
+  outline-offset: 4px;
+}
+
+/* Synchronized `:user-invalid` field error messages (`validate-input-after-interaction` & `forms`) */
+.rg-v32-hint {
+  display: block;
+  color: var(--wp-muted, #50575e);
+  font-size: 0.85rem;
+  margin-block-end: 0.25rem;
+}
+.rg-v32-field input:is(:user-invalid, .user-invalid-fallback) {
+  border-color: var(--wp-danger, #d63638);
+  background-color: color-mix(in srgb, var(--wp-danger, #d63638) 8%, var(--wp-surface, #ffffff));
+}
+.rg-v32-field input:user-valid {
+  border-color: var(--wp-success, #008a20);
+}
+.rg-field-error-msg {
+  display: none;
+  color: var(--wp-danger, #d63638);
+  font-size: 0.85rem;
+  margin-block-start: 0.25rem;
+}
+:is(:user-invalid, .user-invalid-fallback) ~ .rg-field-error-msg {
+  display: block;
+}
+.rg-v32-radio-fieldset {
+  border: 1px solid var(--wp-border, #c3c4c7);
+  border-radius: 4px;
+  padding: 0.65rem 0.9rem;
+  margin-block: 0.5rem 0.9rem;
+}
+.rg-v32-radio-fieldset legend {
+  font-weight: 600;
+  padding-inline: 0.35rem;
+}
+.rg-v32-radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+}
+.rg-v32-radio-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.rg-dv-table-wrapper {
+  container-type: inline-size;
+}
+/* V34 `copy-button` minimum target sizing & `accordion` `::details-content` containment */
+.rg-copy-btn {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+}
+.rg-v34-accordion > details::details-content {
+  contain: layout;
+}
+@container (width < 560px) {
+  .rg-v32-stack-table,
+  .rg-v32-stack-table thead,
+  .rg-v32-stack-table tbody,
+  .rg-v32-stack-table tr,
+  .rg-v32-stack-table th,
+  .rg-v32-stack-table td {
+    display: block;
+  }
+  .rg-v32-stack-table thead {
+    display: none;
+  }
+  .rg-v32-stack-table tr {
+    margin-block-end: 1rem;
+    border: 1px solid var(--wp-border, #c3c4c7);
+  }
+}
+
+/* Word-level diff tokens with non-color shape cues + Forced Colors Mode (`color`) */
+.rg-diff-summary-bar {
+  margin-block: 0.75rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--wp-border, #c3c4c7);
+  background: var(--wp-surface-alt, #f6f7f7);
+}
+.rg-diff-document {
+  white-space: pre-wrap;
+  line-height: 1.75;
+  padding: 1rem;
+  border: 1px solid var(--wp-border, #c3c4c7);
+  background: var(--wp-surface, #ffffff);
+}
+.rg-diff-ins {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  background: #dcfce7;
+  color: #14532d;
+  border-bottom: 2px solid #166534;
+  padding-inline: 0.15em;
+}
+.rg-diff-del {
+  text-decoration: line-through;
+  background: #fee2e2;
+  color: #7f1d1d;
+  border-bottom: 1px dashed #991b1b;
+  padding-inline: 0.15em;
+}
+.rg-diff-marker {
+  font-weight: 700;
+  margin-inline-end: 0.1em;
+}
+@media (forced-colors: active) {
+  .rg-diff-ins {
+    background: Highlight;
+    color: HighlightText;
+    border: 2px solid CanvasText;
+  }
+  .rg-diff-del {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px dashed GrayText;
+  }
+}
+
+/* V35 Block Registry & Comment Spam Shield (`progress`, `slider`) */
+.rg-v35-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 0.75rem;
+  margin-block-end: 0.75rem;
+}
+.rg-v35-kpi-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--wp-border, #c3c4c7);
+  border-radius: 4px;
+  background: var(--wp-surface-alt, #f6f7f7);
+}
+.rg-v35-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block-end: 0.9rem;
+}
+.rg-v35-probe-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.75rem;
+  margin-block-end: 0.75rem;
+}
+.rg-v35-probe-grid label {
+  display: block;
+  font-weight: 600;
+  margin-block-end: 0.25rem;
+}
+.rg-v35-probe-result {
+  padding: 0.85rem 1rem;
+  margin-block-end: 1rem;
+  border: 1px solid var(--wp-border, #c3c4c7);
+  border-radius: 4px;
+  background: var(--wp-surface-alt, #f6f7f7);
+}
+.rg-v35-risk-meter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+progress.wp-v35-risk-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  inline-size: min(260px, 100%);
+  block-size: 0.75rem;
+  --progress-bar-radius: 1e5px;
+  --progress-bar-track: #e2e8f0;
+  --progress-bar-fill: #008a20;
+  border-radius: var(--progress-bar-radius);
+  background: var(--progress-bar-track);
+}
+progress.wp-v35-risk-progress.is-medium {
+  --progress-bar-fill: #b45309;
+}
+progress.wp-v35-risk-progress.is-high {
+  --progress-bar-fill: #d63638;
+}
+progress.wp-v35-risk-progress::-webkit-progress-bar {
+  background: transparent;
+}
+progress.wp-v35-risk-progress::-webkit-progress-value {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s;
+}
+progress.wp-v35-risk-progress::-moz-progress-bar {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s;
+}
+.rg-v35-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  max-inline-size: 420px;
+}
+input[type="range"][data-v35-slider] {
+  flex: 1 1 auto;
+  accent-color: var(--wp-admin-theme-color, #2271b1);
+  cursor: pointer;
+}
+input[type="range"][data-v35-slider]:focus-visible {
+  outline: 2px solid var(--wp-admin-theme-color, #2271b1);
+  outline-offset: 4px;
+}
+.rg-v35-slider-output {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  min-inline-size: 4.5rem;
+}
+.rg-v35-schema-disclosure pre.code {
+  margin-block-start: 0.5rem;
+  max-block-size: 220px;
+  overflow: auto;
+}
+
+/* V36 Gate Cards (`child-state-based-styling` + `@supports not selector(:has(*))` fallback) & Choice/Content Cards (`card`) */
+.rg-v36-gate-grid,
+.rg-v36-choice-grid,
+.rg-v36-changeset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.85rem;
+  margin-block-end: 0.85rem;
+}
+.rg-v36-gate-card {
+  --gate-bg: var(--wp-surface, #ffffff);
+  --gate-border: var(--wp-border, #c3c4c7);
+  background-color: var(--gate-bg);
+  border: 1px solid var(--gate-border);
+  border-radius: 4px;
+  padding: 0.75rem 0.9rem;
+  transition: background-color 0.2s, border-color 0.2s;
+}
+.rg-v36-gate-card:has(.rg-v36-gate-toggle:checked) {
+  --gate-bg: color-mix(in srgb, var(--wp-admin-theme-color, #2271b1) 8%, var(--wp-surface, #ffffff));
+  --gate-border: var(--wp-admin-theme-color, #2271b1);
+}
+@supports not selector(:has(*)) {
+  .rg-v36-gate-card.is-active {
+    --gate-bg: #eef5fb;
+    --gate-border: #2271b1;
+  }
+}
+.rg-v36-gate-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+.rg-v36-gate-toggle {
+  accent-color: var(--wp-admin-theme-color, #2271b1);
+}
+.rg-v36-choice-fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.rg-v36-choice-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.85rem 1rem;
+  border: 2px solid transparent;
+  outline: 1px solid var(--wp-border, #c3c4c7);
+  border-radius: 4px;
+  background: var(--wp-surface, #ffffff);
+  cursor: pointer;
+}
+.rg-v36-choice-card:has(> :checked) {
+  border-color: var(--wp-admin-theme-color, #2271b1);
+  outline-color: transparent;
+}
+@supports not selector(:has(*)) {
+  .rg-v36-choice-card.is-selected {
+    border-color: #2271b1;
+    outline-color: transparent;
+  }
+}
+.rg-v36-changeset-card {
+  container-type: inline-size;
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--wp-border, #c3c4c7);
+  border-radius: 4px;
+  background: var(--wp-surface, #ffffff);
+}
+.rg-v36-changeset-card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.rg-v36-changeset-card > header h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.rg-v36-changeset-card > footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.rg-inline-form {
+  display: inline;
+}
+
+/* ============================================================================
+ * V37: Responsive Multisite Table (`responsive-table`), Non-Exclusive Details
+ * Accordion (`accordion`), & Deferred Field Validation (`validate-input-after-interaction`)
+ * ============================================================================ */
+.rg-v37-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 0.9rem;
+  margin-block-end: 0.75rem;
+}
+.rg-v37-field {
+  display: flex;
+  flex-direction: column;
+}
+.rg-v37-field > label {
+  font-weight: 600;
+  margin-block-end: 0.15rem;
+}
+.rg-v37-field-hint {
+  display: block;
+  color: #50575e;
+  font-size: 0.8125rem;
+  margin-block-end: 0.3rem;
+}
+.rg-v37-error-msg {
+  display: none;
+  color: #b32d2e;
+  font-size: 0.8125rem;
+  margin-block-start: 0.25rem;
+}
+.rg-v37-form :is(:user-invalid, .user-invalid-fallback) {
+  border-color: #d63638;
+  background-color: #fcf0f1;
+}
+.rg-v37-form :is(:user-invalid, .user-invalid-fallback) + .rg-v37-error-msg {
+  display: block;
+}
+.rg-v37-form :is(:user-valid, .user-valid-fallback) {
+  border-color: #007017;
+}
+
+/* `accordion` guide: adjacent <details>, marker before label, ::details-content intrinsic slide */
+.rg-v37-accordion details {
+  border-block-end: 1px solid var(--wp-border, #c3c4c7);
+  padding-block: 0.45rem;
+}
+.rg-v37-accordion details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5ch;
+  font-weight: 600;
+  cursor: pointer;
+  padding-block: 0.25rem;
+}
+.rg-v37-accordion details > summary::-webkit-details-marker {
+  display: none;
+}
+.rg-v37-accordion details > summary::before {
+  content: "";
+  inline-size: 0.65em;
+  block-size: 0.65em;
+  flex-shrink: 0;
+  border-inline-end: 2px solid currentColor;
+  border-block-end: 2px solid currentColor;
+  rotate: -45deg;
+}
+.rg-v37-accordion details > summary:dir(rtl)::before {
+  rotate: 135deg;
+}
+.rg-v37-accordion details[open] > summary::before {
+  rotate: 45deg;
+}
+.rg-v37-accordion details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.rg-v37-accordion details:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rg-v37-accordion details > summary::before {
+    transition: rotate 0.2s;
+  }
+  .rg-v37-accordion details::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.25s;
+    transition-timing-function: ease-in-out;
+    transition-behavior: allow-discrete;
+  }
+}
+.rg-v37-details-panel {
+  padding-block: 0.5rem 0.25rem;
+  padding-inline-start: 1.25rem;
+}
+
+/* `responsive-table` guide: container-type inline-size, sticky column + row headers, @container stacked layout */
+.rg-v37-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(500px, 80vh);
+  container-type: inline-size;
+  border: 1px solid var(--wp-border, #c3c4c7);
+  border-radius: 4px;
+}
+.rg-v37-table {
+  inline-size: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  --label-2: "Primary Domain & Path";
+  --label-3: "Domain Aliases";
+  --label-4: "Storage Quota";
+  --label-5: "Allowed Themes / Plugins";
+}
+.rg-v37-table caption {
+  text-align: start;
+  padding: 0.55rem 0.75rem;
+  font-weight: 600;
+  color: #3c434a;
+  background: #f6f7f7;
+  border-block-end: 1px solid #dcdcde;
+}
+.rg-v37-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+.rg-v37-table th,
+.rg-v37-table td {
+  padding: 0.6rem 0.75rem;
+  text-align: start;
+  border-block-end: 1px solid #f0f0f1;
+  background: var(--wp-surface, #ffffff);
+  vertical-align: top;
+}
+.rg-v37-table thead th {
+  background: #f6f7f7;
+  font-weight: 600;
+  border-block-end: 1px solid #c3c4c7;
+}
+.rg-v37-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  background: var(--wp-surface, #ffffff);
+  font-weight: 600;
+}
+@container (width < 600px) {
+  .rg-v37-table,
+  .rg-v37-table thead,
+  .rg-v37-table tbody,
+  .rg-v37-table tr,
+  .rg-v37-table th,
+  .rg-v37-table td {
+    display: block;
+  }
+  .rg-v37-table thead {
+    display: none;
+  }
+  .rg-v37-table tr {
+    margin-block-end: 1rem;
+    border: 1px solid #c3c4c7;
+  }
+  .rg-v37-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: #f6f7f7;
+  }
+  .rg-v37-table td:nth-child(2)::before {
+    content: var(--label-2) ": ";
+    font-weight: 600;
+  }
+  .rg-v37-table td:nth-child(3)::before {
+    content: var(--label-3) ": ";
+    font-weight: 600;
+  }
+  .rg-v37-table td:nth-child(4)::before {
+    content: var(--label-4) ": ";
+    font-weight: 600;
+  }
+  .rg-v37-table td:nth-child(5)::before {
+    content: var(--label-5) ": ";
+    font-weight: 600;
+  }
+}
+
+/* ============================================================================
+ * V38: Post Meta Registry `<search>`, Accessible Code Region & Single-Line
+ * Overflow Reveal (`single-line-overflow` + `html`)
+ * ============================================================================ */
+.rg-v38-search-bar {
+  display: block;
+  margin-block: 0.75rem 1rem;
+  padding: 0.65rem 0.85rem;
+  background: var(--wp-surface, #ffffff);
+  border: 1px solid var(--wp-border, #c3c4c7);
+  border-radius: 4px;
+}
+.rg-v38-filter-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.rg-v38-fixed-table {
+  inline-size: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.rg-v38-fixed-table th,
+.rg-v38-fixed-table td {
+  padding: 0.6rem 0.75rem;
+  text-align: start;
+  border-block-end: 1px solid #f0f0f1;
+}
+.rg-v38-fixed-table caption {
+  text-align: start;
+  padding: 0.55rem 0.75rem;
+  font-weight: 600;
+  background: #f6f7f7;
+  border-block-end: 1px solid #dcdcde;
+}
+.rg-v38-trunc-label {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  outline-offset: -2px;
+  animation: rg-v38-truncated linear both;
+  animation-timeline: scroll(self inline);
+}
+.rg-v38-trunc-label.truncated {
+  --rg-v38-truncated: 1;
+}
+.rg-v38-trunc-label.truncated > span {
+  text-decoration: underline dotted;
+}
+@container style(--rg-v38-truncated: 1) {
+  .rg-v38-trunc-label > span {
+    text-decoration: underline dotted;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rg-v38-trunc-label:is(:hover, :focus-visible) {
+    text-overflow: clip;
+  }
+  .rg-v38-trunc-label.truncated:is(:hover, :focus-visible) > span {
+    display: inline-block;
+    margin-inline-start: 100%;
+    translate: calc(1px - 100%);
+    transition: margin-inline-start 1.8s ease-in, translate 1.8s ease-in;
+  }
+  .rg-v38-trunc-label.truncated:is(:hover, :focus-visible):dir(rtl) > span {
+    translate: calc(100% - 1px);
+  }
+  @container style(--rg-v38-truncated: 1) {
+    .rg-v38-trunc-label:is(:hover, :focus-visible) > span {
+      display: inline-block;
+      margin-inline-start: 100%;
+      translate: calc(1px - 100%);
+      transition: margin-inline-start 1.8s ease-in, translate 1.8s ease-in;
+    }
+    .rg-v38-trunc-label:is(:hover, :focus-visible):dir(rtl) > span {
+      translate: calc(100% - 1px);
+    }
+  }
+}
+.rg-v38-code-figure {
+  margin: 0.85rem 0 0;
+}
+.rg-v38-code-figure > figcaption {
+  font-weight: 600;
+  font-size: 0.85rem;
+  margin-block-end: 0.35rem;
+}
+.rg-v38-code-pre {
+  max-inline-size: 100%;
+  overflow: auto;
+  padding: 0.75rem;
+  margin: 0;
+  background: #1e293b;
+  color: #f8fafc;
+  border-radius: 4px;
+  font-size: 0.8125rem;
+}
+
+/* ============================================================================
+ * V39: Block Hooks accordion, Network Search & Replace previews
+ * (`highlight-text-ranges`), and destructive confirmation dialog (`dialog`)
+ * ============================================================================ */
+.rg-v39-accordion {
+  margin-block: 1rem;
+  padding: 0.75rem 1rem;
+  background: var(--wp-surface, #ffffff);
+  border: 1px solid var(--wp-border, #c3c4c7);
+}
+.rg-v39-accordion > h2 {
+  margin-block: 0 0.5rem;
+  font-size: 1.1em;
+}
+.rg-v39-accordion > details {
+  border-block-start: 1px solid #f0f0f1;
+}
+.rg-v39-accordion > details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5ch;
+  padding-block: 0.6rem;
+  cursor: pointer;
+}
+.rg-v39-accordion > details > summary::-webkit-details-marker {
+  display: none;
+}
+.rg-v39-accordion > details > summary::before {
+  content: "\25BE";
+  display: inline-block;
+  inline-size: 1em;
+  rotate: -90deg;
+}
+.rg-v39-accordion > details > summary:dir(rtl)::before {
+  rotate: 90deg;
+}
+.rg-v39-accordion > details[open] > summary::before {
+  rotate: 0deg;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rg-v39-accordion > details > summary::before {
+    transition: rotate 0.2s;
+  }
+}
+.rg-v39-detail-body {
+  padding-block-end: 0.75rem;
+  overflow-x: auto;
+}
+.rg-v39-inline-form {
+  display: inline;
+}
+.rg-v39-contexts {
+  margin-block: 0.75rem;
+  border: 0;
+  padding: 0;
+}
+.rg-v39-contexts > legend {
+  font-weight: 600;
+  margin-block-end: 0.35rem;
+}
+.rg-v39-contexts label {
+  margin-inline-end: 0.85rem;
+  white-space: nowrap;
+}
+.rg-v39-sr-preview {
+  margin-inline-start: 1.25rem;
+}
+.rg-v39-sr-preview > li {
+  margin-block-end: 0.85rem;
+  padding-block-end: 0.6rem;
+  border-block-end: 1px solid #f0f0f1;
+}
+.rg-v39-sr-meta {
+  margin: 0 0 0.25rem;
+  color: var(--wp-muted, #646970);
+  font-size: 0.85em;
+}
+.rg-v39-sr-line {
+  margin: 0.15rem 0;
+  font-family: var(--wp-mono, Consolas, Monaco, monospace);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.rg-v39-sr-label {
+  display: inline-block;
+  min-inline-size: 3.75rem;
+  font-family: var(--wp-font, sans-serif);
+  font-weight: 600;
+}
+/* Custom Highlight API: not color-only (line-through / underline) and >= 4.5:1 text contrast. */
+::highlight(rg-v39-sr-before) {
+  background-color: #fcf0f1;
+  color: #8a2424;
+  text-decoration: line-through;
+}
+::highlight(rg-v39-sr-after) {
+  background-color: #edfaef;
+  color: #00450c;
+  text-decoration: underline;
+}
+.rg-v39-sr-mark-before {
+  background-color: #fcf0f1;
+  color: #8a2424;
+  text-decoration: line-through;
+}
+.rg-v39-sr-mark-after {
+  background-color: #edfaef;
+  color: #00450c;
+  text-decoration: underline;
+}
+.rg-v39-confirm-dialog:modal {
+  overscroll-behavior: contain;
+}
+.rg-v39-confirm-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.rg-v39-confirm-dialog h1 {
+  font-size: 1.3em;
+  margin-block: 0 0.75rem;
+}
+.rg-v39-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-block-start: 1rem;
+}
+.rg-v39-danger.button-primary {
+  background: var(--wp-delete, #b32d2e);
+  border-color: var(--wp-delete, #b32d2e);
+}
+}
+
+@property --rg-v38-truncated {
+  syntax: "<integer>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@keyframes rg-v38-truncated {
+  from, to {
+    --rg-v38-truncated: 1;
+  }
 }
 
 

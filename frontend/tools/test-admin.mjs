@@ -1338,6 +1338,16 @@ if (fs.existsSync(embeddedAdminJSPath)) {
     'primitives/admin/v27_fonts_bindings_moderation_ui.go',
     'primitives/admin/v28_interactivity_navigation_cli_ui.go',
     'primitives/admin/v29_styles_updates_dataviews_ui.go',
+    'primitives/admin/v30_overrides_exif_revisions_ui.go',
+    'primitives/admin/v31_speculation_plugindeps_restbatch_ui.go',
+    'primitives/admin/v32_auth_redirects_menusrest_ui.go',
+    'primitives/admin/v33_passkeys_patterns_objcache_ui.go',
+    'primitives/admin/v34_sitehealth_restrevs_multisite_ui.go',
+    'primitives/admin/v35_blocktypes_spam_wxr_ui.go',
+    'primitives/admin/v36_restcrud_mentions_starter_ui.go',
+    'primitives/admin/v37_resttypes_blocklock_multisite_ui.go',
+    'primitives/admin/v38_mediasizes_metaschema_cronlock_ui.go',
+    'primitives/admin/v39_blockhooks_restbatch_netsearch_ui.go',
   ]) {
     const fullGoPath = path.join(repoRoot, goFile);
     if (fs.existsSync(fullGoPath)) {

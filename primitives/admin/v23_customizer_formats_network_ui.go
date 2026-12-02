@@ -802,6 +802,14 @@ func (p *Panel) serveV23HTMLRoutes(w http.ResponseWriter, r *http.Request, pr *P
 					http.Redirect(w, r, p.prefix+"/network/site-info?id="+url.QueryEscape(site.Slug)+"&tab=users&flash="+url.QueryEscape("User assigned to site."), http.StatusSeeOther)
 					return true
 				}
+				if r.FormValue("_intent") == "remove_user" {
+					if err := p.RemoveUserFromNetworkSite(ctx, pr, r.FormValue("user_id"), site.Slug); err != nil {
+						http.Redirect(w, r, p.prefix+"/network/site-info?id="+url.QueryEscape(site.Slug)+"&tab=users&err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+						return true
+					}
+					http.Redirect(w, r, p.prefix+"/network/site-info?id="+url.QueryEscape(site.Slug)+"&tab=users&flash="+url.QueryEscape("User removed from site."), http.StatusSeeOther)
+					return true
+				}
 				qMB, _ := strconv.Atoi(r.FormValue("storage_quota_mb"))
 				_, err := p.UpdateNetworkSite(ctx, pr, site.Slug, func(s *NetworkSite) {
 					if t := strings.TrimSpace(r.FormValue("title")); t != "" {

@@ -420,16 +420,17 @@ type PortableExportFilter struct {
 
 // PortableSiteBundle is RawGo Admin's lossless, schema-versioned JSON export/import archive.
 type PortableSiteBundle struct {
-	FormatVersion string            `json:"format_version"`
-	AdminVersion  string            `json:"admin_version"`
-	SiteTitle     string            `json:"site_title"`
-	SiteURL       string            `json:"site_url"`
-	ExportedAt    time.Time         `json:"exported_at"`
-	Terms         []Term            `json:"terms,omitempty"`
-	Content       []ContentItem     `json:"content,omitempty"`
-	Comments      []Comment         `json:"comments,omitempty"`
-	Menus         []NavigationMenu  `json:"menus,omitempty"`
-	Settings      map[string]Record `json:"settings,omitempty"`
+	FormatVersion string               `json:"format_version"`
+	AdminVersion  string               `json:"admin_version"`
+	SiteTitle     string               `json:"site_title"`
+	SiteURL       string               `json:"site_url"`
+	ExportedAt    time.Time            `json:"exported_at"`
+	Terms         []Term               `json:"terms,omitempty"`
+	Content       []ContentItem        `json:"content,omitempty"`
+	Comments      []Comment            `json:"comments,omitempty"`
+	Menus         []NavigationMenu     `json:"menus,omitempty"`
+	Media         []PortableMediaEntry `json:"media,omitempty"`
+	Settings      map[string]Record    `json:"settings,omitempty"`
 }
 
 // ImportOptions configures DryRun validation, conflict handling, and author mapping during JSON or WXR import.
@@ -448,6 +449,7 @@ type ImportReport struct {
 	ContentImported  int      `json:"content_imported"`
 	ContentSkipped   int      `json:"content_skipped"`
 	TermsImported    int      `json:"terms_imported"`
+	MediaImported    int      `json:"media_imported,omitempty"`
 	CommentsImported int      `json:"comments_imported"`
 	MenusImported    int      `json:"menus_imported"`
 	AuthorsImported  int      `json:"authors_imported"`
@@ -550,6 +552,7 @@ func (p *Panel) ExportPortableJSON(ctx context.Context, pr *Principal, flt Porta
 		Content:       items,
 		Comments:      comments,
 		Menus:         p.listMenus(tid),
+		Media:         p.exportTenantMediaForPortable(ctx, tid),
 		Settings:      p.getSettingsValues(tid),
 	}
 	raw, err := json.MarshalIndent(bundle, "", "  ")
@@ -647,6 +650,9 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 		}
 	}
 
+	mediaImported, mediaIDMap, mediaURLMap := p.importPortableMediaEntries(ctx, tid, defAuthor, bundle.Media, opts.DryRun)
+	rep.MediaImported = mediaImported
+
 	var stagedItems []ContentItem
 	contentIDMap := make(map[string]string)
 	p.cms.mu.RLock()
@@ -690,6 +696,29 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 			rep.ContentSkipped++
 			continue
 		}
+
+		cleanFields, thumbRef := stripWXRInternalMetaKeys(it.Fields)
+		it.Fields = cleanFields
+		if it.FeaturedMediaID == "" && thumbRef != "" {
+			it.FeaturedMediaID = thumbRef
+		}
+		if it.FeaturedMediaID != "" {
+			if mappedMID, ok := mediaIDMap[it.FeaturedMediaID]; ok {
+				it.FeaturedMediaID = mappedMID
+			}
+		}
+		if len(mediaURLMap) > 0 && len(it.Blocks) > 0 {
+			rewritten := slices.Clone(it.Blocks)
+			for bi := range rewritten {
+				if rewritten[bi].URL != "" {
+					if mappedURL, ok := mediaURLMap[rewritten[bi].URL]; ok {
+						rewritten[bi].URL = mappedURL
+					}
+				}
+			}
+			it.Blocks = rewritten
+		}
+
 		blocks, bErr := NormalizeAndValidateBlocksWithCustom(it.Blocks, customSpecs)
 		if bErr != nil {
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Skipped %q due to invalid blocks: %v", it.Title, bErr))
@@ -800,6 +829,10 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 		}
 	}
 
+	stagedItemByID := make(map[string]ContentItem, len(stagedItems))
+	for _, si := range stagedItems {
+		stagedItemByID[si.ID] = si
+	}
 	var remapMenuItems func(items []MenuItem) []MenuItem
 	remapMenuItems = func(items []MenuItem) []MenuItem {
 		out := slices.Clone(items)
@@ -807,6 +840,9 @@ func (p *Panel) ImportPortableJSON(ctx context.Context, pr *Principal, raw []byt
 			if cid := strings.TrimSpace(out[i].ContentID); cid != "" {
 				if mappedC, ok := contentIDMap[cid]; ok {
 					out[i].ContentID = mappedC
+					if targetIt, hasT := stagedItemByID[mappedC]; hasT && (out[i].URL == "" || out[i].URL == "/" || strings.HasPrefix(out[i].URL, "/pages/") || strings.HasPrefix(out[i].URL, "/posts/")) {
+						out[i].URL = p.ContentPermalinkURL("", tid, targetIt)
+					}
 				}
 			}
 			if len(out[i].Children) > 0 {
@@ -1010,19 +1046,27 @@ func (p *Panel) ExportWXR12XML(ctx context.Context, pr *Principal, flt PortableE
 		}
 	}
 
-	rawItems := p.ListContent(tid, Slugify(flt.ContentType), strings.TrimSpace(flt.Status), "")
+	includeAttachments := strings.TrimSpace(flt.ContentType) == "" || Slugify(flt.ContentType) == "attachment"
+	var mediaEntries []PortableMediaEntry
+	if includeAttachments {
+		mediaEntries = p.exportTenantMediaForPortable(ctx, tid)
+	}
+
 	var items []ContentItem
-	for _, it := range rawItems {
-		if it.Status == StatusTrash && flt.Status != string(StatusTrash) {
-			continue
+	if Slugify(flt.ContentType) != "attachment" {
+		rawItems := p.ListContent(tid, Slugify(flt.ContentType), strings.TrimSpace(flt.Status), "")
+		for _, it := range rawItems {
+			if it.Status == StatusTrash && flt.Status != string(StatusTrash) {
+				continue
+			}
+			if flt.AuthorID != "" && it.AuthorID != flt.AuthorID {
+				continue
+			}
+			if !matchesExportCategoryAndDateFilter(it, termByID, flt) {
+				continue
+			}
+			items = append(items, it)
 		}
-		if flt.AuthorID != "" && it.AuthorID != flt.AuthorID {
-			continue
-		}
-		if !matchesExportCategoryAndDateFilter(it, termByID, flt) {
-			continue
-		}
-		items = append(items, it)
 	}
 
 	p.cms.mu.RLock()
@@ -1034,13 +1078,22 @@ func (p *Panel) ExportWXR12XML(ctx context.Context, pr *Principal, flt PortableE
 	}
 	p.cms.mu.RUnlock()
 
+	mediaPostIDByRawID := make(map[string]int, len(mediaEntries))
 	postIDByRawID := make(map[string]int, len(items))
 	nextPostID := 1
+	for _, me := range mediaEntries {
+		mediaPostIDByRawID[me.Item.ID] = nextPostID
+		nextPostID++
+	}
 	for _, it := range items {
 		postIDByRawID[it.ID] = nextPostID
 		nextPostID++
 	}
 	nextCommentID := 1
+
+	for _, me := range mediaEntries {
+		writeWXRAttachmentItemXML(&b, base, mediaPostIDByRawID[me.Item.ID], authorLoginByID[me.Item.UploadedBy], me)
+	}
 
 	for _, it := range items {
 		wpStatus := mapRawGoStatusToWP(it.Status, it.Visibility)
@@ -1088,7 +1141,22 @@ func (p *Panel) ExportWXR12XML(ctx context.Context, pr *Principal, flt PortableE
 					xmlEscape(domain), xmlEscape(tm.Slug), xmlEscape(tm.Name))
 			}
 		}
-		writeWXRPostMetaXML(&b, "    ", it.Fields)
+		wxrMeta := cloneRecord(it.Fields)
+		if wxrMeta == nil {
+			wxrMeta = make(Record)
+		}
+		if it.FeaturedMediaID != "" {
+			if attPostID := mediaPostIDByRawID[it.FeaturedMediaID]; attPostID > 0 {
+				wxrMeta["_thumbnail_id"] = strconv.Itoa(attPostID)
+			} else {
+				wxrMeta["_thumbnail_id"] = it.FeaturedMediaID
+			}
+		}
+		if b64Blocks, encSHA := encodeBlocksWXRPostMeta(it.Blocks, it.RenderedHTML); b64Blocks != "" {
+			wxrMeta["_rawgo_blocks_b64"] = b64Blocks
+			wxrMeta["_rawgo_encoded_sha256"] = encSHA
+		}
+		writeWXRPostMetaXML(&b, "    ", wxrMeta)
 
 		postCmts := slices.Clone(commentsByCID[it.ID])
 		sort.Slice(postCmts, func(i, j int) bool {
@@ -1309,6 +1377,7 @@ type wxrItem struct {
 	Status        string        `xml:"http://wordpress.org/export/1.2/ status"`
 	MenuOrder     int           `xml:"http://wordpress.org/export/1.2/ menu_order"`
 	PostType      string        `xml:"http://wordpress.org/export/1.2/ post_type"`
+	AttachmentURL string        `xml:"http://wordpress.org/export/1.2/ attachment_url"`
 	IsSticky      int           `xml:"http://wordpress.org/export/1.2/ is_sticky"`
 	Terms         []wxrItemTerm `xml:"category"`
 	PostMeta      []wxrMetaPair `xml:"http://wordpress.org/export/1.2/ postmeta"`
@@ -1606,15 +1675,37 @@ func (p *Panel) ImportWXR12XML(ctx context.Context, pr *Principal, rawXML []byte
 		seenTerms[tm.ID] = true
 	}
 
-	// Pre-assign temporary content IDs for all non-menu items so <wp:post_parent> and nav_menu_item object IDs resolve regardless of item order.
+	// Pre-assign temporary content & attachment IDs so <wp:post_parent>, _thumbnail_id, and nav_menu_item object IDs resolve regardless of XML item order.
 	wxrPostIDToCID := make(map[int]string)
 	wxrPostIDToSlugType := make(map[int][2]string)
+	wxrAttachmentIDToTempMedID := make(map[int]string)
 	for idx, item := range doc.Channel.Items {
 		pType := Slugify(item.PostType)
 		if pType == "" {
 			pType = "post"
 		}
-		if pType == "attachment" || pType == "nav-menu-item" || pType == "revision" {
+		if pType == "attachment" {
+			tempMedID := fmt.Sprintf("wxr_med_%d", idx+1)
+			if item.PostID > 0 {
+				tempMedID = fmt.Sprintf("wxr_med_%d", item.PostID)
+				wxrAttachmentIDToTempMedID[item.PostID] = tempMedID
+			}
+			upID, _ := resolveAuthor(item.Creator)
+			attMeta := decodeWXRMetaPairs(item.PostMeta)
+			bundle.Media = append(bundle.Media, parseWXRAttachmentItem(
+				tempMedID,
+				item.Title,
+				item.Encoded,
+				item.Excerpt,
+				item.PostName,
+				item.PostDateGMT,
+				item.AttachmentURL,
+				upID,
+				attMeta,
+			))
+			continue
+		}
+		if pType == "nav-menu-item" || pType == "revision" {
 			continue
 		}
 		slug := Slugify(item.PostName)
@@ -1807,27 +1898,38 @@ func (p *Panel) ImportWXR12XML(ctx context.Context, pr *Principal, rawXML []byte
 		}
 
 		authorID, authorDisplay := resolveAuthor(item.Creator)
+		decodedMeta := decodeWXRMetaPairs(item.PostMeta)
+		featuredMedID := ""
+		if decodedMeta != nil && decodedMeta["_thumbnail_id"] != nil {
+			rawThumb := strings.TrimSpace(fmt.Sprint(decodedMeta["_thumbnail_id"]))
+			if thumbNum, err := strconv.Atoi(rawThumb); err == nil && wxrAttachmentIDToTempMedID[thumbNum] != "" {
+				featuredMedID = wxrAttachmentIDToTempMedID[thumbNum]
+			} else if rawThumb != "" && rawThumb != "0" {
+				featuredMedID = rawThumb
+			}
+		}
 
 		bundle.Content = append(bundle.Content, ContentItem{
-			ID:            cid,
-			Type:          pType,
-			Title:         strings.TrimSpace(item.Title),
-			Slug:          slug,
-			Excerpt:       strings.TrimSpace(item.Excerpt),
-			ParentID:      parentCID,
-			Status:        st,
-			Visibility:    vis,
-			Sticky:        item.IsSticky == 1,
-			CommentStatus: normalizeCommentStatus(item.CommentStatus),
-			MenuOrder:     item.MenuOrder,
-			AuthorID:      authorID,
-			AuthorName:    authorDisplay,
-			Blocks:        parseHTMLIntoSafeBlocks(item.Encoded),
-			Fields:        decodeWXRMetaPairs(item.PostMeta),
-			TermIDs:       itemTermIDs,
-			PublishAt:     pubAtPtr,
-			PublishedAt:   pubedAtPtr,
-			CreatedAt:     createdAt,
+			ID:              cid,
+			Type:            pType,
+			Title:           strings.TrimSpace(item.Title),
+			Slug:            slug,
+			Excerpt:         strings.TrimSpace(item.Excerpt),
+			ParentID:        parentCID,
+			Status:          st,
+			Visibility:      vis,
+			Sticky:          item.IsSticky == 1,
+			CommentStatus:   normalizeCommentStatus(item.CommentStatus),
+			MenuOrder:       item.MenuOrder,
+			AuthorID:        authorID,
+			AuthorName:      authorDisplay,
+			Blocks:          decodeOrParseWXRItemBlocks(item.Encoded, decodedMeta),
+			Fields:          decodedMeta,
+			TermIDs:         itemTermIDs,
+			FeaturedMediaID: featuredMedID,
+			PublishAt:       pubAtPtr,
+			PublishedAt:     pubedAtPtr,
+			CreatedAt:       createdAt,
 		})
 
 		// Two-pass over <wp:comment> so <wp:comment_parent> resolves regardless of XML comment ordering.

@@ -334,10 +334,15 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 		m.WriteString(`</li>`)
 	}
 
-	// 1. Dashboard (Home + Updates)
-	dashActive := ctx.ActiveNav == "dashboard" || ctx.ActiveNav == "update-core" || ctx.ActiveNav == "analytics"
+	// 1. Dashboard (Home + My Sites + Network Domains + Updates)
+	dashActive := ctx.ActiveNav == "dashboard" || ctx.ActiveNav == "dashboard:my-sites" || ctx.ActiveNav == "network:domains" || ctx.ActiveNav == "network:search-replace" || ctx.ActiveNav == "update-core" || ctx.ActiveNav == "analytics"
 	dashSubs := []wpSubItem{{Label: "Home", URL: ctx.Prefix, Current: ctx.ActiveNav == "dashboard"}}
 	if ctx.EnableCMS {
+		dashSubs = append(dashSubs, wpSubItem{Label: "My Sites", URL: ctx.Prefix + "/my-sites", Current: ctx.ActiveNav == "dashboard:my-sites"})
+		if canOpts {
+			dashSubs = append(dashSubs, wpSubItem{Label: "Network Domains", URL: ctx.Prefix + "/network-domains", Current: ctx.ActiveNav == "network:domains"})
+			dashSubs = append(dashSubs, wpSubItem{Label: "Network Search & Replace", URL: ctx.Prefix + "/network-search-replace", Current: ctx.ActiveNav == "network:search-replace"})
+		}
 		if canOpts {
 			dashSubs = append(dashSubs, wpSubItem{
 				Label:   "Updates",
@@ -459,7 +464,12 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 
 		// 6. Comments
 		if canCmts {
-			addGroup("menu-comments", "comments", "Comments", ctx.Prefix+"/comments", ctx.ActiveNav == "comments", ctx.PendingComments, nil)
+			cmtActive := ctx.ActiveNav == "comments" || ctx.ActiveNav == "comments:spam-shield" || ctx.ActiveNav == "comments:mentions"
+			addGroup("menu-comments", "comments", "Comments", ctx.Prefix+"/comments", cmtActive, ctx.PendingComments, []wpSubItem{
+				{Label: "All Comments", URL: ctx.Prefix + "/comments", Current: ctx.ActiveNav == "comments"},
+				{Label: "Spam Shield & Rules", URL: ctx.Prefix + "/comment-spam-shield", Current: ctx.ActiveNav == "comments:spam-shield"},
+				{Label: "Mentions & XML-RPC", URL: ctx.Prefix + "/discussion-mentions", Current: ctx.ActiveNav == "comments:mentions"},
+			})
 		}
 
 		// 6b. Bookings, Appointments, Calendars & Events OS
@@ -480,18 +490,23 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 
 	// 7. Appearance
 	if ctx.EnableCMS && canTheme {
-		appActive := ctx.ActiveNav == "themes" || ctx.ActiveNav == "site-editor" || ctx.ActiveNav == "global-styles" || ctx.ActiveNav == "customize" ||
-			ctx.ActiveNav == "widgets" || ctx.ActiveNav == "menus" || ctx.ActiveNav == "navigation" || ctx.ActiveNav == "patterns" || ctx.ActiveNav == "synced-blocks" || ctx.ActiveNav == "fonts" ||
+		appActive := ctx.ActiveNav == "themes" || ctx.ActiveNav == "site-editor" || ctx.ActiveNav == "global-styles" || ctx.ActiveNav == "customize" || ctx.ActiveNav == "appearance:starter-content" ||
+			ctx.ActiveNav == "widgets" || ctx.ActiveNav == "menus" || ctx.ActiveNav == "navigation" || ctx.ActiveNav == "patterns" || ctx.ActiveNav == "patterns:directory" || ctx.ActiveNav == "appearance:pattern-overrides" || ctx.ActiveNav == "appearance:block-registry" || ctx.ActiveNav == "appearance:block-hooks" || ctx.ActiveNav == "synced-blocks" || ctx.ActiveNav == "fonts" ||
 			ctx.ActiveNav == "theme-editor" || ctx.ActiveNav == "white-label" || strings.HasPrefix(ctx.ActiveNav, "appearance:plugin:")
 		appSubs := []wpSubItem{
 			{Label: "Themes", URL: ctx.Prefix + "/themes", Current: ctx.ActiveNav == "themes"},
 			{Label: "Editor", URL: ctx.Prefix + "/site-editor", Current: ctx.ActiveNav == "site-editor"},
 			{Label: "Global Styles", URL: ctx.Prefix + "/global-styles", Current: ctx.ActiveNav == "global-styles"},
 			{Label: "Customize", URL: ctx.Prefix + "/customize", Current: ctx.ActiveNav == "customize"},
+			{Label: "Starter Content", URL: ctx.Prefix + "/starter-content", Current: ctx.ActiveNav == "appearance:starter-content"},
 			{Label: "Widgets", URL: ctx.Prefix + "/widgets", Current: ctx.ActiveNav == "widgets"},
 			{Label: "Menus", URL: ctx.Prefix + "/menus", Current: ctx.ActiveNav == "menus"},
 			{Label: "Navigation", URL: ctx.Prefix + "/navigation", Current: ctx.ActiveNav == "navigation"},
 			{Label: "Patterns", URL: ctx.Prefix + "/patterns", Current: ctx.ActiveNav == "patterns"},
+			{Label: "Pattern Directory", URL: ctx.Prefix + "/pattern-directory", Current: ctx.ActiveNav == "patterns:directory"},
+			{Label: "Pattern Overrides", URL: ctx.Prefix + "/pattern-overrides", Current: ctx.ActiveNav == "appearance:pattern-overrides"},
+			{Label: "Block Registry", URL: ctx.Prefix + "/block-registry", Current: ctx.ActiveNav == "appearance:block-registry"},
+			{Label: "Block Hooks", URL: ctx.Prefix + "/block-hooks", Current: ctx.ActiveNav == "appearance:block-hooks"},
 			{Label: "Synced Blocks", URL: ctx.Prefix + "/synced-blocks", Current: ctx.ActiveNav == "synced-blocks"},
 			{Label: "Fonts", URL: ctx.Prefix + "/fonts", Current: ctx.ActiveNav == "fonts"},
 		}
@@ -515,10 +530,11 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 
 	// 8. Plugins (Native WordPress position: directly below Appearance and above Users)
 	if canPlugins {
-		plgActive := ctx.ActiveNav == "plugins" || ctx.ActiveNav == "plugins:install" || ctx.ActiveNav == "plugin-editor"
+		plgActive := ctx.ActiveNav == "plugins" || ctx.ActiveNav == "plugins:install" || ctx.ActiveNav == "plugin-editor" || ctx.ActiveNav == "plugin-dependencies"
 		plgSubs := []wpSubItem{
 			{Label: "Installed Plugins", URL: ctx.Prefix + "/plugins", Current: ctx.ActiveNav == "plugins"},
 			{Label: "Add New Plugin", URL: ctx.Prefix + "/plugins/install", Current: ctx.ActiveNav == "plugins:install"},
+			{Label: "Plugin Dependencies", URL: ctx.Prefix + "/plugin-dependencies", Current: ctx.ActiveNav == "plugin-dependencies"},
 		}
 		if canOpts {
 			plgSubs = append(plgSubs, wpSubItem{Label: "Plugin File Editor", URL: ctx.Prefix + "/plugin-editor", Current: ctx.ActiveNav == "plugin-editor"})
@@ -546,15 +562,20 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 
 	// 9. Tools
 	if canTools {
-		tActive := strings.HasPrefix(ctx.ActiveNav, "tools") || ctx.ActiveNav == "audit" || ctx.ActiveNav == "forms" || ctx.ActiveNav == "webhooks" || ctx.ActiveNav == "delivery"
+		tActive := strings.HasPrefix(ctx.ActiveNav, "tools") || ctx.ActiveNav == "revisions-studio" || ctx.ActiveNav == "audit" || ctx.ActiveNav == "forms" || ctx.ActiveNav == "webhooks" || ctx.ActiveNav == "delivery"
 		tSubs := []wpSubItem{
 			{Label: "Available Tools", URL: ctx.Prefix + "/tools", Current: ctx.ActiveNav == "tools"},
 			{Label: "Import", URL: ctx.Prefix + "/tools/import", Current: ctx.ActiveNav == "tools:import"},
 			{Label: "Export", URL: ctx.Prefix + "/tools/export", Current: ctx.ActiveNav == "tools:export"},
 			{Label: "Site Health", URL: ctx.Prefix + "/tools/site-health", Current: ctx.ActiveNav == "tools:site-health"},
+			{Label: "Site Health Async", URL: ctx.Prefix + "/site-health-diagnostics", Current: ctx.ActiveNav == "tools:site-health-diagnostics"},
 			{Label: "Cron Events", URL: ctx.Prefix + "/tools/cron", Current: ctx.ActiveNav == "tools:cron"},
 			{Label: "Maintenance & Recovery", URL: ctx.Prefix + "/tools/maintenance", Current: ctx.ActiveNav == "tools:maintenance"},
 			{Label: "Search & Replace", URL: ctx.Prefix + "/tools/search-replace", Current: ctx.ActiveNav == "tools:search-replace"},
+			{Label: "Regenerate Thumbnails", URL: ctx.Prefix + "/tools/regenerate-thumbnails", Current: ctx.ActiveNav == "tools:regenerate-thumbnails"},
+			{Label: "Revisions Studio", URL: ctx.Prefix + "/revisions-studio", Current: ctx.ActiveNav == "revisions-studio"},
+			{Label: "Redirects & 404 Monitor", URL: ctx.Prefix + "/redirects", Current: ctx.ActiveNav == "tools:redirects"},
+			{Label: "Object Cache & Transients", URL: ctx.Prefix + "/object-cache", Current: ctx.ActiveNav == "tools:object-cache"},
 		}
 		if canOpts && ctx.EnableCMS {
 			tSubs = append(tSubs,
@@ -606,6 +627,8 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 				wpSubItem{Label: "Privacy", URL: ctx.Prefix + "/privacy", Current: ctx.ActiveNav == "settings:privacy"},
 				wpSubItem{Label: "Storage & CDN", URL: ctx.Prefix + "/settings-storage", Current: ctx.ActiveNav == "settings:storage"},
 				wpSubItem{Label: "Performance & Edge Cache", URL: ctx.Prefix + "/settings-performance", Current: ctx.ActiveNav == "settings:performance"},
+				wpSubItem{Label: "Speculative Loading", URL: ctx.Prefix + "/speculative-loading", Current: ctx.ActiveNav == "settings:speculative-loading"},
+				wpSubItem{Label: "Password & Token Security", URL: ctx.Prefix + "/password-security", Current: ctx.ActiveNav == "settings:password-security"},
 			)
 		}
 		for _, op := range ctx.OptionsPages {
@@ -653,6 +676,7 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 				{Label: "Post Types", URL: ctx.Prefix + "/acf/post-types", Current: ctx.ActiveNav == "acf:post-types"},
 				{Label: "Taxonomies", URL: ctx.Prefix + "/acf/taxonomies", Current: ctx.ActiveNav == "acf:taxonomies"},
 				{Label: "Options Pages", URL: ctx.Prefix + "/acf/options-pages", Current: ctx.ActiveNav == "acf:options-pages"},
+				{Label: "Post Meta Registry", URL: ctx.Prefix + "/post-meta-registry", Current: ctx.ActiveNav == "acf:post-meta-registry"},
 				{Label: "Front-End Forms", URL: ctx.Prefix + "/acf/forms", Current: ctx.ActiveNav == "acf:forms"},
 				{Label: "Schema Graph", URL: ctx.Prefix + "/acf/schema-graph", Current: ctx.ActiveNav == "acf:schema-graph"},
 				{Label: "Tools & Migrations", URL: ctx.Prefix + "/acf/tools", Current: ctx.ActiveNav == "acf:tools"},

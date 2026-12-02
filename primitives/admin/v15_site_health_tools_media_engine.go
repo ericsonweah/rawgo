@@ -286,7 +286,7 @@ func (p *Panel) BuildSiteHealthInfoSections(ctx context.Context, pr *Principal) 
 		}
 		copyBuf.WriteString("\n")
 	}
-	return sections, strings.TrimSpace(copyBuf.String())
+	return sections, RedactSiteHealthDiagnosticText(strings.TrimSpace(copyBuf.String()))
 }
 
 // ============================================================================

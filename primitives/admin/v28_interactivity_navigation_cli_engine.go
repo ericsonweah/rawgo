@@ -558,18 +558,18 @@ func RenderPublicLightboxDialogHTML() string {
 
 // WPNavigation models a versioned WordPress FSE `wp_navigation` block menu entity.
 type WPNavigation struct {
-	ID              string     `json:"id"`
-	TenantID        string     `json:"tenant_id,omitempty"`
-	Slug            string     `json:"slug"`
-	Title           string     `json:"title"`
-	Status          string     `json:"status"`           // publish | draft
-	OverlayMenu     string     `json:"overlay_menu"`     // mobile (default) | always | never
-	Location        string     `json:"location"`         // primary | footer | ""
-	SourceMenuSlug  string     `json:"source_menu_slug,omitempty"`
-	Items           []MenuItem `json:"items"`
-	Version         int        `json:"version"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	ID             string     `json:"id"`
+	TenantID       string     `json:"tenant_id,omitempty"`
+	Slug           string     `json:"slug"`
+	Title          string     `json:"title"`
+	Status         string     `json:"status"`       // publish | draft
+	OverlayMenu    string     `json:"overlay_menu"` // mobile (default) | always | never
+	Location       string     `json:"location"`     // primary | footer | ""
+	SourceMenuSlug string     `json:"source_menu_slug,omitempty"`
+	Items          []MenuItem `json:"items"`
+	Version        int        `json:"version"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 // WPNavigationInput carries create/update parameters for `SaveWPNavigation`.
@@ -845,10 +845,10 @@ func (p *Panel) ResolveWPNavigationForLocation(tenantID, location string) (WPNav
 }
 
 // RenderWPNavigationInnerHTML renders the responsive `<nav>` inner contents following `modern-web-guidance` `navbar`:
-// - A `<button class="wp-nav-mobile-toggle" type="button" popovertarget="..." popovertargetaction="toggle" aria-controls="..."><span>Menu</span></button>`
-//   when `overlayMode` != `"never"`.
-// - Nested submenus triggered by `<button type="button" class="wp-nav-submenu-toggle" aria-expanded="false" aria-controls="...">`
-//   followed immediately by `<ul id="..." class="wp-nav-submenu">` (never `<details>`/`<summary>`).
+//   - A `<button class="wp-nav-mobile-toggle" type="button" popovertarget="..." popovertargetaction="toggle" aria-controls="..."><span>Menu</span></button>`
+//     when `overlayMode` != `"never"`.
+//   - Nested submenus triggered by `<button type="button" class="wp-nav-submenu-toggle" aria-expanded="false" aria-controls="...">`
+//     followed immediately by `<ul id="..." class="wp-nav-submenu">` (never `<details>`/`<summary>`).
 func RenderWPNavigationInnerHTML(navID string, items []MenuItem, currentPath, overlayMode string) string {
 	if len(items) == 0 {
 		return ""
@@ -1211,12 +1211,28 @@ func (p *Panel) RunCLI(ctx context.Context, pr *Principal, args []string, stdout
 	pos, flags := parseCLIFlags(args)
 	if len(pos) == 0 || flags["help"] == "true" {
 		fmt.Fprintln(stdout, "Usage: wp <command> <subcommand> [--format=table|json|csv|ids|count]")
-		fmt.Fprintln(stdout, "Commands: core, post, user, option, plugin, theme, cron, search-replace")
+		fmt.Fprintln(stdout, "Commands: core, post, post-type, comment, term, user, role, cap, option, plugin, theme, starter-content, cron, search-replace, media, cache, transient, site, export, import")
 		return 0
 	}
 
 	tid := effectiveTenantID(pr, true)
 	format := firstNonEmpty(flags["format"], "table")
+
+	if code, handled := p.runV35CLICommand(ctx, pr, tid, format, pos, flags, stdout, stderr); handled {
+		return code
+	}
+	if code, handled := p.runV36CLICommand(ctx, pr, tid, format, pos, flags, stdout, stderr); handled {
+		return code
+	}
+	if code, handled := p.runV37CLICommand(ctx, pr, tid, format, pos, flags, stdout, stderr); handled {
+		return code
+	}
+	if code, handled := p.runV38CLICommand(ctx, pr, tid, format, pos, flags, stdout, stderr); handled {
+		return code
+	}
+	if code, handled := p.runV39CLICommand(ctx, pr, tid, format, pos, flags, stdout, stderr); handled {
+		return code
+	}
 
 	switch pos[0] {
 	case "core":
@@ -1641,6 +1657,288 @@ func (p *Panel) RunCLI(ctx context.Context, pr *Principal, args []string, stdout
 			fmt.Fprintf(stdout, "Success: %d replacement(s) %s.\n", rep.TotalReplacements, modeLbl)
 		}
 		return 0
+
+	case "media":
+		if len(pos) >= 2 && pos[1] == "regenerate" {
+			targetID := ""
+			if len(pos) >= 3 {
+				targetID = pos[2]
+			}
+			rep, err := p.RegenerateMediaThumbnails(ctx, pr, targetID)
+			if err != nil {
+				fmt.Fprintf(stderr, "Error: %v\n", err)
+				return 1
+			}
+			writeCLIRows(stdout, format, []string{"scanned", "updated", "sizes_generated"}, [][]string{
+				{strconv.Itoa(rep.Scanned), strconv.Itoa(rep.Updated), strconv.Itoa(rep.SizesGenerated)},
+			}, rep)
+			if format == "table" {
+				fmt.Fprintf(stdout, "Success: Regenerated %d of %d images.\n", rep.Updated, rep.Scanned)
+			}
+			return 0
+		}
+		fmt.Fprintln(stderr, "Error: expected media regenerate [<id>]")
+		return 2
+
+	case "cache":
+		if len(pos) < 2 {
+			fmt.Fprintln(stderr, "Error: expected cache <get|set|add|incr|delete|flush|flush-group|stats>")
+			return 2
+		}
+		grp := firstNonEmpty(flags["group"], "default")
+		if len(pos) >= 4 && (pos[1] == "get" || pos[1] == "delete") {
+			grp = pos[3]
+		}
+		switch pos[1] {
+		case "get":
+			if len(pos) < 3 {
+				fmt.Fprintln(stderr, "Error: cache get requires <key> [<group>]")
+				return 2
+			}
+			val, ok := p.CacheGet(tid, grp, pos[2])
+			if !ok {
+				fmt.Fprintf(stderr, "Error: Object with key '%s' in group '%s' not found.\n", pos[2], grp)
+				return 1
+			}
+			fmt.Fprintln(stdout, fmt.Sprint(val))
+			return 0
+		case "set", "add":
+			if len(pos) < 4 {
+				fmt.Fprintf(stderr, "Error: cache %s requires <key> <value> [<group>] [<expiration>]\n", pos[1])
+				return 2
+			}
+			if len(pos) >= 5 {
+				grp = pos[4]
+			}
+			var ttl time.Duration
+			if len(pos) >= 6 {
+				if sec, err := strconv.Atoi(pos[5]); err == nil && sec > 0 {
+					ttl = time.Duration(sec) * time.Second
+				}
+			}
+			if pos[1] == "add" {
+				if !p.CacheAdd(tid, grp, pos[2], pos[3], ttl) {
+					fmt.Fprintf(stderr, "Error: Could not add key '%s' in group '%s' (already exists).\n", pos[2], grp)
+					return 1
+				}
+			} else {
+				p.CacheSet(tid, grp, pos[2], pos[3], ttl)
+			}
+			fmt.Fprintln(stdout, "Success: Handled object cache write.")
+			return 0
+		case "incr":
+			if len(pos) < 3 {
+				fmt.Fprintln(stderr, "Error: cache incr requires <key> [<offset>] [<group>]")
+				return 2
+			}
+			off := int64(1)
+			if len(pos) >= 4 {
+				if n, err := strconv.ParseInt(pos[3], 10, 64); err == nil {
+					off = n
+				}
+			}
+			if len(pos) >= 5 {
+				grp = pos[4]
+			}
+			next, ok := p.CacheIncr(tid, grp, pos[2], off)
+			if !ok {
+				fmt.Fprintf(stderr, "Error: Key '%s' in group '%s' not found or non-numeric.\n", pos[2], grp)
+				return 1
+			}
+			fmt.Fprintln(stdout, next)
+			return 0
+		case "delete":
+			if len(pos) < 3 {
+				fmt.Fprintln(stderr, "Error: cache delete requires <key> [<group>]")
+				return 2
+			}
+			if !p.CacheDelete(tid, grp, pos[2]) {
+				fmt.Fprintln(stderr, "Error: Object was not deleted.")
+				return 1
+			}
+			fmt.Fprintln(stdout, "Success: Object deleted.")
+			return 0
+		case "flush":
+			p.CacheFlushAll(tid)
+			fmt.Fprintln(stdout, "Success: The cache was flushed.")
+			return 0
+		case "flush-group":
+			if len(pos) < 3 {
+				fmt.Fprintln(stderr, "Error: cache flush-group requires <group>")
+				return 2
+			}
+			p.CacheFlushGroup(tid, pos[2])
+			fmt.Fprintf(stdout, "Success: Group '%s' was flushed.\n", pos[2])
+			return 0
+		case "stats":
+			st := p.ObjectCacheStats(tid)
+			writeCLIRows(stdout, format, []string{"active_entries", "shards", "hits", "misses", "hit_ratio_pct"}, [][]string{
+				{strconv.Itoa(st.ActiveEntries), strconv.Itoa(st.Shards), strconv.FormatUint(st.Hits, 10), strconv.FormatUint(st.Misses, 10), fmt.Sprintf("%.1f", st.HitRatioPct)},
+			}, st)
+			return 0
+		}
+		fmt.Fprintln(stderr, "Error: unknown cache subcommand")
+		return 2
+
+	case "transient":
+		if len(pos) < 2 {
+			fmt.Fprintln(stderr, "Error: expected transient <get|set|delete|list|purge-expired>")
+			return 2
+		}
+		switch pos[1] {
+		case "get":
+			if len(pos) < 3 {
+				fmt.Fprintln(stderr, "Error: transient get requires <key>")
+				return 2
+			}
+			val, ok := p.GetTransient(tid, pos[2])
+			if !ok {
+				fmt.Fprintf(stderr, "Warning: Transient with key '%s' is not set.\n", pos[2])
+				return 1
+			}
+			fmt.Fprintln(stdout, fmt.Sprint(val))
+			return 0
+		case "set":
+			if len(pos) < 4 {
+				fmt.Fprintln(stderr, "Error: transient set requires <key> <value> [<expiration>]")
+				return 2
+			}
+			var ttl time.Duration
+			if len(pos) >= 5 {
+				if sec, err := strconv.Atoi(pos[4]); err == nil && sec > 0 {
+					ttl = time.Duration(sec) * time.Second
+				}
+			}
+			if err := p.SetTransient(ctx, tid, pos[2], pos[3], ttl); err != nil {
+				fmt.Fprintf(stderr, "Error: %v\n", err)
+				return 1
+			}
+			fmt.Fprintln(stdout, "Success: Transient added.")
+			return 0
+		case "delete":
+			if len(pos) < 3 {
+				fmt.Fprintln(stderr, "Error: transient delete requires <key>")
+				return 2
+			}
+			if flags["expired"] == "true" || pos[2] == "--expired" {
+				n := p.PurgeExpiredTransients(ctx, tid)
+				fmt.Fprintf(stdout, "Success: %d expired transient(s) deleted from database.\n", n)
+				return 0
+			}
+			if !p.DeleteTransient(ctx, tid, pos[2]) {
+				fmt.Fprintln(stderr, "Warning: Transient was not deleted; however, the transient does not appear to exist.")
+				return 1
+			}
+			fmt.Fprintln(stdout, "Success: Transient deleted.")
+			return 0
+		case "purge-expired":
+			n := p.PurgeExpiredTransients(ctx, tid)
+			fmt.Fprintf(stdout, "Success: %d expired transient(s) deleted.\n", n)
+			return 0
+		case "list":
+			list := p.ListTransients(tid)
+			rows := make([][]string, 0, len(list))
+			for _, tr := range list {
+				exp := "never"
+				if tr.ExpiresAt != nil {
+					exp = tr.ExpiresAt.Format(time.RFC3339)
+				}
+				rows = append(rows, []string{tr.Name, tr.ValuePreview, exp})
+			}
+			writeCLIRows(stdout, format, []string{"name", "value", "expiration"}, rows, list)
+			return 0
+		}
+		fmt.Fprintln(stderr, "Error: unknown transient subcommand")
+		return 2
+
+	case "site":
+		if len(pos) < 2 {
+			fmt.Fprintln(stderr, "Error: expected site <list|create|archive|unarchive|activate|deactivate|spam|unspam|empty|delete>")
+			return 2
+		}
+		switch pos[1] {
+		case "list":
+			sites := p.ListNetworkSites()
+			rows := make([][]string, 0, len(sites))
+			for _, s := range sites {
+				rows = append(rows, []string{s.Slug, s.Title, s.Domain + s.Path, fmt.Sprint(s.Public), fmt.Sprint(s.Archived), fmt.Sprint(s.Spam), fmt.Sprint(s.Deleted)})
+			}
+			writeCLIRows(stdout, format, []string{"blog_id", "title", "url", "public", "archived", "spam", "deleted"}, rows, sites)
+			return 0
+		case "create":
+			slug := firstNonEmpty(flags["slug"], "")
+			title := firstNonEmpty(flags["title"], slug)
+			email := firstNonEmpty(flags["email"], "admin@example.com")
+			quotaMB, _ := strconv.Atoi(flags["quota_mb"])
+			var aliases, themes, plugins []string
+			if flags["aliases"] != "" {
+				aliases = strings.Split(flags["aliases"], ",")
+			}
+			if flags["allowed_themes"] != "" {
+				themes = strings.Split(flags["allowed_themes"], ",")
+			}
+			if flags["allowed_plugins"] != "" {
+				plugins = strings.Split(flags["allowed_plugins"], ",")
+			}
+			site, err := p.CreateNetworkSite(ctx, pr, NetworkSiteInput{
+				Slug:              slug,
+				Title:             title,
+				Domain:            flags["domain"],
+				DomainAliases:     aliases,
+				CanonicalRedirect: flags["canonical_redirect"] == "true" || flags["canonical_redirect"] == "1",
+				Path:              flags["path"],
+				AdminEmail:        email,
+				StorageQuotaMB:    quotaMB,
+				AllowedThemes:     themes,
+				AllowedPlugins:    plugins,
+			})
+			if err != nil {
+				fmt.Fprintf(stderr, "Error: %v\n", err)
+				return 1
+			}
+			if format == "ids" {
+				fmt.Fprintln(stdout, site.Slug)
+			} else {
+				fmt.Fprintf(stdout, "Success: Site '%s' created.\n", site.Slug)
+			}
+			return 0
+		case "archive", "unarchive", "activate", "deactivate", "spam", "unspam":
+			if len(pos) < 3 {
+				fmt.Fprintf(stderr, "Error: site %s requires <slug>\n", pos[1])
+				return 2
+			}
+			if _, err := p.SetNetworkSiteLifecycleFlag(ctx, pr, pos[2], pos[1]); err != nil {
+				fmt.Fprintf(stderr, "Error: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "Success: Site '%s' updated (%s).\n", pos[2], pos[1])
+			return 0
+		case "empty":
+			if len(pos) < 3 {
+				fmt.Fprintln(stderr, "Error: site empty requires <slug>")
+				return 2
+			}
+			n, err := p.EmptyNetworkSite(ctx, pr, pos[2])
+			if err != nil {
+				fmt.Fprintf(stderr, "Error: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "Success: Site '%s' emptied (%d items removed).\n", pos[2], n)
+			return 0
+		case "delete":
+			if len(pos) < 3 {
+				fmt.Fprintln(stderr, "Error: site delete requires <slug>")
+				return 2
+			}
+			if err := p.DeleteNetworkSite(ctx, pr, pos[2]); err != nil {
+				fmt.Fprintf(stderr, "Error: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "Success: Site '%s' deleted.\n", pos[2])
+			return 0
+		}
+		fmt.Fprintln(stderr, "Error: unknown site subcommand")
+		return 2
 	}
 
 	fmt.Fprintf(stderr, "Error: '%s' is not a registered wp command.\n", pos[0])
