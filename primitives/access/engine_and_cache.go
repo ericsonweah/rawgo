@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,16 +100,25 @@ func newDecisionCache(maxEntries int, ttl time.Duration) *decisionCache {
 	return dc
 }
 
-func (dc *decisionCache) shardFor(key string) *cacheShard {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(key))
-	return &dc.shards[h.Sum32()%numCacheShards]
+func fnv32aBytes(key []byte) uint32 {
+	const offset32 = 2166136261
+	const prime32 = 16777619
+	h := uint32(offset32)
+	for _, b := range key {
+		h ^= uint32(b)
+		h *= prime32
+	}
+	return h
 }
 
-func (dc *decisionCache) get(key string, now time.Time) (Decision, bool) {
-	sh := dc.shardFor(key)
+func (dc *decisionCache) shardForBytes(key []byte) *cacheShard {
+	return &dc.shards[fnv32aBytes(key)%numCacheShards]
+}
+
+func (dc *decisionCache) getBytes(key []byte, now time.Time) (Decision, bool) {
+	sh := dc.shardForBytes(key)
 	sh.mu.RLock()
-	entry, ok := sh.entries[key]
+	entry, ok := sh.entries[string(key)]
 	sh.mu.RUnlock()
 	if !ok || !now.Before(entry.expiresAt) {
 		dc.misses.Add(1)
@@ -123,11 +131,14 @@ func (dc *decisionCache) get(key string, now time.Time) (Decision, bool) {
 	return dec, true
 }
 
-func (dc *decisionCache) put(key string, dec Decision, now time.Time) {
-	if dec.Err != nil || dec.Effect == EffectError {
+func (dc *decisionCache) putBytes(key []byte, dec Decision, now time.Time) {
+	if dec.Err != nil && !errors.Is(dec.Err, ErrAccessDenied) {
 		return
 	}
-	sh := dc.shardFor(key)
+	if dec.Effect == EffectError {
+		return
+	}
+	sh := dc.shardForBytes(key)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 
@@ -157,7 +168,7 @@ func (dc *decisionCache) put(key string, dec Decision, now time.Time) {
 	}
 	cp := dec
 	cp.Cached = false
-	sh.entries[key] = cacheEntry{
+	sh.entries[string(key)] = cacheEntry{
 		decision:  cp,
 		expiresAt: now.Add(dc.ttl),
 	}
@@ -179,6 +190,9 @@ type Engine struct {
 	store Store
 	cache *decisionCache
 
+	hasPolicies  atomic.Bool
+	hasCaveats   atomic.Bool
+	hasOwners    atomic.Bool
 	mu           sync.RWMutex
 	policies     map[string]PolicyFunc          // "resourceType|action" -> PolicyFunc
 	ownerActions map[string]map[string]struct{} // resourceType -> set of action patterns
@@ -261,6 +275,7 @@ func (e *Engine) RegisterPolicy(resourceType, action string, fn PolicyFunc) {
 	}
 	e.mu.Lock()
 	e.policies[rt+"|"+act] = fn
+	e.hasPolicies.Store(true)
 	e.mu.Unlock()
 	e.PurgeCache()
 }
@@ -618,16 +633,69 @@ func (e *Engine) evaluateInternal(ctx context.Context, req Request, delegationDe
 	}
 	baseDec.PolicyEpoch = epoch
 
-	// Check DecisionCache if eligible.
-	cacheKey, cacheable := e.buildCacheKey(req, snap, epoch, delegationDepth)
+	// Check DecisionCache if eligible (using stack buffer so cached hits allocate 0 B/op).
+	var keyScratch [256]byte
+	cacheKey, cacheable := e.appendCacheKey(keyScratch[:0], req, snap, epoch, delegationDepth)
 	if cacheable && e.cache != nil {
-		if cachedDec, ok := e.cache.get(cacheKey, now); ok {
+		if cachedDec, ok := e.cache.getBytes(cacheKey, now); ok {
 			return cachedDec
 		}
 	}
 
-	// Collect effective roles for Subject in targetScope (with bounded DAG traversal).
-	effectiveRoles, roleErr := collectEffectiveRoles(snap, req.Subject, targetScope, now, e.cfg.MaxHierarchyDepth)
+	// Collect effective roles for Subject in targetScope (zero-alloc stack fast-path for role trees <= 8 roles).
+	var roleStack [8]string
+	var depthStack [8]int
+	effectiveRoles := roleStack[:0]
+	depths := depthStack[:0]
+	needFullDAG := false
+	for _, r := range req.Subject.Roles {
+		rn := strings.TrimSpace(r)
+		if rn != "" && !slices.Contains(effectiveRoles, rn) {
+			if len(effectiveRoles) >= len(roleStack) {
+				needFullDAG = true
+				break
+			}
+			effectiveRoles = append(effectiveRoles, rn)
+			depths = append(depths, 0)
+		}
+	}
+	if !needFullDAG {
+		for _, assign := range snap.Assignments[subjID] {
+			if assign.IsActiveAt(now) && MatchScope(assign.Scope, targetScope) {
+				if !slices.Contains(effectiveRoles, assign.Role) {
+					if len(effectiveRoles) >= len(roleStack) {
+						needFullDAG = true
+						break
+					}
+					effectiveRoles = append(effectiveRoles, assign.Role)
+					depths = append(depths, 0)
+				}
+			}
+		}
+	}
+	for idx := 0; !needFullDAG && idx < len(effectiveRoles); idx++ {
+		def, ok := snap.Roles[effectiveRoles[idx]]
+		if !ok || len(def.Parents) == 0 {
+			continue
+		}
+		nextDepth := depths[idx] + 1
+		if nextDepth > e.cfg.MaxHierarchyDepth {
+			needFullDAG = true
+			break
+		}
+		for _, parent := range def.Parents {
+			if slices.Contains(effectiveRoles, parent) || len(effectiveRoles) >= len(roleStack) {
+				needFullDAG = true
+				break
+			}
+			effectiveRoles = append(effectiveRoles, parent)
+			depths = append(depths, nextDepth)
+		}
+	}
+	var roleErr error
+	if needFullDAG {
+		effectiveRoles, roleErr = collectEffectiveRoles(snap, req.Subject, targetScope, now, e.cfg.MaxHierarchyDepth)
+	}
 	if roleErr != nil {
 		baseDec.Effect = EffectError
 		baseDec.Reason = ReasonEvaluationError
@@ -847,92 +915,93 @@ func (e *Engine) evaluateInternal(ctx context.Context, req Request, delegationDe
 	return baseDec
 }
 
-func (e *Engine) maybeCache(cacheable bool, key string, dec Decision, now time.Time) {
-	if cacheable && e.cache != nil && key != "" && dec.Err == nil || (cacheable && e.cache != nil && key != "" && errors.Is(dec.Err, ErrAccessDenied)) {
-		e.cache.put(key, dec, now)
+func (e *Engine) maybeCache(cacheable bool, key []byte, dec Decision, now time.Time) {
+	if cacheable && e.cache != nil && len(key) > 0 && (dec.Err == nil || errors.Is(dec.Err, ErrAccessDenied)) {
+		e.cache.putBytes(key, dec, now)
 	}
 }
 
-func (e *Engine) buildCacheKey(req Request, snap *TenantSnapshot, epoch uint64, delegationDepth int) (string, bool) {
+func (e *Engine) appendCacheKey(dst []byte, req Request, snap *TenantSnapshot, epoch uint64, delegationDepth int) ([]byte, bool) {
 	if e.cache == nil || delegationDepth > 0 {
-		return "", false
+		return nil, false
 	}
 	if req.Resource.Value != nil || len(req.Subject.Attributes) > 0 || len(req.Resource.Attributes) > 0 || len(req.Context) > 0 || len(req.Environment) > 0 {
-		return "", false
+		return nil, false
 	}
 	if len(snap.Caveats) > 0 || e.hasRegisteredCaveats() {
-		return "", false
+		return nil, false
 	}
 	rt := strings.TrimSpace(req.Resource.Type)
 	act := strings.TrimSpace(req.Action)
 	if e.hasCustomPolicy(rt, act) {
-		return "", false
+		return nil, false
 	}
 	subjID := strings.TrimSpace(req.Subject.ID)
 	// Disable caching if subject has time-bounded assignments, grants, or delegations.
 	for _, a := range snap.Assignments[subjID] {
 		if !a.ExpiresAt.IsZero() || !a.NotBefore.IsZero() {
-			return "", false
+			return nil, false
 		}
 	}
 	for _, g := range snap.Grants[subjID] {
 		if !g.ExpiresAt.IsZero() || !g.NotBefore.IsZero() {
-			return "", false
+			return nil, false
 		}
 	}
 	if len(snap.Delegations[subjID]) > 0 {
-		return "", false
+		return nil, false
 	}
 
-	var b strings.Builder
-	b.Grow(128)
-	b.WriteString(strconv.FormatUint(epoch, 10))
-	b.WriteByte('|')
-	b.WriteString(req.TargetTenant())
-	b.WriteByte('|')
-	b.WriteString(req.TargetScope())
-	b.WriteByte('|')
-	b.WriteString(subjID)
-	b.WriteByte('|')
+	dst = strconv.AppendUint(dst, epoch, 10)
+	dst = append(dst, '|')
+	dst = append(dst, req.TargetTenant()...)
+	dst = append(dst, '|')
+	dst = append(dst, req.TargetScope()...)
+	dst = append(dst, '|')
+	dst = append(dst, subjID...)
+	dst = append(dst, '|')
 	for _, r := range req.Subject.Roles {
-		b.WriteString(r)
-		b.WriteByte(',')
+		dst = append(dst, r...)
+		dst = append(dst, ',')
 	}
-	b.WriteByte('|')
+	dst = append(dst, '|')
 	for _, p := range req.Subject.Permissions {
-		b.WriteString(p)
-		b.WriteByte(',')
+		dst = append(dst, p...)
+		dst = append(dst, ',')
 	}
-	b.WriteByte('|')
+	dst = append(dst, '|')
 	if req.Subject.ConstrainByScopes {
-		b.WriteByte('1')
+		dst = append(dst, '1')
 		for _, s := range req.Subject.Scopes {
-			b.WriteString(s)
-			b.WriteByte(',')
+			dst = append(dst, s...)
+			dst = append(dst, ',')
 		}
 	}
-	b.WriteByte('|')
-	b.WriteString(act)
-	b.WriteByte('|')
-	b.WriteString(rt)
-	b.WriteByte(':')
-	b.WriteString(strings.TrimSpace(req.Resource.ID))
-	b.WriteByte('|')
-	b.WriteString(strings.TrimSpace(req.Resource.OwnerID))
-	b.WriteByte('|')
-	b.WriteString(strings.TrimSpace(req.Resource.ParentType))
-	b.WriteByte(':')
-	b.WriteString(strings.TrimSpace(req.Resource.ParentID))
-	return b.String(), true
+	dst = append(dst, '|')
+	dst = append(dst, act...)
+	dst = append(dst, '|')
+	dst = append(dst, rt...)
+	dst = append(dst, ':')
+	dst = append(dst, strings.TrimSpace(req.Resource.ID)...)
+	dst = append(dst, '|')
+	dst = append(dst, strings.TrimSpace(req.Resource.OwnerID)...)
+	dst = append(dst, '|')
+	dst = append(dst, strings.TrimSpace(req.Resource.ParentType)...)
+	dst = append(dst, ':')
+	dst = append(dst, strings.TrimSpace(req.Resource.ParentID)...)
+	return dst, true
 }
 
 func (e *Engine) hasCustomPolicy(resourceType, action string) bool {
+	if !e.hasPolicies.Load() {
+		return false
+	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	if len(e.policies) == 0 {
 		return false
 	}
-	for _, key := range []string{
+	for _, key := range [4]string{
 		resourceType + "|" + action,
 		resourceType + "|*",
 		"*|" + action,
@@ -946,9 +1015,13 @@ func (e *Engine) hasCustomPolicy(resourceType, action string) bool {
 }
 
 func (e *Engine) evaluateCustomPolicies(ctx context.Context, req Request, resourceType, action string) (Effect, string, error) {
+	if !e.hasPolicies.Load() {
+		return EffectAbstain, "", nil
+	}
 	e.mu.RLock()
-	var fns []PolicyFunc
-	for _, key := range []string{
+	var fnBuf [4]PolicyFunc
+	fns := fnBuf[:0]
+	for _, key := range [4]string{
 		resourceType + "|" + action,
 		resourceType + "|*",
 		"*|" + action,
@@ -1001,56 +1074,73 @@ func (e *Engine) matchesOwnerAction(resourceType, action string) string {
 }
 
 func collectEffectiveRoles(snap *TenantSnapshot, subj Subject, targetScope string, now time.Time, maxDepth int) ([]string, error) {
-	seedRoles := make([]string, 0, len(subj.Roles)+4)
-	seenSeed := make(map[string]bool, len(subj.Roles)+4)
+	return collectEffectiveRolesInto(make([]string, 0, len(subj.Roles)+2), snap, subj, targetScope, now, maxDepth)
+}
+
+func collectEffectiveRolesInto(dst []string, snap *TenantSnapshot, subj Subject, targetScope string, now time.Time, maxDepth int) ([]string, error) {
 	for _, r := range subj.Roles {
 		rn := strings.TrimSpace(r)
-		if rn != "" && !seenSeed[rn] {
-			seenSeed[rn] = true
-			seedRoles = append(seedRoles, rn)
+		if rn != "" && !slices.Contains(dst, rn) {
+			dst = append(dst, rn)
 		}
 	}
 	for _, assign := range snap.Assignments[strings.TrimSpace(subj.ID)] {
 		if assign.IsActiveAt(now) && MatchScope(assign.Scope, targetScope) {
-			if !seenSeed[assign.Role] {
-				seenSeed[assign.Role] = true
-				seedRoles = append(seedRoles, assign.Role)
+			if !slices.Contains(dst, assign.Role) {
+				dst = append(dst, assign.Role)
 			}
 		}
 	}
-
-	effective := make([]string, 0, len(seedRoles)*2)
-	visited := make(map[string]bool, len(seedRoles)*2)
-
-	var expand func(roleName string, path map[string]bool, depth int) error
-	expand = func(roleName string, path map[string]bool, depth int) error {
-		if depth > maxDepth {
-			return ErrDepthExceeded
-		}
-		if path[roleName] {
-			return ErrCycleDetected
-		}
-		if !visited[roleName] {
-			visited[roleName] = true
-			effective = append(effective, roleName)
-		}
-		def, ok := snap.Roles[roleName]
-		if !ok {
-			return nil
-		}
-		path[roleName] = true
-		for _, parent := range def.Parents {
-			if err := expand(parent, path, depth+1); err != nil {
-				return err
-			}
-		}
-		delete(path, roleName)
-		return nil
+	if len(dst) == 0 {
+		return dst, nil
 	}
 
-	for _, r := range seedRoles {
-		if err := expand(r, make(map[string]bool, 8), 0); err != nil {
+	// Zero-allocation fast path when none of the seed roles inherit parent roles.
+	hasParents := false
+	for _, r := range dst {
+		if def, ok := snap.Roles[r]; ok && len(def.Parents) > 0 {
+			hasParents = true
+			break
+		}
+	}
+	if !hasParents {
+		return dst, nil
+	}
+
+	var seedStack [8]string
+	seeds := append(seedStack[:0], dst...)
+	effective := make([]string, 0, len(seeds)*2)
+	var pathStack [16]string
+	for _, r := range seeds {
+		var err error
+		effective, err = expandRoleDAG(effective, pathStack[:0], snap, r, 0, maxDepth)
+		if err != nil {
 			return nil, err
+		}
+	}
+	return effective, nil
+}
+
+func expandRoleDAG(effective, path []string, snap *TenantSnapshot, roleName string, depth, maxDepth int) ([]string, error) {
+	if depth > maxDepth {
+		return effective, ErrDepthExceeded
+	}
+	if slices.Contains(path, roleName) {
+		return effective, ErrCycleDetected
+	}
+	if !slices.Contains(effective, roleName) {
+		effective = append(effective, roleName)
+	}
+	def, ok := snap.Roles[roleName]
+	if !ok || len(def.Parents) == 0 {
+		return effective, nil
+	}
+	nextPath := append(path, roleName)
+	for _, parent := range def.Parents {
+		var err error
+		effective, err = expandRoleDAG(effective, nextPath, snap, parent, depth+1, maxDepth)
+		if err != nil {
+			return effective, err
 		}
 	}
 	return effective, nil

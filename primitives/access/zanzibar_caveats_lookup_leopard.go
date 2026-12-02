@@ -234,6 +234,7 @@ func (e *Engine) RegisterCaveat(def CaveatDefinition) error {
 	}
 	e.mu.Lock()
 	e.caveats[compiled.Name] = compiled
+	e.hasCaveats.Store(true)
 	e.mu.Unlock()
 
 	if ts, ok := e.store.(transactionalStore); ok {
@@ -246,10 +247,7 @@ func (e *Engine) RegisterCaveat(def CaveatDefinition) error {
 }
 
 func (e *Engine) hasRegisteredCaveats() bool {
-	e.mu.RLock()
-	n := len(e.caveats)
-	e.mu.RUnlock()
-	return n > 0
+	return e.hasCaveats.Load()
 }
 
 func (e *Engine) lookupCaveatDef(snap *TenantSnapshot, name string) (CaveatDefinition, bool) {
@@ -257,6 +255,9 @@ func (e *Engine) lookupCaveatDef(snap *TenantSnapshot, name string) (CaveatDefin
 		if def, ok := snap.Caveats[name]; ok {
 			return def, true
 		}
+	}
+	if !e.hasCaveats.Load() {
+		return CaveatDefinition{}, false
 	}
 	e.mu.RLock()
 	def, ok := e.caveats[name]

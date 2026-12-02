@@ -763,6 +763,8 @@ func New(opts Options) (*App, error) {
 		return opErr
 	})
 
+	app.registerZeroTrustIdentityAndAccess()
+
 	for _, ext := range opts.Extensions {
 		if err := app.Use(ext); err != nil {
 			_ = app.Shutdown(context.Background())

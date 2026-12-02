@@ -25,6 +25,8 @@ type Claims struct {
 	SessionID   string            `json:"sid,omitempty"`
 	TenantID    string            `json:"tid,omitempty"`
 	FamilyID    string            `json:"fid,omitempty"`
+	Actor       *ActorClaim       `json:"act,omitempty"`
+	MayAct      *MayActClaim      `json:"may_act,omitempty"`
 	Metadata    map[string]string `json:"meta,omitempty"`
 }
 
