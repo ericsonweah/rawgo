@@ -30,6 +30,8 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runAICLISelfTest(ctx, args[1:], stdout, stderr)
 	case "bench-tools":
 		return runAICLIBenchTools(ctx, args[1:], stdout, stderr)
+	case "eval":
+		return runAICLIEval(ctx, args[1:], stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "rawgo-ai: unknown subcommand %q\n\n", sub)
 		printAICLIUsage(stderr)
@@ -41,8 +43,9 @@ func printAICLIUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "Usage: rawgo-ai <subcommand> [flags]")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Subcommands:")
-	_, _ = fmt.Fprintln(w, "  self-test    Verify structured outputs, parallel tool fan-out, StreamBroadcastHub, and AgentGraph")
+	_, _ = fmt.Fprintln(w, "  self-test    Verify structured outputs, failover, semantic cache, guardrails, and AgentGraph")
 	_, _ = fmt.Fprintln(w, "  bench-tools  Measure parallel deadline-budgeted tool batch execution throughput")
+	_, _ = fmt.Fprintln(w, "  eval         Run concurrent AI evaluation suite (--suite <cases.json> | --demo)")
 }
 
 func runAICLISelfTest(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -203,5 +206,111 @@ func runAICLIBenchTools(ctx context.Context, args []string, stdout, stderr io.Wr
 	}
 	_, _ = fmt.Fprintf(stdout, "rawgo-ai bench-tools: %d calls (%d batches x %d) in %s (%.0f calls/sec)\n",
 		totalCalls, *batches, *fanout, elapsed.Round(time.Microsecond), callsPerSec)
+	return 0
+}
+
+func runAICLIEval(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	suitePath := fs.String("suite", "", "Path to JSON array of EvalCase definitions")
+	demo := fs.Bool("demo", false, "Run built-in deterministic golden evaluation suite")
+	minPassRate := fs.Float64("min-pass-rate", 1.0, "Minimum pass rate [0..1] before exiting with code 1")
+	concurrency := fs.Int("concurrency", 4, "Concurrent evaluation workers")
+	asJSON := fs.Bool("json", false, "Emit structured JSON EvalReport")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	var cases []EvalCase
+	if strings.TrimSpace(*suitePath) != "" {
+		var err error
+		cases, err = LoadEvalCasesJSON(*suitePath)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "rawgo-ai eval: %v\n", err)
+			return 2
+		}
+	} else if *demo {
+		cases = []EvalCase{
+			{
+				ID:               "go-concurrency",
+				Prompt:           "Explain Go concurrency concisely.",
+				ExpectedContains: []string{"goroutine", "channel"},
+			},
+			{
+				ID:                 "json-summary",
+				Prompt:             "Emit JSON status.",
+				RequiredJSONFields: []string{"status", "zero_deps"},
+			},
+		}
+	} else {
+		_, _ = fmt.Fprintln(stderr, "rawgo-ai eval: specify --suite <cases.json> or --demo")
+		return 2
+	}
+
+	mock := NewDeterministicProvider("mock")
+	mock.Responder = func(_ context.Context, req *Request) (*Response, error) {
+		if strings.Contains(strings.ToLower(req.Prompt), "json") {
+			return &Response{
+				Provider: "mock",
+				Model:    DefaultGeminiModel,
+				Text:     `{"status":"ready","zero_deps":true}`,
+				Usage:    Usage{InputTokens: 12, OutputTokens: 10, TotalTokens: 22},
+			}, nil
+		}
+		return &Response{
+			Provider: "mock",
+			Model:    DefaultGeminiModel,
+			Text:     "Go concurrency composes lightweight goroutines with typed channels and context cancellation.",
+			Usage:    Usage{InputTokens: 12, OutputTokens: 16, TotalTokens: 28},
+		}, nil
+	}
+
+	guarded, err := NewGuardrailProvider(GuardrailConfig{
+		Provider:             mock,
+		MaskPII:              true,
+		RehydratePIIOnOutput: true,
+		BlockPromptInjection: true,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "rawgo-ai eval: %v\n", err)
+		return 1
+	}
+	cached, err := NewSemanticCache(SemanticCacheConfig{Provider: guarded})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "rawgo-ai eval: %v\n", err)
+		return 1
+	}
+	cli, err := NewClient(ClientConfig{
+		DefaultProvider: cached.Name(),
+		Providers:       []Provider{cached},
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "rawgo-ai eval: %v\n", err)
+		return 1
+	}
+
+	rep, err := RunEvalSuite(ctx, EvalSuiteConfig{
+		SuiteName:      "rawgo-ai-eval",
+		Client:         cli,
+		Cases:          cases,
+		MaxConcurrency: *concurrency,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "rawgo-ai eval: %v\n", err)
+		return 1
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rep)
+	} else {
+		_, _ = fmt.Fprintf(stdout, "Eval Suite %q: %d/%d passed (pass_rate=%.1f%% mean_score=%.2f p95=%.2fms tokens=%d)\n",
+			rep.SuiteName, rep.PassedCases, rep.TotalCases, rep.PassRate*100, rep.MeanScore, rep.P95Latency, rep.TotalTokens)
+	}
+
+	if rep.PassRate < *minPassRate {
+		return 1
+	}
 	return 0
 }

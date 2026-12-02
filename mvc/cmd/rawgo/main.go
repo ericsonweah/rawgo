@@ -97,6 +97,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdResilienceInspect(args[1:], stdout, stderr)
 	case "ai-inspect":
 		return cmdAIInspect(args[1:], stdout, stderr)
+	case "ai-eval":
+		return cmdAIEval(args[1:], stdout, stderr)
 	case "search-inspect":
 		return cmdSearchInspect(args[1:], stdout, stderr)
 	case "i18n-inspect":
@@ -288,6 +290,7 @@ Commands:
   concurrency-inspect Run a rawgo-concurrency bounded executor, group, pipeline & budget self-test (--self-test)
   resilience-inspect Run a rawgo-resilience retry, uncertain-outcome, breaker, bulkhead & rate self-test (--self-test)
   ai-inspect      Verify rawgo-ai multi-provider schema, tool loop, SSE & Gemini model rules (--self-test)
+  ai-eval         Run concurrent AI evaluation suites, failover/guardrail & semantic-cache verification (--suite <file> | --self-test)
   search-inspect  Inspect a durable rawgo-search directory or run a BM25F/WAL self-test (--dir <path> | --self-test)
   i18n-inspect    Run standalone i18n CLDR plural, ICU, RTL/LTR & browser bundle self-test (--self-test | --json)
   feature-inspect Run standalone feature flag, SHA-256 bucketing & WAL self-test (--self-test | --json)

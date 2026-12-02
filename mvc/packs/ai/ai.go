@@ -31,16 +31,26 @@ type Options struct {
 	DefaultMCPToolTimeout    time.Duration // Per-tool timeout on MCPServer (default 30s).
 	MaxConcurrentRuns        int           // Concurrent background agent run bulkhead (default 16).
 	MaxTrackedRuns           int           // Maximum retained run handles for SSE replay (default 256).
-	DefaultToolConcurrency   int           // Parallel tool execution limit inside RunToolLoop (default 4).
-	SynthesisDeadlineReserve time.Duration // Minimum ctx budget reserved for final LLM synthesis (default 150ms).
+	DefaultToolConcurrency   int                    // Parallel tool execution limit inside RunToolLoop (default 4).
+	SynthesisDeadlineReserve time.Duration          // Minimum ctx budget reserved for final LLM synthesis (default 150ms).
+	FailoverTargets          []rawai.ModelTarget    // Optional ordered failover/tier chain wrapped around p.Client.
+	AutoTierRouting          bool                   // Route lightweight vs. tool/deep-thinking requests by tier.
+	MaxCostMicros            int64                  // Optional microdollar spend ceiling enforced on FailoverProvider.
+	EnableSemanticCache      bool                   // Wrap default provider in exact + cosine-similarity SemanticCache.
+	SemanticSimilarityMin    float64                // Cosine threshold for SemanticCache (default 0.94).
+	EnableGuardrails         bool                   // Wrap default provider in reversible PII + injection/SSRF GuardrailProvider.
 }
 
 // Pack attaches rawgo-ai, rawgo-mcp, and rawgo-vector onto a core.App instance.
 type Pack struct {
-	opts            Options
-	app             *core.App
-	Client          *rawai.Client
-	MCPServer       *mcp.Server
+	opts             Options
+	app              *core.App
+	Client           *rawai.Client
+	CostLedger       *rawai.CostLedger
+	FailoverProvider *rawai.FailoverProvider
+	SemanticCache    *rawai.SemanticCache
+	Guardrails       *rawai.GuardrailProvider
+	MCPServer        *mcp.Server
 	MCPHandler      *mcp.HTTPHandler
 	CapabilityGuard *mcp.CapabilityGuard
 	Vectors         *vector.Index
@@ -140,6 +150,9 @@ func (p *Pack) Attach(app *core.App) error {
 	if aiCfg.DefaultProvider == "" {
 		aiCfg.DefaultProvider = aiCfg.Providers[0].Name()
 	}
+	if err := p.wrapConfiguredGatewayPipeline(&aiCfg); err != nil {
+		return err
+	}
 	cli, err := rawai.NewClient(aiCfg)
 	if err != nil {
 		return err
@@ -221,6 +234,7 @@ func (p *Pack) Attach(app *core.App) error {
 	p.MCPServer = mcpSrv
 	p.MCPHandler = mcp.NewHTTPHandler(mcpSrv, httpCfg)
 	p.registerOrchestrationAndRAGRoutes(app)
+	p.registerGatewayAndEvalRoutes(app)
 
 	app.Router.Mount("/_mcp", p.MCPHandler)
 	app.Router.Handle(http.MethodPost, "/_packs/ai/constructive-witness", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -387,6 +401,9 @@ func (p *Pack) Attach(app *core.App) error {
 			"pack":                      "ai",
 			"mcp_endpoint":              "/_mcp",
 			"mcp_capabilities_required": p.opts.RequireMCPCapabilities,
+			"semantic_cache_enabled":    p.SemanticCache != nil,
+			"guardrails_enabled":        p.Guardrails != nil,
+			"failover_enabled":          p.FailoverProvider != nil,
 			"vector_documents":          p.Vectors.Stats().Count,
 			"operations":                app.OperationNames(),
 		})
