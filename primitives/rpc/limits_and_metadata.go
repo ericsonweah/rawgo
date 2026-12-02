@@ -173,9 +173,29 @@ const (
 	MetaKeyIdempotentReplay  = "rpc-idempotent-replayed"
 )
 
+func trimASCIIWhitespace(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	if s[0] > ' ' && s[n-1] > ' ' {
+		return s
+	}
+	return strings.TrimSpace(s)
+}
+
+func lowerASCIIIfNeeded(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' || s[i] >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
 // NormalizeMetadataKey trims and lowercases a metadata key.
 func NormalizeMetadataKey(k string) string {
-	return strings.ToLower(strings.TrimSpace(k))
+	return lowerASCIIIfNeeded(trimASCIIWhitespace(k))
 }
 
 // IsValidMetadataKey reports whether k is a valid non-empty ASCII token ([a-zA-Z0-9_.-]).
@@ -222,10 +242,24 @@ func ValidateMetadata(md Metadata, lim Limits) error {
 			Cause:   ErrMessageTooLarge,
 		}
 	}
-	seenNormalized := make(map[string]string, len(md))
+
+	type seenEntry struct {
+		norm string
+		raw  string
+	}
+	var stackSeen [8]seenEntry
+	var seenSlice []seenEntry
+	var seenMap map[string]string
+	useSlice := len(md) <= len(stackSeen)
+	if useSlice {
+		seenSlice = stackSeen[:0]
+	} else {
+		seenMap = make(map[string]string, len(md))
+	}
+
 	totalBytes := 0
 	for rawKey, val := range md {
-		trimmedKey := strings.TrimSpace(rawKey)
+		trimmedKey := trimASCIIWhitespace(rawKey)
 		if !IsValidMetadataKey(trimmedKey) {
 			return &RPCError{
 				Code:    CodeInvalidArgument,
@@ -233,15 +267,28 @@ func ValidateMetadata(md Metadata, lim Limits) error {
 				Cause:   ErrInvalidMetadata,
 			}
 		}
-		normKey := strings.ToLower(trimmedKey)
-		if prevKey, dup := seenNormalized[normKey]; dup && prevKey != rawKey {
-			return &RPCError{
-				Code:    CodeProtocolError,
-				Message: fmt.Sprintf("duplicate case-insensitive metadata key %q and %q", prevKey, rawKey),
-				Cause:   ErrDuplicateMetadataKey,
+		normKey := lowerASCIIIfNeeded(trimmedKey)
+		if useSlice {
+			for i := range seenSlice {
+				if seenSlice[i].norm == normKey && seenSlice[i].raw != rawKey {
+					return &RPCError{
+						Code:    CodeProtocolError,
+						Message: fmt.Sprintf("duplicate case-insensitive metadata key %q and %q", seenSlice[i].raw, rawKey),
+						Cause:   ErrDuplicateMetadataKey,
+					}
+				}
 			}
+			seenSlice = append(seenSlice, seenEntry{norm: normKey, raw: rawKey})
+		} else {
+			if prevKey, dup := seenMap[normKey]; dup && prevKey != rawKey {
+				return &RPCError{
+					Code:    CodeProtocolError,
+					Message: fmt.Sprintf("duplicate case-insensitive metadata key %q and %q", prevKey, rawKey),
+					Cause:   ErrDuplicateMetadataKey,
+				}
+			}
+			seenMap[normKey] = rawKey
 		}
-		seenNormalized[normKey] = rawKey
 		if len(normKey) > lim.MaxMetadataKeyBytes {
 			return &RPCError{
 				Code:    CodeMessageTooLarge,
@@ -437,11 +484,22 @@ func (ci *CallInfo) SetResponseMetadata(key, value string) error {
 	}
 	ci.respMu.Lock()
 	if ci.responseMetadata == nil {
-		ci.responseMetadata = make(Metadata)
+		ci.responseMetadata = make(Metadata, 2)
 	}
 	ci.responseMetadata[nk] = value
 	ci.respMu.Unlock()
 	return nil
+}
+
+func (ci *CallInfo) takeResponseMetadata() Metadata {
+	if ci == nil {
+		return nil
+	}
+	ci.respMu.Lock()
+	md := ci.responseMetadata
+	ci.responseMetadata = nil
+	ci.respMu.Unlock()
+	return md
 }
 
 // ResponseMetadata returns a snapshot of the outgoing response metadata.

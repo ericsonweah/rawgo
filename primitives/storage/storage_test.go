@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -561,5 +564,120 @@ func BenchmarkCASDiskDeduplicatedPut(b *testing.B) {
 		if _, err := cas.Put(ctx, "bench/same.bin", payload); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestS3GetVerifiedSingleGETAndLocalDiskSymlinkDeny(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Verify S3Disk.GetVerified issues strictly a SINGLE HTTP GET request via httptest counter.
+	baseS3 := storage.NewTestS3Server("AKIA_SINGLE_GET", "SECRET_SINGLE_GET_SIGV4_KEY", "us-east-1")
+	defer baseS3.Close()
+
+	var getRequests atomic.Int64
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			getRequests.Add(1)
+		}
+		baseS3.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer proxySrv.Close()
+
+	s3Disk, err := storage.NewS3Disk(storage.S3Config{
+		Endpoint:        proxySrv.URL,
+		Region:          "us-east-1",
+		Bucket:          "single-get-bucket",
+		AccessKeyID:     "AKIA_SINGLE_GET",
+		SecretAccessKey: "SECRET_SINGLE_GET_SIGV4_KEY",
+	})
+	if err != nil {
+		t.Fatalf("NewS3Disk: %v", err)
+	}
+	payload := []byte("streaming-single-get-verified-object-payload")
+	sum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(sum[:])
+
+	if _, err := s3Disk.PutVerified(ctx, "artifacts/v1/bundle.bin", payload, wantHex); err != nil {
+		t.Fatalf("PutVerified: %v", err)
+	}
+	getRequests.Store(0)
+
+	got, info, err := s3Disk.GetVerified(ctx, "artifacts/v1/bundle.bin", wantHex)
+	if err != nil || !bytes.Equal(got, payload) || info.SHA256 != wantHex {
+		t.Fatalf("GetVerified failed: err=%v info=%+v", err, info)
+	}
+	if cnt := getRequests.Load(); cnt != 1 {
+		t.Fatalf("expected S3Disk.GetVerified to perform exactly 1 HTTP GET, got %d", cnt)
+	}
+
+	// 2. Verify LocalDisk SymlinkDeny on both ListContents and LocalDisk.FS().
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "host-secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("sensitive-host-secret"), 0o600); err != nil {
+		t.Fatalf("WriteFile outside: %v", err)
+	}
+	outsideSub := filepath.Join(outsideDir, "sub")
+	if err := os.MkdirAll(outsideSub, 0o700); err != nil {
+		t.Fatalf("MkdirAll outsideSub: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideSub, "nested.txt"), []byte("nested-outside"), 0o600); err != nil {
+		t.Fatalf("WriteFile nested: %v", err)
+	}
+
+	rootDir := t.TempDir()
+	ld, err := storage.NewLocalDisk(rootDir)
+	if err != nil {
+		t.Fatalf("NewLocalDisk: %v", err)
+	}
+	if _, err := ld.Put(ctx, "legit/hello.txt", []byte("legit-value")); err != nil {
+		t.Fatalf("ld.Put: %v", err)
+	}
+
+	if err := os.Symlink(outsideFile, filepath.Join(rootDir, "leak.txt")); err != nil {
+		t.Skipf("os.Symlink unsupported: %v", err)
+	}
+	if err := os.Symlink(outsideSub, filepath.Join(rootDir, "leakdir")); err != nil {
+		t.Fatalf("os.Symlink dir: %v", err)
+	}
+
+	// ListContents on symlink prefix must fail with ErrSymlinkEscape
+	if _, err := ld.ListContents(ctx, "leakdir", false); !errors.Is(err, storage.ErrSymlinkEscape) {
+		t.Fatalf("expected ErrSymlinkEscape on ListContents(leakdir), got %v", err)
+	}
+	// ListContents from root (both recursive and non-recursive) must omit denied symlinks
+	for _, rec := range []bool{false, true} {
+		items, err := ld.ListContents(ctx, "", rec)
+		if err != nil {
+			t.Fatalf("ListContents(recursive=%v): %v", rec, err)
+		}
+		for _, it := range items {
+			if strings.Contains(it.Path, "leak") {
+				t.Fatalf("ListContents(recursive=%v) exposed denied symlink entry %q", rec, it.Path)
+			}
+		}
+	}
+
+	// LocalDisk.FS() must reject opening/reading symlinks with ErrSymlinkEscape
+	fsys := ld.FS()
+	if _, err := fs.ReadFile(fsys, "leak.txt"); !errors.Is(err, storage.ErrSymlinkEscape) {
+		t.Fatalf("expected ErrSymlinkEscape on fs.ReadFile(leak.txt), got %v", err)
+	}
+	if _, err := fs.ReadFile(fsys, "leakdir/nested.txt"); !errors.Is(err, storage.ErrSymlinkEscape) {
+		t.Fatalf("expected ErrSymlinkEscape on fs.ReadFile(leakdir/nested.txt), got %v", err)
+	}
+	if _, err := fs.ReadDir(fsys, "leakdir"); !errors.Is(err, storage.ErrSymlinkEscape) {
+		t.Fatalf("expected ErrSymlinkEscape on fs.ReadDir(leakdir), got %v", err)
+	}
+	if leg, err := fs.ReadFile(fsys, "legit/hello.txt"); err != nil || string(leg) != "legit-value" {
+		t.Fatalf("expected legit file readable via LocalDisk.FS(), got %q (%v)", string(leg), err)
+	}
+
+	// 3. Verify storage CLI self-test --json
+	var out, errBuf bytes.Buffer
+	if code := storage.RunCLI(ctx, []string{"self-test", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("storage.RunCLI(self-test --json) code=%d stderr=%s stdout=%s", code, errBuf.String(), out.String())
+	}
+	if !strings.Contains(out.String(), `"ok":true`) {
+		t.Fatalf("expected compact ok:true in JSON output, got %s", out.String())
 	}
 }

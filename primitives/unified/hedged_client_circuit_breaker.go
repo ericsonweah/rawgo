@@ -157,11 +157,14 @@ func (b *HedgeBudgetBucket) AvailableTokens() int64 {
 // RollingLatencyTracker maintains a bounded circular ring buffer of recent request latencies
 // to compute dynamic P95 hedge delays and P99 tail latency telemetry without background goroutines.
 type RollingLatencyTracker struct {
-	mu      sync.RWMutex
-	samples []int64
-	scratch []int64
-	head    int
-	count   int
+	mu          sync.RWMutex
+	samples     []int64
+	scratch     []int64
+	head        int
+	count       int
+	sampleCount atomic.Int64
+	cachedP95Ns atomic.Int64
+	dirtyWrites atomic.Uint32
 }
 
 // NewRollingLatencyTracker allocates a bounded ring buffer of size windowSize (default 256).
@@ -169,10 +172,12 @@ func NewRollingLatencyTracker(windowSize int) *RollingLatencyTracker {
 	if windowSize <= 0 {
 		windowSize = defaultLatencyWindowSize
 	}
-	return &RollingLatencyTracker{
+	t := &RollingLatencyTracker{
 		samples: make([]int64, windowSize),
 		scratch: make([]int64, windowSize),
 	}
+	t.cachedP95Ns.Store(-1)
+	return t
 }
 
 // Record inserts a non-negative nanosecond latency sample into the circular window.
@@ -192,7 +197,16 @@ func (t *RollingLatencyTracker) Record(ns int64) {
 	if t.count < len(t.samples) {
 		t.count++
 	}
+	cnt := t.count
+	t.sampleCount.Store(int64(cnt))
 	t.mu.Unlock()
+
+	if t.cachedP95Ns.Load() >= 0 {
+		if cnt <= 32 || t.dirtyWrites.Add(1) >= 8 {
+			t.dirtyWrites.Store(0)
+			t.cachedP95Ns.Store(-1)
+		}
+	}
 }
 
 // QuantileNs returns the q-quantile (q in [0, 1], e.g. 0.95 for P95, 0.99 for P99) in nanoseconds
@@ -206,14 +220,32 @@ func (t *RollingLatencyTracker) QuantileNs(q float64) (ns int64, count int) {
 	} else if q > 1 {
 		q = 1
 	}
-	t.mu.Lock()
-	n := t.count
-	if n == 0 {
-		t.mu.Unlock()
+	fastCnt := int(t.sampleCount.Load())
+	if fastCnt == 0 {
 		return 0, 0
 	}
-	buf := t.scratch[:n]
+	if q == 0.95 {
+		if cached := t.cachedP95Ns.Load(); cached >= 0 {
+			return cached, fastCnt
+		}
+	}
+
+	var stackBuf [defaultLatencyWindowSize]int64
+	t.mu.RLock()
+	n := t.count
+	if n == 0 {
+		t.mu.RUnlock()
+		return 0, 0
+	}
+	var buf []int64
+	if n <= len(stackBuf) {
+		buf = stackBuf[:n]
+	} else {
+		buf = make([]int64, n)
+	}
 	copy(buf, t.samples[:n])
+	t.mu.RUnlock()
+
 	slices.Sort(buf)
 	idx := int(math.Ceil(q*float64(n))) - 1
 	if idx < 0 {
@@ -222,8 +254,34 @@ func (t *RollingLatencyTracker) QuantileNs(q float64) (ns int64, count int) {
 		idx = n - 1
 	}
 	val := buf[idx]
-	t.mu.Unlock()
+	if q == 0.95 {
+		t.cachedP95Ns.Store(val)
+	}
 	return val, n
+}
+
+var hedgeTimerPool = sync.Pool{}
+
+func acquireHedgeTimer(d time.Duration) *time.Timer {
+	if v := hedgeTimerPool.Get(); v != nil {
+		tm := v.(*time.Timer)
+		tm.Reset(d)
+		return tm
+	}
+	return time.NewTimer(d)
+}
+
+func releaseHedgeTimer(tm *time.Timer) {
+	if tm == nil {
+		return
+	}
+	if !tm.Stop() {
+		select {
+		case <-tm.C:
+		default:
+		}
+	}
+	hedgeTimerPool.Put(tm)
 }
 
 // =============================================================================
@@ -444,6 +502,9 @@ func (e *HedgedExecutor[T]) EffectiveHedgeDelay() time.Duration {
 	if !e.cfg.DynamicP95Delay {
 		return e.cfg.HedgeDelay
 	}
+	if int(e.latency.sampleCount.Load()) < e.cfg.MinQuantileSamples {
+		return e.cfg.HedgeDelay
+	}
 	p95Ns, count := e.latency.QuantileNs(0.95)
 	if count < e.cfg.MinQuantileSamples || p95Ns <= 0 {
 		return e.cfg.HedgeDelay
@@ -523,8 +584,12 @@ func (e *HedgedExecutor[T]) Execute(
 		})
 	}()
 
-	timer := time.NewTimer(hedgeDelay)
-	defer timer.Stop()
+	timer := acquireHedgeTimer(hedgeDelay)
+	defer func() {
+		if timer != nil {
+			releaseHedgeTimer(timer)
+		}
+	}()
 
 	// Phase 1: Wait up to hedgeDelay for primary completion or parent context cancellation.
 	finalizeWin := func(val T, cancelWinner context.CancelFunc) {
@@ -537,6 +602,8 @@ func (e *HedgedExecutor[T]) Execute(
 
 	select {
 	case out := <-coord.ch:
+		releaseHedgeTimer(timer)
+		timer = nil
 		coord.closeAndDrain()
 		totalElapsed := time.Since(callStart).Nanoseconds()
 		if e.isAcceptable(out.val, out.err) {
@@ -573,12 +640,16 @@ func (e *HedgedExecutor[T]) Execute(
 		return v2, err2
 
 	case <-ctx.Done():
+		releaseHedgeTimer(timer)
+		timer = nil
 		cancelPrimary()
 		coord.closeAndDrain()
 		e.totalFailures.Add(1)
 		return zero, ctx.Err()
 
 	case <-timer.C:
+		releaseHedgeTimer(timer)
+		timer = nil
 		// Primary has exceeded hedgeDelay while still in flight!
 	}
 

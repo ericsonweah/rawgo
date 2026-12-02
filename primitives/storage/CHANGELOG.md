@@ -1,5 +1,19 @@
 # Changelog — `github.com/ericsonweah/rawgo/primitives/storage` (`rawgo-fs`)
 
+## `v0.4.0` (2026-12-02)
+
+### Added
+- Standalone static `CGO_ENABLED=0` CLI (`cmd/rawgo-storage`, `RunCLI`) with `self-test [--json]` including an in-process S3 mock.
+
+### Fixed
+- `S3Disk.GetVerified` performs a single streaming `GET` (previously downloaded each object twice).
+- `S3Disk.GetStream` and `CompressedDisk.GetStream` stream directly instead of buffering whole objects in memory.
+- `SymlinkDeny` is now enforced by `LocalDisk.FS()` and `LocalDisk.ListContents`.
+
+### Changed
+- `LocalDisk.Checksum` uses a pooled 32 KiB buffer with `io.CopyBuffer`.
+- Renamed `v040_s3_verified_and_vhost*.go` -> `s3_sigv4_and_vhost*.go`.
+
 ## `v0.3.0` (2026-11-07)
 
 ### Added

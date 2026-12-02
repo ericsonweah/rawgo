@@ -1,7 +1,6 @@
 package rpc
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -13,6 +12,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,6 +86,9 @@ type pendingCall struct {
 }
 
 func (pc *pendingCall) markAcked() {
+	if pc.ackedCh == nil {
+		return
+	}
 	pc.ackOnce.Do(func() {
 		close(pc.ackedCh)
 	})
@@ -144,10 +148,11 @@ func (cc *clientConn) writeFrame(f WireFrame) (bytesWritten int, err error) {
 	if cc.closed.Load() || cc.tainted.Load() {
 		return 0, ErrUnavailable
 	}
-	raw, err := EncodeWireFrame(f, cc.client.limits, cc.client.limits.MaxRequestBytes)
+	raw, pooledPtr, err := encodeWireFramePooled(f, cc.client.limits, cc.client.limits.MaxRequestBytes)
 	if err != nil {
 		return 0, err
 	}
+	defer releaseWireFrameBuf(pooledPtr)
 	frameLen := int64(len(raw))
 	if cc.queuedBytes.Add(frameLen) > int64(cc.client.limits.MaxQueuedWriteBytes) {
 		cc.queuedBytes.Add(-frameLen)
@@ -184,7 +189,8 @@ func (cc *clientConn) writeFrame(f WireFrame) (bytesWritten int, err error) {
 }
 
 func (cc *clientConn) readLoop() {
-	br := bufio.NewReaderSize(cc.rawConn, 32*1024)
+	br := acquireWireBufioReader(cc.rawConn)
+	defer releaseWireBufioReader(br)
 	for {
 		if cc.closed.Load() {
 			return
@@ -543,27 +549,36 @@ func CallTyped[Req any, Resp any](ctx context.Context, c *Client, service, metho
 			Cause:             ErrProtocolError,
 		}
 	}
-	if err := runValidator(out); err != nil {
-		return zero, &RPCError{
-			Code:    CodeProtocolError,
-			Message: "decoded response failed contract validation: " + err.Error(),
-			Service: service,
-			Method:  method,
-			Version: inResp.NegotiatedVersion,
-			CallID:  inResp.CallID,
-			Outcome: OutcomeAcknowledged,
-			Cause:   ErrProtocolError,
+	respType := reflect.TypeFor[Resp]()
+	valImpl, ptrImpl := typeImplementsValidator(respType)
+	if valImpl {
+		if err := runValidator(out); err != nil {
+			return zero, &RPCError{
+				Code:          CodeProtocolError,
+				Message:       "decoded response failed contract validation: " + err.Error(),
+				Service:       service,
+				Method:        method,
+				Version:       inResp.NegotiatedVersion,
+				CallID:        inResp.CallID,
+				CorrelationID: inResp.Metadata[MetaKeyCorrelationID],
+				Outcome:       OutcomeAcknowledged,
+				Cause:         ErrProtocolError,
+			}
 		}
-	} else if err := runValidator(&out); err != nil {
-		return zero, &RPCError{
-			Code:    CodeProtocolError,
-			Message: "decoded response failed contract validation: " + err.Error(),
-			Service: service,
-			Method:  method,
-			Version: inResp.NegotiatedVersion,
-			CallID:  inResp.CallID,
-			Outcome: OutcomeAcknowledged,
-			Cause:   ErrProtocolError,
+	}
+	if ptrImpl {
+		if err := runValidator(&out); err != nil {
+			return zero, &RPCError{
+				Code:          CodeProtocolError,
+				Message:       "decoded response failed contract validation: " + err.Error(),
+				Service:       service,
+				Method:        method,
+				Version:       inResp.NegotiatedVersion,
+				CallID:        inResp.CallID,
+				CorrelationID: inResp.Metadata[MetaKeyCorrelationID],
+				Outcome:       OutcomeAcknowledged,
+				Cause:         ErrProtocolError,
+			}
 		}
 	}
 	return out, nil
@@ -664,13 +679,16 @@ func (c *Client) Invoke(ctx context.Context, service, method string, req any, op
 
 	md := CloneMetadata(opt.Metadata)
 	if md == nil {
-		md = make(Metadata)
+		md = make(Metadata, 2)
 	}
 	if opt.IdempotencyKey != "" {
-		md[MetaKeyIdempotencyKey] = strings.TrimSpace(opt.IdempotencyKey)
+		md[MetaKeyIdempotencyKey] = trimASCIIWhitespace(opt.IdempotencyKey)
 	}
 	if md[MetaKeyCorrelationID] == "" {
-		md[MetaKeyCorrelationID] = c.corrPrefix + fmt.Sprintf("%x", c.corrSeq.Add(1))
+		var corrBuf [40]byte
+		b := append(corrBuf[:0], c.corrPrefix...)
+		b = strconv.AppendUint(b, c.corrSeq.Add(1), 16)
+		md[MetaKeyCorrelationID] = string(b)
 	}
 	if err := ValidateMetadata(md, c.limits); err != nil {
 		re := ClassifyServerError(err, svc, mth, ver, md[MetaKeyCorrelationID], 0, true)
@@ -1055,13 +1073,17 @@ func (c *Client) dispatchFrameOnce(ctx context.Context, call *OutboundCall, code
 		flags |= FlagCompressedGzip
 	}
 
+	var ackedCh chan struct{}
+	if call.AckRequested {
+		ackedCh = make(chan struct{})
+	}
 	pc := &pendingCall{
 		callID:  callID,
 		service: call.Service,
 		method:  call.Method,
 		version: call.Version,
 		doneCh:  make(chan struct{}),
-		ackedCh: make(chan struct{}),
+		ackedCh: ackedCh,
 	}
 	if rerr := cc.registerPending(pc); rerr != nil {
 		code := CodeUnavailable

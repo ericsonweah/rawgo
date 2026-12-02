@@ -654,8 +654,15 @@ func (ld *LocalDisk) ListContents(ctx context.Context, prefix string, recursive 
 	if err != nil {
 		return nil, err
 	}
+	ld.mu.RLock()
+	policy := ld.symlinkPolicy
+	ld.mu.RUnlock()
+
 	targetDir := ld.rootDir
 	if cleanPrefix != "" {
+		if err := ld.verifySymlinkSafety(cleanPrefix, policy); err != nil {
+			return nil, err
+		}
 		targetDir = filepath.Join(ld.rootDir, filepath.FromSlash(cleanPrefix))
 	}
 	var out []ObjectInfo
@@ -671,13 +678,26 @@ func (ld *LocalDisk) ListContents(ctx context.Context, prefix string, recursive 
 			if strings.HasPrefix(e.Name(), ".") || strings.Contains(e.Name(), ".tmp.") {
 				continue
 			}
-			st, err := e.Info()
-			if err != nil {
-				continue
-			}
 			vp := e.Name()
 			if cleanPrefix != "" {
 				vp = cleanPrefix + "/" + e.Name()
+			}
+			var st fs.FileInfo
+			isDir := e.IsDir()
+			if e.Type()&fs.ModeSymlink != 0 {
+				if err := ld.verifySymlinkSafety(vp, policy); err != nil {
+					continue
+				}
+				st, err = os.Stat(filepath.Join(targetDir, e.Name()))
+				if err != nil {
+					continue
+				}
+				isDir = st.IsDir()
+			} else {
+				st, err = e.Info()
+				if err != nil {
+					continue
+				}
 			}
 			ld.mu.RLock()
 			sumHex := ld.sums[vp]
@@ -690,7 +710,7 @@ func (ld *LocalDisk) ListContents(ctx context.Context, prefix string, recursive 
 				Path:        vp,
 				Name:        e.Name(),
 				Size:        st.Size(),
-				IsDir:       e.IsDir(),
+				IsDir:       isDir,
 				ContentType: detectMIMEFromBytesAndName(nil, vp),
 				SHA256:      sumHex,
 				Visibility:  vis,
@@ -716,17 +736,28 @@ func (ld *LocalDisk) ListContents(ctx context.Context, prefix string, recursive 
 			}
 			return nil
 		}
-		if d.IsDir() {
-			return nil
-		}
 		rel, err := filepath.Rel(ld.rootDir, p)
 		if err != nil {
 			return nil
 		}
 		vp := filepath.ToSlash(rel)
-		st, err := d.Info()
-		if err != nil {
-			return nil
+		var st fs.FileInfo
+		if d.Type()&fs.ModeSymlink != 0 {
+			if err := ld.verifySymlinkSafety(vp, policy); err != nil {
+				return nil
+			}
+			st, err = os.Stat(p)
+			if err != nil || st.IsDir() {
+				return nil
+			}
+		} else {
+			if d.IsDir() {
+				return nil
+			}
+			st, err = d.Info()
+			if err != nil {
+				return nil
+			}
 		}
 		ld.mu.RLock()
 		sumHex := ld.sums[vp]
@@ -758,7 +789,9 @@ func (ld *LocalDisk) Checksum(ctx context.Context, vpath string) (string, error)
 	}
 	defer rc.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, rc); err != nil {
+	bufPtr := acquireIOBuffer()
+	defer releaseIOBuffer(bufPtr)
+	if _, err := io.CopyBuffer(h, rc, bufPtr[:]); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
@@ -813,9 +846,112 @@ func (ld *LocalDisk) SetVisibility(ctx context.Context, vpath string, vis Visibi
 	return nil
 }
 
-// FS returns a standard-library io/fs.FS rooted at the LocalDisk directory.
+// FS returns a standard-library io/fs.FS rooted at the LocalDisk directory that strictly enforces SymlinkPolicy.
 func (ld *LocalDisk) FS() fs.FS {
-	return os.DirFS(ld.rootDir)
+	return &localDiskFS{ld: ld}
+}
+
+type localDiskFS struct {
+	ld *LocalDisk
+}
+
+func (f *localDiskFS) Open(name string) (fs.File, error) {
+	if !fs.ValidPath(name) {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
+	}
+	if name == "." {
+		entries, err := f.ReadDir(".")
+		if err != nil {
+			return nil, err
+		}
+		return &diskFSDir{name: ".", entries: entries}, nil
+	}
+	_, osPath, err := f.ld.resolveOSPath(name)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+	}
+	file, err := os.Open(osPath)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+	}
+	st, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+	}
+	if st.IsDir() {
+		_ = file.Close()
+		entries, derr := f.ReadDir(name)
+		if derr != nil {
+			return nil, derr
+		}
+		return &diskFSDir{name: path.Base(name), entries: entries}, nil
+	}
+	return file, nil
+}
+
+func (f *localDiskFS) Stat(name string) (fs.FileInfo, error) {
+	if !fs.ValidPath(name) {
+		return nil, &fs.PathError{Op: "stat", Path: name, Err: fs.ErrInvalid}
+	}
+	if name == "." {
+		return os.Stat(f.ld.rootDir)
+	}
+	_, osPath, err := f.ld.resolveOSPath(name)
+	if err != nil {
+		return nil, &fs.PathError{Op: "stat", Path: name, Err: err}
+	}
+	st, err := os.Stat(osPath)
+	if err != nil {
+		return nil, &fs.PathError{Op: "stat", Path: name, Err: err}
+	}
+	return st, nil
+}
+
+func (f *localDiskFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if !fs.ValidPath(name) {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrInvalid}
+	}
+	dirOS := f.ld.rootDir
+	cleanPrefix := ""
+	if name != "." {
+		var err error
+		cleanPrefix, dirOS, err = f.ld.resolveOSPath(name)
+		if err != nil {
+			return nil, &fs.PathError{Op: "readdir", Path: name, Err: err}
+		}
+	}
+	f.ld.mu.RLock()
+	policy := f.ld.symlinkPolicy
+	f.ld.mu.RUnlock()
+
+	rawEntries, err := os.ReadDir(dirOS)
+	if err != nil {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: err}
+	}
+	out := make([]fs.DirEntry, 0, len(rawEntries))
+	for _, e := range rawEntries {
+		if strings.HasPrefix(e.Name(), ".") || strings.Contains(e.Name(), ".tmp.") {
+			continue
+		}
+		vp := e.Name()
+		if cleanPrefix != "" {
+			vp = cleanPrefix + "/" + e.Name()
+		}
+		if e.Type()&fs.ModeSymlink != 0 {
+			if err := f.ld.verifySymlinkSafety(vp, policy); err != nil {
+				continue
+			}
+			st, serr := os.Stat(filepath.Join(dirOS, e.Name()))
+			if serr != nil {
+				continue
+			}
+			out = append(out, fs.FileInfoToDirEntry(st))
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 type memoryObject struct {
@@ -1786,15 +1922,42 @@ func (ed *EncryptedDisk) FS() fs.FS { return &diskFSAdapter{disk: ed} }
 
 // CompressedDisk wraps any Disk with transparent gzip compression on write and decompression on read.
 type CompressedDisk struct {
-	inner Disk
+	inner  Disk
+	metaMu sync.RWMutex
+	meta   map[string]ObjectInfo
+}
+
+type gzipStreamReadCloser struct {
+	gr  *gzip.Reader
+	raw io.Closer
+}
+
+func (g *gzipStreamReadCloser) Read(p []byte) (int, error) {
+	return g.gr.Read(p)
+}
+
+func (g *gzipStreamReadCloser) Close() error {
+	err1 := g.gr.Close()
+	err2 := g.raw.Close()
+	if err1 != nil {
+		return err1
+	}
+	return err2
 }
 
 // NewCompressedDisk creates a CompressedDisk wrapping inner.
 func NewCompressedDisk(inner Disk) *CompressedDisk {
-	return &CompressedDisk{inner: inner}
+	return &CompressedDisk{
+		inner: inner,
+		meta:  make(map[string]ObjectInfo),
+	}
 }
 
 func (cd *CompressedDisk) Put(ctx context.Context, vpath string, data []byte) (ObjectInfo, error) {
+	cleanV, err := NormalizeVirtualPath(vpath)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
 	if _, err := gw.Write(data); err != nil {
@@ -1803,13 +1966,20 @@ func (cd *CompressedDisk) Put(ctx context.Context, vpath string, data []byte) (O
 	if err := gw.Close(); err != nil {
 		return ObjectInfo{}, err
 	}
-	info, err := cd.inner.Put(ctx, vpath, buf.Bytes())
+	info, err := cd.inner.Put(ctx, cleanV, buf.Bytes())
 	if err != nil {
 		return ObjectInfo{}, err
 	}
 	sum := sha256.Sum256(data)
 	info.Size = int64(len(data))
 	info.SHA256 = hex.EncodeToString(sum[:])
+	info.ContentType = detectMIMEFromBytesAndName(data, cleanV)
+	cd.metaMu.Lock()
+	if cd.meta == nil {
+		cd.meta = make(map[string]ObjectInfo)
+	}
+	cd.meta[cleanV] = info
+	cd.metaMu.Unlock()
 	return info, nil
 }
 
@@ -1822,31 +1992,38 @@ func (cd *CompressedDisk) PutStream(ctx context.Context, vpath string, r io.Read
 }
 
 func (cd *CompressedDisk) Get(ctx context.Context, vpath string) ([]byte, error) {
-	compressed, err := cd.inner.Get(ctx, vpath)
+	rc, _, err := cd.GetStream(ctx, vpath)
 	if err != nil {
 		return nil, err
 	}
-	gr, err := gzip.NewReader(bytes.NewReader(compressed))
-	if err != nil {
-		return nil, err
-	}
-	defer gr.Close()
-	return io.ReadAll(gr)
+	defer rc.Close()
+	return io.ReadAll(rc)
 }
 
 func (cd *CompressedDisk) GetStream(ctx context.Context, vpath string) (io.ReadCloser, ObjectInfo, error) {
-	plain, err := cd.Get(ctx, vpath)
+	cleanV, err := NormalizeVirtualPath(vpath)
 	if err != nil {
 		return nil, ObjectInfo{}, err
 	}
-	info, err := cd.inner.Stat(ctx, vpath)
+	rawRC, info, err := cd.inner.GetStream(ctx, cleanV)
 	if err != nil {
 		return nil, ObjectInfo{}, err
 	}
-	sum := sha256.Sum256(plain)
-	info.Size = int64(len(plain))
-	info.SHA256 = hex.EncodeToString(sum[:])
-	return io.NopCloser(bytes.NewReader(plain)), info, nil
+	gr, err := gzip.NewReader(rawRC)
+	if err != nil {
+		_ = rawRC.Close()
+		return nil, ObjectInfo{}, err
+	}
+	cd.metaMu.RLock()
+	if cached, ok := cd.meta[cleanV]; ok {
+		info.Size = cached.Size
+		info.SHA256 = cached.SHA256
+		if cached.ContentType != "" {
+			info.ContentType = cached.ContentType
+		}
+	}
+	cd.metaMu.RUnlock()
+	return &gzipStreamReadCloser{gr: gr, raw: rawRC}, info, nil
 }
 
 func (cd *CompressedDisk) Exists(ctx context.Context, vpath string) bool  { return cd.inner.Exists(ctx, vpath) }
@@ -2453,26 +2630,32 @@ func (s3 *S3Disk) GetStream(ctx context.Context, vpath string) (io.ReadCloser, O
 		_ = resp.Body.Close()
 		return nil, ObjectInfo{}, fmt.Errorf("storage: S3 GET failed with status %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if err != nil {
-		return nil, ObjectInfo{}, err
+	sz := resp.ContentLength
+	if sz < 0 {
+		if parsed, perr := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64); perr == nil {
+			sz = parsed
+		} else {
+			sz = 0
+		}
 	}
-	sum := sha256.Sum256(data)
 	ct := resp.Header.Get("Content-Type")
 	if ct == "" {
-		ct = detectMIMEFromBytesAndName(data, cleanV)
+		ct = detectMIMEFromBytesAndName(nil, cleanV)
+	}
+	shaHex := strings.TrimSpace(resp.Header.Get("X-Amz-Content-Sha256"))
+	if len(shaHex) != 64 {
+		shaHex = strings.Trim(resp.Header.Get("ETag"), `"`)
 	}
 	info := ObjectInfo{
 		Path:        cleanV,
 		Name:        path.Base(cleanV),
-		Size:        int64(len(data)),
+		Size:        sz,
 		ContentType: ct,
-		SHA256:      hex.EncodeToString(sum[:]),
+		SHA256:      shaHex,
 		Visibility:  VisibilityPrivate,
 		ModTime:     s3.nowFn().UTC(),
 	}
-	return io.NopCloser(bytes.NewReader(data)), info, nil
+	return resp.Body, info, nil
 }
 
 func (s3 *S3Disk) Exists(ctx context.Context, vpath string) bool {
@@ -2813,6 +2996,7 @@ func (ts *TestS3Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", obj.contentType)
 		w.Header().Set("Content-Length", strconv.Itoa(len(obj.data)))
 		w.Header().Set("ETag", `"`+obj.sha256+`"`)
+		w.Header().Set("X-Amz-Content-Sha256", obj.sha256)
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(obj.data)

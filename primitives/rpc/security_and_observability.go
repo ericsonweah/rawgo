@@ -716,6 +716,26 @@ type methodCounter struct {
 	respBytes    atomic.Uint64
 }
 
+type methodMetricKey struct {
+	service string
+	method  string
+	version string
+}
+
+func (k methodMetricKey) format() string {
+	if k.service == "" && k.method == "" {
+		return "_unclassified"
+	}
+	if k.service == "_overflow" && k.method == "" {
+		return "_overflow"
+	}
+	out := k.service + "/" + k.method
+	if k.version != "" {
+		out += "@" + k.version
+	}
+	return out
+}
+
 // MetricsCollector records cardinality-bounded RPC telemetry using atomic counters.
 type MetricsCollector struct {
 	maxTrackedMethods int
@@ -743,7 +763,7 @@ type MetricsCollector struct {
 	codeCounts [16]atomic.Uint64
 
 	mu      sync.RWMutex
-	methods map[string]*methodCounter
+	methods map[methodMetricKey]*methodCounter
 }
 
 // NewMetricsCollector creates a cardinality-bounded MetricsCollector.
@@ -753,11 +773,11 @@ func NewMetricsCollector(maxTrackedMethods int) *MetricsCollector {
 	}
 	return &MetricsCollector{
 		maxTrackedMethods: maxTrackedMethods,
-		methods:           make(map[string]*methodCounter),
+		methods:           make(map[methodMetricKey]*methodCounter),
 	}
 }
 
-func (m *MetricsCollector) getMethodBucket(key string) *methodCounter {
+func (m *MetricsCollector) getMethodBucket(key methodMetricKey) *methodCounter {
 	m.mu.RLock()
 	mc, ok := m.methods[key]
 	m.mu.RUnlock()
@@ -770,7 +790,7 @@ func (m *MetricsCollector) getMethodBucket(key string) *methodCounter {
 		return mc
 	}
 	if len(m.methods) >= m.maxTrackedMethods {
-		key = "_overflow"
+		key = methodMetricKey{service: "_overflow"}
 		if mc, ok = m.methods[key]; ok {
 			return mc
 		}
@@ -796,12 +816,9 @@ func (m *MetricsCollector) RecordCall(service, method, version string, dur time.
 	m.bytesReceived.Add(uint64(reqBytes))
 	m.bytesSent.Add(uint64(respBytes))
 
-	key := service + "/" + method
-	if version != "" {
-		key += "@" + version
-	}
-	if service == "" && method == "" {
-		key = "_unclassified"
+	var key methodMetricKey
+	if service != "" || method != "" {
+		key = methodMetricKey{service: service, method: method, version: version}
 	}
 	mc := m.getMethodBucket(key)
 	mc.calls.Add(1)
@@ -834,7 +851,7 @@ func (m *MetricsCollector) Snapshot() MetricsSnapshot {
 	m.mu.RLock()
 	byMethod := make(map[string]MethodMetricsSnapshot, len(m.methods))
 	for k, mc := range m.methods {
-		byMethod[k] = MethodMetricsSnapshot{
+		byMethod[k.format()] = MethodMetricsSnapshot{
 			CallsTotal:       mc.calls.Load(),
 			ErrorsTotal:      mc.errors.Load(),
 			TotalDurationUs:  mc.totalMicros.Load(),

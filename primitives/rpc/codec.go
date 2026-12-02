@@ -64,6 +64,12 @@ func (c *JSONCodec) ID() uint8           { return CodecIDJSON }
 func (c *JSONCodec) Name() string        { return "json" }
 func (c *JSONCodec) ContentType() string { return ContentTypeRPCJSON }
 
+var jsonEncodeBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 256))
+	},
+}
+
 func (c *JSONCodec) Marshal(v any) ([]byte, error) {
 	if v == nil {
 		return []byte("null"), nil
@@ -76,13 +82,23 @@ func (c *JSONCodec) Marshal(v any) ([]byte, error) {
 			return append([]byte(nil), raw...), nil
 		}
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
+	buf := jsonEncodeBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
+	err := enc.Encode(v)
+	if err != nil {
+		if buf.Cap() <= 64*1024 {
+			jsonEncodeBufPool.Put(buf)
+		}
 		return nil, err
 	}
-	out := bytes.TrimRight(buf.Bytes(), "\n")
+	trimmed := bytes.TrimRight(buf.Bytes(), "\n")
+	out := make([]byte, len(trimmed))
+	copy(out, trimmed)
+	if buf.Cap() <= 64*1024 {
+		jsonEncodeBufPool.Put(buf)
+	}
 	return out, nil
 }
 
@@ -104,10 +120,11 @@ func (c *JSONCodec) Unmarshal(data []byte, v any) error {
 		*rawPtr = append([]byte(nil), trimmed...)
 		return nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	if c != nil && c.DisallowUnknownFields {
-		dec.DisallowUnknownFields()
+	if c == nil || !c.DisallowUnknownFields {
+		return json.Unmarshal(trimmed, v)
 	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return err
 	}
@@ -335,6 +352,19 @@ func validateTypeRecursive(t reflect.Type, visited map[reflect.Type]bool) error 
 		return validateTypeRecursive(t.Elem(), visited)
 	}
 	return nil
+}
+
+var validatorType = reflect.TypeFor[Validator]()
+
+func typeImplementsValidator(t reflect.Type) (valImpl bool, ptrImpl bool) {
+	if t == nil {
+		return false, false
+	}
+	valImpl = t.Implements(validatorType)
+	if t.Kind() != reflect.Pointer && t.Kind() != reflect.Interface {
+		ptrImpl = reflect.PointerTo(t).Implements(validatorType)
+	}
+	return valImpl, ptrImpl
 }
 
 func runValidator(v any) error {

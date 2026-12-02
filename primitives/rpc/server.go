@@ -1,7 +1,6 @@
 package rpc
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -89,6 +88,7 @@ type Server struct {
 	lifecycleMu  sync.Mutex
 	listener     net.Listener
 	ownsListener bool
+	acceptWg     sync.WaitGroup
 	connsMu      sync.Mutex
 	activeConns  map[*serverConn]struct{}
 	connsByIP    map[string]int
@@ -168,7 +168,7 @@ func (sc *serverConn) sendFrame(f WireFrame) error {
 	if sc.tainted.Load() || sc.closed.Load() {
 		return ErrServerClosed
 	}
-	raw, err := EncodeWireFrame(f, sc.server.limits, sc.server.limits.MaxResponseBytes)
+	raw, pooledPtr, err := encodeWireFramePooled(f, sc.server.limits, sc.server.limits.MaxResponseBytes)
 	if err != nil {
 		// If encoding response failed (e.g., response exceeded MaxResponseBytes), send a compact error frame instead.
 		var re *RPCError
@@ -186,11 +186,12 @@ func (sc *serverConn) sendFrame(f WireFrame) error {
 			CallID:      f.CallID,
 			Payload:     errBytes,
 		}
-		raw, err = EncodeWireFrame(fallback, sc.server.limits, sc.server.limits.MaxResponseBytes)
+		raw, pooledPtr, err = encodeWireFramePooled(fallback, sc.server.limits, sc.server.limits.MaxResponseBytes)
 		if err != nil {
 			return err
 		}
 	}
+	defer releaseWireFrameBuf(pooledPtr)
 
 	frameLen := int64(len(raw))
 	if sc.queuedBytes.Add(frameLen) > int64(sc.server.limits.MaxQueuedWriteBytes) {
@@ -381,15 +382,25 @@ func (s *Server) serveWithOwnership(ctx context.Context, ln net.Listener, ownsLi
 	s.listener = ln
 	s.ownsListener = ownsListener
 	s.state.Store(ServerStateRunning)
+	s.acceptWg.Add(1)
 	s.lifecycleMu.Unlock()
 
+	defer func() {
+		if !ownsListener {
+			if dl, ok := ln.(interface{ SetDeadline(time.Time) error }); ok {
+				_ = dl.SetDeadline(time.Time{})
+			}
+		}
+		s.acceptWg.Done()
+	}()
+
 	if ctx != nil {
-		go func() {
-			<-ctx.Done()
+		stopAfter := context.AfterFunc(ctx, func() {
 			shutCtx, cancel := context.WithTimeout(context.Background(), s.limits.ShutdownDrainTimeout)
 			defer cancel()
 			_ = s.Shutdown(shutCtx)
-		}()
+		})
+		defer stopAfter()
 	}
 
 	for {
@@ -406,7 +417,7 @@ func (s *Server) serveWithOwnership(ctx context.Context, ln net.Listener, ownsLi
 			return err
 		}
 
-		if s.State() != ServerStateRunning {
+		if s.State() == ServerStateClosed {
 			_ = rawConn.Close()
 			continue
 		}
@@ -510,7 +521,8 @@ func (s *Server) handleConn(sc *serverConn) {
 	sc.writeMu.Lock()
 	readConn := sc.rawConn
 	sc.writeMu.Unlock()
-	br := bufio.NewReaderSize(readConn, 32*1024)
+	br := acquireWireBufioReader(readConn)
+	defer releaseWireBufioReader(br)
 	for {
 		if sc.closed.Load() || sc.tainted.Load() {
 			return
@@ -1339,9 +1351,9 @@ func (s *Server) executeUnaryCall(baseCtx context.Context, p unaryDispatchParams
 		return nil, re
 	}
 
-	mergedRespMD := info.ResponseMetadata()
-	if mergedRespMD == nil {
-		mergedRespMD = make(Metadata)
+	mergedRespMD := info.takeResponseMetadata()
+	if mergedRespMD == nil && len(outResp.Metadata) > 0 {
+		mergedRespMD = make(Metadata, len(outResp.Metadata))
 	}
 	for k, v := range outResp.Metadata {
 		mergedRespMD[NormalizeMetadataKey(k)] = v
@@ -1357,22 +1369,24 @@ func (s *Server) executeUnaryCall(baseCtx context.Context, p unaryDispatchParams
 	}
 
 	s.metrics.RecordCall(rm.spec.Service, rm.spec.Method, negotiatedVer, dur, len(p.Payload), len(outResp.Payload), CodeOK)
-	s.cfg.Hooks.safeOnCallFinish(callCtx, CallRecord{
-		Service:           rm.spec.Service,
-		Method:            rm.spec.Method,
-		RequestedVersion:  p.RequestedVersion,
-		NegotiatedVersion: negotiatedVer,
-		CallID:            p.CallID,
-		CorrelationID:     corrID,
-		Transport:         p.Transport,
-		PeerAddr:          p.PeerAddr,
-		CallerID:          callerID,
-		Duration:          dur,
-		RequestBytes:      len(p.Payload),
-		ResponseBytes:     len(outResp.Payload),
-		Code:              CodeOK,
-		Outcome:           OutcomeAcknowledged,
-	})
+	if s.cfg.Hooks.OnCallFinish != nil {
+		s.cfg.Hooks.safeOnCallFinish(callCtx, CallRecord{
+			Service:           rm.spec.Service,
+			Method:            rm.spec.Method,
+			RequestedVersion:  p.RequestedVersion,
+			NegotiatedVersion: negotiatedVer,
+			CallID:            p.CallID,
+			CorrelationID:     corrID,
+			Transport:         p.Transport,
+			PeerAddr:          p.PeerAddr,
+			CallerID:          callerID,
+			Duration:          dur,
+			RequestBytes:      len(p.Payload),
+			ResponseBytes:     len(outResp.Payload),
+			Code:              CodeOK,
+			Outcome:           OutcomeAcknowledged,
+		})
+	}
 	return outResp, nil
 }
 
@@ -1823,8 +1837,15 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.listener = nil
 	s.lifecycleMu.Unlock()
 
-	if ln != nil && ownsLn {
-		_ = ln.Close()
+	wokeListener := false
+	if ln != nil {
+		if ownsLn {
+			_ = ln.Close()
+			wokeListener = true
+		} else if dl, ok := ln.(interface{ SetDeadline(time.Time) error }); ok {
+			_ = dl.SetDeadline(time.Now())
+			wokeListener = true
+		}
 	}
 
 	if ctx == nil {
@@ -1835,6 +1856,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	doneCh := make(chan struct{})
 	go func() {
+		if wokeListener {
+			s.acceptWg.Wait()
+		}
 		s.inFlightWg.Wait()
 		close(doneCh)
 	}()

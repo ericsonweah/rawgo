@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,19 +62,30 @@ type cachedResolveEntry struct {
 	cachedAt     time.Time
 	expiresAt    time.Time
 	staleUntil   time.Time
-	lastAccessed int64
+	lastAccessed atomic.Int64
+}
+
+type cacheFlight struct {
+	done             chan struct{}
+	res              ResolveResult
+	err              error
+	leaderCtxAborted bool
 }
 
 // CachingResolver wraps a Resolver with a size-bounded, TTL-bounded cache that
-// exposes FreshnessInfo and distinguishes authoritative empty results from failed refreshes.
+// exposes FreshnessInfo, coalesces concurrent cache misses per query via singleflight,
+// and distinguishes authoritative empty results from failed refreshes.
 type CachingResolver struct {
 	upstream Resolver
 	cfg      CacheConfig
 	clockFn  func() time.Time
 
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	entries    map[string]*cachedResolveEntry
-	accessTick int64
+	accessTick atomic.Int64
+
+	flightMu sync.Mutex
+	flights  map[string]*cacheFlight
 
 	hitsFresh      atomic.Uint64
 	hitsNegative   atomic.Uint64
@@ -107,10 +119,56 @@ func NewCachingResolver(upstream Resolver, cfg CacheConfig) (*CachingResolver, e
 		cfg:      cfg,
 		clockFn:  clockFn,
 		entries:  make(map[string]*cachedResolveEntry),
+		flights:  make(map[string]*cacheFlight),
 	}, nil
 }
 
-// Resolve resolves query from the cache if fresh, or refreshes from upstream.
+func (c *CachingResolver) tryCacheHit(key string, now time.Time) (ResolveResult, error, *cachedResolveEntry, bool) {
+	c.mu.RLock()
+	existing := c.entries[key]
+	if existing == nil {
+		c.mu.RUnlock()
+		return ResolveResult{}, nil, nil, false
+	}
+	existing.lastAccessed.Store(c.accessTick.Add(1))
+	if now.Before(existing.expiresAt) {
+		cp := cloneResolveResult(existing.result)
+		cp.Freshness = FreshnessInfo{
+			Source:     SourceCacheFresh,
+			ObservedAt: existing.result.Freshness.ObservedAt,
+			CachedAt:   existing.cachedAt,
+			ExpiresAt:  existing.expiresAt,
+			Stale:      false,
+		}
+		isEmpty := existing.isEmpty
+		c.mu.RUnlock()
+		if isEmpty {
+			c.hitsNegative.Add(1)
+			return cp, &Error{
+				Code:       CodeNoEligibleEndpoints,
+				Message:    fmt.Sprintf("no eligible endpoints for service %s/%s (cached authoritative empty)", cp.Namespace, cp.Service),
+				RegistryID: cp.RegistryID,
+				Epoch:      cp.Epoch,
+				Revision:   cp.Revision,
+				Cause:      ErrNoEligibleEndpoints,
+			}, nil, true
+		}
+		c.hitsFresh.Add(1)
+		return cp, nil, nil, true
+	}
+	staleSnap := &cachedResolveEntry{
+		key:        existing.key,
+		result:     cloneResolveResult(existing.result),
+		isEmpty:    existing.isEmpty,
+		cachedAt:   existing.cachedAt,
+		expiresAt:  existing.expiresAt,
+		staleUntil: existing.staleUntil,
+	}
+	c.mu.RUnlock()
+	return ResolveResult{}, nil, staleSnap, false
+}
+
+// Resolve resolves query from the cache if fresh, or refreshes from upstream with singleflight coalescing.
 func (c *CachingResolver) Resolve(ctx context.Context, query ResolveQuery) (ResolveResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -120,45 +178,57 @@ func (c *CachingResolver) Resolve(ctx context.Context, query ResolveQuery) (Reso
 	}
 
 	key := canonicalResolveQueryKey(query)
-	now := c.clockFn().UTC()
 
-	c.mu.Lock()
-	existing := c.entries[key]
-	var existingCopy *cachedResolveEntry
-	if existing != nil {
-		c.accessTick++
-		existing.lastAccessed = c.accessTick
-		if now.Before(existing.expiresAt) {
-			cp := cloneResolveResult(existing.result)
-			cp.Freshness = FreshnessInfo{
-				Source:     SourceCacheFresh,
-				ObservedAt: existing.result.Freshness.ObservedAt,
-				CachedAt:   existing.cachedAt,
-				ExpiresAt:  existing.expiresAt,
-				Stale:      false,
+	for {
+		now := c.clockFn().UTC()
+		if res, hitErr, existingCopy, hit := c.tryCacheHit(key, now); hit {
+			return res, hitErr
+		} else {
+			c.flightMu.Lock()
+			// Re-check cache after acquiring flightMu in case an in-flight leader just completed.
+			if res2, hitErr2, existingCopy2, hit2 := c.tryCacheHit(key, c.clockFn().UTC()); hit2 {
+				c.flightMu.Unlock()
+				return res2, hitErr2
+			} else if existingCopy2 != nil {
+				existingCopy = existingCopy2
 			}
-			isEmpty := existing.isEmpty
-			c.mu.Unlock()
-			if isEmpty {
-				c.hitsNegative.Add(1)
-				return cp, &Error{
-					Code:       CodeNoEligibleEndpoints,
-					Message:    fmt.Sprintf("no eligible endpoints for service %s/%s (cached authoritative empty)", cp.Namespace, cp.Service),
-					RegistryID: cp.RegistryID,
-					Epoch:      cp.Epoch,
-					Revision:   cp.Revision,
-					Cause:      ErrNoEligibleEndpoints,
+
+			if flight, active := c.flights[key]; active {
+				c.flightMu.Unlock()
+				select {
+				case <-flight.done:
+					if flight.leaderCtxAborted {
+						if err := ctx.Err(); err != nil {
+							return ResolveResult{}, err
+						}
+						continue
+					}
+					return cloneResolveResult(flight.res), flight.err
+				case <-ctx.Done():
+					return ResolveResult{}, ctx.Err()
 				}
 			}
-			c.hitsFresh.Add(1)
-			return cp, nil
-		}
-		tmp := *existing
-		tmp.result = cloneResolveResult(existing.result)
-		existingCopy = &tmp
-	}
-	c.mu.Unlock()
 
+			flight := &cacheFlight{done: make(chan struct{})}
+			c.flights[key] = flight
+			c.flightMu.Unlock()
+
+			resOut, errOut, aborted := c.refreshUpstream(ctx, key, query, existingCopy)
+			flight.res = resOut
+			flight.err = errOut
+			flight.leaderCtxAborted = aborted
+
+			c.flightMu.Lock()
+			delete(c.flights, key)
+			close(flight.done)
+			c.flightMu.Unlock()
+
+			return cloneResolveResult(resOut), errOut
+		}
+	}
+}
+
+func (c *CachingResolver) refreshUpstream(ctx context.Context, key string, query ResolveQuery, existingCopy *cachedResolveEntry) (ResolveResult, error, bool) {
 	c.misses.Add(1)
 	freshRes, err := c.upstream.Resolve(ctx, query)
 	refreshTime := c.clockFn().UTC()
@@ -173,7 +243,7 @@ func (c *CachingResolver) Resolve(ctx context.Context, query ResolveQuery) (Reso
 			ExpiresAt:  refreshTime.Add(c.cfg.TTL),
 			Stale:      false,
 		}
-		return out, nil
+		return out, nil, false
 	}
 
 	// Authoritative empty result: upstream authority succeeded and confirmed 0 eligible endpoints!
@@ -192,14 +262,17 @@ func (c *CachingResolver) Resolve(ctx context.Context, query ResolveQuery) (Reso
 			ExpiresAt:  refreshTime.Add(maxDuration(c.cfg.NegativeTTL, 0)),
 			Stale:      false,
 		}
-		return out, err
+		return out, err, false
 	}
 
 	c.upstreamErrors.Add(1)
+	if ctx.Err() != nil {
+		return ResolveResult{}, err, true
+	}
 
-	// Never serve stale data on authorization/validation errors or context cancellation
-	if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) || errors.Is(err, ErrInvalidInput) || ctx.Err() != nil {
-		return ResolveResult{}, err
+	// Never serve stale data on authorization/validation errors
+	if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) || errors.Is(err, ErrInvalidInput) {
+		return ResolveResult{}, err, false
 	}
 
 	// Check opt-in bounded stale-on-error fallback
@@ -215,17 +288,17 @@ func (c *CachingResolver) Resolve(ctx context.Context, query ResolveQuery) (Reso
 				Stale:        true,
 				RefreshError: err.Error(),
 			}
-			return staleOut, nil
+			return staleOut, nil, false
 		}
 		c.staleExpired.Add(1)
 		return ResolveResult{}, &Error{
 			Code:    CodeStaleDataExpired,
 			Message: fmt.Sprintf("cached discovery data expired at %s and refresh failed: %v", existingCopy.staleUntil.Format(time.RFC3339Nano), err),
 			Cause:   ErrStaleDataExpired,
-		}
+		}, false
 	}
 
-	return ResolveResult{}, err
+	return ResolveResult{}, err, false
 }
 
 func (c *CachingResolver) storeEntry(key string, res ResolveResult, isEmpty bool, now time.Time) {
@@ -248,12 +321,10 @@ func (c *CachingResolver) storeEntry(key string, res ResolveResult, isEmpty bool
 		expiresAt:  now.Add(ttl),
 		staleUntil: now.Add(ttl + staleDur),
 	}
+	entry.lastAccessed.Store(c.accessTick.Add(1))
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.accessTick++
-	entry.lastAccessed = c.accessTick
-
 	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.cfg.MaxEntries {
 		c.evictOldestLocked()
 	}
@@ -265,10 +336,11 @@ func (c *CachingResolver) evictOldestLocked() {
 	var oldestTick int64
 	first := true
 	for k, e := range c.entries {
-		if first || e.lastAccessed < oldestTick {
+		tick := e.lastAccessed.Load()
+		if first || tick < oldestTick {
 			first = false
 			oldestKey = k
-			oldestTick = e.lastAccessed
+			oldestTick = tick
 		}
 	}
 	if !first {
@@ -294,9 +366,9 @@ func (c *CachingResolver) Clear() {
 
 // MetricsSnapshot returns operational statistics for the cache.
 func (c *CachingResolver) MetricsSnapshot() CacheMetricsSnapshot {
-	c.mu.Lock()
+	c.mu.RLock()
 	n := len(c.entries)
-	c.mu.Unlock()
+	c.mu.RUnlock()
 	return CacheMetricsSnapshot{
 		Entries:             n,
 		HitsFreshTotal:      c.hitsFresh.Load(),
@@ -358,7 +430,12 @@ func canonicalResolveQueryKey(q ResolveQuery) string {
 	b.WriteByte('|')
 	b.WriteString(q.Cursor)
 	b.WriteByte('|')
-	b.WriteString(fmt.Sprintf("%d", q.Limit))
+	if q.Limit == 0 {
+		b.WriteByte('0')
+	} else {
+		var numBuf [20]byte
+		b.Write(strconv.AppendInt(numBuf[:0], int64(q.Limit), 10))
+	}
 	return b.String()
 }
 

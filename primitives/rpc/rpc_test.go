@@ -1170,3 +1170,63 @@ func TestGzipBombDefenseAndBinaryCodec(t *testing.T) {
 		t.Fatalf("unexpected io.EOF in error: %v", err)
 	}
 }
+
+func TestServeShutdownZeroGoroutineLeakAndCLI(t *testing.T) {
+	runtime.GC()
+	time.Sleep(15 * time.Millisecond)
+	baseGoroutines := runtime.NumGoroutine()
+
+	sharedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	defer sharedLn.Close()
+
+	// Exercise 20 repeated Serve/Shutdown cycles on an unowned listener with a non-canceling parent ctx.
+	for i := 0; i < 20; i++ {
+		cfg := rpc.DefaultServerConfig()
+		cfg.LeaveListenerOpenOnShutdown = true
+		srv, err := rpc.NewServer(cfg)
+		if err != nil {
+			t.Fatalf("NewServer(%d): %v", i, err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			done <- srv.Serve(context.Background(), sharedLn)
+		}()
+		// Wait until server enters Running state.
+		deadline := time.Now().Add(time.Second)
+		for srv.State() != rpc.ServerStateRunning && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		shutCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		if err := srv.Shutdown(shutCtx); err != nil {
+			cancel()
+			t.Fatalf("Shutdown(%d): %v", i, err)
+		}
+		cancel()
+		select {
+		case sErr := <-done:
+			if sErr != nil {
+				t.Fatalf("Serve(%d) returned error: %v", i, sErr)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("Serve(%d) hung on unowned listener Shutdown", i)
+		}
+	}
+
+	runtime.GC()
+	time.Sleep(25 * time.Millisecond)
+	afterGoroutines := runtime.NumGoroutine()
+	if afterGoroutines > baseGoroutines+3 {
+		t.Fatalf("goroutine leak across 20 Serve/Shutdown cycles: before=%d after=%d", baseGoroutines, afterGoroutines)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := rpc.RunCLI(context.Background(), []string{"self-test", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("rpc.RunCLI(self-test --json) code=%d stderr=%s stdout=%s", code, errBuf.String(), out.String())
+	}
+	if !strings.Contains(out.String(), `"ok":true`) {
+		t.Fatalf("expected compact ok:true in JSON output, got %s", out.String())
+	}
+}

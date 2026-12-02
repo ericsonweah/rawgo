@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -994,4 +995,16 @@ func (c *limitListenerConn) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(c.release)
 	return err
+}
+
+func (c *limitListenerConn) Unwrap() net.Conn {
+	return c.Conn
+}
+
+func (c *limitListenerConn) ReadFrom(r io.Reader) (int64, error) {
+	return io.Copy(c.Conn, r)
+}
+
+func (c *limitListenerConn) WriteTo(w io.Writer) (int64, error) {
+	return io.Copy(w, c.Conn)
 }

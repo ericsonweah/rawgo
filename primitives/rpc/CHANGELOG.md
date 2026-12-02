@@ -21,3 +21,15 @@ All notable changes to `rawgo-rpc` are documented in this file.
   - Disabled-by-default `RetryPolicy` that never replays uncertain non-idempotent operations; `MemoryIdempotencyStore` with SHA-256 payload conflict detection (`ErrIdempotencyConflict`) and concurrent in-flight coalescing.
 - **Security & Observability**:
   - TLS 1.2+/mTLS `VerifiedPeerIdentity` separation, `BearerTokenAuthenticator`, `HMACAuthenticator` (with nonce replay defense), `MTLSAuthenticator`, `OriginPolicy`, panic containment, and cardinality-bounded `MetricsCollector`.
+
+## `v0.2.0` (2026-12-02)
+
+### Added
+- Standalone static `CGO_ENABLED=0` CLI (`cmd/rawgo-rpc`, `RunCLI`) with `self-test [--json]` over loopback TCP.
+
+### Fixed
+- `Server.serveWithOwnership` no longer leaks a context-watcher goroutine (`context.AfterFunc`); unowned listeners are woken via deadline on `Shutdown` without being closed. Covered by a 20-cycle zero-leak test.
+
+### Changed
+- Single-pass exact-length wire-frame encoding, stack metadata sorting, pooled `bufio.Reader` and frame buffers on client and server (`BenchmarkEncodeDecodeWireFrame_64B`: `13 -> 7 allocs/op`; `BenchmarkRPC_BinaryFrame_TCP_64B_Parallel`: `110 -> 67 allocs/op`; `BenchmarkRPC_InProcess_64B`: `71 -> 46 allocs/op`).
+- `Registry` resolves by `service -> method -> version` without string concatenation; `MetricsCollector` keys by value struct.

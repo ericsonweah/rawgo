@@ -1,5 +1,17 @@
 # Changelog — `rawgo-discovery`
 
+## `v0.3.0` (2026-12-02)
+
+### Added
+- Standalone static `CGO_ENABLED=0` CLI (`cmd/rawgo-discovery`, `RunCLI`) with `self-test [--json]`.
+- `Registry.Close()`.
+
+### Changed
+- `Registry.Resolve` reads a copy-on-write `atomic.Pointer` catalog snapshot and runs lock-free until the earliest lease expiry, falling back to a locked sweep only when a lease has expired.
+- `GeoPoolRegistry.EvaluateClientRoute` uses a lock-free policy pointer, stack score buffers for up to 16 endpoints, and a fixed decision ring buffer.
+- `CachingResolver` uses `sync.RWMutex`, atomic LRU ticks and per-query singleflight miss coalescing.
+- Renamed `v030_drain_evacuation_and_circuit_pool*.go` -> `drain_and_circuit_pool*.go` and `v040_geodns_anycast_router*.go` -> `geodns_anycast_router*.go`.
+
 ## v0.2.0 (2026-11-13)
 
 - **Zero-Concat Rendezvous & Locality-Aware Brownout Spillover (`sharding_router.go`)**:

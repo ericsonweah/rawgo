@@ -540,6 +540,7 @@ type Server struct {
 	router  *Router
 	metrics *MetricsCollector
 	tlsCfg  *tls.Config
+	brPool  sync.Pool
 
 	mu          sync.Mutex
 	listeners   map[net.Listener]struct{}
@@ -553,6 +554,23 @@ type Server struct {
 	shuttingDown      atomic.Bool
 	closed            atomic.Bool
 	wg                sync.WaitGroup
+}
+
+func (s *Server) acquireBufioReader(r io.Reader) *bufio.Reader {
+	if v := s.brPool.Get(); v != nil {
+		br := v.(*bufio.Reader)
+		br.Reset(r)
+		return br
+	}
+	return bufio.NewReaderSize(r, s.cfg.ReadBufferBytes)
+}
+
+func (s *Server) releaseBufioReader(br *bufio.Reader) {
+	if br == nil {
+		return
+	}
+	br.Reset(nil)
+	s.brPool.Put(br)
 }
 
 // NewServer validates cfg and constructs a *Server without opening sockets or starting goroutines.
@@ -905,7 +923,12 @@ func (s *Server) handleAcceptedConnWithAdmit(ctx context.Context, rawConn net.Co
 		}
 	}
 
-	conn.br = bufio.NewReaderSize(conn.raw, s.cfg.ReadBufferBytes)
+	br := s.acquireBufioReader(conn.raw)
+	conn.br = br
+	defer func() {
+		conn.br = nil
+		s.releaseBufioReader(br)
+	}()
 	s.emitEvent(Event{Type: EventConnAccepted, ConnID: id, RemoteAddr: conn.RemoteAddr().String()})
 
 	// 3. Execute connection-level middlewares, OnConnect hooks, main loop, and OnDisconnect hooks.

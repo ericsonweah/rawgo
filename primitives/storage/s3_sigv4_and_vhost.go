@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -102,19 +103,39 @@ func (s3 *S3Disk) PutVerified(ctx context.Context, vpath string, data []byte, ex
 	return info, nil
 }
 
-// GetVerified downloads vpath via AWS SigV4 and verifies its SHA-256 digest in constant time before returning bytes.
+func isSHA256HexDigest(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// GetVerified downloads vpath via a single streaming AWS SigV4 GET and verifies its SHA-256 digest
+// against response headers (when SHA-256 ETag / X-Amz-Content-Sha256 is present) and expectedSHA256 in constant time.
 func (s3 *S3Disk) GetVerified(ctx context.Context, vpath string, expectedSHA256 string) ([]byte, ObjectInfo, error) {
 	rc, info, err := s3.GetStream(ctx, vpath)
 	if err != nil {
 		return nil, ObjectInfo{}, err
 	}
 	defer rc.Close()
-	data, err := s3.Get(ctx, vpath)
+
+	hasher := sha256.New()
+	data, err := io.ReadAll(io.TeeReader(rc, hasher))
 	if err != nil {
 		return nil, ObjectInfo{}, err
 	}
-	sum := sha256.Sum256(data)
-	actualHex := hex.EncodeToString(sum[:])
+	actualHex := hex.EncodeToString(hasher.Sum(nil))
+
+	headerHex := strings.ToLower(strings.TrimSpace(info.SHA256))
+	if isSHA256HexDigest(headerHex) && subtle.ConstantTimeCompare([]byte(actualHex), []byte(headerHex)) != 1 {
+		return nil, ObjectInfo{}, fmt.Errorf("%w: body sha256=%s header=%s", ErrChecksumMismatch, actualHex, headerHex)
+	}
 	want := strings.ToLower(strings.TrimSpace(expectedSHA256))
 	if want != "" && subtle.ConstantTimeCompare([]byte(actualHex), []byte(want)) != 1 {
 		return nil, ObjectInfo{}, fmt.Errorf("%w: remote sha256=%s want=%s", ErrChecksumMismatch, actualHex, want)

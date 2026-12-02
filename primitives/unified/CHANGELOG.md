@@ -2,6 +2,17 @@
 
 All notable changes to `rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`) are documented in this file.
 
+## `v0.13.0` (2026-12-02)
+
+### Added
+- Standalone static `CGO_ENABLED=0` CLI (`cmd/rawgo-unified`, `RunCLI`) with a shared-port HTTP + framed-TCP `self-test [--json]`.
+
+### Changed
+- `PrebufferedConn`, `trackedHTTPConn` and the `uhttp` limit-listener conn implement `io.ReaderFrom`/`io.WriterTo`, preserving `sendfile`/`splice` fast paths.
+- `utcp.Server` pools `*bufio.Reader` per connection.
+- `HedgedExecutor` caches its P95 hedge delay in an `atomic.Int64` and pools hedge timers.
+- Renamed `unified_v02_test.go` -> `dynamic_services_mtls_test.go`, `unified_v03_test.go` -> `scm_rights_proxy_alpn_test.go`, `upgrade13_load_bench_test.go` -> `shared_port_load_bench_test.go`.
+
 ## [v0.12.0] — 2026-11-16
 
 ### Added

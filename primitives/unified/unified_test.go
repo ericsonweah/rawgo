@@ -1555,3 +1555,71 @@ func TestMixedTrafficAntiStarvationAndShutdownTimeout(t *testing.T) {
 		t.Fatalf("expected ShutdownTimeouts > 0")
 	}
 }
+
+func TestPrebufferedAndTrackedZeroCopyAndCLI(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	prefix := []byte("GET / HTTP/1.1\r\n")
+	rest := []byte("Host: localhost\r\n\r\nbody-bytes")
+	go func() {
+		_, _ = c2.Write(rest)
+		_ = c2.Close()
+	}()
+
+	tracked := &trackedHTTPConn{Conn: c1, closeCh: make(chan struct{})}
+	pre := NewPrebufferedConn(tracked, prefix, nil, "http/1.1")
+
+	// Read first 4 bytes so partial prefix remains before WriteTo flushes the rest + underlying stream.
+	var first4 [4]byte
+	if n, err := io.ReadFull(pre, first4[:]); err != nil || n != 4 {
+		t.Fatalf("ReadFull(4): n=%d err=%v", n, err)
+	}
+	var dst bytes.Buffer
+	written, err := pre.WriteTo(&dst)
+	if err != nil {
+		t.Fatalf("PrebufferedConn.WriteTo: %v", err)
+	}
+	wantRemaining := append(append([]byte(nil), prefix[4:]...), rest...)
+	if written != int64(len(wantRemaining)) || !bytes.Equal(dst.Bytes(), wantRemaining) {
+		t.Fatalf("WriteTo mismatch: written=%d got=%q want=%q", written, dst.String(), string(wantRemaining))
+	}
+	if pre.PrebufferedBytesRemaining() != 0 {
+		t.Fatalf("expected 0 prebuffered bytes remaining, got %d", pre.PrebufferedBytesRemaining())
+	}
+
+	// Verify ReadFrom forwarding through PrebufferedConn -> trackedHTTPConn -> net.Conn.
+	w1, w2 := net.Pipe()
+	defer w1.Close()
+	defer w2.Close()
+	readDone := make(chan []byte, 1)
+	go func() {
+		b, _ := io.ReadAll(w2)
+		readDone <- b
+	}()
+	preOut := NewPrebufferedConn(&trackedHTTPConn{Conn: w1, closeCh: make(chan struct{})}, nil, nil, "http/1.1")
+	payload := []byte("sendfile-fastpath-payload-0123456789")
+	rfN, err := preOut.ReadFrom(bytes.NewReader(payload))
+	_ = preOut.Close()
+	if err != nil || rfN != int64(len(payload)) {
+		t.Fatalf("ReadFrom failed: n=%d err=%v", rfN, err)
+	}
+	if got := <-readDone; !bytes.Equal(got, payload) {
+		t.Fatalf("ReadFrom payload mismatch: got=%q want=%q", string(got), string(payload))
+	}
+
+	// Verify static CLI self-test (--json and usage codes).
+	var out, errBuf bytes.Buffer
+	if code := RunCLI(context.Background(), []string{"self-test", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("RunCLI(self-test --json) code=%d stderr=%s stdout=%s", code, errBuf.String(), out.String())
+	}
+	if !strings.Contains(out.String(), `"ok":true`) {
+		t.Fatalf("expected compact ok:true in JSON output, got %s", out.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := RunCLI(context.Background(), []string{"unknown-cmd"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit code 2 on unknown command, got %d", code)
+	}
+}

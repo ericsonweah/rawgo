@@ -2203,6 +2203,14 @@ func (c *trackedHTTPConn) Unwrap() net.Conn {
 	return c.Conn
 }
 
+func (c *trackedHTTPConn) ReadFrom(r io.Reader) (int64, error) {
+	return io.Copy(c.Conn, r)
+}
+
+func (c *trackedHTTPConn) WriteTo(w io.Writer) (int64, error) {
+	return io.Copy(w, c.Conn)
+}
+
 func (c *trackedHTTPConn) CloseWrite() error {
 	for cur := c.Conn; cur != nil; {
 		if cw, ok := cur.(interface{ CloseWrite() error }); ok {

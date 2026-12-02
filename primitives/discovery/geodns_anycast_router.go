@@ -3,7 +3,6 @@ package discovery
 import (
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,14 +74,25 @@ type GeoPoolTelemetry struct {
 	RecentSimulations  []GeoRoutingDecision `json:"recent_simulations,omitempty"`
 }
 
+const geoRecentRingSize = 12
+
 type geoPoolSlot struct {
 	mu                sync.Mutex
 	policy            GeoRoutingPolicy
+	policySnap        atomic.Pointer[GeoRoutingPolicy]
 	consecutiveErrors map[string]int
 	queries           atomic.Int64
 	primaryHits       atomic.Int64
 	failoverHits      atomic.Int64
-	recent            []GeoRoutingDecision
+	recentRing        [geoRecentRingSize]GeoRoutingDecision
+	recentHead        int
+	recentCount       int
+}
+
+func (s *geoPoolSlot) publishPolicyLocked() {
+	cp := s.policy
+	cp.Endpoints = slices.Clone(s.policy.Endpoints)
+	s.policySnap.Store(&cp)
 }
 
 // GeoPoolRegistry coordinates multi-region Geo-DNS / Anycast pools with zero background goroutines.
@@ -205,6 +215,7 @@ func (r *GeoPoolRegistry) UpsertPolicy(pol GeoRoutingPolicy) GeoRoutingPolicy {
 
 	slot.mu.Lock()
 	slot.policy = pol
+	slot.publishPolicyLocked()
 	slot.mu.Unlock()
 	return pol
 }
@@ -233,6 +244,9 @@ func (r *GeoPoolRegistry) SetRegionEvacuation(policyID, region, reason string, e
 			}
 			changed = true
 		}
+	}
+	if changed {
+		slot.publishPolicyLocked()
 	}
 	cp := slot.policy
 	cp.Endpoints = slices.Clone(slot.policy.Endpoints)
@@ -270,6 +284,7 @@ func (r *GeoPoolRegistry) RecordEndpointProbe(policyID, endpointID string, healt
 			}
 		}
 	}
+	slot.publishPolicyLocked()
 	cp := slot.policy
 	cp.Endpoints = slices.Clone(slot.policy.Endpoints)
 	return autoEvacuated, cp
@@ -290,23 +305,36 @@ func (r *GeoPoolRegistry) EvaluateClientRoute(policyID, clientRegion string) Geo
 		}
 	}
 
-	slot.mu.Lock()
-	pol := slot.policy
-	eps := slices.Clone(slot.policy.Endpoints)
-	slot.mu.Unlock()
+	polPtr := slot.policySnap.Load()
+	var pol GeoRoutingPolicy
+	if polPtr != nil {
+		pol = *polPtr
+	} else {
+		slot.mu.Lock()
+		pol = slot.policy
+		pol.Endpoints = slices.Clone(slot.policy.Endpoints)
+		slot.mu.Unlock()
+	}
+	eps := pol.Endpoints
 
 	bias := float64(pol.LatencyBiasPct) / 100.0
-	candidates := make([]GeoCandidateScore, 0, len(eps))
+	candidates := make([]GeoCandidateScore, len(eps))
 
 	// Identify which endpoint would be geographically closest if all endpoints were healthy.
 	var nominalClosestRegion string
 	var nominalBestRTT int64 = math.MaxInt64
 	healthyCnt := 0
 
+	var stackScores [16]float64
 	var rawScores []float64
+	if len(eps) <= len(stackScores) {
+		rawScores = stackScores[:len(eps)]
+	} else {
+		rawScores = make([]float64, len(eps))
+	}
 	var scoreSum float64
 
-	for _, ep := range eps {
+	for i, ep := range eps {
 		geoPen := EstimateInterRegionRTTMS(cReg, ep.Region)
 		baseRTT := geoPen + ep.ObservedLatencyMS
 		if baseRTT < nominalBestRTT {
@@ -331,13 +359,11 @@ func (r *GeoPoolRegistry) EvaluateClientRoute(policyID, clientRegion string) Geo
 		if eligible {
 			healthyCnt++
 			invSq := (float64(ep.Weight) / 100.0) / math.Pow(float64(effRTT), 1.5+bias)
-			rawScores = append(rawScores, invSq)
+			rawScores[i] = invSq
 			scoreSum += invSq
-		} else {
-			rawScores = append(rawScores, 0)
 		}
 
-		candidates = append(candidates, GeoCandidateScore{
+		candidates[i] = GeoCandidateScore{
 			EndpointID:         ep.EndpointID,
 			Region:             ep.Region,
 			TargetHost:         ep.TargetHost,
@@ -346,21 +372,55 @@ func (r *GeoPoolRegistry) EvaluateClientRoute(policyID, clientRegion string) Geo
 			ObservedLatencyMS:  ep.ObservedLatencyMS,
 			EffectiveLatencyMS: effRTT,
 			SkipReason:         skipReason,
+		}
+	}
+
+	if scoreSum > 0 {
+		for i := range candidates {
+			if candidates[i].Eligible {
+				candidates[i].TrafficSharePct = math.Round((rawScores[i]/scoreSum)*1000.0) / 10.0
+			}
+		}
+	}
+
+	// Zero-alloc stable insertion sort for typical pool counts <= 16; slices.SortStableFunc otherwise.
+	if len(candidates) <= 16 {
+		for i := 1; i < len(candidates); i++ {
+			cur := candidates[i]
+			j := i - 1
+			for j >= 0 {
+				prev := candidates[j]
+				curBetter := false
+				if cur.Eligible != prev.Eligible {
+					curBetter = cur.Eligible
+				} else {
+					curBetter = cur.EffectiveLatencyMS < prev.EffectiveLatencyMS
+				}
+				if !curBetter {
+					break
+				}
+				candidates[j+1] = prev
+				j--
+			}
+			candidates[j+1] = cur
+		}
+	} else {
+		slices.SortStableFunc(candidates, func(a, b GeoCandidateScore) int {
+			if a.Eligible != b.Eligible {
+				if a.Eligible {
+					return -1
+				}
+				return 1
+			}
+			if a.EffectiveLatencyMS < b.EffectiveLatencyMS {
+				return -1
+			}
+			if a.EffectiveLatencyMS > b.EffectiveLatencyMS {
+				return 1
+			}
+			return 0
 		})
 	}
-
-	for i := range candidates {
-		if candidates[i].Eligible && scoreSum > 0 {
-			candidates[i].TrafficSharePct = math.Round((rawScores[i]/scoreSum)*1000.0) / 10.0
-		}
-	}
-
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].Eligible != candidates[j].Eligible {
-			return candidates[i].Eligible
-		}
-		return candidates[i].EffectiveLatencyMS < candidates[j].EffectiveLatencyMS
-	})
 
 	healthPct := 0
 	if len(eps) > 0 {
@@ -398,9 +458,10 @@ func (r *GeoPoolRegistry) EvaluateClientRoute(policyID, clientRegion string) Geo
 	}
 
 	slot.mu.Lock()
-	slot.recent = append([]GeoRoutingDecision{dec}, slot.recent...)
-	if len(slot.recent) > 12 {
-		slot.recent = slot.recent[:12]
+	slot.recentRing[slot.recentHead] = dec
+	slot.recentHead = (slot.recentHead + 1) % geoRecentRingSize
+	if slot.recentCount < geoRecentRingSize {
+		slot.recentCount++
 	}
 	slot.mu.Unlock()
 
@@ -417,7 +478,14 @@ func (r *GeoPoolRegistry) Telemetry(policyID string) GeoPoolTelemetry {
 	}
 	slot.mu.Lock()
 	eps := slices.Clone(slot.policy.Endpoints)
-	recent := slices.Clone(slot.recent)
+	var recent []GeoRoutingDecision
+	if slot.recentCount > 0 {
+		recent = make([]GeoRoutingDecision, slot.recentCount)
+		for i := 0; i < slot.recentCount; i++ {
+			idx := (slot.recentHead - 1 - i + geoRecentRingSize) % geoRecentRingSize
+			recent[i] = slot.recentRing[idx]
+		}
+	}
 	slot.mu.Unlock()
 
 	healthy := 0

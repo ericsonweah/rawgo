@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -51,6 +52,22 @@ type storedInstance struct {
 	renewedElapsed time.Duration
 }
 
+type registryServiceSnapshot struct {
+	instances          []Instance
+	totalEligible      int
+	earliestExpiryNano int64
+}
+
+type registryCatalogSnapshot struct {
+	closed             bool
+	revision           uint64
+	registryID         string
+	epoch              uint64
+	hooks              Hooks
+	earliestExpiryNano int64
+	byNamespace        map[string]map[string]*registryServiceSnapshot
+}
+
 // Registry is RawGo's self-contained service catalog, lease authority, and watch coordinator.
 // Constructing a Registry never starts background goroutines or opens network sockets.
 type Registry struct {
@@ -72,6 +89,7 @@ type Registry struct {
 	catalog       map[string]map[string]map[string]*storedInstance
 	totalServices int
 	totalRecords  int
+	snap          atomic.Pointer[registryCatalogSnapshot]
 
 	// Bounded revision history ring buffer for gap-free Watch cursor replay
 	history    []historyTransition
@@ -150,6 +168,7 @@ func NewRegistry(cfgs ...RegistryConfig) (*Registry, error) {
 			r.putRecordLocked(rec)
 		}
 	}
+	r.rebuildFullSnapshotLocked()
 	return r, nil
 }
 
@@ -209,6 +228,140 @@ func (r *Registry) isRecordExpired(rec *storedInstance, now time.Time, elapsed t
 		return (elapsed - rec.renewedElapsed) >= rec.inst.TTL
 	}
 	return !rec.inst.ExpiresAt.After(now)
+}
+
+func (r *Registry) recordExpiryNanoLocked(rec *storedInstance) int64 {
+	if rec == nil || rec.inst.Expired || rec.inst.TTL <= 0 {
+		return math.MaxInt64
+	}
+	if r.customClock {
+		return rec.inst.ExpiresAt.UnixNano()
+	}
+	return int64(rec.renewedElapsed + rec.inst.TTL)
+}
+
+func (r *Registry) buildServiceSnapshotLocked(ns, svc string) *registryServiceSnapshot {
+	svcs := r.catalog[ns]
+	if svcs == nil {
+		return nil
+	}
+	insts := svcs[svc]
+	if len(insts) == 0 {
+		return nil
+	}
+	list := make([]Instance, 0, len(insts))
+	totalEligible := 0
+	earliest := int64(math.MaxInt64)
+	for _, rec := range insts {
+		if rec.inst.Eligible {
+			totalEligible++
+		}
+		if exp := r.recordExpiryNanoLocked(rec); exp < earliest {
+			earliest = exp
+		}
+		list = append(list, rec.inst.Clone())
+	}
+	sortInstances(list)
+	return &registryServiceSnapshot{
+		instances:          list,
+		totalEligible:      totalEligible,
+		earliestExpiryNano: earliest,
+	}
+}
+
+func (r *Registry) rebuildFullSnapshotLocked() {
+	if r.closed {
+		r.publishClosedSnapshotLocked()
+		return
+	}
+	byNS := make(map[string]map[string]*registryServiceSnapshot, len(r.catalog))
+	earliest := int64(math.MaxInt64)
+	for ns, svcs := range r.catalog {
+		if len(svcs) == 0 {
+			continue
+		}
+		svcMap := make(map[string]*registryServiceSnapshot, len(svcs))
+		for svc := range svcs {
+			if ss := r.buildServiceSnapshotLocked(ns, svc); ss != nil {
+				svcMap[svc] = ss
+				if ss.earliestExpiryNano < earliest {
+					earliest = ss.earliestExpiryNano
+				}
+			}
+		}
+		if len(svcMap) > 0 {
+			byNS[ns] = svcMap
+		}
+	}
+	r.snap.Store(&registryCatalogSnapshot{
+		closed:             false,
+		revision:           r.revision,
+		registryID:         r.registryID,
+		epoch:              r.epoch,
+		hooks:              r.hooks,
+		earliestExpiryNano: earliest,
+		byNamespace:        byNS,
+	})
+}
+
+func (r *Registry) refreshServiceSnapshotLocked(ns, svc string) {
+	if r.closed {
+		r.publishClosedSnapshotLocked()
+		return
+	}
+	prev := r.snap.Load()
+	if prev == nil {
+		r.rebuildFullSnapshotLocked()
+		return
+	}
+	byNS := make(map[string]map[string]*registryServiceSnapshot, len(prev.byNamespace)+1)
+	for k, v := range prev.byNamespace {
+		byNS[k] = v
+	}
+	prevSvcs := prev.byNamespace[ns]
+	newSvcs := make(map[string]*registryServiceSnapshot, len(prevSvcs)+1)
+	for k, v := range prevSvcs {
+		if k != svc {
+			newSvcs[k] = v
+		}
+	}
+	if updated := r.buildServiceSnapshotLocked(ns, svc); updated != nil {
+		newSvcs[svc] = updated
+	}
+	if len(newSvcs) > 0 {
+		byNS[ns] = newSvcs
+	} else {
+		delete(byNS, ns)
+	}
+
+	earliest := int64(math.MaxInt64)
+	for _, svcMap := range byNS {
+		for _, ss := range svcMap {
+			if ss.earliestExpiryNano < earliest {
+				earliest = ss.earliestExpiryNano
+			}
+		}
+	}
+	r.snap.Store(&registryCatalogSnapshot{
+		closed:             false,
+		revision:           r.revision,
+		registryID:         r.registryID,
+		epoch:              r.epoch,
+		hooks:              r.hooks,
+		earliestExpiryNano: earliest,
+		byNamespace:        byNS,
+	})
+}
+
+func (r *Registry) publishClosedSnapshotLocked() {
+	r.snap.Store(&registryCatalogSnapshot{
+		closed:             true,
+		revision:           r.revision,
+		registryID:         r.registryID,
+		epoch:              r.epoch,
+		hooks:              r.hooks,
+		earliestExpiryNano: math.MaxInt64,
+	})
 }
 
 func (r *Registry) getRecordLocked(namespace, service, instanceID string) *storedInstance {
@@ -379,6 +532,9 @@ func (r *Registry) sweepExpiredWithNotificationsLocked(now time.Time, elapsed ti
 				}
 			}
 		}
+	}
+	if len(expiredTransitions) > 0 {
+		r.rebuildFullSnapshotLocked()
 	}
 	return expiredTransitions, laggedWatchers
 }
@@ -644,6 +800,7 @@ func (r *Registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 			existing.inst.ExpiresAt = now.Add(norm.TTL)
 			existing.inst.TTL = norm.TTL
 			existing.renewedElapsed = elapsed
+			r.refreshServiceSnapshotLocked(norm.Namespace, norm.Service)
 			r.metrics.idempotentRegistrationsTotal.Add(1)
 			res := RegisterResult{
 				Instance:         existing.inst.Clone(),
@@ -800,6 +957,7 @@ func (r *Registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 		renewedElapsed: elapsed,
 	}
 	r.putRecordLocked(rec)
+	r.refreshServiceSnapshotLocked(norm.Namespace, norm.Service)
 	r.metrics.registrationsTotal.Add(1)
 
 	curCopy := norm.Clone()
@@ -992,6 +1150,7 @@ func (r *Registry) Renew(ctx context.Context, req RenewRequest) (RenewResult, er
 	rec.inst.RenewedAt = now
 	rec.inst.ExpiresAt = now.Add(ttl)
 	rec.renewedElapsed = elapsed
+	r.refreshServiceSnapshotLocked(ns, svc)
 	r.metrics.renewalsTotal.Add(1)
 
 	if r.store != nil {
@@ -1219,6 +1378,7 @@ func (r *Registry) Update(ctx context.Context, req UpdateRequest) (UpdateResult,
 	}
 
 	rec.inst = norm.Clone()
+	r.refreshServiceSnapshotLocked(ns, svc)
 	r.metrics.updatesTotal.Add(1)
 
 	evType := EventUpdated
@@ -1410,6 +1570,7 @@ func (r *Registry) Deregister(ctx context.Context, req DeregisterRequest) (Dereg
 	}
 
 	r.deleteRecordLocked(ns, svc, instID)
+	r.refreshServiceSnapshotLocked(ns, svc)
 	r.metrics.deregistrationsTotal.Add(1)
 
 	ht := historyTransition{
@@ -1483,30 +1644,53 @@ func (r *Registry) Resolve(ctx context.Context, query ResolveQuery) (ResolveResu
 	}
 	cursor := strings.TrimSpace(query.Cursor)
 
-	r.mu.Lock()
-	if r.closed {
+	snap := r.snap.Load()
+	now, elapsed := r.nowAndElapsed()
+	var nowTick int64
+	if r.customClock {
+		nowTick = now.UnixNano()
+	} else {
+		nowTick = int64(elapsed)
+	}
+	if snap == nil || (!snap.closed && nowTick >= snap.earliestExpiryNano) {
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			r.metrics.resolveErrorsTotal.Add(1)
+			return ResolveResult{}, newError(CodeClosed, "registry is closed", ErrClosed)
+		}
+		now, elapsed = r.nowAndElapsed()
+		expiredTrans, lagged := r.sweepExpiredWithNotificationsLocked(now, elapsed)
+		if len(expiredTrans) == 0 {
+			r.rebuildFullSnapshotLocked()
+		}
+		snap = r.snap.Load()
+		hooks := r.hooks
+		regID := r.registryID
+		epoch := r.epoch
 		r.mu.Unlock()
+		r.finalizePostLockNotifications(expiredTrans, lagged, hooks, regID, epoch, now)
+	}
+	if snap.closed {
 		r.metrics.resolveErrorsTotal.Add(1)
 		return ResolveResult{}, newError(CodeClosed, "registry is closed", ErrClosed)
 	}
-	now, elapsed := r.nowAndElapsed()
-	expiredTrans, lagged := r.sweepExpiredWithNotificationsLocked(now, elapsed)
 
 	var matching []Instance
 	totalEligible := 0
-	if svcs := r.catalog[ns]; svcs != nil {
-		if insts := svcs[svc]; insts != nil {
-			for _, rec := range insts {
-				if rec.inst.Eligible {
-					totalEligible++
-				}
-				if !query.IncludeIneligible && !rec.inst.Eligible {
+	if svcs := snap.byNamespace[ns]; svcs != nil {
+		if svcSnap := svcs[svc]; svcSnap != nil {
+			totalEligible = svcSnap.totalEligible
+			matching = make([]Instance, 0, len(svcSnap.instances))
+			for i := range svcSnap.instances {
+				inst := svcSnap.instances[i]
+				if !query.IncludeIneligible && !inst.Eligible {
 					continue
 				}
-				if !matchesResolveQuery(rec.inst, query) {
+				if !matchesResolveQuery(inst, query) {
 					continue
 				}
-				cp := rec.inst.Clone()
+				cp := inst.Clone()
 				// If caller filtered by Protocol or EndpointName, filter the returned Endpoints slice to matching ones
 				if query.Protocol != "" || query.EndpointName != "" {
 					cp.Endpoints = filterEndpoints(cp.Endpoints, query.Protocol, query.EndpointName)
@@ -1515,15 +1699,11 @@ func (r *Registry) Resolve(ctx context.Context, query ResolveQuery) (ResolveResu
 			}
 		}
 	}
-	rev := r.revision
-	regID := r.registryID
-	epoch := r.epoch
-	hooks := r.hooks
-	r.mu.Unlock()
+	rev := snap.revision
+	regID := snap.registryID
+	epoch := snap.epoch
+	hooks := snap.hooks
 
-	r.finalizePostLockNotifications(expiredTrans, lagged, hooks, regID, epoch, now)
-
-	sortInstances(matching)
 	totalMatching := len(matching)
 
 	// Apply cursor pagination
@@ -1853,6 +2033,7 @@ func (r *Registry) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	r.closed = true
+	r.publishClosedSnapshotLocked()
 	reaperStop := r.reaperStop
 	r.reaperStop = nil
 
@@ -1894,6 +2075,11 @@ func (r *Registry) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// Close cleanly shuts down the Registry using a background context.
+func (r *Registry) Close() error {
+	return r.Shutdown(context.Background())
 }
 
 func (r *Registry) allInstancesLocked() []Instance {

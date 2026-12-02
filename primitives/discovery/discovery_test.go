@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -1249,5 +1250,88 @@ func TestAgentAutoReRegistrationPreservesDrainingState(t *testing.T) {
 	}
 	if !strings.HasPrefix(got.LeaseID, "lease-") {
 		t.Fatalf("expected valid new lease ID, got %q", got.LeaseID)
+	}
+}
+
+type countingSlowResolver struct {
+	calls atomic.Int64
+	gate  chan struct{}
+	inner Resolver
+}
+
+func (r *countingSlowResolver) Resolve(ctx context.Context, q ResolveQuery) (ResolveResult, error) {
+	r.calls.Add(1)
+	select {
+	case <-r.gate:
+	case <-ctx.Done():
+		return ResolveResult{}, ctx.Err()
+	}
+	return r.inner.Resolve(ctx, q)
+}
+
+func TestCachingResolverSingleflightCoalescingAndCLI(t *testing.T) {
+	ctx := context.Background()
+	reg, err := NewRegistry()
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	defer reg.Close()
+
+	if _, err := reg.Register(ctx, RegisterRequest{
+		Instance: testInstance("default", "coalesce-svc", "c-1", "http://10.0.5.1:8080"),
+		TTL:      time.Minute,
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	upstream := &countingSlowResolver{
+		gate:  make(chan struct{}),
+		inner: reg,
+	}
+	cacheRes, err := NewCachingResolver(upstream, DefaultCacheConfig())
+	if err != nil {
+		t.Fatalf("NewCachingResolver: %v", err)
+	}
+
+	const callers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, rerr := cacheRes.Resolve(ctx, ResolveQuery{Service: "coalesce-svc"})
+			if rerr != nil {
+				errs <- rerr
+				return
+			}
+			if len(res.Instances) != 1 || res.Instances[0].InstanceID != "c-1" {
+				errs <- fmt.Errorf("unexpected coalesced result: %+v", res)
+			}
+		}()
+	}
+
+	// Wait until the single upstream call is in flight, then release the gate.
+	deadline := time.Now().Add(time.Second)
+	for upstream.calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(15 * time.Millisecond)
+	close(upstream.gate)
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatalf("concurrent CachingResolver error: %v", e)
+	}
+	if gotCalls := upstream.calls.Load(); gotCalls != 1 {
+		t.Fatalf("expected singleflight to coalesce %d concurrent misses into 1 upstream call, got %d", callers, gotCalls)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := RunCLI(ctx, []string{"self-test", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("discovery.RunCLI(self-test --json) code=%d stderr=%s stdout=%s", code, errBuf.String(), out.String())
+	}
+	if !strings.Contains(out.String(), `"ok":true`) {
+		t.Fatalf("expected compact ok:true in JSON output, got %s", out.String())
 	}
 }

@@ -402,6 +402,52 @@ func (c *PrebufferedConn) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
+// WriteTo flushes any remaining prebuffered classification bytes to w and then
+// delegates to io.Copy(w, c.Conn), preserving kernel splice/sendfile fast paths.
+func (c *PrebufferedConn) WriteTo(w io.Writer) (int64, error) {
+	if c == nil || c.Conn == nil {
+		return 0, net.ErrClosed
+	}
+	var total int64
+	if !c.drained.Load() {
+		c.mu.Lock()
+		for c.offset < len(c.buf) {
+			nw, err := w.Write(c.buf[c.offset:])
+			if nw > 0 {
+				c.offset += nw
+				total += int64(nw)
+			}
+			if err != nil {
+				if c.offset >= len(c.buf) {
+					c.buf = nil
+					c.offset = 0
+					c.drained.Store(true)
+				}
+				c.mu.Unlock()
+				return total, err
+			}
+			if nw == 0 {
+				c.mu.Unlock()
+				return total, io.ErrShortWrite
+			}
+		}
+		c.buf = nil
+		c.offset = 0
+		c.drained.Store(true)
+		c.mu.Unlock()
+	}
+	n, err := io.Copy(w, c.Conn)
+	return total + n, err
+}
+
+// ReadFrom delegates directly to io.Copy(c.Conn, r), preserving kernel sendfile/splice fast paths.
+func (c *PrebufferedConn) ReadFrom(r io.Reader) (int64, error) {
+	if c == nil || c.Conn == nil {
+		return 0, net.ErrClosed
+	}
+	return io.Copy(c.Conn, r)
+}
+
 // PrebufferedBytesRemaining returns the number of classification bytes not yet consumed by Read.
 func (c *PrebufferedConn) PrebufferedBytesRemaining() int {
 	c.mu.Lock()

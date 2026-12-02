@@ -182,8 +182,8 @@ type MethodDescriptor struct {
 type Registry struct {
 	mu      sync.RWMutex
 	frozen  bool
-	// key: "Service/Method" -> version -> *registeredMethod
-	methods map[string]map[string]*registeredMethod
+	// service -> method -> version -> *registeredMethod
+	methods map[string]map[string]map[string]*registeredMethod
 	// canonical list of primary registrations (excluding alias pointers)
 	primary []*registeredMethod
 }
@@ -191,7 +191,7 @@ type Registry struct {
 // NewRegistry creates an empty method Registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		methods: make(map[string]map[string]*registeredMethod),
+		methods: make(map[string]map[string]map[string]*registeredMethod),
 	}
 }
 
@@ -332,6 +332,9 @@ func RegisterMethod[Req any, Resp any](reg *Registry, spec MethodSpec, handler T
 		return fmt.Errorf("response type of %s/%s: %w", normSpec.Service, normSpec.Method, err)
 	}
 
+	reqValImpl, reqPtrImpl := typeImplementsValidator(reqType)
+	resValImpl, resPtrImpl := typeImplementsValidator(resType)
+
 	rm := &registeredMethod{
 		spec:        normSpec,
 		reqTypeName: reqType.String(),
@@ -347,17 +350,22 @@ func RegisterMethod[Req any, Resp any](reg *Registry, spec MethodSpec, handler T
 					}
 				}
 			}
-			if err := runValidator(reqVal); err != nil {
-				return nil, &RPCError{
-					Code:    CodeInvalidArgument,
-					Message: "request contract validation failed: " + err.Error(),
-					Cause:   ErrInvalidArgument,
+			if reqValImpl {
+				if err := runValidator(reqVal); err != nil {
+					return nil, &RPCError{
+						Code:    CodeInvalidArgument,
+						Message: "request contract validation failed: " + err.Error(),
+						Cause:   ErrInvalidArgument,
+					}
 				}
-			} else if err := runValidator(&reqVal); err != nil {
-				return nil, &RPCError{
-					Code:    CodeInvalidArgument,
-					Message: "request contract validation failed: " + err.Error(),
-					Cause:   ErrInvalidArgument,
+			}
+			if reqPtrImpl {
+				if err := runValidator(&reqVal); err != nil {
+					return nil, &RPCError{
+						Code:    CodeInvalidArgument,
+						Message: "request contract validation failed: " + err.Error(),
+						Cause:   ErrInvalidArgument,
+					}
 				}
 			}
 			call.Request = reqVal
@@ -366,17 +374,22 @@ func RegisterMethod[Req any, Resp any](reg *Registry, spec MethodSpec, handler T
 			if herr != nil {
 				return nil, herr
 			}
-			if err := runValidator(respVal); err != nil {
-				return nil, &RPCError{
-					Code:    CodeInternal,
-					Message: "response contract validation failed: " + err.Error(),
-					Cause:   ErrInternal,
+			if resValImpl {
+				if err := runValidator(respVal); err != nil {
+					return nil, &RPCError{
+						Code:    CodeInternal,
+						Message: "response contract validation failed: " + err.Error(),
+						Cause:   ErrInternal,
+					}
 				}
-			} else if err := runValidator(&respVal); err != nil {
-				return nil, &RPCError{
-					Code:    CodeInternal,
-					Message: "response contract validation failed: " + err.Error(),
-					Cause:   ErrInternal,
+			}
+			if resPtrImpl {
+				if err := runValidator(&respVal); err != nil {
+					return nil, &RPCError{
+						Code:    CodeInternal,
+						Message: "response contract validation failed: " + err.Error(),
+						Cause:   ErrInternal,
+					}
 				}
 			}
 			encoded, merr := call.Codec.Marshal(respVal)
@@ -443,12 +456,17 @@ func (r *Registry) insertMethod(rm *registeredMethod) error {
 	if r.frozen {
 		return ErrRegistrationFrozen
 	}
-	key := rm.spec.Service + "/" + rm.spec.Method
-	verMap := r.methods[key]
+	svcMap := r.methods[rm.spec.Service]
+	if svcMap == nil {
+		svcMap = make(map[string]map[string]*registeredMethod)
+		r.methods[rm.spec.Service] = svcMap
+	}
+	verMap := svcMap[rm.spec.Method]
 	if verMap == nil {
 		verMap = make(map[string]*registeredMethod)
-		r.methods[key] = verMap
+		svcMap[rm.spec.Method] = verMap
 	}
+	key := rm.spec.Service + "/" + rm.spec.Method
 
 	// Collect all version keys this registration claims (primary + compatible range + aliases)
 	claimedVersions := []string{rm.spec.Version}
@@ -492,18 +510,21 @@ func (r *Registry) insertMethod(rm *registeredMethod) error {
 // If the service/method exists but requestedVersion is not supported, it returns
 // CodeUnsupportedVersion with SupportedVersions populated.
 func (r *Registry) Resolve(service, method, requestedVersion string) (*registeredMethod, string, *RPCError) {
-	svc := strings.TrimSpace(service)
-	mth := strings.TrimSpace(method)
-	reqVer := strings.TrimSpace(requestedVersion)
+	svc := trimASCIIWhitespace(service)
+	mth := trimASCIIWhitespace(method)
+	reqVer := trimASCIIWhitespace(requestedVersion)
 	if reqVer == "" {
 		reqVer = "v1"
 	}
-	key := svc + "/" + mth
 
 	r.mu.RLock()
-	verMap := r.methods[key]
+	var verMap map[string]*registeredMethod
+	if svcMap := r.methods[svc]; svcMap != nil {
+		verMap = svcMap[mth]
+	}
 	if verMap == nil {
 		r.mu.RUnlock()
+		key := svc + "/" + mth
 		return nil, "", &RPCError{
 			Code:    CodeUnknownMethod,
 			Message: fmt.Sprintf("unknown rpc method %q", key),
@@ -527,6 +548,7 @@ func (r *Registry) Resolve(service, method, requestedVersion string) (*registere
 	}
 	r.mu.RUnlock()
 	sort.Strings(sup)
+	key := svc + "/" + mth
 
 	return nil, "", &RPCError{
 		Code:              CodeUnsupportedVersion,
