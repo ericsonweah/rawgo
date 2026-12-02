@@ -15,6 +15,20 @@ func makeDeterministicStream(length int, seed uint64) []byte {
 	return out
 }
 
+func TestGearTableMatchesSplitMix64(t *testing.T) {
+	state := uint64(0x9e3779b97f4a7c15)
+	for i := 0; i < 256; i++ {
+		state += 0x9e3779b97f4a7c15
+		z := state
+		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+		z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+		want := z ^ (z >> 31)
+		if gearTable[i] != want {
+			t.Fatalf("gearTable[%d] = %#016x, want %#016x", i, gearTable[i], want)
+		}
+	}
+}
+
 func TestFastCDCBoundaryShiftResistanceDedupAndDeltaPatch(t *testing.T) {
 	cfg := Config{
 		MinSize: 256,

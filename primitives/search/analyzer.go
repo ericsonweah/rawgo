@@ -76,6 +76,16 @@ func (a *Analyzer) AnalyzeKeepStopWords(text string) []Token {
 
 // NormalizeTerm normalizes a single query term using the analyzer's folding and stemming pipeline.
 func (a *Analyzer) NormalizeTerm(raw string, applyStemming bool) string {
+	trimmed := trimASCIISpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if isLowerASCIIClean(trimmed) {
+		if applyStemming && !a.cfg.DisableStemming && a.cfg.Language == "en" {
+			return StemEnglish(trimmed)
+		}
+		return trimmed
+	}
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if a.cfg.ASCIIFold {
 		s = FoldASCII(s)
@@ -86,13 +96,153 @@ func (a *Analyzer) NormalizeTerm(raw string, applyStemming bool) string {
 	return s
 }
 
+func trimASCIISpace(s string) string {
+	start := 0
+	for start < len(s) && (s[start] == ' ' || s[start] == '\t' || s[start] == '\n' || s[start] == '\r') {
+		start++
+	}
+	end := len(s)
+	for end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\n' || s[end-1] == '\r') {
+		end--
+	}
+	if start < end && (s[start] >= utf8.RuneSelf || s[end-1] >= utf8.RuneSelf) {
+		return strings.TrimSpace(s)
+	}
+	return s[start:end]
+}
+
+func isLowerASCIIClean(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= utf8.RuneSelf || (b >= 'A' && b <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIITokenByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func asciiLowerString(s string) string {
+	var buf strings.Builder
+	buf.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		buf.WriteByte(b)
+	}
+	return buf.String()
+}
+
 func (a *Analyzer) analyzeInternal(text string, dropStopWords bool) []Token {
-	var tokens []Token
-	pos := 0
 	n := len(text)
+	if n == 0 {
+		return nil
+	}
+	tokens := make([]Token, 0, min(64, n/6+1))
+	pos := 0
 	i := 0
+	stemEN := !a.cfg.DisableStemming && a.cfg.Language == "en"
+	var lowStack [32]byte
 
 	for i < n {
+		// Fast-path skip over ASCII non-token separators (spaces, punctuation).
+		for i < n && text[i] < utf8.RuneSelf && !isASCIITokenByte(text[i]) {
+			i++
+		}
+		if i >= n {
+			break
+		}
+
+		// ASCII token fast-path: scans [a-zA-Z0-9] + internal ASCII apostrophes without UTF-8 rune decoding
+		// or strings.ToLower/ReplaceAll/FoldASCII allocations on pure lowercase ASCII tokens.
+		if text[i] < utf8.RuneSelf {
+			start := i
+			hasUpper := text[i] >= 'A' && text[i] <= 'Z'
+			pureASCII := true
+			i++
+			for i < n {
+				b := text[i]
+				if b < utf8.RuneSelf {
+					if isASCIITokenByte(b) {
+						if b >= 'A' && b <= 'Z' {
+							hasUpper = true
+						}
+						i++
+						continue
+					}
+					if b == '\'' && i+1 < n {
+						if text[i+1] < utf8.RuneSelf {
+							if isASCIITokenByte(text[i+1]) {
+								i++
+								continue
+							}
+							break
+						}
+						pureASCII = false
+						break
+					}
+					break
+				}
+				pureASCII = false
+				break
+			}
+
+			if pureASCII {
+				orig := text[start:i]
+				var norm string
+				if !hasUpper {
+					norm = orig
+					if dropStopWords {
+						if _, isStop := a.stopWords[norm]; isStop {
+							pos++
+							continue
+						}
+					}
+				} else if dropStopWords && len(orig) <= len(lowStack) {
+					for k := 0; k < len(orig); k++ {
+						ch := orig[k]
+						if ch >= 'A' && ch <= 'Z' {
+							ch += 'a' - 'A'
+						}
+						lowStack[k] = ch
+					}
+					if _, isStop := a.stopWords[string(lowStack[:len(orig)])]; isStop {
+						pos++
+						continue
+					}
+					norm = string(lowStack[:len(orig)])
+				} else {
+					norm = asciiLowerString(orig)
+					if dropStopWords {
+						if _, isStop := a.stopWords[norm]; isStop {
+							pos++
+							continue
+						}
+					}
+				}
+				if stemEN {
+					norm = StemEnglish(norm)
+				}
+				tokens = append(tokens, Token{
+					Term:      norm,
+					Original:  orig,
+					Position:  pos,
+					StartByte: start,
+					EndByte:   i,
+				})
+				pos++
+				continue
+			}
+
+			// Token crossed into non-ASCII mid-word: rewind to start and fall through to general UTF-8 scanner.
+			i = start
+		}
+
 		r, width := utf8.DecodeRuneInString(text[i:])
 		if !isTokenRune(r) {
 			i += width
@@ -106,7 +256,7 @@ func (a *Analyzer) analyzeInternal(text string, dropStopWords bool) []Token {
 				i += nw
 				continue
 			}
-			// Allow internal apostrophe or hyphen inside alphanumeric words (e.g. "don't", "fido2-ctap2")
+			// Allow internal apostrophe inside alphanumeric words (e.g. "don't", "don’t")
 			if (nr == '\'' || nr == '\u2019') && i+nw < n {
 				nextR, _ := utf8.DecodeRuneInString(text[i+nw:])
 				if unicode.IsLetter(nextR) || unicode.IsNumber(nextR) {
@@ -132,7 +282,7 @@ func (a *Analyzer) analyzeInternal(text string, dropStopWords bool) []Token {
 				continue
 			}
 		}
-		if !a.cfg.DisableStemming && a.cfg.Language == "en" {
+		if stemEN {
 			norm = StemEnglish(norm)
 		}
 		tokens = append(tokens, Token{

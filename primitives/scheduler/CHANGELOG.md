@@ -1,5 +1,18 @@
 # Changelog — `rawgo-scheduler`
 
+## `v0.3.0` (2026-12-02)
+
+### Added
+- Standalone static `CGO_ENABLED=0` CLI (`cmd/rawgo-scheduler`, `RunCLI`) with `self-test [--json]`.
+
+### Fixed
+- Running occurrences renew their fencing lease every `leaseTTL/3` and cancel execution promptly if renewal fails, preventing split-brain execution after lease loss.
+
+### Changed
+- `reserveExecutionSlotLocked` no longer allocates a placeholder `context.WithCancel` per occurrence.
+- `FileLeaseCoordinator.withExclusiveLock` retries on one reusable timer instead of `time.After` per spin.
+- Renamed `v030_retention_pruner*.go` -> `retention_pruner*.go` and `v031_leased_cron_runner*.go` -> `leased_cron_runner*.go`.
+
 ## `v0.2.0`
 
 - Added distributed multi-node `KVLeaseCoordinator` (`AtomicLeaseKV` CAS) and vendor-neutral `*database/sql.DB` `SQLLeaseCoordinator` (`SQLDialectQuestion` `?` and `SQLDialectDollar` `$1`) with `WithOwner`, `ForcePreempt`, `CurrentEpoch`, and cross-process `ValidateFencingToken` alongside `MemoryLeaseCoordinator`, `FileLeaseCoordinator`, and `FencedTaskGuard`.

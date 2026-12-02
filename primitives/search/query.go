@@ -214,35 +214,98 @@ func isSpaceByte(b byte) bool {
 
 // BoundedLevenshtein computes the Levenshtein edit distance between a and b,
 // returning maxDist+1 early if the distance exceeds maxDist.
+// Uses a zero-allocation ASCII byte fast-path and stack-backed [64]rune / [65]int DP buffers.
 func BoundedLevenshtein(a, b string, maxDist int) int {
-	ra := []rune(a)
-	rb := []rune(b)
-	la, lb := len(ra), len(rb)
-	diff := la - lb
-	if diff < 0 {
-		diff = -diff
-	}
-	if diff > maxDist {
+	if maxDist < 0 {
 		return maxDist + 1
 	}
-	if la == 0 {
-		return lb
+	if a == b {
+		return 0
+	}
+
+	if isPureASCII(a) && isPureASCII(b) {
+		if len(b) > len(a) {
+			a, b = b, a
+		}
+		la, lb := len(a), len(b)
+		if la-lb > maxDist {
+			return maxDist + 1
+		}
+		if lb == 0 {
+			return la
+		}
+
+		var prevStack, currStack [65]int
+		var prev, curr []int
+		if lb <= 64 {
+			prev = prevStack[:lb+1]
+			curr = currStack[:lb+1]
+		} else {
+			prev = make([]int, lb+1)
+			curr = make([]int, lb+1)
+		}
+		for j := 0; j <= lb; j++ {
+			prev[j] = j
+		}
+		for i := 1; i <= la; i++ {
+			ai := a[i-1]
+			curr[0] = i
+			rowMin := i
+			for j := 1; j <= lb; j++ {
+				cost := 0
+				if ai != b[j-1] {
+					cost = 1
+				}
+				del := prev[j] + 1
+				ins := curr[j-1] + 1
+				sub := prev[j-1] + cost
+				v := min(del, min(ins, sub))
+				curr[j] = v
+				if v < rowMin {
+					rowMin = v
+				}
+			}
+			if rowMin > maxDist {
+				return maxDist + 1
+			}
+			prev, curr = curr, prev
+		}
+		return prev[lb]
+	}
+
+	var raStack, rbStack [64]rune
+	ra := decodeRunesStackOrHeap(a, &raStack)
+	rb := decodeRunesStackOrHeap(b, &rbStack)
+	if len(rb) > len(ra) {
+		ra, rb = rb, ra
+	}
+	la, lb := len(ra), len(rb)
+	if la-lb > maxDist {
+		return maxDist + 1
 	}
 	if lb == 0 {
 		return la
 	}
 
-	prev := make([]int, lb+1)
-	curr := make([]int, lb+1)
+	var prevStack, currStack [65]int
+	var prev, curr []int
+	if lb <= 64 {
+		prev = prevStack[:lb+1]
+		curr = currStack[:lb+1]
+	} else {
+		prev = make([]int, lb+1)
+		curr = make([]int, lb+1)
+	}
 	for j := 0; j <= lb; j++ {
 		prev[j] = j
 	}
 	for i := 1; i <= la; i++ {
+		ri := ra[i-1]
 		curr[0] = i
-		rowMin := curr[0]
+		rowMin := i
 		for j := 1; j <= lb; j++ {
 			cost := 0
-			if ra[i-1] != rb[j-1] {
+			if ri != rb[j-1] {
 				cost = 1
 			}
 			del := prev[j] + 1
@@ -260,4 +323,25 @@ func BoundedLevenshtein(a, b string, maxDist int) int {
 		prev, curr = curr, prev
 	}
 	return prev[lb]
+}
+
+func isPureASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeRunesStackOrHeap(s string, stack *[64]rune) []rune {
+	n := 0
+	for _, r := range s {
+		if n >= len(stack) {
+			return []rune(s)
+		}
+		stack[n] = r
+		n++
+	}
+	return stack[:n]
 }

@@ -4,7 +4,7 @@ Zero-dependency Apache-Parquet/Arrow-style columnar file format engine (`Version
 
 ## Capabilities (`v0.2.0`)
 
-- **Columnar Page Codecs (`v020_codecs_bloom_projection.go`)**:
+- **Columnar Page Codecs (`codecs_bloom_projection.go`)**:
   - **Hybrid RLE / Bit-Packing (`EncodeRLEBitPackedHybrid`, `DecodeRLEBitPackedHybrid`)**: Encodes repetition/definition levels and low-bitwidth dictionary ordinals (`0..32` bits) switching dynamically between `(runLen << 1) | 0` RLE runs and `(numGroups << 1) | 1` 8-value bit-packed groups.
   - **`DELTA_BINARY_PACKED` (`EncodeDeltaBinaryPackedInt64`, `DecodeDeltaBinaryPackedInt64`)**: Partitions consecutive `int64` deltas into 128-value blocks of 4 × 32-value miniblocks with ZigZag `minDelta` frame-of-reference subtraction and exact per-miniblock bitwidths (`0` bytes per constant-stride miniblock).
   - **`BYTE_STREAM_SPLIT` (`EncodeByteStreamSplitFloat64`, `DecodeByteStreamSplitFloat64`)**: Transposes IEEE-754 `float64` values across 8 contiguous byte-position lanes for superior compression of scientific and financial floating-point series.

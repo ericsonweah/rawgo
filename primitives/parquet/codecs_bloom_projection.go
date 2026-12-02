@@ -180,10 +180,11 @@ func DecodeRLEBitPackedHybrid(data []byte, bitWidth int, count int) ([]uint32, e
 		}
 		if (hdr & 1) == 0 {
 			// RLE run
-			runLen := int(hdr >> 1)
-			if runLen <= 0 {
+			rawRun := hdr >> 1
+			if rawRun == 0 || rawRun > uint64(1<<30) {
 				return nil, ErrCorruptCodec
 			}
+			runLen := int(rawRun)
 			var vBytes [4]byte
 			if _, err := r.Read(vBytes[:byteWidth]); err != nil {
 				return nil, ErrCorruptCodec
@@ -198,15 +199,22 @@ func DecodeRLEBitPackedHybrid(data []byte, bitWidth int, count int) ([]uint32, e
 			}
 		} else {
 			// Bit-packed run of `numGroups * 8` values
-			numGroups := int(hdr >> 1)
-			if numGroups <= 0 {
+			rawGroups := hdr >> 1
+			if rawGroups == 0 || rawGroups > uint64(1<<24) {
 				return nil, ErrCorruptCodec
 			}
+			numGroups := int(rawGroups)
 			nBytes := numGroups * bitWidth
 			if r.Len() < nBytes {
 				return nil, ErrCorruptCodec
 			}
-			packed := make([]byte, nBytes)
+			var stackPacked [256]byte
+			var packed []byte
+			if nBytes <= len(stackPacked) {
+				packed = stackPacked[:nBytes]
+			} else {
+				packed = make([]byte, nBytes)
+			}
 			if _, err := r.Read(packed); err != nil {
 				return nil, ErrCorruptCodec
 			}
@@ -243,6 +251,10 @@ func EncodeDeltaBinaryPackedInt64(vals []int64) []byte {
 	var buf bytes.Buffer
 	var varBuf [binary.MaxVarintLen64]byte
 
+	if len(vals) > 0 {
+		buf.Grow(32 + len(vals)*2)
+	}
+
 	n := binary.PutUvarint(varBuf[:], deltaBlockSize)
 	buf.Write(varBuf[:n])
 	n = binary.PutUvarint(varBuf[:], deltaMiniblockCount)
@@ -264,6 +276,7 @@ func EncodeDeltaBinaryPackedInt64(vals []int64) []byte {
 	var deltas [deltaBlockSize]int64
 	var residuals [deltaBlockSize]uint64
 	var bitWidths [deltaMiniblockCount]byte
+	var mbStack [256]byte
 
 	for pos := 0; pos < totalDeltas; pos += deltaBlockSize {
 		rem := totalDeltas - pos
@@ -292,16 +305,13 @@ func EncodeDeltaBinaryPackedInt64(vals []int64) []byte {
 				bitWidths[m] = 0
 				continue
 			}
-			maxBW := 0
+			var orAcc uint64
 			for k := 0; k < deltaMiniblockSize; k++ {
 				res := uint64(deltas[base+k]) - uint64(minDelta)
 				residuals[base+k] = res
-				bw := bits.Len64(res)
-				if bw > maxBW {
-					maxBW = bw
-				}
+				orAcc |= res
 			}
-			bitWidths[m] = byte(maxBW)
+			bitWidths[m] = byte(bits.Len64(orAcc))
 		}
 		buf.Write(bitWidths[:])
 
@@ -314,16 +324,30 @@ func EncodeDeltaBinaryPackedInt64(vals []int64) []byte {
 			if bw == 0 {
 				continue
 			}
-			// 32 residuals * bw bits = 4 * bw bytes exact
-			mbBytes := make([]byte, 4*bw)
-			bitPos := 0
-			for k := 0; k < deltaMiniblockSize; k++ {
-				rv := residuals[base+k]
-				for b := 0; b < bw; b++ {
-					if (rv & (uint64(1) << uint(b))) != 0 {
-						mbBytes[bitPos>>3] |= 1 << uint(bitPos&7)
+			// 32 residuals * bw bits = 4 * bw bytes exact (<= 256 bytes on stack)
+			mbBytes := mbStack[:4*bw]
+			if bw == 64 {
+				for k := 0; k < deltaMiniblockSize; k++ {
+					binary.LittleEndian.PutUint64(mbBytes[k*8:k*8+8], residuals[base+k])
+				}
+			} else {
+				var bitBuf uint64
+				bitsInBuf := 0
+				outPos := 0
+				ubw := uint(bw)
+				for k := 0; k < deltaMiniblockSize; k++ {
+					rv := residuals[base+k]
+					bitBuf |= rv << uint(bitsInBuf)
+					bitsInBuf += bw
+					if bitsInBuf >= 64 {
+						binary.LittleEndian.PutUint64(mbBytes[outPos:outPos+8], bitBuf)
+						outPos += 8
+						bitsInBuf -= 64
+						bitBuf = rv >> (ubw - uint(bitsInBuf))
 					}
-					bitPos++
+				}
+				if bitsInBuf > 0 {
+					binary.LittleEndian.PutUint32(mbBytes[outPos:outPos+4], uint32(bitBuf))
 				}
 			}
 			buf.Write(mbBytes)
@@ -335,33 +359,41 @@ func EncodeDeltaBinaryPackedInt64(vals []int64) []byte {
 
 // DecodeDeltaBinaryPackedInt64 decompresses an int64 slice encoded with EncodeDeltaBinaryPackedInt64.
 func DecodeDeltaBinaryPackedInt64(data []byte) ([]int64, error) {
-	r := bytes.NewReader(data)
-	blockSz, err := binary.ReadUvarint(r)
-	if err != nil || blockSz == 0 || blockSz%128 != 0 {
+	pos := 0
+	blockSz, n := binary.Uvarint(data[pos:])
+	if n <= 0 || blockSz == 0 || blockSz > (1<<20) || blockSz%128 != 0 {
 		return nil, ErrCorruptCodec
 	}
-	mbCount, err := binary.ReadUvarint(r)
-	if err != nil || mbCount == 0 || blockSz%mbCount != 0 {
+	pos += n
+
+	mbCount, n := binary.Uvarint(data[pos:])
+	if n <= 0 || mbCount == 0 || mbCount > blockSz || blockSz%mbCount != 0 {
 		return nil, ErrCorruptCodec
 	}
+	pos += n
+
 	mbSize := int(blockSz / mbCount)
 	if mbSize%8 != 0 {
 		return nil, ErrCorruptCodec
 	}
 
-	totalCountU64, err := binary.ReadUvarint(r)
-	if err != nil || totalCountU64 > uint64(1<<28) {
+	totalCountU64, n := binary.Uvarint(data[pos:])
+	if n <= 0 || totalCountU64 > uint64(1<<26) {
 		return nil, ErrCorruptCodec
 	}
+	pos += n
+
 	totalCount := int(totalCountU64)
 	if totalCount == 0 {
 		return nil, nil
 	}
 
-	firstVal, err := binary.ReadVarint(r)
-	if err != nil {
+	firstVal, n := binary.Varint(data[pos:])
+	if n <= 0 {
 		return nil, ErrCorruptCodec
 	}
+	pos += n
+
 	out := make([]int64, totalCount)
 	out[0] = firstVal
 	if totalCount == 1 {
@@ -370,54 +402,99 @@ func DecodeDeltaBinaryPackedInt64(data []byte) ([]int64, error) {
 
 	outIdx := 1
 	prev := firstVal
-	bitWidths := make([]byte, int(mbCount))
+	mbCountInt := int(mbCount)
+	var mbStack [256]byte
 
 	for outIdx < totalCount {
-		minDelta, err := binary.ReadVarint(r)
-		if err != nil {
+		minDelta, vn := binary.Varint(data[pos:])
+		if vn <= 0 {
 			return nil, ErrCorruptCodec
 		}
-		if _, err := r.Read(bitWidths); err != nil {
-			return nil, ErrCorruptCodec
-		}
+		pos += vn
 
-		for m := 0; m < int(mbCount) && outIdx < totalCount; m++ {
+		if len(data)-pos < mbCountInt {
+			return nil, ErrCorruptCodec
+		}
+		bitWidths := data[pos : pos+mbCountInt]
+		pos += mbCountInt
+
+		for m := 0; m < mbCountInt && outIdx < totalCount; m++ {
 			bw := int(bitWidths[m])
 			if bw > 64 {
 				return nil, ErrCorruptCodec
 			}
 			if bw == 0 {
-				for k := 0; k < mbSize && outIdx < totalCount; k++ {
-					prev = int64(uint64(prev) + uint64(minDelta))
-					out[outIdx] = prev
-					outIdx++
+				uMin := uint64(minDelta)
+				uPrev := uint64(prev)
+				limit := mbSize
+				if rem := totalCount - outIdx; rem < limit {
+					limit = rem
 				}
+				for k := 0; k < limit; k++ {
+					uPrev += uMin
+					out[outIdx+k] = int64(uPrev)
+				}
+				outIdx += limit
+				prev = int64(uPrev)
 				continue
 			}
+
 			nBytes := (mbSize * bw) / 8
-			if r.Len() < nBytes {
+			if len(data)-pos < nBytes {
 				return nil, ErrCorruptCodec
 			}
-			mbBytes := make([]byte, nBytes)
-			if _, err := r.Read(mbBytes); err != nil {
-				return nil, ErrCorruptCodec
+			var mbBytes []byte
+			if nBytes <= len(mbStack) {
+				mbBytes = mbStack[:nBytes]
+				copy(mbBytes, data[pos:pos+nBytes])
+			} else {
+				mbBytes = data[pos : pos+nBytes]
 			}
+			pos += nBytes
+
+			uMin := uint64(minDelta)
+			uPrev := uint64(prev)
+			limit := mbSize
+			if rem := totalCount - outIdx; rem < limit {
+				limit = rem
+			}
+
+			if bw == 64 {
+				for k := 0; k < limit; k++ {
+					rv := binary.LittleEndian.Uint64(mbBytes[k*8 : k*8+8])
+					uPrev += uMin + rv
+					out[outIdx+k] = int64(uPrev)
+				}
+				outIdx += limit
+				prev = int64(uPrev)
+				continue
+			}
+
+			mask := (uint64(1) << uint(bw)) - 1
 			bitPos := 0
-			for k := 0; k < mbSize; k++ {
+			for k := 0; k < limit; k++ {
+				byteIdx := bitPos >> 3
+				bitShift := uint(bitPos & 7)
 				var rv uint64
-				for b := 0; b < bw; b++ {
-					if (mbBytes[bitPos>>3] & (1 << uint(bitPos&7))) != 0 {
-						rv |= uint64(1) << uint(b)
+				if byteIdx+8 <= len(mbBytes) {
+					lo := binary.LittleEndian.Uint64(mbBytes[byteIdx : byteIdx+8])
+					if int(bitShift)+bw <= 64 {
+						rv = (lo >> bitShift) & mask
+					} else {
+						hi := uint64(mbBytes[byteIdx+8])
+						rv = ((lo >> bitShift) | (hi << (64 - bitShift))) & mask
 					}
-					bitPos++
+				} else {
+					var tail [8]byte
+					copy(tail[:], mbBytes[byteIdx:])
+					rv = (binary.LittleEndian.Uint64(tail[:]) >> bitShift) & mask
 				}
-				if outIdx < totalCount {
-					delta := int64(uint64(minDelta) + rv)
-					prev = int64(uint64(prev) + uint64(delta))
-					out[outIdx] = prev
-					outIdx++
-				}
+				bitPos += bw
+				uPrev += uMin + rv
+				out[outIdx+k] = int64(uPrev)
 			}
+			outIdx += limit
+			prev = int64(uPrev)
 		}
 	}
 	return out, nil
@@ -529,6 +606,9 @@ func packByteStreamRLE(src []byte) []byte {
 }
 
 func unpackByteStreamRLE(data []byte, expectedLen int) ([]byte, error) {
+	if expectedLen < 0 || expectedLen > (1<<28) {
+		return nil, ErrCorruptCodec
+	}
 	if expectedLen == 0 {
 		return nil, nil
 	}
@@ -539,10 +619,11 @@ func unpackByteStreamRLE(data []byte, expectedLen int) ([]byte, error) {
 		if err != nil {
 			return nil, ErrCorruptCodec
 		}
-		length := int(hdr >> 1)
-		if length <= 0 || len(out)+length > expectedLen {
+		rawLen := hdr >> 1
+		if rawLen == 0 || rawLen > uint64(expectedLen-len(out)) {
 			return nil, ErrCorruptCodec
 		}
+		length := int(rawLen)
 		if (hdr & 1) == 0 {
 			b, err := r.ReadByte()
 			if err != nil {
@@ -647,6 +728,88 @@ func XXHash64(data []byte, seed uint64) uint64 {
 	h64 *= xxPrime64_3
 	h64 ^= h64 >> 32
 	return h64
+}
+
+func xxReadUint64Str(s string) uint64 {
+	_ = s[7]
+	return uint64(s[0]) |
+		uint64(s[1])<<8 |
+		uint64(s[2])<<16 |
+		uint64(s[3])<<24 |
+		uint64(s[4])<<32 |
+		uint64(s[5])<<40 |
+		uint64(s[6])<<48 |
+		uint64(s[7])<<56
+}
+
+func xxReadUint32Str(s string) uint32 {
+	_ = s[3]
+	return uint32(s[0]) |
+		uint32(s[1])<<8 |
+		uint32(s[2])<<16 |
+		uint32(s[3])<<24
+}
+
+func xxHash64StringWithSeed(s string, seed uint64) uint64 {
+	n := len(s)
+	var h64 uint64
+	p := 0
+
+	if n >= 32 {
+		v1 := seed + xxPrime64_1 + xxPrime64_2
+		v2 := seed + xxPrime64_2
+		v3 := seed
+		v4 := seed - xxPrime64_1
+		limit := n - 32
+		for p <= limit {
+			v1 = xxRound64(v1, xxReadUint64Str(s[p:p+8]))
+			v2 = xxRound64(v2, xxReadUint64Str(s[p+8:p+16]))
+			v3 = xxRound64(v3, xxReadUint64Str(s[p+16:p+24]))
+			v4 = xxRound64(v4, xxReadUint64Str(s[p+24:p+32]))
+			p += 32
+		}
+		h64 = bits.RotateLeft64(v1, 1) +
+			bits.RotateLeft64(v2, 7) +
+			bits.RotateLeft64(v3, 12) +
+			bits.RotateLeft64(v4, 18)
+		h64 = xxMergeRound64(h64, v1)
+		h64 = xxMergeRound64(h64, v2)
+		h64 = xxMergeRound64(h64, v3)
+		h64 = xxMergeRound64(h64, v4)
+	} else {
+		h64 = seed + xxPrime64_5
+	}
+
+	h64 += uint64(n)
+
+	for p+8 <= n {
+		k1 := xxRound64(0, xxReadUint64Str(s[p:p+8]))
+		h64 ^= k1
+		h64 = bits.RotateLeft64(h64, 27)*xxPrime64_1 + xxPrime64_4
+		p += 8
+	}
+	if p+4 <= n {
+		h64 ^= uint64(xxReadUint32Str(s[p:p+4])) * xxPrime64_1
+		h64 = bits.RotateLeft64(h64, 23)*xxPrime64_2 + xxPrime64_3
+		p += 4
+	}
+	for p < n {
+		h64 ^= uint64(s[p]) * xxPrime64_5
+		h64 = bits.RotateLeft64(h64, 11) * xxPrime64_1
+		p++
+	}
+
+	h64 ^= h64 >> 33
+	h64 *= xxPrime64_2
+	h64 ^= h64 >> 29
+	h64 *= xxPrime64_3
+	h64 ^= h64 >> 32
+	return h64
+}
+
+// XXHash64String computes the zero-allocation 64-bit xxHash digest (seed = 0) of string s.
+func XXHash64String(s string) uint64 {
+	return xxHash64StringWithSeed(s, 0)
 }
 
 // Official Apache Parquet Split-Block Bloom Filter 8-lane odd multipliers.
@@ -785,14 +948,14 @@ func (bf *SplitBlockBloomFilter) MayContainFloat64(v float64) bool {
 	return bf.MayContainHash(hashFloat64XX(v))
 }
 
-// InsertString inserts a string value into the filter.
+// InsertString inserts a string value into the filter with zero heap allocations.
 func (bf *SplitBlockBloomFilter) InsertString(v string) {
-	bf.InsertHash(XXHash64([]byte(v), 0))
+	bf.InsertHash(XXHash64String(v))
 }
 
-// MayContainString reports whether v may be present in the filter.
+// MayContainString reports whether v may be present in the filter with zero heap allocations.
 func (bf *SplitBlockBloomFilter) MayContainString(v string) bool {
-	return bf.MayContainHash(XXHash64([]byte(v), 0))
+	return bf.MayContainHash(XXHash64String(v))
 }
 
 // MarshalBinary serializes the Split-Block Bloom Filter (`numBlocks * 32` little-endian bytes).
@@ -1348,11 +1511,12 @@ type ColumnarScanResult struct {
 }
 
 // ColumnarTableScanner reads v0.2.0 RGP2 columnar files with ZoneMap pruning,
-// SplitBlockBloomFilter equality/IN pruning, and column projection pushdown.
+// SplitBlockBloomFilter equality/IN pruning, and two-phase late-materialized column projection pushdown.
 type ColumnarTableScanner struct {
 	raw      []byte
 	footer   FileFooterV2
 	colTypes map[string]ColumnType
+	colIdx   map[string]int
 }
 
 // NewColumnarTableScanner validates and opens a v0.2.0 RGP2 columnar byte slice.
@@ -1362,8 +1526,11 @@ func NewColumnarTableScanner(raw []byte) (*ColumnarTableScanner, error) {
 	}
 	footerLen := int(binary.LittleEndian.Uint32(raw[len(raw)-12 : len(raw)-8]))
 	expectedCRC := binary.LittleEndian.Uint32(raw[len(raw)-8 : len(raw)-4])
+	if footerLen < 0 || footerLen > len(raw)-16 {
+		return nil, ErrInvalidFile
+	}
 	footerStart := len(raw) - 12 - footerLen
-	if footerStart < 4 || footerLen < 0 {
+	if footerStart < 4 {
 		return nil, ErrInvalidFile
 	}
 	footerBytes := raw[footerStart : len(raw)-12]
@@ -1376,13 +1543,16 @@ func NewColumnarTableScanner(raw []byte) (*ColumnarTableScanner, error) {
 		return nil, err
 	}
 	colTypes := make(map[string]ColumnType, len(footer.Schema))
-	for _, s := range footer.Schema {
+	colIdx := make(map[string]int, len(footer.Schema))
+	for i, s := range footer.Schema {
 		colTypes[s.Name] = s.Type
+		colIdx[s.Name] = i
 	}
 	return &ColumnarTableScanner{
 		raw:      raw,
 		footer:   footer,
 		colTypes: colTypes,
+		colIdx:   colIdx,
 	}, nil
 }
 
@@ -1577,20 +1747,107 @@ func evalRowPredicate(d *decodedColValues, row int, p ColumnPredicate) bool {
 	return true
 }
 
+func rawBloomMayContainHash(bloomBytes []byte, h uint64) bool {
+	nb := uint64(len(bloomBytes) / 32)
+	if nb == 0 {
+		return false
+	}
+	blockIdx := int((uint64(uint32(h>>32)) * nb) >> 32)
+	base := blockIdx * 32
+	blk := bloomBytes[base : base+32]
+	_ = blk[31]
+	key := uint32(h)
+	for i := 0; i < 8; i++ {
+		bit := (key * parquetBloomSalt[i]) >> 27
+		word := binary.LittleEndian.Uint32(blk[i*4 : i*4+4])
+		if (word & (uint32(1) << bit)) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func rawBloomPrunesChunk(bloomBytes []byte, cType ColumnType, p ColumnPredicate) bool {
+	switch cType {
+	case ColInt64:
+		switch p.Op {
+		case PredEq:
+			return !rawBloomMayContainHash(bloomBytes, hashInt64XX(p.IntVal))
+		case PredIn:
+			for _, v := range p.IntSet {
+				if rawBloomMayContainHash(bloomBytes, hashInt64XX(v)) {
+					return false
+				}
+			}
+			return true
+		}
+	case ColFloat64:
+		switch p.Op {
+		case PredEq:
+			return !rawBloomMayContainHash(bloomBytes, hashFloat64XX(p.FloatVal))
+		case PredIn:
+			for _, v := range p.FloatSet {
+				if rawBloomMayContainHash(bloomBytes, hashFloat64XX(v)) {
+					return false
+				}
+			}
+			return true
+		}
+	case ColString:
+		switch p.Op {
+		case PredEq:
+			return !rawBloomMayContainHash(bloomBytes, XXHash64String(p.StrVal))
+		case PredIn:
+			for _, v := range p.StrSet {
+				if rawBloomMayContainHash(bloomBytes, XXHash64String(v)) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func validRawSlice(raw []byte, offset, length int) ([]byte, error) {
+	if offset < 4 || length < 0 || offset > len(raw) || length > len(raw)-offset {
+		return nil, ErrInvalidFile
+	}
+	return raw[offset : offset+length], nil
+}
+
+func findChunkInRowGroup(rg RowGroupMetaV2, colIdx int, colName string) (ColumnChunkMetaV2, bool) {
+	if colIdx >= 0 && colIdx < len(rg.Columns) && rg.Columns[colIdx].Name == colName {
+		return rg.Columns[colIdx], true
+	}
+	for _, c := range rg.Columns {
+		if c.Name == colName {
+			return c, true
+		}
+	}
+	return ColumnChunkMetaV2{}, false
+}
+
 func (s *ColumnarTableScanner) decodeColumnChunk(chunk ColumnChunkMetaV2, numRows int) (*decodedColValues, error) {
+	if numRows < 0 || numRows > (1<<24) || chunk.NonNullRows < 0 || chunk.NonNullRows > numRows {
+		return nil, ErrCorruptCodec
+	}
 	out := &decodedColValues{
 		cType:    chunk.Type,
 		nullable: chunk.Nullable,
 	}
 	if chunk.Nullable {
-		if chunk.DefOffset < 4 || chunk.DefOffset+chunk.DefLength > len(s.raw) {
-			return nil, ErrInvalidFile
+		defSlice, err := validRawSlice(s.raw, chunk.DefOffset, chunk.DefLength)
+		if err != nil {
+			return nil, err
 		}
-		dl, err := DecodeRLEBitPackedHybrid(s.raw[chunk.DefOffset:chunk.DefOffset+chunk.DefLength], 1, numRows)
+		dl, err := DecodeRLEBitPackedHybrid(defSlice, 1, numRows)
 		if err != nil {
 			return nil, err
 		}
 		out.defLevels = dl
+	} else if chunk.NonNullRows != numRows {
+		return nil, ErrCorruptCodec
 	}
 
 	var nonNullInts []int64
@@ -1598,22 +1855,30 @@ func (s *ColumnarTableScanner) decodeColumnChunk(chunk ColumnChunkMetaV2, numRow
 	var nonNullStrs []string
 
 	if chunk.NonNullRows > 0 {
-		if chunk.DataOffset < 4 || chunk.DataOffset+chunk.DataLength > len(s.raw) {
-			return nil, ErrInvalidFile
+		page, err := validRawSlice(s.raw, chunk.DataOffset, chunk.DataLength)
+		if err != nil {
+			return nil, err
 		}
-		page := s.raw[chunk.DataOffset : chunk.DataOffset+chunk.DataLength]
-		var err error
 		switch chunk.Type {
 		case ColInt64:
 			nonNullInts, err = DecodeDeltaBinaryPackedInt64(page)
+			if err == nil && len(nonNullInts) != chunk.NonNullRows {
+				err = ErrCorruptCodec
+			}
 		case ColFloat64:
 			transposed, uerr := unpackByteStreamRLE(page, chunk.NonNullRows*8)
 			if uerr != nil {
 				return nil, uerr
 			}
 			nonNullFloats, err = DecodeByteStreamSplitFloat64(transposed)
+			if err == nil && len(nonNullFloats) != chunk.NonNullRows {
+				err = ErrCorruptCodec
+			}
 		case ColString:
 			nonNullStrs, err = decodeDictRLEHybridStrings(page, chunk.NonNullRows)
+			if err == nil && len(nonNullStrs) != chunk.NonNullRows {
+				err = ErrCorruptCodec
+			}
 		default:
 			return nil, ErrSchemaMismatch
 		}
@@ -1665,55 +1930,100 @@ func (s *ColumnarTableScanner) decodeColumnChunk(chunk ColumnChunkMetaV2, numRow
 				pos++
 			}
 		}
+	default:
+		return nil, ErrSchemaMismatch
 	}
 	return out, nil
 }
 
 // Scan executes a columnar scan with ZoneMap pruning, SplitBlockBloomFilter equality/IN pruning,
-// and Column Projection Pushdown (skipping unrequested column chunks entirely).
+// and two-phase late-materialized Column Projection Pushdown (decoding predicate columns first and
+// skipping non-predicate projected column chunks completely when no rows survive).
 func (s *ColumnarTableScanner) Scan(opts ColumnarScanOptions) (ColumnarScanResult, error) {
+	numSchemaCols := len(s.footer.Schema)
+	var projIdxStack [16]int
+	var projColIDs []int
 	projCols := opts.ProjectedColumns
 	if len(projCols) == 0 {
-		projCols = make([]string, len(s.footer.Schema))
+		projCols = make([]string, numSchemaCols)
+		if numSchemaCols <= len(projIdxStack) {
+			projColIDs = projIdxStack[:numSchemaCols]
+		} else {
+			projColIDs = make([]int, numSchemaCols)
+		}
 		for i, col := range s.footer.Schema {
 			projCols[i] = col.Name
+			projColIDs[i] = i
 		}
 	} else {
-		for _, pc := range projCols {
-			if _, ok := s.colTypes[pc]; !ok {
+		if len(projCols) <= len(projIdxStack) {
+			projColIDs = projIdxStack[:len(projCols)]
+		} else {
+			projColIDs = make([]int, len(projCols))
+		}
+		for i, pc := range projCols {
+			cid, ok := s.colIdx[pc]
+			if !ok {
 				return ColumnarScanResult{}, ErrUnknownColumn
 			}
-		}
-	}
-	for _, pred := range opts.Predicates {
-		if _, ok := s.colTypes[pred.Column]; !ok {
-			return ColumnarScanResult{}, ErrUnknownColumn
+			projColIDs[i] = cid
 		}
 	}
 
-	needed := make(map[string]bool, len(projCols)+len(opts.Predicates))
-	for _, pc := range projCols {
-		needed[pc] = true
+	var predColIDStack [16]int
+	var predColIDs []int
+	if len(opts.Predicates) <= len(predColIDStack) {
+		predColIDs = predColIDStack[:len(opts.Predicates)]
+	} else {
+		predColIDs = make([]int, len(opts.Predicates))
 	}
-	for _, pred := range opts.Predicates {
-		needed[pred.Column] = true
+	for i, pred := range opts.Predicates {
+		cid, ok := s.colIdx[pred.Column]
+		if !ok {
+			return ColumnarScanResult{}, ErrUnknownColumn
+		}
+		predColIDs[i] = cid
+	}
+
+	var isProjStack, isPredStack [16]bool
+	var isProj, isPred []bool
+	if numSchemaCols <= len(isProjStack) {
+		isProj = isProjStack[:numSchemaCols]
+		isPred = isPredStack[:numSchemaCols]
+	} else {
+		isProj = make([]bool, numSchemaCols)
+		isPred = make([]bool, numSchemaCols)
+	}
+	for _, cid := range projColIDs {
+		isProj[cid] = true
+	}
+	for _, cid := range predColIDs {
+		isPred[cid] = true
 	}
 
 	var res ColumnarScanResult
 	res.Stats.TotalRowGroups = len(s.footer.RowGroups)
 
-	for _, rg := range s.footer.RowGroups {
-		chunkByName := make(map[string]ColumnChunkMetaV2, len(rg.Columns))
-		for _, c := range rg.Columns {
-			chunkByName[c.Name] = c
-		}
+	var decodedStack [16]*decodedColValues
+	var bloomSeenStack [16]bool
+	var survStack [64]int
 
-		rgBytes := rowGroupDataBytes(rg)
+	for _, rg := range s.footer.RowGroups {
+		if rg.NumRows < 0 || rg.NumRows > (1<<24) {
+			return ColumnarScanResult{}, ErrCorruptCodec
+		}
+		rgBytes := 0
+		for _, c := range rg.Columns {
+			if c.DefLength < 0 || c.DataLength < 0 {
+				return ColumnarScanResult{}, ErrInvalidFile
+			}
+			rgBytes += chunkDataBytes(c)
+		}
 
 		// Stage 1: Footer ZoneMap min/max pruning (0 page bytes read).
 		zonePruned := false
-		for _, pred := range opts.Predicates {
-			if c, ok := chunkByName[pred.Column]; ok && zoneMapPrunesChunk(c, pred) {
+		for i, pred := range opts.Predicates {
+			if c, ok := findChunkInRowGroup(rg, predColIDs[i], pred.Column); ok && zoneMapPrunesChunk(c, pred) {
 				zonePruned = true
 				break
 			}
@@ -1728,28 +2038,34 @@ func (s *ColumnarTableScanner) Scan(opts ColumnarScanOptions) (ColumnarScanResul
 		// whose ZoneMap [min, max] overlapped!
 		bloomPruned := false
 		bloomBytesRead := 0
-		loadedBlooms := make(map[string]*SplitBlockBloomFilter)
-		for _, pred := range opts.Predicates {
+		var bloomSeen []bool
+		if numSchemaCols <= len(bloomSeenStack) {
+			clear(bloomSeenStack[:numSchemaCols])
+			bloomSeen = bloomSeenStack[:numSchemaCols]
+		} else {
+			bloomSeen = make([]bool, numSchemaCols)
+		}
+		for i, pred := range opts.Predicates {
 			if pred.Op != PredEq && pred.Op != PredIn {
 				continue
 			}
-			c, ok := chunkByName[pred.Column]
+			cid := predColIDs[i]
+			c, ok := findChunkInRowGroup(rg, cid, pred.Column)
 			if !ok || c.BloomLength == 0 {
 				continue
 			}
-			bf, loaded := loadedBlooms[c.Name]
-			if !loaded {
-				if c.BloomOffset < 4 || c.BloomOffset+c.BloomLength > len(s.raw) {
-					return ColumnarScanResult{}, ErrInvalidFile
-				}
-				bf = &SplitBlockBloomFilter{}
-				if err := bf.UnmarshalBinary(s.raw[c.BloomOffset : c.BloomOffset+c.BloomLength]); err != nil {
-					return ColumnarScanResult{}, err
-				}
-				loadedBlooms[c.Name] = bf
+			bloomBytes, err := validRawSlice(s.raw, c.BloomOffset, c.BloomLength)
+			if err != nil {
+				return ColumnarScanResult{}, err
+			}
+			if len(bloomBytes)%32 != 0 {
+				return ColumnarScanResult{}, ErrCorruptCodec
+			}
+			if !bloomSeen[cid] {
+				bloomSeen[cid] = true
 				bloomBytesRead += c.BloomLength
 			}
-			if bloomPrunesChunk(bf, c.Type, pred) {
+			if rawBloomPrunesChunk(bloomBytes, c.Type, pred) {
 				bloomPruned = true
 				break
 			}
@@ -1761,12 +2077,65 @@ func (s *ColumnarTableScanner) Scan(opts ColumnarScanOptions) (ColumnarScanResul
 			continue
 		}
 
-		// Stage 3: Column Projection Pushdown — decode ONLY needed column chunks!
 		res.Stats.RowGroupsScanned++
-		decoded := make(map[string]*decodedColValues, len(needed))
+
+		var decoded []*decodedColValues
+		if numSchemaCols <= len(decodedStack) {
+			clear(decodedStack[:numSchemaCols])
+			decoded = decodedStack[:numSchemaCols]
+		} else {
+			decoded = make([]*decodedColValues, numSchemaCols)
+		}
+
+		// Stage 3 (Phase 1): Decode ONLY predicate column chunks first and evaluate row-level predicates!
+		survivingRows := survStack[:0]
+		if len(opts.Predicates) > 0 {
+			for i, pred := range opts.Predicates {
+				cid := predColIDs[i]
+				if decoded[cid] != nil {
+					continue
+				}
+				chunk, ok := findChunkInRowGroup(rg, cid, pred.Column)
+				if !ok {
+					return ColumnarScanResult{}, ErrSchemaMismatch
+				}
+				res.Stats.BytesRead += chunkDataBytes(chunk)
+				colVals, err := s.decodeColumnChunk(chunk, rg.NumRows)
+				if err != nil {
+					return ColumnarScanResult{}, err
+				}
+				decoded[cid] = colVals
+			}
+
+			for r := 0; r < rg.NumRows; r++ {
+				matched := true
+				for i, pred := range opts.Predicates {
+					if !evalRowPredicate(decoded[predColIDs[i]], r, pred) {
+						matched = false
+						break
+					}
+				}
+				if matched {
+					survivingRows = append(survivingRows, r)
+				}
+			}
+		}
+
+		// Stage 4 (Phase 2): Late materialization — if predicates eliminated every row in this RowGroup,
+		// skip decoding all remaining non-predicate projected column chunks completely!
+		noSurvivors := len(opts.Predicates) > 0 && len(survivingRows) == 0
 		for _, chunk := range rg.Columns {
+			cid, known := s.colIdx[chunk.Name]
+			if !known {
+				res.Stats.BytesSkipped += chunkDataBytes(chunk)
+				continue
+			}
+			if isPred[cid] {
+				// Already decoded and accounted in Phase 1.
+				continue
+			}
 			cBytes := chunkDataBytes(chunk)
-			if !needed[chunk.Name] {
+			if !isProj[cid] || noSurvivors {
 				res.Stats.BytesSkipped += cBytes
 				continue
 			}
@@ -1775,25 +2144,24 @@ func (s *ColumnarTableScanner) Scan(opts ColumnarScanOptions) (ColumnarScanResul
 			if err != nil {
 				return ColumnarScanResult{}, err
 			}
-			decoded[chunk.Name] = colVals
+			decoded[cid] = colVals
 		}
 
-		// Stage 4: Filter matching rows and materialize projected columns.
-		for r := 0; r < rg.NumRows; r++ {
-			matched := true
-			for _, pred := range opts.Predicates {
-				if !evalRowPredicate(decoded[pred.Column], r, pred) {
-					matched = false
-					break
-				}
-			}
-			if !matched {
-				continue
-			}
+		if noSurvivors {
+			continue
+		}
 
+		// Verify all projected columns were present in the row group before materializing rows.
+		for _, cid := range projColIDs {
+			if decoded[cid] == nil {
+				return ColumnarScanResult{}, ErrSchemaMismatch
+			}
+		}
+
+		materializeRow := func(r int) {
 			row := make(map[string]any, len(projCols))
-			for _, colName := range projCols {
-				dc := decoded[colName]
+			for i, colName := range projCols {
+				dc := decoded[projColIDs[i]]
 				if dc.isNull(r) {
 					row[colName] = nil
 					continue
@@ -1808,6 +2176,16 @@ func (s *ColumnarTableScanner) Scan(opts ColumnarScanOptions) (ColumnarScanResul
 				}
 			}
 			res.Rows = append(res.Rows, row)
+		}
+
+		if len(opts.Predicates) > 0 {
+			for _, r := range survivingRows {
+				materializeRow(r)
+			}
+		} else {
+			for r := 0; r < rg.NumRows; r++ {
+				materializeRow(r)
+			}
 		}
 	}
 

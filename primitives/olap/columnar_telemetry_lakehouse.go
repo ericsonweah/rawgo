@@ -255,7 +255,13 @@ func (l *TelemetryLakehouse) IngestBatch(scopeID string, records []TelemetrySpan
 		rts[i] = defaultOLAPStr(r.Route, "GET /")
 		sts[i] = defaultOLAPStr(r.StatusClass, "2xx")
 		hosts[i] = defaultOLAPStr(r.HostID, "host-1")
-		traceHashes[i] = hashBytes64([]byte(defaultOLAPStr(r.TraceID, fmt.Sprintf("t_%d", i))))
+		tid := strings.TrimSpace(r.TraceID)
+		if tid == "" {
+			tid = fmt.Sprintf("t_%d", i)
+		} else {
+			tid = r.TraceID
+		}
+		traceHashes[i] = hashString64(tid)
 		lats[i] = r.LatencyMS
 		bytesOut[i] = r.BytesOut
 		if r.LatencyMS < minLat {
@@ -377,72 +383,180 @@ func (l *TelemetryLakehouse) QueryRollup(scopeID string, q LakehouseRollupQuery)
 			prunedBlocks++
 			continue
 		}
-		if filterSvc != "" && !dictContains(blk.service.dictionary, filterSvc) {
-			prunedBlocks++
-			continue
+		var wantSvcCode uint32
+		if filterSvc != "" {
+			code, ok := dictLookupCode(blk.service.dictionary, filterSvc)
+			if !ok {
+				prunedBlocks++
+				continue
+			}
+			wantSvcCode = code
 		}
-		if filterReg != "" && !dictContains(blk.region.dictionary, filterReg) {
-			prunedBlocks++
-			continue
+		var wantRegCode uint32
+		if filterReg != "" {
+			code, ok := dictLookupCode(blk.region.dictionary, filterReg)
+			if !ok {
+				prunedBlocks++
+				continue
+			}
+			wantRegCode = code
 		}
 
 		scannedBlocks++
 
-		// Late-materialized vectorized predicate scan
-		var svcs, regs, statuses, groupVals []string
-		if filterSvc != "" || dim == "service" {
-			svcs = blk.service.decodeRowValues(n)
-		}
-		if filterReg != "" || dim == "region" {
-			regs = blk.region.decodeRowValues(n)
-		}
-		statuses = blk.status.decodeRowValues(n)
-
+		var groupCol *compressedDimColumn
 		switch dim {
 		case "service":
-			groupVals = svcs
+			groupCol = &blk.service
 		case "region":
-			groupVals = regs
+			groupCol = &blk.region
 		case "route":
-			groupVals = blk.route.decodeRowValues(n)
+			groupCol = &blk.route
 		case "status_class":
-			groupVals = statuses
+			groupCol = &blk.status
 		case "host_id":
-			groupVals = blk.host.decodeRowValues(n)
+			groupCol = &blk.host
 		}
 
-		for r := 0; r < n; r++ {
-			lat := blk.latencies[r]
-			if q.MinLatencyMS > 0 && lat < q.MinLatencyMS {
-				continue
-			}
-			if filterSvc != "" && svcs[r] != filterSvc {
-				continue
-			}
-			if filterReg != "" && regs[r] != filterReg {
-				continue
-			}
-			matchedRows++
-			gk := groupVals[r]
-			agg, exists := groups[gk]
-			if !exists {
-				agg = &groupAgg{
-					ddSketch:  NewDDSketch(0.01),
-					hllTraces: NewHLLSketch(10),
+		err5xxCode, has5xx := dictLookupCode(blk.status.dictionary, "5xx")
+
+		// Map block-local dictionary codes directly to *groupAgg pointers (zero per-row string hashing).
+		var stackCodeAggs [16]*groupAgg
+		var codeAggs []*groupAgg
+		dictLen := len(groupCol.dictionary)
+		if dictLen <= len(stackCodeAggs) {
+			codeAggs = stackCodeAggs[:dictLen]
+		} else {
+			codeAggs = make([]*groupAgg, dictLen)
+		}
+		var emptyKeyAgg *groupAgg
+		getGroupAggByCode := func(code uint32) *groupAgg {
+			if int(code) < len(codeAggs) {
+				if agg := codeAggs[code]; agg != nil {
+					return agg
 				}
-				groups[gk] = agg
+				gk := groupCol.dictionary[code]
+				agg, exists := groups[gk]
+				if !exists {
+					agg = &groupAgg{
+						ddSketch:  NewDDSketch(0.01),
+						hllTraces: NewHLLSketch(10),
+					}
+					groups[gk] = agg
+				}
+				codeAggs[code] = agg
+				return agg
 			}
-			agg.count++
-			if statuses[r] == "5xx" {
-				agg.errors++
+			if emptyKeyAgg == nil {
+				agg, exists := groups[""]
+				if !exists {
+					agg = &groupAgg{
+						ddSketch:  NewDDSketch(0.01),
+						hllTraces: NewHLLSketch(10),
+					}
+					groups[""] = agg
+				}
+				emptyKeyAgg = agg
 			}
-			agg.sumLat += lat
-			if lat > agg.maxLat {
-				agg.maxLat = lat
+			return emptyKeyAgg
+		}
+
+		// Step RLE dictionary runs directly by uint32 code and runLength stride without decoding []string slices.
+		gCur := newRLECursor(groupCol.runs, n)
+		stCur := newRLECursor(blk.status.runs, n)
+		var svcCur, regCur rleCursor
+		hasSvcFilter := filterSvc != ""
+		hasRegFilter := filterReg != ""
+		if hasSvcFilter {
+			svcCur = newRLECursor(blk.service.runs, n)
+		}
+		if hasRegFilter {
+			regCur = newRLECursor(blk.region.runs, n)
+		}
+
+		minLatFilter := q.MinLatencyMS
+		hasLatFilter := minLatFilter > 0
+
+		r := 0
+		for r < n {
+			rem := uint32(n - r)
+			step := gCur.rem
+			if stCur.rem < step {
+				step = stCur.rem
 			}
-			agg.sumBytes += blk.bytesOut[r]
-			agg.ddSketch.Add(lat)
-			agg.hllTraces.AddUint64(blk.traceHashes[r])
+			if hasSvcFilter && svcCur.rem < step {
+				step = svcCur.rem
+			}
+			if hasRegFilter && regCur.rem < step {
+				step = regCur.rem
+			}
+			if step > rem {
+				step = rem
+			}
+			if step == 0 {
+				break
+			}
+
+			gCode := gCur.code
+			stCode := stCur.code
+			svcMatch := !hasSvcFilter || svcCur.code == wantSvcCode
+			regMatch := !hasRegFilter || regCur.code == wantRegCode
+
+			end := r + int(step)
+			if svcMatch && regMatch {
+				is5xx := has5xx && stCode == err5xxCode
+				if !hasLatFilter {
+					agg := getGroupAggByCode(gCode)
+					matchedRows += int(step)
+					agg.count += int64(step)
+					if is5xx {
+						agg.errors += int64(step)
+					}
+					for i := r; i < end; i++ {
+						lat := blk.latencies[i]
+						agg.sumLat += lat
+						if lat > agg.maxLat {
+							agg.maxLat = lat
+						}
+						agg.sumBytes += blk.bytesOut[i]
+						agg.ddSketch.Add(lat)
+						agg.hllTraces.AddUint64(blk.traceHashes[i])
+					}
+				} else {
+					var agg *groupAgg
+					for i := r; i < end; i++ {
+						lat := blk.latencies[i]
+						if lat < minLatFilter {
+							continue
+						}
+						if agg == nil {
+							agg = getGroupAggByCode(gCode)
+						}
+						matchedRows++
+						agg.count++
+						if is5xx {
+							agg.errors++
+						}
+						agg.sumLat += lat
+						if lat > agg.maxLat {
+							agg.maxLat = lat
+						}
+						agg.sumBytes += blk.bytesOut[i]
+						agg.ddSketch.Add(lat)
+						agg.hllTraces.AddUint64(blk.traceHashes[i])
+					}
+				}
+			}
+
+			gCur.advance(step, n-end)
+			stCur.advance(step, n-end)
+			if hasSvcFilter {
+				svcCur.advance(step, n-end)
+			}
+			if hasRegFilter {
+				regCur.advance(step, n-end)
+			}
+			r = end
 		}
 	}
 
@@ -499,9 +613,56 @@ func (l *TelemetryLakehouse) QueryRollup(scopeID string, q LakehouseRollupQuery)
 	}, nil
 }
 
-func dictContains(sortedDict []string, target string) bool {
+type rleCursor struct {
+	runs []rleRun
+	idx  int
+	code uint32
+	rem  uint32
+}
+
+func newRLECursor(runs []rleRun, totalRows int) rleCursor {
+	c := rleCursor{runs: runs}
+	c.fillNext(totalRows)
+	return c
+}
+
+func (c *rleCursor) fillNext(remainingRows int) {
+	for c.idx < len(c.runs) {
+		r := c.runs[c.idx]
+		c.idx++
+		if r.length > 0 {
+			c.code = r.code
+			c.rem = r.length
+			return
+		}
+	}
+	c.code = math.MaxUint32
+	if remainingRows > 0 {
+		c.rem = uint32(remainingRows)
+	} else {
+		c.rem = 0
+	}
+}
+
+func (c *rleCursor) advance(step uint32, remainingRows int) {
+	if c.rem > step {
+		c.rem -= step
+		return
+	}
+	c.fillNext(remainingRows)
+}
+
+func dictLookupCode(sortedDict []string, target string) (uint32, bool) {
 	idx := sort.SearchStrings(sortedDict, target)
-	return idx < len(sortedDict) && sortedDict[idx] == target
+	if idx < len(sortedDict) && sortedDict[idx] == target {
+		return uint32(idx), true
+	}
+	return 0, false
+}
+
+func dictContains(sortedDict []string, target string) bool {
+	_, ok := dictLookupCode(sortedDict, target)
+	return ok
 }
 
 func defaultOLAPStr(s, fb string) string {

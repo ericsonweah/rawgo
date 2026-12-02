@@ -936,7 +936,9 @@ func (s *Scheduler) Remove(idOrName string) error {
 	st.replacementPending = nil
 	for _, h := range st.activeAttempts {
 		h.cancelRequested = true
-		h.cancel()
+		if h.cancel != nil {
+			h.cancel()
+		}
 	}
 	delete(s.schedulesByID, st.def.ID)
 	delete(s.schedulesByName, st.def.Name)
@@ -1438,7 +1440,9 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 				activeCount++
 				stuckIDs = append(stuckIDs, st.def.ID)
 				h.cancelRequested = true
-				h.cancel()
+				if h.cancel != nil {
+					h.cancel()
+				}
 
 				occ := h.occurrence
 				occ.State = OccurrenceUncertain
@@ -2016,7 +2020,9 @@ func (s *Scheduler) admitOccurrenceLocked(st *scheduleState, occ Occurrence, now
 			// is only launched once len(st.activeAttempts) reaches 0 in finishExecution.
 			for _, h := range st.activeAttempts {
 				h.cancelRequested = true
-				h.cancel()
+				if h.cancel != nil {
+					h.cancel()
+				}
 			}
 			if st.replacementPending != nil {
 				superseded := *st.replacementPending
@@ -2074,8 +2080,8 @@ func (s *Scheduler) reserveExecutionSlotLocked(st *scheduleState, occ Occurrence
 	s.activeExecutions++
 	occ.State = OccurrenceRunning
 	attID := fmt.Sprintf("att-%s-1", occ.ID)
-	// Create placeholder handle before unlocking so concurrent ticks see activeAttempts > 0 immediately
-	_, placeholderCancel := context.WithCancel(context.Background())
+	// Store nil-cancel placeholder before unlocking so concurrent ticks see activeAttempts > 0 immediately
+	// without allocating a throwaway context.WithCancel per occurrence.
 	s.wg.Add(1)
 	st.activeAttempts[attID] = &activeAttemptHandle{
 		attemptID:    attID,
@@ -2095,7 +2101,7 @@ func (s *Scheduler) reserveExecutionSlotLocked(st *scheduleState, occ Occurrence
 			StartedAt:     nowUTC,
 			Outcome:       AttemptRunning,
 		},
-		cancel: placeholderCancel,
+		cancel: nil,
 	}
 	s.appendOccurrenceHistoryLocked(st, occ)
 	return occ, []readyQueueItem{{st: st, occ: occ, async: async}}
@@ -2135,14 +2141,15 @@ func (s *Scheduler) executeOccurrence(parentCtx context.Context, st *scheduleSta
 	}
 	execCtx, execCancel := context.WithCancel(baseCtx)
 	if h, ok := st.activeAttempts[initialAttID]; ok {
-		h.cancel() // release placeholder
 		h.cancel = execCancel
+		if h.cancelRequested {
+			execCancel()
+		}
 	}
 	s.mu.Unlock()
 	defer execCancel()
 
-	// Optional distributed LeaseCoordinator check
-	var heldLease *LeaseToken
+	// Optional distributed LeaseCoordinator check + active fencing renewal heartbeat
 	var activeFenceToken uint64
 	if leaseCoord != nil {
 		tok, acquired, lerr := leaseCoord.Acquire(execCtx, def.ID, occ.ID, leaseTTL)
@@ -2151,7 +2158,7 @@ func (s *Scheduler) executeOccurrence(parentCtx context.Context, st *scheduleSta
 			s.finishOccurrenceWithoutRun(st, occ, initialAttID, OccurrenceSkippedOverlap, AttemptCanceled, "distributed lease not acquired", async)
 			return
 		}
-		heldLease = &tok
+		curToken := tok
 		activeFenceToken = effectiveFencingToken(tok)
 		occ.FencingToken = activeFenceToken
 		s.mu.Lock()
@@ -2160,11 +2167,46 @@ func (s *Scheduler) executeOccurrence(parentCtx context.Context, st *scheduleSta
 		}
 		s.appendOccurrenceHistoryLocked(st, occ)
 		s.mu.Unlock()
+
 		defer func() {
 			relCtx, relCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = leaseCoord.Release(relCtx, *heldLease)
+			_ = leaseCoord.Release(relCtx, curToken)
 			relCancel()
 		}()
+
+		if leaseTTL > 0 {
+			renewInterval := leaseTTL / 3
+			if renewInterval <= 0 {
+				renewInterval = time.Millisecond
+			}
+			stopRenew := make(chan struct{})
+			renewDone := make(chan struct{})
+			go func() {
+				defer close(renewDone)
+				timer := s.clock.NewTimer(renewInterval)
+				defer timer.Stop()
+				for {
+					select {
+					case <-stopRenew:
+						return
+					case <-execCtx.Done():
+						return
+					case <-timer.C():
+						renewed, rerr := leaseCoord.Renew(execCtx, curToken, leaseTTL)
+						if rerr != nil {
+							execCancel()
+							return
+						}
+						curToken = renewed
+						timer.Reset(renewInterval)
+					}
+				}
+			}()
+			defer func() {
+				close(stopRenew)
+				<-renewDone
+			}()
+		}
 	}
 
 	mergedArgs := cloneArgsMap(def.Args)

@@ -203,20 +203,22 @@ type PhysicalPlan struct {
 
 // Engine is a concurrency-safe Columnar OLAP Engine with table statistics, CBO planner, and vectorized execution.
 type Engine struct {
-	mu     sync.RWMutex
-	tables map[string][]Row
-	stats  map[string]TableStats
+	mu      sync.RWMutex
+	tables  map[string][]Row
+	batches map[string]*VectorBatch
+	stats   map[string]TableStats
 }
 
 // NewEngine creates a new OLAP Engine.
 func NewEngine() *Engine {
 	return &Engine{
-		tables: make(map[string][]Row),
-		stats:  make(map[string]TableStats),
+		tables:  make(map[string][]Row),
+		batches: make(map[string]*VectorBatch),
+		stats:   make(map[string]TableStats),
 	}
 }
 
-// LoadTable loads or replaces rows for tableName and computes fresh CBO statistics.
+// LoadTable loads or replaces rows for tableName and computes fresh CBO statistics and cached VectorBatch columns.
 func (e *Engine) LoadTable(tableName string, rows []Row) TableStats {
 	tableName = strings.TrimSpace(tableName)
 	copied := make([]Row, len(rows))
@@ -228,9 +230,20 @@ func (e *Engine) LoadTable(tableName string, rows []Row) TableStats {
 		copied[i] = c
 	}
 	st := computeTableStats(tableName, copied)
+	vb := NewVectorBatch(copied)
 
 	e.mu.Lock()
+	if e.tables == nil {
+		e.tables = make(map[string][]Row)
+	}
+	if e.batches == nil {
+		e.batches = make(map[string]*VectorBatch)
+	}
+	if e.stats == nil {
+		e.stats = make(map[string]TableStats)
+	}
 	e.tables[tableName] = copied
+	e.batches[tableName] = vb
 	e.stats[tableName] = st
 	e.mu.Unlock()
 	return st
@@ -332,6 +345,9 @@ func estimateSelectivity(st TableStats, preds []Predicate) float64 {
 func (e *Engine) Optimize(q QuerySpec) (PhysicalPlan, error) {
 	if strings.TrimSpace(q.FromTable) == "" {
 		return PhysicalPlan{}, ErrInvalidQuery
+	}
+	if q.GroupMode == GroupCube && len(q.GroupBy) > 20 {
+		return PhysicalPlan{}, fmt.Errorf("%w: CUBE supports at most 20 dimensions, got %d", ErrInvalidQuery, len(q.GroupBy))
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -441,25 +457,34 @@ func (e *Engine) Execute(q QuerySpec) ([]Row, PhysicalPlan, error) {
 		e.mu.RUnlock()
 		return nil, PhysicalPlan{}, fmt.Errorf("%w: %s", ErrTableNotFound, q.FromTable)
 	}
-	joinTables := make(map[string][]Row, len(plan.JoinOrder))
+	baseCached := e.batches[q.FromTable]
+	type tableSnap struct {
+		rows  []Row
+		batch *VectorBatch
+	}
+	joinSnaps := make(map[string]tableSnap, len(plan.JoinOrder))
 	for _, j := range plan.JoinOrder {
 		jt, exists := e.tables[j.RightTable]
 		if !exists {
 			e.mu.RUnlock()
 			return nil, PhysicalPlan{}, fmt.Errorf("%w: %s", ErrTableNotFound, j.RightTable)
 		}
-		joinTables[j.RightTable] = jt
+		joinSnaps[j.RightTable] = tableSnap{
+			rows:  jt,
+			batch: e.batches[j.RightTable],
+		}
 	}
 	e.mu.RUnlock()
 
-	// 1. Vectorized scan & pushed filter on base table
-	batch := NewVectorBatch(baseRows)
+	// 1. Vectorized scan & pushed filter on base table using pre-cached columnar VectorBatch
+	batch := viewOrBuildVectorBatch(baseCached, baseRows)
 	applyVectorPredicates(batch, plan.PushedPredicates[q.FromTable])
 	currentRows := batch.ToRows()
 
 	// 2. Execute cost-ordered hash joins with pushed filters on right tables
 	for _, j := range plan.JoinOrder {
-		rBatch := NewVectorBatch(joinTables[j.RightTable])
+		snap := joinSnaps[j.RightTable]
+		rBatch := viewOrBuildVectorBatch(snap.batch, snap.rows)
 		applyVectorPredicates(rBatch, plan.PushedPredicates[j.RightTable])
 		rRows := rBatch.ToRows()
 		currentRows = executeHashJoin(currentRows, rRows, j)
@@ -493,6 +518,128 @@ func (e *Engine) Execute(q QuerySpec) ([]Row, PhysicalPlan, error) {
 	return currentRows, plan, nil
 }
 
+func viewOrBuildVectorBatch(cached *VectorBatch, rows []Row) *VectorBatch {
+	if cached == nil {
+		return NewVectorBatch(rows)
+	}
+	return &VectorBatch{
+		RowCount:  cached.RowCount,
+		Selection: cached.Selection,
+		Columns:   cached.Columns,
+	}
+}
+
+func formatScalarString(v any) string {
+	switch val := v.(type) {
+	case nil:
+		return "<nil>"
+	case string:
+		return val
+	case float64:
+		return strconv.FormatFloat(val, 'g', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(val), 'g', -1, 32)
+	case int:
+		return strconv.Itoa(val)
+	case int64:
+		return strconv.FormatInt(val, 10)
+	case int32:
+		return strconv.FormatInt(int64(val), 10)
+	case uint64:
+		return strconv.FormatUint(val, 10)
+	case bool:
+		if val {
+			return "true"
+		}
+		return "false"
+	default:
+		return fmt.Sprintf("%v", val)
+	}
+}
+
+func appendTypedKey(dst []byte, v any) []byte {
+	switch val := v.(type) {
+	case nil:
+		return append(dst, 0)
+	case string:
+		dst = append(dst, 's')
+		dst = strconv.AppendInt(dst, int64(len(val)), 10)
+		dst = append(dst, ':')
+		return append(dst, val...)
+	case float64:
+		if math.IsNaN(val) {
+			return append(dst, 'f', 'N', 'a', 'N', ';')
+		}
+		if val == 0 {
+			val = 0
+		}
+		if i := int64(val); float64(i) == val {
+			dst = append(dst, 'n')
+			dst = strconv.AppendInt(dst, i, 10)
+			return append(dst, ';')
+		}
+		dst = append(dst, 'f')
+		dst = strconv.AppendFloat(dst, val, 'g', -1, 64)
+		return append(dst, ';')
+	case float32:
+		f := float64(val)
+		if math.IsNaN(f) {
+			return append(dst, 'f', 'N', 'a', 'N', ';')
+		}
+		if f == 0 {
+			f = 0
+		}
+		if i := int64(f); float64(i) == f {
+			dst = append(dst, 'n')
+			dst = strconv.AppendInt(dst, i, 10)
+			return append(dst, ';')
+		}
+		dst = append(dst, 'f')
+		dst = strconv.AppendFloat(dst, f, 'g', -1, 64)
+		return append(dst, ';')
+	case int:
+		dst = append(dst, 'n')
+		dst = strconv.AppendInt(dst, int64(val), 10)
+		return append(dst, ';')
+	case int64:
+		dst = append(dst, 'n')
+		dst = strconv.AppendInt(dst, val, 10)
+		return append(dst, ';')
+	case int32:
+		dst = append(dst, 'n')
+		dst = strconv.AppendInt(dst, int64(val), 10)
+		return append(dst, ';')
+	case uint64:
+		if val <= math.MaxInt64 {
+			dst = append(dst, 'n')
+			dst = strconv.AppendInt(dst, int64(val), 10)
+			return append(dst, ';')
+		}
+		dst = append(dst, 'u')
+		dst = strconv.AppendUint(dst, val, 10)
+		return append(dst, ';')
+	case uint:
+		dst = append(dst, 'n')
+		dst = strconv.AppendInt(dst, int64(val), 10)
+		return append(dst, ';')
+	case uint32:
+		dst = append(dst, 'n')
+		dst = strconv.AppendInt(dst, int64(val), 10)
+		return append(dst, ';')
+	case bool:
+		if val {
+			return append(dst, 'b', '1')
+		}
+		return append(dst, 'b', '0')
+	default:
+		s := fmt.Sprintf("%v", val)
+		dst = append(dst, 'v')
+		dst = strconv.AppendInt(dst, int64(len(s)), 10)
+		dst = append(dst, ':')
+		return append(dst, s...)
+	}
+}
+
 func applyVectorPredicates(vb *VectorBatch, preds []Predicate) {
 	if len(preds) == 0 || len(vb.Selection) == 0 {
 		return
@@ -504,7 +651,7 @@ func applyVectorPredicates(vb *VectorBatch, preds []Predicate) {
 			return
 		}
 		pNum, pIsNum := toFloat(p.Value)
-		pStr := fmt.Sprintf("%v", p.Value)
+		pStr := formatScalarString(p.Value)
 
 		var kept []int
 		for _, idx := range vb.Selection {
@@ -551,18 +698,25 @@ func applyVectorPredicates(vb *VectorBatch, preds []Predicate) {
 }
 
 func executeHashJoin(leftRows, rightRows []Row, j JoinClause) []Row {
-	hashTable := make(map[string][]Row)
+	hashTable := make(map[string][]Row, len(rightRows))
+	var keyBuf [256]byte
 	for _, rr := range rightRows {
-		key := fmt.Sprintf("%v", rr[j.RightCol])
-		hashTable[key] = append(hashTable[key], rr)
+		kb := appendTypedKey(keyBuf[:0], rr[j.RightCol])
+		matches, exists := hashTable[string(kb)]
+		if !exists {
+			hashTable[string(kb)] = []Row{rr}
+		} else {
+			hashTable[string(kb)] = append(matches, rr)
+		}
 	}
 
-	var joined []Row
+	isLeftJoin := strings.EqualFold(j.JoinType, "LEFT")
+	joined := make([]Row, 0, len(leftRows))
 	for _, lr := range leftRows {
-		key := fmt.Sprintf("%v", lr[j.LeftCol])
-		matches := hashTable[key]
+		kb := appendTypedKey(keyBuf[:0], lr[j.LeftCol])
+		matches := hashTable[string(kb)]
 		if len(matches) == 0 {
-			if strings.EqualFold(j.JoinType, "LEFT") {
+			if isLeftJoin {
 				merged := make(Row, len(lr))
 				for k, v := range lr {
 					merged[k] = v
@@ -617,9 +771,42 @@ func groupingSets(keys []string, mode GroupByMode) [][]string {
 	}
 }
 
+type streamingAggAccum struct {
+	count  int64
+	sum    float64
+	min    any
+	max    any
+	minNum float64
+	maxNum float64
+	hasVal bool
+}
+
 func executeGroupBy(rows []Row, keys []string, mode GroupByMode, aggs []AggSpec) []Row {
 	gSets := groupingSets(keys, mode)
 	var out []Row
+
+	type preparedAgg struct {
+		fn      string
+		col     string
+		alias   string
+		isCount bool
+	}
+	prepAggs := make([]preparedAgg, len(aggs))
+	for i, ag := range aggs {
+		fn := strings.ToUpper(strings.TrimSpace(ag.Func))
+		alias := ag.Alias
+		if alias == "" {
+			alias = strings.ToLower(ag.Func) + "_" + ag.Column
+		}
+		prepAggs[i] = preparedAgg{
+			fn:      fn,
+			col:     ag.Column,
+			alias:   alias,
+			isCount: fn == "COUNT",
+		}
+	}
+
+	var keyBuf [256]byte
 
 	for _, activeKeys := range gSets {
 		activeSet := make(map[string]bool, len(activeKeys))
@@ -628,22 +815,19 @@ func executeGroupBy(rows []Row, keys []string, mode GroupByMode, aggs []AggSpec)
 		}
 
 		type groupBucket struct {
-			keyVals map[string]any
-			rows    []Row
+			keyVals  map[string]any
+			rowCount int64
+			accums   []streamingAggAccum
 		}
 		buckets := make(map[string]*groupBucket)
 		var order []string
 
 		for _, r := range rows {
-			var sig strings.Builder
+			kb := keyBuf[:0]
 			for _, k := range activeKeys {
-				sig.WriteString(k)
-				sig.WriteByte('=')
-				sig.WriteString(fmt.Sprintf("%v", r[k]))
-				sig.WriteByte('|')
+				kb = appendTypedKey(kb, r[k])
 			}
-			bKey := sig.String()
-			b, exists := buckets[bKey]
+			b, exists := buckets[string(kb)]
 			if !exists {
 				kv := make(map[string]any, len(keys))
 				for _, k := range keys {
@@ -653,72 +837,80 @@ func executeGroupBy(rows []Row, keys []string, mode GroupByMode, aggs []AggSpec)
 						kv[k] = "ALL"
 					}
 				}
-				b = &groupBucket{keyVals: kv}
+				bKey := string(kb)
+				b = &groupBucket{
+					keyVals: kv,
+					accums:  make([]streamingAggAccum, len(prepAggs)),
+				}
 				buckets[bKey] = b
 				order = append(order, bKey)
 			}
-			b.rows = append(b.rows, r)
+			b.rowCount++
+			for i := range prepAggs {
+				pa := &prepAggs[i]
+				if pa.isCount {
+					b.accums[i].count++
+					continue
+				}
+				if v, ok := toFloat(r[pa.col]); ok {
+					acc := &b.accums[i]
+					acc.count++
+					acc.sum += v
+					if !acc.hasVal {
+						acc.minNum = v
+						acc.maxNum = v
+						acc.min = v
+						acc.max = v
+						acc.hasVal = true
+					} else {
+						if v < acc.minNum {
+							acc.minNum = v
+							acc.min = v
+						}
+						if v > acc.maxNum {
+							acc.maxNum = v
+							acc.max = v
+						}
+					}
+				}
+			}
 		}
 		sort.Strings(order)
 
 		for _, bKey := range order {
 			b := buckets[bKey]
-			res := make(Row, len(keys)+len(aggs))
+			res := make(Row, len(keys)+len(prepAggs))
 			for k, v := range b.keyVals {
 				res[k] = v
 			}
-			for _, ag := range aggs {
-				alias := ag.Alias
-				if alias == "" {
-					alias = strings.ToLower(ag.Func) + "_" + ag.Column
+			for i := range prepAggs {
+				pa := &prepAggs[i]
+				if pa.isCount {
+					res[pa.alias] = float64(b.rowCount)
+					continue
 				}
-				res[alias] = evalAggregate(b.rows, ag)
+				acc := &b.accums[i]
+				if !acc.hasVal || acc.count == 0 {
+					res[pa.alias] = 0.0
+					continue
+				}
+				switch pa.fn {
+				case "SUM":
+					res[pa.alias] = acc.sum
+				case "AVG":
+					res[pa.alias] = acc.sum / float64(acc.count)
+				case "MIN":
+					res[pa.alias] = acc.minNum
+				case "MAX":
+					res[pa.alias] = acc.maxNum
+				default:
+					res[pa.alias] = acc.sum
+				}
 			}
 			out = append(out, res)
 		}
 	}
 	return out
-}
-
-func evalAggregate(rows []Row, ag AggSpec) float64 {
-	fn := strings.ToUpper(strings.TrimSpace(ag.Func))
-	if fn == "COUNT" {
-		return float64(len(rows))
-	}
-	if len(rows) == 0 {
-		return 0
-	}
-	sum := 0.0
-	minVal := math.MaxFloat64
-	maxVal := -math.MaxFloat64
-	count := 0
-	for _, r := range rows {
-		if v, ok := toFloat(r[ag.Column]); ok {
-			sum += v
-			if v < minVal {
-				minVal = v
-			}
-			if v > maxVal {
-				maxVal = v
-			}
-			count++
-		}
-	}
-	if count == 0 {
-		return 0
-	}
-	switch fn {
-	case "SUM":
-		return sum
-	case "AVG":
-		return sum / float64(count)
-	case "MIN":
-		return minVal
-	case "MAX":
-		return maxVal
-	default:
-		return sum
-	}
 }
 
 func executeWindowFunctions(rows []Row, specs []WindowFuncSpec) []Row {

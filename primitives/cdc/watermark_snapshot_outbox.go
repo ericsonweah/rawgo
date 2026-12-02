@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -115,6 +116,7 @@ type LiveMemoryTable struct {
 	schemaVersion uint64
 	nextLSN       uint64
 	rows          map[string]map[string]any
+	sortedPKs     []string
 	wal           []ChangeEvent
 	// Optional hook invoked between individual row reads in ScanChunk to allow deterministic
 	// interleaving of concurrent writes right inside an active chunk scan during testing.
@@ -166,6 +168,8 @@ func (t *LiveMemoryTable) Insert(pk string, values map[string]any) (ChangeEvent,
 	}
 	stored := cloneRowMap(values)
 	t.rows[pk] = stored
+	pos, _ := slices.BinarySearch(t.sortedPKs, pk)
+	t.sortedPKs = slices.Insert(t.sortedPKs, pos, pk)
 	t.nextLSN++
 	ev := ChangeEvent{
 		LSN:           t.nextLSN,
@@ -187,6 +191,10 @@ func (t *LiveMemoryTable) Upsert(pk string, values map[string]any) ChangeEvent {
 	prev, exists := t.rows[pk]
 	stored := cloneRowMap(values)
 	t.rows[pk] = stored
+	if !exists {
+		pos, _ := slices.BinarySearch(t.sortedPKs, pk)
+		t.sortedPKs = slices.Insert(t.sortedPKs, pos, pk)
+	}
 	t.nextLSN++
 	op := CDCOpInsert
 	var before map[string]any
@@ -242,6 +250,9 @@ func (t *LiveMemoryTable) Delete(pk string) (ChangeEvent, error) {
 		return ChangeEvent{}, fmt.Errorf("%w: %s", ErrPrimaryKeyNotFound, pk)
 	}
 	delete(t.rows, pk)
+	if pos, found := slices.BinarySearch(t.sortedPKs, pk); found {
+		t.sortedPKs = slices.Delete(t.sortedPKs, pos, pos+1)
+	}
 	t.nextLSN++
 	ev := ChangeEvent{
 		LSN:           t.nextLSN,
@@ -274,12 +285,48 @@ func (t *LiveMemoryTable) EmitWatermark(op CDCOpKind, watermarkID string) Change
 }
 
 // ScanChunk performs a lock-free cursor-stepped scan of up to limit rows strictly greater than afterPK
-// (or from the minimum PK when hasAfterPK is false). It releases the table lock between row steps so
-// concurrent writers can freely commit INSERT/UPDATE/DELETE mutations right inside an active chunk!
+// (or from the minimum PK when hasAfterPK is false) in O(log N + limit) time via sortedPKs binary search.
+// When scanRowHook is configured, it releases the table lock between row steps so concurrent writers
+// can commit INSERT/UPDATE/DELETE mutations right inside an active chunk.
 func (t *LiveMemoryTable) ScanChunk(ctx context.Context, afterPK string, hasAfterPK bool, limit int) ([]SnapshotRow, error) {
 	if limit <= 0 {
 		return nil, ErrInvalidCatchupConfig
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	t.mu.RLock()
+	hasHook := t.scanRowHook != nil
+	if !hasHook {
+		startIdx := 0
+		if hasAfterPK {
+			pos, found := slices.BinarySearch(t.sortedPKs, afterPK)
+			if found {
+				startIdx = pos + 1
+			} else {
+				startIdx = pos
+			}
+		}
+		if startIdx >= len(t.sortedPKs) {
+			t.mu.RUnlock()
+			return nil, nil
+		}
+		endIdx := min(len(t.sortedPKs), startIdx+limit)
+		chunkPKs := t.sortedPKs[startIdx:endIdx]
+		out := make([]SnapshotRow, len(chunkPKs))
+		for i, pk := range chunkPKs {
+			out[i] = SnapshotRow{
+				PrimaryKey:    pk,
+				Values:        cloneRowMap(t.rows[pk]),
+				SchemaVersion: t.schemaVersion,
+			}
+		}
+		t.mu.RUnlock()
+		return out, nil
+	}
+	t.mu.RUnlock()
+
 	out := make([]SnapshotRow, 0, limit)
 	curAfter := afterPK
 	curHasAfter := hasAfterPK
@@ -290,20 +337,21 @@ func (t *LiveMemoryTable) ScanChunk(ctx context.Context, afterPK string, hasAfte
 		}
 
 		t.mu.RLock()
-		var bestPK string
-		found := false
-		for pk := range t.rows {
-			if curHasAfter && pk <= curAfter {
-				continue
-			}
-			if !found || pk < bestPK {
-				bestPK = pk
-				found = true
+		idx := 0
+		if curHasAfter {
+			pos, found := slices.BinarySearch(t.sortedPKs, curAfter)
+			if found {
+				idx = pos + 1
+			} else {
+				idx = pos
 			}
 		}
 		var row SnapshotRow
+		var bestPK string
+		found := idx < len(t.sortedPKs)
 		hook := t.scanRowHook
 		if found {
+			bestPK = t.sortedPKs[idx]
 			row = SnapshotRow{
 				PrimaryKey:    bestPK,
 				Values:        cloneRowMap(t.rows[bestPK]),
@@ -324,6 +372,22 @@ func (t *LiveMemoryTable) ScanChunk(ctx context.Context, afterPK string, hasAfte
 		}
 	}
 	return out, nil
+}
+
+// CompactBeforeLSN removes historical WAL entries with LSN < minLSN, freeing their memory and returning the pruned count.
+func (t *LiveMemoryTable) CompactBeforeLSN(minLSN uint64) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	idx := sort.Search(len(t.wal), func(i int) bool {
+		return t.wal[i].LSN >= minLSN
+	})
+	if idx <= 0 {
+		return 0
+	}
+	remaining := make([]ChangeEvent, len(t.wal)-idx)
+	copy(remaining, t.wal[idx:])
+	t.wal = remaining
+	return idx
 }
 
 // ReadWALAfter returns up to limit WAL records with LSN > afterLSN in ascending LSN order.
@@ -1491,6 +1555,23 @@ func (r *TransactionalOutboxRouter) LoadCheckpoint(consumerGroup string) uint64 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.checkpoints[consumerGroup]
+}
+
+// CompactBeforeLSN discards committed historical outbox events with CommitLSN < minLSN to bound memory retention,
+// returning the number of compacted events.
+func (r *TransactionalOutboxRouter) CompactBeforeLSN(minLSN uint64) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	idx := sort.Search(len(r.committed), func(i int) bool {
+		return r.committed[i].CommitLSN >= minLSN
+	})
+	if idx <= 0 {
+		return 0
+	}
+	remaining := make([]OutboxEvent, len(r.committed)-idx)
+	copy(remaining, r.committed[idx:])
+	r.committed = remaining
+	return idx
 }
 
 // ReplayFromLSN deterministically replays all committed outbox events strictly after afterCommitLSN

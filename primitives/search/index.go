@@ -154,6 +154,15 @@ func normalizeOptions(opts Options) Options {
 	return opts
 }
 
+// NewEngine creates an in-memory concurrency-safe full-text search Engine with optional Options.
+func NewEngine(opts ...Options) *Engine {
+	var o Options
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	return NewMemory(o)
+}
+
 // NewMemory creates an in-memory concurrency-safe full-text search Engine.
 func NewMemory(opts Options) *Engine {
 	norm := normalizeOptions(opts)
@@ -526,38 +535,57 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (*SearchResult, 
 	highlightTerms := make(map[string]struct{})
 	var highlightPrefixes []string
 
-	// Evaluate clauses into per-doc scores and boolean eligibility
+	// Evaluate clauses with rarest-first OccurMust ordering and immediate 0-doc short-circuiting.
+	type preparedMust struct {
+		cl       QueryClause
+		normTerm string
+		df       int
+	}
+	var mustStack [16]preparedMust
+	mustClauses := mustStack[:0]
 	hasPositiveClause := false
-	mustCount := 0
-	docMustMatches := make(map[string]int)
-	docShouldMatches := make(map[string]int)
-	excludedDocs := make(map[string]struct{})
-	docScores := make(map[string]float64)
+	shortCircuitEmpty := false
 
 	for _, cl := range q.Clauses {
 		if cl.Occur != OccurMustNot {
 			hasPositiveClause = true
 		}
-		if cl.Occur == OccurMust {
-			mustCount++
+		if cl.Occur != OccurMust {
+			continue
 		}
-
-		matchedByDoc := e.evaluateClauseLocked(cl, totalDocs, highlightTerms, &highlightPrefixes)
-		switch cl.Occur {
-		case OccurMustNot:
-			for docID := range matchedByDoc {
-				excludedDocs[docID] = struct{}{}
+		switch cl.Kind {
+		case ClauseTerm:
+			nt := e.analyzer.NormalizeTerm(cl.Term, true)
+			if nt == "" {
+				shortCircuitEmpty = true
+				break
 			}
-		case OccurMust:
-			for docID, sc := range matchedByDoc {
-				docMustMatches[docID]++
-				docScores[docID] += sc
+			byDoc := e.postings[nt]
+			if len(byDoc) == 0 {
+				shortCircuitEmpty = true
+				break
 			}
-		case OccurShould:
-			for docID, sc := range matchedByDoc {
-				docShouldMatches[docID]++
-				docScores[docID] += sc
+			if cl.Field != "" {
+				// Still exact DF upper bound; may filter further on field evaluation.
 			}
+			mustClauses = append(mustClauses, preparedMust{cl: cl, normTerm: nt, df: len(byDoc)})
+		case ClausePhrase:
+			phraseToks := e.analyzer.Analyze(strings.Join(cl.Phrase, " "))
+			if len(phraseToks) == 0 {
+				shortCircuitEmpty = true
+				break
+			}
+			anchorDF := len(e.postings[phraseToks[0].Term])
+			if anchorDF == 0 {
+				shortCircuitEmpty = true
+				break
+			}
+			mustClauses = append(mustClauses, preparedMust{cl: cl, df: anchorDF})
+		default:
+			mustClauses = append(mustClauses, preparedMust{cl: cl, df: totalDocs + 1})
+		}
+		if shortCircuitEmpty {
+			break
 		}
 	}
 
@@ -568,40 +596,154 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (*SearchResult, 
 	}
 	var candidates []scoredCandidate
 
-	if !hasPositiveClause {
-		// Match-all minus MustNot + structured filters
-		for id, rec := range e.docs {
-			if _, excluded := excludedDocs[id]; excluded {
-				continue
-			}
-			if !matchesFilters(rec, req.TermFilters, req.NumericFilters) {
-				continue
-			}
-			candidates = append(candidates, scoredCandidate{id: id, score: 1.0, rec: rec})
+	if !shortCircuitEmpty {
+		mustCount := len(mustClauses)
+		if mustCount > 1 {
+			slices.SortFunc(mustClauses, func(a, b preparedMust) int {
+				return cmp.Compare(a.df, b.df)
+			})
 		}
-	} else {
-		candidateIDs := make(map[string]struct{}, len(docScores))
-		for id := range docMustMatches {
-			candidateIDs[id] = struct{}{}
-		}
-		if mustCount == 0 {
-			for id := range docShouldMatches {
-				candidateIDs[id] = struct{}{}
+
+		var survivingMust map[string]float64
+		if mustCount > 0 {
+			survivingMust = e.evaluateClauseLocked(mustClauses[0].cl, totalDocs, highlightTerms, &highlightPrefixes)
+			if len(survivingMust) == 0 {
+				shortCircuitEmpty = true
+			}
+			for idx := 1; idx < mustCount && !shortCircuitEmpty; idx++ {
+				pm := mustClauses[idx]
+				if pm.cl.Kind == ClauseTerm && len(survivingMust) < pm.df {
+					highlightTerms[pm.normTerm] = struct{}{}
+					byDoc := e.postings[pm.normTerm]
+					idf := bm25IDF(totalDocs, len(byDoc))
+					for docID, curScore := range survivingMust {
+						sc := e.scoreDocTermEntryLocked(docID, byDoc[docID], pm.cl.Field, idf, 1.0)
+						if sc <= 0 {
+							delete(survivingMust, docID)
+						} else {
+							survivingMust[docID] = curScore + sc
+						}
+					}
+				} else {
+					matchedByDoc := e.evaluateClauseLocked(pm.cl, totalDocs, highlightTerms, &highlightPrefixes)
+					for docID, curScore := range survivingMust {
+						if sc, ok := matchedByDoc[docID]; ok {
+							survivingMust[docID] = curScore + sc
+						} else {
+							delete(survivingMust, docID)
+						}
+					}
+				}
+				if len(survivingMust) == 0 {
+					shortCircuitEmpty = true
+				}
 			}
 		}
 
-		for id := range candidateIDs {
-			if _, excluded := excludedDocs[id]; excluded {
-				continue
+		if !shortCircuitEmpty {
+			excludedDocs := make(map[string]struct{})
+			var shouldScores map[string]float64
+			if mustCount == 0 && hasPositiveClause {
+				shouldScores = make(map[string]float64)
 			}
-			if mustCount > 0 && docMustMatches[id] < mustCount {
-				continue
+
+			for _, cl := range q.Clauses {
+				if cl.Occur == OccurMust {
+					continue
+				}
+				switch cl.Occur {
+				case OccurMustNot:
+					matchedByDoc := e.evaluateClauseLocked(cl, totalDocs, highlightTerms, &highlightPrefixes)
+					if mustCount > 0 {
+						for docID := range matchedByDoc {
+							delete(survivingMust, docID)
+						}
+						if len(survivingMust) == 0 {
+							shortCircuitEmpty = true
+						}
+					} else {
+						for docID := range matchedByDoc {
+							excludedDocs[docID] = struct{}{}
+						}
+					}
+				case OccurShould:
+					if mustCount > 0 && cl.Kind == ClauseTerm {
+						nt := e.analyzer.NormalizeTerm(cl.Term, true)
+						if nt != "" {
+							highlightTerms[nt] = struct{}{}
+							if byDoc := e.postings[nt]; len(byDoc) > 0 {
+								idf := bm25IDF(totalDocs, len(byDoc))
+								if len(survivingMust) < len(byDoc) {
+									for docID := range survivingMust {
+										if sc := e.scoreDocTermEntryLocked(docID, byDoc[docID], cl.Field, idf, 1.0); sc > 0 {
+											survivingMust[docID] += sc
+										}
+									}
+								} else {
+									for docID, byField := range byDoc {
+										if _, ok := survivingMust[docID]; ok {
+											if sc := e.scoreDocTermEntryLocked(docID, byField, cl.Field, idf, 1.0); sc > 0 {
+												survivingMust[docID] += sc
+											}
+										}
+									}
+								}
+							}
+						}
+						continue
+					}
+					matchedByDoc := e.evaluateClauseLocked(cl, totalDocs, highlightTerms, &highlightPrefixes)
+					if mustCount > 0 {
+						for docID, sc := range matchedByDoc {
+							if _, ok := survivingMust[docID]; ok {
+								survivingMust[docID] += sc
+							}
+						}
+					} else {
+						for docID, sc := range matchedByDoc {
+							shouldScores[docID] += sc
+						}
+					}
+				}
+				if shortCircuitEmpty {
+					break
+				}
 			}
-			rec := e.docs[id]
-			if rec == nil || !matchesFilters(rec, req.TermFilters, req.NumericFilters) {
-				continue
+
+			if !shortCircuitEmpty {
+				if !hasPositiveClause {
+					for id, rec := range e.docs {
+						if _, excluded := excludedDocs[id]; excluded {
+							continue
+						}
+						if !matchesFilters(rec, req.TermFilters, req.NumericFilters) {
+							continue
+						}
+						candidates = append(candidates, scoredCandidate{id: id, score: 1.0, rec: rec})
+					}
+				} else if mustCount > 0 {
+					candidates = make([]scoredCandidate, 0, len(survivingMust))
+					for id, sc := range survivingMust {
+						rec := e.docs[id]
+						if rec == nil || !matchesFilters(rec, req.TermFilters, req.NumericFilters) {
+							continue
+						}
+						candidates = append(candidates, scoredCandidate{id: id, score: sc, rec: rec})
+					}
+				} else {
+					candidates = make([]scoredCandidate, 0, len(shouldScores))
+					for id, sc := range shouldScores {
+						if _, excluded := excludedDocs[id]; excluded {
+							continue
+						}
+						rec := e.docs[id]
+						if rec == nil || !matchesFilters(rec, req.TermFilters, req.NumericFilters) {
+							continue
+						}
+						candidates = append(candidates, scoredCandidate{id: id, score: sc, rec: rec})
+					}
+				}
 			}
-			candidates = append(candidates, scoredCandidate{id: id, score: docScores[id], rec: rec})
 		}
 	}
 
@@ -833,6 +975,32 @@ func countPhraseMatches(rec *indexedDoc, field string, phraseToks []Token, ancho
 	return matches
 }
 
+func (e *Engine) scoreDocTermEntryLocked(docID string, byField map[string]fieldPosting, restrictField string, idf, weight float64) float64 {
+	if len(byField) == 0 {
+		return 0
+	}
+	rec := e.docs[docID]
+	if rec == nil {
+		return 0
+	}
+	var docTermScore float64
+	for field, fp := range byField {
+		if restrictField != "" && restrictField != field {
+			continue
+		}
+		boost := e.fieldBoost(field)
+		avgDL := e.avgFieldLen(field)
+		dl := float64(rec.fieldLens[field])
+		tf := float64(fp.tf)
+		tfNorm := (tf * (e.opts.K1 + 1.0)) / (tf + e.opts.K1*(1.0-e.opts.B+e.opts.B*(dl/avgDL)))
+		docTermScore += boost * tfNorm
+	}
+	if docTermScore <= 0 {
+		return 0
+	}
+	return idf * weight * docTermScore
+}
+
 func (e *Engine) scoreSingleTermLocked(term, restrictField string, weight float64, totalDocs int, out map[string]float64) {
 	byDoc, ok := e.postings[term]
 	if !ok || len(byDoc) == 0 {
@@ -840,24 +1008,8 @@ func (e *Engine) scoreSingleTermLocked(term, restrictField string, weight float6
 	}
 	idf := bm25IDF(totalDocs, len(byDoc))
 	for docID, byField := range byDoc {
-		rec := e.docs[docID]
-		if rec == nil {
-			continue
-		}
-		var docTermScore float64
-		for field, fp := range byField {
-			if restrictField != "" && restrictField != field {
-				continue
-			}
-			boost := e.fieldBoost(field)
-			avgDL := e.avgFieldLen(field)
-			dl := float64(rec.fieldLens[field])
-			tf := float64(fp.tf)
-			tfNorm := (tf * (e.opts.K1 + 1.0)) / (tf + e.opts.K1*(1.0-e.opts.B+e.opts.B*(dl/avgDL)))
-			docTermScore += boost * tfNorm
-		}
-		if docTermScore > 0 {
-			out[docID] += idf * weight * docTermScore
+		if sc := e.scoreDocTermEntryLocked(docID, byField, restrictField, idf, weight); sc > 0 {
+			out[docID] += sc
 		}
 	}
 }

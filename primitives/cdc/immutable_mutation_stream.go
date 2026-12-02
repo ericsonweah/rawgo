@@ -51,11 +51,13 @@ type ReplayProjectionResult struct {
 // ImmutableMutationStream provides a hash-chained CDC mutation log with consumer checkpoints,
 // non-blocking SSE/webhook subscriber fan-out, and deterministic point-in-time state replay.
 type ImmutableMutationStream struct {
-	mu          sync.RWMutex
-	events      []MutationStreamEvent
-	checkpoints map[string]StreamConsumerCheckpoint
-	subs        map[uint64]chan MutationStreamEvent
-	nextSubID   uint64
+	mu                sync.RWMutex
+	events            []MutationStreamEvent
+	compactedLastSeq  uint64
+	compactedHeadHash string
+	checkpoints       map[string]StreamConsumerCheckpoint
+	subs              map[uint64]chan MutationStreamEvent
+	nextSubID         uint64
 }
 
 // NewImmutableMutationStream creates an empty concurrency-safe ImmutableMutationStream.
@@ -112,10 +114,15 @@ func (s *ImmutableMutationStream) AppendMutation(
 	}
 
 	s.mu.Lock()
-	seq := uint64(len(s.events) + 1)
+	seq := s.compactedLastSeq + 1
 	prevHash := "0000000000000000000000000000000000000000000000000000000000000000"
+	if s.compactedHeadHash != "" {
+		prevHash = s.compactedHeadHash
+	}
 	if len(s.events) > 0 {
-		prevHash = s.events[len(s.events)-1].EventHashSHA256
+		last := s.events[len(s.events)-1]
+		seq = last.Seq + 1
+		prevHash = last.EventHashSHA256
 	}
 	ev := MutationStreamEvent{
 		Seq:            seq,
@@ -148,21 +155,49 @@ func (s *ImmutableMutationStream) AppendMutation(
 	return ev
 }
 
-// VerifyIntegrity validates every sequence link and SHA-256 event hash across the entire stream.
+// VerifyIntegrity validates every retained sequence link and SHA-256 event hash across the stream.
 func (s *ImmutableMutationStream) VerifyIntegrity() (bool, uint64) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	expectedPrev := "0000000000000000000000000000000000000000000000000000000000000000"
+	if s.compactedHeadHash != "" {
+		expectedPrev = s.compactedHeadHash
+	}
+	expectedSeq := s.compactedLastSeq + 1
 	for i, ev := range s.events {
-		if ev.Seq != uint64(i+1) || ev.PrevHashSHA256 != expectedPrev {
+		if ev.Seq != expectedSeq || ev.PrevHashSHA256 != expectedPrev {
 			return false, uint64(i)
 		}
 		if computeMutationEventHash(ev) != ev.EventHashSHA256 {
 			return false, uint64(i)
 		}
 		expectedPrev = ev.EventHashSHA256
+		expectedSeq++
 	}
-	return true, uint64(len(s.events))
+	if len(s.events) == 0 {
+		return true, s.compactedLastSeq
+	}
+	return true, s.events[len(s.events)-1].Seq
+}
+
+// CompactBeforeLSN discards retained mutation events with Seq < minLSN while preserving monotonic
+// sequence numbers and SHA-256 chain verification from the compacted boundary hash.
+func (s *ImmutableMutationStream) CompactBeforeLSN(minLSN uint64) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := sort.Search(len(s.events), func(i int) bool {
+		return s.events[i].Seq >= minLSN
+	})
+	if idx <= 0 {
+		return 0
+	}
+	lastCompacted := s.events[idx-1]
+	s.compactedLastSeq = lastCompacted.Seq
+	s.compactedHeadHash = lastCompacted.EventHashSHA256
+	remaining := make([]MutationStreamEvent, len(s.events)-idx)
+	copy(remaining, s.events[idx:])
+	s.events = remaining
+	return idx
 }
 
 // Subscribe registers a non-blocking live subscriber channel with bounded buffer capacity.

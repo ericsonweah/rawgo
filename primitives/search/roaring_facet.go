@@ -56,6 +56,34 @@ func (b *RoaringPostingBitmap) Cardinality() int {
 	return total
 }
 
+// AndCardinality returns the exact intersection cardinality |b ∩ other| without allocating
+// intermediate bitmaps or cloning 8 KiB bitset containers.
+func (b *RoaringPostingBitmap) AndCardinality(other *RoaringPostingBitmap) uint64 {
+	if b == nil || other == nil {
+		return 0
+	}
+	var total uint64
+	i, j := 0, 0
+	ac, bc := b.chunks, other.chunks
+	for i < len(ac) && j < len(bc) {
+		ka, kb := ac[i].key, bc[j].key
+		if ka < kb {
+			i++
+		} else if kb < ka {
+			j++
+		} else {
+			wa := &ac[i].words
+			wb := &bc[j].words
+			for w := 0; w < 1024; w++ {
+				total += uint64(bits.OnesCount64(wa[w] & wb[w]))
+			}
+			i++
+			j++
+		}
+	}
+	return total
+}
+
 // And computes the intersection of two RoaringPostingBitmaps.
 func (b *RoaringPostingBitmap) And(other *RoaringPostingBitmap) *RoaringPostingBitmap {
 	out := &RoaringPostingBitmap{}
@@ -266,15 +294,29 @@ func (a *RoaringFacetAccelerator) FilterDocs(mustTerms []string, filters []TermF
 	if len(mustTerms) == 0 {
 		current = a.allDocs
 	} else {
-		for i, t := range mustTerms {
+		var mustBMs []*RoaringPostingBitmap
+		var mustStack [8]*RoaringPostingBitmap
+		if len(mustTerms) <= len(mustStack) {
+			mustBMs = mustStack[:0]
+		} else {
+			mustBMs = make([]*RoaringPostingBitmap, 0, len(mustTerms))
+		}
+		for _, t := range mustTerms {
 			bm := a.terms[t]
-			if bm == nil {
+			if bm == nil || len(bm.chunks) == 0 {
 				return nil, nil
 			}
-			if i == 0 {
-				current = bm
-			} else {
-				current = current.And(bm)
+			mustBMs = append(mustBMs, bm)
+		}
+		// Intersect rarest term bitmap first to minimize intermediate chunk allocations.
+		sort.Slice(mustBMs, func(i, j int) bool {
+			return mustBMs[i].Cardinality() < mustBMs[j].Cardinality()
+		})
+		current = mustBMs[0]
+		for i := 1; i < len(mustBMs); i++ {
+			current = current.And(mustBMs[i])
+			if len(current.chunks) == 0 {
+				return nil, nil
 			}
 		}
 	}
@@ -318,7 +360,7 @@ func (a *RoaringFacetAccelerator) FilterDocs(mustTerms []string, filters []TermF
 	for field, valMap := range a.facets {
 		var buckets []FacetBucket
 		for val, bm := range valMap {
-			cnt := current.And(bm).Cardinality()
+			cnt := int(current.AndCardinality(bm))
 			if cnt > 0 {
 				buckets = append(buckets, FacetBucket{Value: val, Count: cnt})
 			}

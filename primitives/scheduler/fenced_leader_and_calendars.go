@@ -366,14 +366,21 @@ func (fc *FileLeaseCoordinator) withExclusiveLock(ctx context.Context, fn func()
 	}
 	defer func() { _ = lf.Close() }()
 
+	var retryTimer *time.Timer
 	for {
 		if err := tryLockFile(lf); err == nil {
 			break
 		}
+		if retryTimer == nil {
+			retryTimer = time.NewTimer(time.Millisecond)
+			defer retryTimer.Stop()
+		} else {
+			retryTimer.Reset(time.Millisecond)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Millisecond):
+		case <-retryTimer.C:
 		}
 	}
 	defer func() { _ = unlockFile(lf) }()

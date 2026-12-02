@@ -467,6 +467,37 @@ func hashBytes64(b []byte) uint64 {
 	return splitMix64(h)
 }
 
+func hashString64(s string) uint64 {
+	h := uint64(0x9e3779b97f4a7c15) ^ (uint64(len(s)) * 0xff51afd7ed558ccd)
+	i := 0
+	for i+8 <= len(s) {
+		sub := s[i : i+8]
+		_ = sub[7]
+		k := uint64(sub[0]) |
+			uint64(sub[1])<<8 |
+			uint64(sub[2])<<16 |
+			uint64(sub[3])<<24 |
+			uint64(sub[4])<<32 |
+			uint64(sub[5])<<40 |
+			uint64(sub[6])<<48 |
+			uint64(sub[7])<<56
+		k *= 0xbf58476d1ce4e5b9
+		k = bits.RotateLeft64(k, 31)
+		k *= 0x94d049bb133111eb
+		h ^= k
+		h = bits.RotateLeft64(h, 27)*5 + 0x52dce729
+		i += 8
+	}
+	if i < len(s) {
+		var tail uint64
+		for shift := uint(0); i < len(s); i, shift = i+1, shift+8 {
+			tail |= uint64(s[i]) << shift
+		}
+		h ^= tail * 0xbf58476d1ce4e5b9
+	}
+	return splitMix64(h)
+}
+
 func (h *HLLSketch) addHash(sum64 uint64) {
 	p := h.p
 	idx := sum64 >> (64 - p)
@@ -494,12 +525,12 @@ func (h *HLLSketch) AddBytes(b []byte) {
 	h.addHash(hashBytes64(b))
 }
 
-// AddString hashes s and updates the sketch.
+// AddString hashes s and updates the sketch in O(|s|) with 0 allocs.
 func (h *HLLSketch) AddString(s string) {
 	if h == nil {
 		return
 	}
-	h.AddBytes([]byte(s))
+	h.addHash(hashString64(s))
 }
 
 // Merge combines another HLLSketch of identical precision into h via element-wise register maxima.
