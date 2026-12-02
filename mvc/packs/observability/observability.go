@@ -23,22 +23,27 @@ import (
 
 // Options configures the Observability & WAF Extension pack.
 type Options struct {
-	NodeID           string
-	MaxSpans         int
-	RedactKeys       []string
-	WAFOptions       *waf.ShieldOptions
-	HostWAFPolicies  []waf.HostWAFPolicy
-	AdaptiveThrottle *resilience.AdaptiveThrottleConfig
-	TenantRateLimit  *resilience.KeyedRateLimiterConfig
-	ExporterSize     int
+	NodeID              string
+	MaxSpans            int
+	RedactKeys          []string
+	BaggageSpanPrefixes []string                        // Optional allowlist prefixes copied from W3C Baggage onto Span attributes.
+	TailSampling        *telemetry.TailSamplingConfig   // Optional tail-sampling configuration on Tracer.
+	FlightRecorder      *telemetry.FlightRecorderConfig // Optional retroactive black-box FlightRecorder configuration.
+	WAFOptions          *waf.ShieldOptions
+	HostWAFPolicies     []waf.HostWAFPolicy
+	AdaptiveThrottle    *resilience.AdaptiveThrottleConfig
+	TenantRateLimit     *resilience.KeyedRateLimiterConfig
+	ExporterSize        int
 }
 
 // Pack attaches rawgo-telemetry, rawgo-monitor, rawgo-logger, rawgo-resilience, and rawgo-waf onto a core.App instance.
 type Pack struct {
-	opts          Options
-	app           *core.App
-	Tracer        *telemetry.Tracer
-	Monitor       *monitor.Monitor
+	opts           Options
+	app            *core.App
+	Tracer         *telemetry.Tracer
+	FlightRecorder *telemetry.FlightRecorder
+	Exemplars      *telemetry.ExemplarHistogram
+	Monitor        *monitor.Monitor
 	Exporter      *monitor.MemoryExporter
 	Shield        *waf.Shield
 	HostWAF       *waf.HostWAFRegistry
@@ -160,12 +165,23 @@ func (p *Pack) Attach(app *core.App) error {
 	if maxSpans <= 0 {
 		maxSpans = 4096
 	}
+	var tailCfg telemetry.TailSamplingConfig
+	if p.opts.TailSampling != nil {
+		tailCfg = *p.opts.TailSampling
+	}
+	bagPrefixes := p.opts.BaggageSpanPrefixes
+	if len(bagPrefixes) == 0 {
+		bagPrefixes = []string{"tenant.", "release.", "experiment.", "region"}
+	}
 	p.Tracer = telemetry.NewTracer(telemetry.TracerConfig{
-		ServiceName: svcName,
-		NodeID:      nodeID,
-		MaxSpans:    maxSpans,
-		RedactKeys:  p.opts.RedactKeys,
+		ServiceName:         svcName,
+		NodeID:              nodeID,
+		MaxSpans:            maxSpans,
+		RedactKeys:          p.opts.RedactKeys,
+		BaggageSpanPrefixes: bagPrefixes,
+		TailSampling:        tailCfg,
 	})
+	p.attachFlightRecorderAndExemplars(app)
 
 	expSize := p.opts.ExporterSize
 	if expSize <= 0 {
@@ -286,9 +302,12 @@ func (p *Pack) Attach(app *core.App) error {
 			"pack":          "observability",
 			"service":       stats.ServiceName,
 			"node_id":       stats.NodeID,
-			"stored_spans":  stats.StoredSpans,
-			"stored_traces": stats.StoredTraces,
-			"waf_events":    len(p.Shield.RecentAttackEvents()),
+			"stored_spans":         stats.StoredSpans,
+			"stored_traces":        stats.StoredTraces,
+			"flight_recorded_spans": p.FlightRecorder.TotalRecordedSpans(),
+			"flight_snapshots":     len(p.FlightRecorder.Snapshots()),
+			"openmetrics_mount":    "/_packs/observability/openmetrics",
+			"waf_events":           len(p.Shield.RecentAttackEvents()),
 		})
 	}))
 

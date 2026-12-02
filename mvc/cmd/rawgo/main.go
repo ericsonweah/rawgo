@@ -125,6 +125,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdStreamInspect(args[1:], stdout, stderr)
 	case "observe-inspect":
 		return cmdObserveInspect(args[1:], stdout, stderr)
+	case "flight-recorder":
+		return cmdFlightRecorder(args[1:], stdout, stderr)
 	case "logger-inspect":
 		return cmdLoggerInspect(args[1:], stdout, stderr)
 	case "gossip-inspect":
@@ -304,6 +306,7 @@ Commands:
   raft-inspect    Inspect a durable primitives/raft WAL directory or run TCP+HMAC cluster self-test (--dir <path> | --self-test)
   stream-inspect  Inspect a durable primitives/stream directory or run WAL/compaction self-test (--dir <path> | --self-test)
   observe-inspect Run O(1) log ring, bounded cardinality metrics, P50/P95/P99 & drain probe self-test (--self-test)
+  flight-recorder Inspect .rfrec.gz crash bundles or run W3C Baggage + FlightRecorder + OpenMetrics exemplar self-test (--inspect <file> | --self-test)
   logger-inspect  Verify structural PII/secret redaction & tail-sampling slog handler (--self-test | --redact <text>)
   gossip-inspect  Run 3-node RGS1 UDP SWIM PING-REQ rescue, HMAC auth & RGST1 TCP Merkle sync self-test (--self-test)
   actor-inspect   Run RACT1 TCP Ask, DirectiveEscalate, grain passivation & UncertainDeliveryError self-test (--self-test)

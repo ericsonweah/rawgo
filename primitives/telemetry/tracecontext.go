@@ -482,6 +482,14 @@ func (c HTTPCarrier) Get(key string) string {
 			return v
 		}
 		return c.lookupFold("trace_id")
+	case HeaderBaggage, "Baggage":
+		if v := firstNonEmptyCarrierSlice(c["Baggage"]); v != "" {
+			return v
+		}
+		if v := firstNonEmptyCarrierSlice(c["baggage"]); v != "" {
+			return v
+		}
+		return c.lookupFold("baggage")
 	case "origin_node_id":
 		if v := firstNonEmptyCarrierSlice(c["Origin_node_id"]); v != "" {
 			return v
@@ -512,6 +520,11 @@ func (c HTTPCarrier) Set(key, value string) {
 		s := []string{value}
 		c["Tracestate"] = s
 		c["tracestate"] = s
+		return
+	case HeaderBaggage, "Baggage":
+		s := []string{value}
+		c["Baggage"] = s
+		c["baggage"] = s
 		return
 	case HeaderTraceID, "X-Trace-Id":
 		c["X-Trace-Id"] = []string{value}
@@ -562,14 +575,21 @@ func (c MapCarrier) Set(key, value string) {
 	c[key] = value
 }
 
-// Inject writes the active SpanContext from ctx into carrier using W3C traceparent & tracestate keys.
+// Inject writes the active SpanContext and W3C Baggage from ctx into carrier.
 func Inject(ctx context.Context, carrier Carrier) bool {
 	if ctx == nil || carrier == nil {
 		return false
 	}
+	injectedBag := false
+	if bag, hasBag := BaggageFromContext(ctx); hasBag && bag.Len() > 0 {
+		if encoded := bag.String(); encoded != "" {
+			carrier.Set(HeaderBaggage, encoded)
+			injectedBag = true
+		}
+	}
 	sc, ok := SpanContextFromContext(ctx)
 	if !ok || !sc.IsValid() {
-		return false
+		return injectedBag
 	}
 	carrier.Set(HeaderTraceparent, FormatTraceparent(sc))
 	if sc.TraceState != "" {
@@ -583,14 +603,19 @@ func Inject(ctx context.Context, carrier Carrier) bool {
 	return true
 }
 
-// Extract reads W3C traceparent and tracestate from carrier and returns an updated context.Context
-// and SpanContext. If no valid traceparent is present, it checks x-trace-id as a fallback correlation ID.
+// Extract reads W3C traceparent, tracestate, and baggage from carrier and returns an updated
+// context.Context and SpanContext. If no valid traceparent is present, it checks x-trace-id as a fallback correlation ID.
 func Extract(ctx context.Context, carrier Carrier) (context.Context, SpanContext) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if carrier == nil {
 		return ctx, SpanContext{}
+	}
+	if rawBag := strings.TrimSpace(carrier.Get(HeaderBaggage)); rawBag != "" {
+		if bag, bagErr := ParseBaggage(rawBag); bagErr == nil && bag.Len() > 0 {
+			ctx = ContextWithBaggage(ctx, bag)
+		}
 	}
 	rawTP := strings.TrimSpace(carrier.Get(HeaderTraceparent))
 	if rawTP != "" {

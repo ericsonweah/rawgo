@@ -608,11 +608,12 @@ type TailSamplingConfig struct {
 
 // TracerConfig configures a Tracer instance.
 type TracerConfig struct {
-	ServiceName  string
-	NodeID       string
-	MaxSpans     int
-	RedactKeys   []string
-	TailSampling TailSamplingConfig
+	ServiceName         string
+	NodeID              string
+	MaxSpans            int
+	RedactKeys          []string
+	BaggageSpanPrefixes []string // Optional allowlist prefixes (e.g. "tenant.", "release.") copied from W3C Baggage onto Span attributes
+	TailSampling        TailSamplingConfig
 }
 
 // DefaultTracerConfig returns sensible defaults for a Tracer.
@@ -699,6 +700,39 @@ type Tracer struct {
 	spansEnded     atomic.Uint64
 	remoteIngested atomic.Uint64
 	tailDropped    atomic.Uint64
+	flightRecorder atomic.Pointer[FlightRecorder]
+	exemplarHist   atomic.Pointer[ExemplarHistogram]
+}
+
+// SetFlightRecorder attaches (or detaches when nil) a retroactive black-box FlightRecorder
+// that captures 100% of completed spans prior to tail-sampling eviction.
+func (t *Tracer) SetFlightRecorder(fr *FlightRecorder) {
+	if t != nil {
+		t.flightRecorder.Store(fr)
+	}
+}
+
+// FlightRecorder returns the attached *FlightRecorder (if any).
+func (t *Tracer) FlightRecorder() *FlightRecorder {
+	if t == nil {
+		return nil
+	}
+	return t.flightRecorder.Load()
+}
+
+// SetExemplarHistogram attaches (or detaches when nil) an OpenMetrics 1.0 ExemplarHistogram.
+func (t *Tracer) SetExemplarHistogram(eh *ExemplarHistogram) {
+	if t != nil {
+		t.exemplarHist.Store(eh)
+	}
+}
+
+// ExemplarHistogram returns the attached *ExemplarHistogram (if any).
+func (t *Tracer) ExemplarHistogram() *ExemplarHistogram {
+	if t == nil {
+		return nil
+	}
+	return t.exemplarHist.Load()
 }
 
 // NewTracer creates a new Tracer with the given configuration.
@@ -878,6 +912,18 @@ func (t *Tracer) StartWithConfig(ctx context.Context, name string, scfg StartCon
 	if len(scfg.Attributes) > 0 {
 		sp.SetAttributes(scfg.Attributes)
 	}
+	if t != nil && len(t.cfg.BaggageSpanPrefixes) > 0 {
+		if bag, ok := BaggageFromContext(ctx); ok {
+			for _, m := range bag.members {
+				for _, pfx := range t.cfg.BaggageSpanPrefixes {
+					if strings.HasPrefix(m.Key, pfx) {
+						sp.SetAttribute("baggage."+m.Key, m.Value)
+						break
+					}
+				}
+			}
+		}
+	}
 	return ContextWithSpan(ctx, sp), sp
 }
 
@@ -950,6 +996,15 @@ func (t *Tracer) recordSpanInternal(data SpanData, isLocal bool) bool {
 	}
 	if data.Status == "" {
 		data.Status = StatusOK
+	}
+
+	if isLocal {
+		if fr := t.flightRecorder.Load(); fr != nil {
+			fr.RecordSpan(data)
+		}
+		if eh := t.exemplarHist.Load(); eh != nil {
+			eh.ObserveSpan(data)
+		}
 	}
 
 	sk := spanIDKey{traceID: data.TraceID, spanID: data.SpanID}
