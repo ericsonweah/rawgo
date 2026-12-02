@@ -1,5 +1,16 @@
 # Changelog — `github.com/ericsonweah/rawgo/primitives/security`
 
+## `v0.3.0` (2026-12-02)
+
+### Added
+- Standalone static `CGO_ENABLED=0` CLI (`cmd/rawgo-security`, `RunCLI`) with `self-test [--json]`, and `doc.go`.
+
+### Changed
+- `Gate` evaluates against an immutable `atomic.Pointer` snapshot rebuilt on mutation (lock-free reads).
+- `RateLimiter` is striped across 32 cache-line-padded FNV-1a shards with preallocated ring slots (`BenchmarkRateLimiter_LegacyHighCardinality`: `27,750 -> ~565 ns/op`; `Allow` itself is `0 allocs/op`).
+- `MaskCSRFToken` / `UnmaskCSRFToken` use 128-byte stack buffers (`0 allocs/op`).
+- Renamed `v030_zero_trust_egress_guard*.go` -> `zero_trust_egress_guard*.go` and `v040_behavioral_sandbox_guard*.go` -> `behavioral_sandbox_guard*.go`.
+
 ## `v0.2.0` (2026-11-04)
 
 ### Added

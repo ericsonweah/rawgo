@@ -193,8 +193,12 @@ type GlobalDecl struct {
 
 // CodeBody holds the locals and raw bytecode of a defined function.
 type CodeBody struct {
-	Locals []ValType `json:"locals"`
-	Code   []byte    `json:"code"`
+	Locals   []ValType `json:"locals"`
+	Code     []byte    `json:"code"`
+	targets  bool
+	endPC    []int32
+	elsePC   []int32
+	parseErr error
 }
 
 // DataSegment represents an active linear memory initialization segment.
@@ -261,7 +265,7 @@ func ParseModule(raw []byte) (*Module, error) {
 			// Custom section: skip
 		case 1: // Type section
 			count, err := readULEB128(sr)
-			if err != nil {
+			if err != nil || uint64(count) > uint64(sr.Len()) {
 				return nil, ErrMalformedModule
 			}
 			for i := uint32(0); i < count; i++ {
@@ -270,7 +274,7 @@ func ParseModule(raw []byte) (*Module, error) {
 					return nil, ErrMalformedModule
 				}
 				pCount, err := readULEB128(sr)
-				if err != nil {
+				if err != nil || uint64(pCount) > uint64(sr.Len()) {
 					return nil, ErrMalformedModule
 				}
 				params := make([]ValType, pCount)
@@ -282,7 +286,7 @@ func ParseModule(raw []byte) (*Module, error) {
 					params[j] = ValType(b)
 				}
 				rCount, err := readULEB128(sr)
-				if err != nil {
+				if err != nil || uint64(rCount) > uint64(sr.Len()) {
 					return nil, ErrMalformedModule
 				}
 				results := make([]ValType, rCount)
@@ -298,7 +302,7 @@ func ParseModule(raw []byte) (*Module, error) {
 
 		case 2: // Import section
 			count, err := readULEB128(sr)
-			if err != nil {
+			if err != nil || uint64(count) > uint64(sr.Len()) {
 				return nil, ErrMalformedModule
 			}
 			for i := uint32(0); i < count; i++ {
@@ -328,7 +332,7 @@ func ParseModule(raw []byte) (*Module, error) {
 
 		case 3: // Function section
 			count, err := readULEB128(sr)
-			if err != nil {
+			if err != nil || uint64(count) > uint64(sr.Len()) {
 				return nil, ErrMalformedModule
 			}
 			for i := uint32(0); i < count; i++ {
@@ -373,7 +377,7 @@ func ParseModule(raw []byte) (*Module, error) {
 
 		case 5: // Memory section
 			count, err := readULEB128(sr)
-			if err != nil {
+			if err != nil || uint64(count) > uint64(sr.Len()) {
 				return nil, ErrMalformedModule
 			}
 			for i := uint32(0); i < count; i++ {
@@ -401,7 +405,7 @@ func ParseModule(raw []byte) (*Module, error) {
 
 		case 6: // Global section
 			count, err := readULEB128(sr)
-			if err != nil {
+			if err != nil || uint64(count) > uint64(sr.Len()) {
 				return nil, ErrMalformedModule
 			}
 			for i := uint32(0); i < count; i++ {
@@ -426,7 +430,7 @@ func ParseModule(raw []byte) (*Module, error) {
 
 		case 7: // Export section
 			count, err := readULEB128(sr)
-			if err != nil {
+			if err != nil || uint64(count) > uint64(sr.Len()) {
 				return nil, ErrMalformedModule
 			}
 			for i := uint32(0); i < count; i++ {
@@ -451,7 +455,7 @@ func ParseModule(raw []byte) (*Module, error) {
 
 		case 9: // Element section
 			count, err := readULEB128(sr)
-			if err != nil {
+			if err != nil || uint64(count) > uint64(sr.Len()) {
 				return nil, ErrMalformedModule
 			}
 			for i := uint32(0); i < count; i++ {
@@ -464,7 +468,7 @@ func ParseModule(raw []byte) (*Module, error) {
 					return nil, err
 				}
 				fnCount, err := readULEB128(sr)
-				if err != nil {
+				if err != nil || uint64(fnCount) > uint64(sr.Len()) {
 					return nil, ErrMalformedModule
 				}
 				funcIdxs := make([]uint32, fnCount)
@@ -484,12 +488,13 @@ func ParseModule(raw []byte) (*Module, error) {
 
 		case 10: // Code section
 			count, err := readULEB128(sr)
-			if err != nil {
+			if err != nil || uint64(count) > uint64(sr.Len()) {
 				return nil, ErrMalformedModule
 			}
+			const maxFunctionLocals = 65536
 			for i := uint32(0); i < count; i++ {
 				bodySize, err := readULEB128(sr)
-				if err != nil || int(bodySize) > sr.Len() {
+				if err != nil || uint64(bodySize) > uint64(sr.Len()) {
 					return nil, ErrMalformedModule
 				}
 				bodyBytes := make([]byte, bodySize)
@@ -498,13 +503,13 @@ func ParseModule(raw []byte) (*Module, error) {
 				}
 				br := bytes.NewReader(bodyBytes)
 				localGroupCount, err := readULEB128(br)
-				if err != nil {
+				if err != nil || uint64(localGroupCount) > uint64(br.Len()) {
 					return nil, ErrMalformedModule
 				}
 				var locals []ValType
 				for j := uint32(0); j < localGroupCount; j++ {
 					rep, err := readULEB128(br)
-					if err != nil {
+					if err != nil || uint64(len(locals))+uint64(rep) > maxFunctionLocals {
 						return nil, ErrMalformedModule
 					}
 					vt, err := br.ReadByte()
@@ -519,15 +524,20 @@ func ParseModule(raw []byte) (*Module, error) {
 				if _, err := io.ReadFull(br, code); err != nil {
 					return nil, ErrMalformedModule
 				}
+				endPC, elsePC, tErr := precomputeBlockTargetsFlat(code)
 				mod.Codes = append(mod.Codes, CodeBody{
-					Locals: locals,
-					Code:   code,
+					Locals:   locals,
+					Code:     code,
+					targets:  true,
+					endPC:    endPC,
+					elsePC:   elsePC,
+					parseErr: tErr,
 				})
 			}
 
 		case 11: // Data section
 			count, err := readULEB128(sr)
-			if err != nil {
+			if err != nil || uint64(count) > uint64(sr.Len()) {
 				return nil, ErrMalformedModule
 			}
 			for i := uint32(0); i < count; i++ {
@@ -655,6 +665,9 @@ type Instance struct {
 	stdout      bytes.Buffer
 	bumpPtr     uint32
 	hostImports []HostFunc
+	operandBuf  []uint64
+	localsBuf   []uint64
+	ctrlBuf     []controlFrame
 }
 
 // Instantiate creates a new sandboxed Instance from a parsed Module and SandboxConfig.
@@ -685,11 +698,14 @@ func Instantiate(mod *Module, cfg ...SandboxConfig) (*Instance, error) {
 	}
 
 	inst := &Instance{
-		mod:     mod,
-		cfg:     sc,
-		memory:  make([]byte, int(minPages)*PageSize),
-		globals: make([]uint64, len(mod.Globals)),
-		bumpPtr: 4096, // Default scratch allocator base at 4 KiB
+		mod:        mod,
+		cfg:        sc,
+		memory:     make([]byte, int(minPages)*PageSize),
+		globals:    make([]uint64, len(mod.Globals)),
+		bumpPtr:    4096, // Default scratch allocator base at 4 KiB
+		operandBuf: make([]uint64, 0, 128),
+		localsBuf:  make([]uint64, 0, 64),
+		ctrlBuf:    make([]controlFrame, 0, 32),
 	}
 	for i, g := range mod.Globals {
 		inst.globals[i] = g.InitVal
@@ -944,6 +960,20 @@ func (inst *Instance) resolveHostImport(imp ImportDesc) (HostFunc, error) {
 	}, nil
 }
 
+// MemoryView returns a bounds-checked zero-copy slice view into the instance's linear memory
+// (`inst.memory[offset : offset+length : offset+length]`). The view remains valid until the next
+// linear memory growth (`memory.grow`) or snapshot restore.
+func (inst *Instance) MemoryView(offset, length uint32) ([]byte, error) {
+	if inst == nil {
+		return nil, ErrMemoryOutOfBounds
+	}
+	end := uint64(offset) + uint64(length)
+	if end > uint64(len(inst.memory)) {
+		return nil, ErrMemoryOutOfBounds
+	}
+	return inst.memory[offset:end:end], nil
+}
+
 // ReadMemory safely reads length bytes from linear memory at offset.
 func (inst *Instance) ReadMemory(offset, length uint32) ([]byte, error) {
 	end := uint64(offset) + uint64(length)
@@ -1008,13 +1038,20 @@ func (inst *Instance) Call(ctx context.Context, exportName string, args ...uint6
 	}
 
 	inst.fuelUsed = 0
-	inst.logs = nil
+	inst.logs = inst.logs[:0]
 	inst.stdout.Reset()
+	inst.operandBuf = inst.operandBuf[:0]
+	inst.localsBuf = inst.localsBuf[:0]
+	inst.ctrlBuf = inst.ctrlBuf[:0]
 
 	results, err := inst.execFuncLocked(ctx, exp.Index, args)
 	fuelRemaining := uint64(0)
 	if inst.cfg.MaxFuel >= inst.fuelUsed {
 		fuelRemaining = inst.cfg.MaxFuel - inst.fuelUsed
+	}
+	var logsCopy []string
+	if len(inst.logs) > 0 {
+		logsCopy = append([]string(nil), inst.logs...)
 	}
 	res := ExecutionResult{
 		ExportName:     exportName,
@@ -1024,7 +1061,7 @@ func (inst *Instance) Call(ctx context.Context, exportName string, args ...uint6
 		FuelRemaining:  fuelRemaining,
 		MemoryPages:    uint32(len(inst.memory) / PageSize),
 		MemoryByteSize: len(inst.memory),
-		Logs:           append([]string(nil), inst.logs...),
+		Logs:           logsCopy,
 		Stdout:         inst.stdout.String(),
 		DurationMicros: time.Since(start).Microseconds(),
 	}
@@ -1061,93 +1098,185 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		return nil, ErrMalformedModule
 	}
 	sig := inst.mod.Types[inst.mod.FuncTypeIdxs[defIdx]]
-	body := inst.mod.Codes[defIdx]
-
-	locals := make([]uint64, len(sig.Params)+len(body.Locals))
-	for i := 0; i < len(sig.Params) && i < len(args); i++ {
-		locals[i] = args[i]
+	stackBase := len(inst.operandBuf)
+	for i := 0; i < len(sig.Params); i++ {
+		if i < len(args) {
+			inst.operandBuf = append(inst.operandBuf, args[i])
+		} else {
+			inst.operandBuf = append(inst.operandBuf, 0)
+		}
 	}
-
-	code := body.Code
-	endMap, elseMap, err := precomputeBlockTargets(code)
-	if err != nil {
+	if err := inst.execCallLocked(ctx, funcIdx); err != nil {
+		inst.operandBuf = inst.operandBuf[:stackBase]
 		return nil, err
 	}
+	resSlice := inst.operandBuf[stackBase:]
+	var out []uint64
+	if len(resSlice) > 0 {
+		out = make([]uint64, len(resSlice))
+		copy(out, resSlice)
+	}
+	inst.operandBuf = inst.operandBuf[:stackBase]
+	return out, nil
+}
 
-	var stack []uint64
-	var ctrl []controlFrame
+func (inst *Instance) execCallLocked(ctx context.Context, funcIdx uint32) error {
+	numImports := uint32(len(inst.mod.Imports))
+	if funcIdx < numImports {
+		if err := inst.consumeFuel(1); err != nil {
+			return err
+		}
+		impSig := inst.mod.Imports[funcIdx].Sig
+		nParams := len(impSig.Params)
+		if len(inst.operandBuf) < nParams {
+			return ErrMalformedModule
+		}
+		argStart := len(inst.operandBuf) - nParams
+		var hostArgsBuf [8]uint64
+		var hostArgs []uint64
+		if nParams <= len(hostArgsBuf) {
+			copy(hostArgsBuf[:nParams], inst.operandBuf[argStart:])
+			hostArgs = hostArgsBuf[:nParams]
+		} else {
+			hostArgs = make([]uint64, nParams)
+			copy(hostArgs, inst.operandBuf[argStart:])
+		}
+		inst.operandBuf = inst.operandBuf[:argStart]
+		hRes, err := inst.hostImports[funcIdx](ctx, inst, hostArgs)
+		if err != nil {
+			return err
+		}
+		inst.operandBuf = append(inst.operandBuf, hRes...)
+		return nil
+	}
 
+	defIdx := int(funcIdx - numImports)
+	if defIdx < 0 || defIdx >= len(inst.mod.Codes) {
+		return ErrMalformedModule
+	}
+	sig := inst.mod.Types[inst.mod.FuncTypeIdxs[defIdx]]
+	body := &inst.mod.Codes[defIdx]
+	if body.parseErr != nil {
+		return body.parseErr
+	}
+
+	nParams := len(sig.Params)
+	if len(inst.operandBuf) < nParams {
+		return ErrMalformedModule
+	}
+	stackBase := len(inst.operandBuf) - nParams
+
+	localsBase := len(inst.localsBuf)
+	numLocals := nParams + len(body.Locals)
+	needLocals := localsBase + numLocals
+	if needLocals <= cap(inst.localsBuf) {
+		inst.localsBuf = inst.localsBuf[:needLocals]
+	} else {
+		newCap := cap(inst.localsBuf) * 2
+		if newCap < needLocals {
+			newCap = needLocals + 32
+		}
+		grown := make([]uint64, needLocals, newCap)
+		copy(grown, inst.localsBuf)
+		inst.localsBuf = grown
+	}
+	copy(inst.localsBuf[localsBase:localsBase+nParams], inst.operandBuf[stackBase:stackBase+nParams])
+	clear(inst.localsBuf[localsBase+nParams : needLocals])
+	inst.operandBuf = inst.operandBuf[:stackBase]
+
+	ctrlBase := len(inst.ctrlBuf)
+
+	code := body.Code
+	endTbl := body.endPC
+	elseTbl := body.elsePC
+	if !body.targets {
+		var err error
+		endTbl, elseTbl, err = precomputeBlockTargetsFlat(code)
+		if err != nil {
+			inst.localsBuf = inst.localsBuf[:localsBase]
+			return err
+		}
+	}
+
+	cleanupErr := func(err error) error {
+		inst.operandBuf = inst.operandBuf[:stackBase]
+		inst.localsBuf = inst.localsBuf[:localsBase]
+		inst.ctrlBuf = inst.ctrlBuf[:ctrlBase]
+		return err
+	}
+
+	locals := inst.localsBuf[localsBase:needLocals]
 	push := func(v uint64) {
-		stack = append(stack, v)
+		inst.operandBuf = append(inst.operandBuf, v)
 	}
 	pop := func() (uint64, error) {
-		if len(stack) == 0 {
+		if len(inst.operandBuf) <= stackBase {
 			return 0, ErrMalformedModule
 		}
-		v := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
+		v := inst.operandBuf[len(inst.operandBuf)-1]
+		inst.operandBuf = inst.operandBuf[:len(inst.operandBuf)-1]
 		return v, nil
 	}
 
 	pc := 0
 	for pc < len(code) {
 		if err := inst.consumeFuel(1); err != nil {
-			return nil, err
+			return cleanupErr(err)
 		}
 		op := code[pc]
 		pc++
 
 		switch op {
 		case OpUnreachable:
-			return nil, ErrTrapUnreachable
+			return cleanupErr(ErrTrapUnreachable)
 		case OpNop:
 			// no-op
 		case OpBlock, OpLoop:
 			if pc >= len(code) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			bt := code[pc]
 			blockOpPos := pc - 1
 			pc++
-			endPos, ok := endMap[blockOpPos]
-			if !ok {
-				return nil, ErrMalformedModule
+			if endTbl == nil || blockOpPos >= len(endTbl) || endTbl[blockOpPos] < 0 {
+				return cleanupErr(ErrMalformedModule)
 			}
-			ctrl = append(ctrl, controlFrame{
+			endPos := int(endTbl[blockOpPos])
+			inst.ctrlBuf = append(inst.ctrlBuf, controlFrame{
 				opcode:     op,
 				blockType:  bt,
 				startPC:    pc,
 				elsePC:     -1,
 				endPC:      endPos,
-				stackDepth: len(stack),
+				stackDepth: len(inst.operandBuf),
 			})
 
 		case OpIf:
 			if pc >= len(code) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			bt := code[pc]
 			ifOpPos := pc - 1
 			pc++
-			endPos, ok := endMap[ifOpPos]
-			if !ok {
-				return nil, ErrMalformedModule
+			if endTbl == nil || ifOpPos >= len(endTbl) || endTbl[ifOpPos] < 0 {
+				return cleanupErr(ErrMalformedModule)
 			}
+			endPos := int(endTbl[ifOpPos])
 			elsePos := -1
-			if ep, hasElse := elseMap[ifOpPos]; hasElse {
-				elsePos = ep
+			if elseTbl != nil && ifOpPos < len(elseTbl) && elseTbl[ifOpPos] >= 0 {
+				elsePos = int(elseTbl[ifOpPos])
 			}
 			cond, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
-			ctrl = append(ctrl, controlFrame{
+			inst.ctrlBuf = append(inst.ctrlBuf, controlFrame{
 				opcode:     OpIf,
 				blockType:  bt,
 				startPC:    pc,
 				elsePC:     elsePos,
 				endPC:      endPos,
-				stackDepth: len(stack),
+				stackDepth: len(inst.operandBuf),
 			})
 			if uint32(cond) == 0 {
 				if elsePos >= 0 {
@@ -1158,15 +1287,15 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 			}
 
 		case OpElse:
-			if len(ctrl) == 0 {
-				return nil, ErrMalformedModule
+			if len(inst.ctrlBuf) <= ctrlBase {
+				return cleanupErr(ErrMalformedModule)
 			}
-			top := ctrl[len(ctrl)-1]
+			top := inst.ctrlBuf[len(inst.ctrlBuf)-1]
 			pc = top.endPC
 
 		case OpEnd:
-			if len(ctrl) > 0 {
-				ctrl = ctrl[:len(ctrl)-1]
+			if len(inst.ctrlBuf) > ctrlBase {
+				inst.ctrlBuf = inst.ctrlBuf[:len(inst.ctrlBuf)-1]
 			} else {
 				// Function-level end
 				pc = len(code)
@@ -1175,88 +1304,99 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpBr, OpBrIf:
 			depth, n, err := decodeULEB128Slice(code[pc:])
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			pc += n
 			if op == OpBrIf {
 				cond, err := pop()
 				if err != nil {
-					return nil, err
+					return cleanupErr(err)
 				}
 				if uint32(cond) == 0 {
 					continue
 				}
 			}
-			if int(depth) >= len(ctrl) {
+			ctrlLen := len(inst.ctrlBuf) - ctrlBase
+			if int(depth) >= ctrlLen {
 				// Branch out of the function itself
 				pc = len(code)
 				break
 			}
-			targetIdx := len(ctrl) - 1 - int(depth)
-			target := ctrl[targetIdx]
+			targetIdx := len(inst.ctrlBuf) - 1 - int(depth)
+			target := inst.ctrlBuf[targetIdx]
 			if target.opcode == OpLoop {
-				stack = stack[:target.stackDepth]
-				ctrl = ctrl[:targetIdx+1]
+				inst.operandBuf = inst.operandBuf[:target.stackDepth]
+				inst.ctrlBuf = inst.ctrlBuf[:targetIdx+1]
 				pc = target.startPC
 			} else {
 				var resVal uint64
 				hasRes := target.blockType != BlockEmptyType
-				if hasRes && len(stack) > target.stackDepth {
-					resVal = stack[len(stack)-1]
+				if hasRes && len(inst.operandBuf) > target.stackDepth {
+					resVal = inst.operandBuf[len(inst.operandBuf)-1]
 				}
-				stack = stack[:target.stackDepth]
+				inst.operandBuf = inst.operandBuf[:target.stackDepth]
 				if hasRes {
 					push(resVal)
 				}
-				ctrl = ctrl[:targetIdx]
+				inst.ctrlBuf = inst.ctrlBuf[:targetIdx]
 				pc = target.endPC + 1
 			}
 
 		case OpBrTable:
 			vecLen, n0, err := decodeULEB128Slice(code[pc:])
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			pc += n0
-			labels := make([]uint32, vecLen+1)
-			for i := uint32(0); i <= vecLen; i++ {
+			if uint64(vecLen) > uint64(len(code)-pc) {
+				return cleanupErr(ErrMalformedModule)
+			}
+			var labelStack [32]uint32
+			var labels []uint32
+			if uint64(vecLen)+1 <= uint64(len(labelStack)) {
+				labels = labelStack[:vecLen+1]
+			} else {
+				labels = make([]uint32, uint64(vecLen)+1)
+			}
+			for i := uint64(0); i <= uint64(vecLen); i++ {
 				lbl, nl, err := decodeULEB128Slice(code[pc:])
 				if err != nil {
-					return nil, err
+					return cleanupErr(err)
 				}
 				pc += nl
 				labels[i] = lbl
 			}
 			idxVal, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			idx32 := uint32(idxVal)
 			chosen := labels[vecLen]
 			if idx32 < vecLen {
 				chosen = labels[idx32]
 			}
-			if int(chosen) >= len(ctrl) {
+			ctrlLen := len(inst.ctrlBuf) - ctrlBase
+			if int(chosen) >= ctrlLen {
 				pc = len(code)
 				break
 			}
-			targetIdx := len(ctrl) - 1 - int(chosen)
-			target := ctrl[targetIdx]
+			targetIdx := len(inst.ctrlBuf) - 1 - int(chosen)
+			target := inst.ctrlBuf[targetIdx]
 			if target.opcode == OpLoop {
-				stack = stack[:target.stackDepth]
-				ctrl = ctrl[:targetIdx+1]
+				inst.operandBuf = inst.operandBuf[:target.stackDepth]
+				inst.ctrlBuf = inst.ctrlBuf[:targetIdx+1]
 				pc = target.startPC
 			} else {
 				var resVal uint64
 				hasRes := target.blockType != BlockEmptyType
-				if hasRes && len(stack) > target.stackDepth {
-					resVal = stack[len(stack)-1]
+				if hasRes && len(inst.operandBuf) > target.stackDepth {
+					resVal = inst.operandBuf[len(inst.operandBuf)-1]
 				}
-				stack = stack[:target.stackDepth]
+				inst.operandBuf = inst.operandBuf[:target.stackDepth]
 				if hasRes {
 					push(resVal)
 				}
-				ctrl = ctrl[:targetIdx]
+				inst.ctrlBuf = inst.ctrlBuf[:targetIdx]
 				pc = target.endPC + 1
 			}
 
@@ -1266,99 +1406,77 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpCall:
 			calleeIdx, n, err := decodeULEB128Slice(code[pc:])
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			pc += n
-			var calleeSig FuncType
-			if int(calleeIdx) < len(inst.mod.Imports) {
-				calleeSig = inst.mod.Imports[calleeIdx].Sig
-			} else {
-				dIdx := int(calleeIdx) - len(inst.mod.Imports)
-				if dIdx < 0 || dIdx >= len(inst.mod.FuncTypeIdxs) {
-					return nil, ErrMalformedModule
-				}
-				calleeSig = inst.mod.Types[inst.mod.FuncTypeIdxs[dIdx]]
+			calleeSig, ok := inst.mod.funcSignature(calleeIdx)
+			if !ok {
+				return cleanupErr(ErrMalformedModule)
 			}
-			cArgs := make([]uint64, len(calleeSig.Params))
-			for i := len(calleeSig.Params) - 1; i >= 0; i-- {
-				v, err := pop()
-				if err != nil {
-					return nil, err
-				}
-				cArgs[i] = v
+			if len(inst.operandBuf)-stackBase < len(calleeSig.Params) {
+				return cleanupErr(ErrMalformedModule)
 			}
-			cRes, err := inst.execFuncLocked(ctx, calleeIdx, cArgs)
-			if err != nil {
-				return nil, err
+			if err := inst.execCallLocked(ctx, calleeIdx); err != nil {
+				return cleanupErr(err)
 			}
-			for _, rv := range cRes {
-				push(rv)
-			}
+			locals = inst.localsBuf[localsBase:needLocals]
 
 		case OpCallIndirect:
 			typeIdx, n, err := decodeULEB128Slice(code[pc:])
 			if err != nil || int(typeIdx) >= len(inst.mod.Types) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			pc += n
 			if pc >= len(code) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			tableIdx := code[pc]
 			pc++
 			if tableIdx != 0 || !inst.mod.HasTable {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			elemIdx64, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			elemIdx := uint32(elemIdx64)
 			if uint64(elemIdx) >= uint64(len(inst.table)) || inst.table[elemIdx] < 0 {
-				return nil, ErrIndirectCallOOB
+				return cleanupErr(ErrIndirectCallOOB)
 			}
 			calleeIdx := uint32(inst.table[elemIdx])
 			expectedSig := inst.mod.Types[typeIdx]
 			actualSig, ok := inst.mod.funcSignature(calleeIdx)
 			if !ok {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			if !funcTypesEqual(expectedSig, actualSig) {
-				return nil, ErrIndirectCallTypeMismatch
+				return cleanupErr(ErrIndirectCallTypeMismatch)
 			}
-			cArgs := make([]uint64, len(expectedSig.Params))
-			for i := len(expectedSig.Params) - 1; i >= 0; i-- {
-				v, err := pop()
-				if err != nil {
-					return nil, err
-				}
-				cArgs[i] = v
+			if len(inst.operandBuf)-stackBase < len(expectedSig.Params) {
+				return cleanupErr(ErrMalformedModule)
 			}
-			cRes, err := inst.execFuncLocked(ctx, calleeIdx, cArgs)
-			if err != nil {
-				return nil, err
+			if err := inst.execCallLocked(ctx, calleeIdx); err != nil {
+				return cleanupErr(err)
 			}
-			for _, rv := range cRes {
-				push(rv)
-			}
+			locals = inst.localsBuf[localsBase:needLocals]
 
 		case OpDrop:
 			if _, err := pop(); err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 
 		case OpSelect:
 			c, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			v2, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			v1, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			if uint32(c) != 0 {
 				push(v1)
@@ -1369,7 +1487,7 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpLocalGet:
 			idx, n, err := decodeULEB128Slice(code[pc:])
 			if err != nil || int(idx) >= len(locals) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			pc += n
 			push(locals[idx])
@@ -1377,27 +1495,27 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpLocalSet:
 			idx, n, err := decodeULEB128Slice(code[pc:])
 			if err != nil || int(idx) >= len(locals) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			pc += n
 			v, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			locals[idx] = v
 
 		case OpLocalTee:
 			idx, n, err := decodeULEB128Slice(code[pc:])
-			if err != nil || int(idx) >= len(locals) || len(stack) == 0 {
-				return nil, ErrMalformedModule
+			if err != nil || int(idx) >= len(locals) || len(inst.operandBuf) <= stackBase {
+				return cleanupErr(ErrMalformedModule)
 			}
 			pc += n
-			locals[idx] = stack[len(stack)-1]
+			locals[idx] = inst.operandBuf[len(inst.operandBuf)-1]
 
 		case OpGlobalGet:
 			idx, n, err := decodeULEB128Slice(code[pc:])
 			if err != nil || int(idx) >= len(inst.globals) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			pc += n
 			push(inst.globals[idx])
@@ -1405,50 +1523,50 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpGlobalSet:
 			idx, n, err := decodeULEB128Slice(code[pc:])
 			if err != nil || int(idx) >= len(inst.globals) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			pc += n
 			v, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			inst.globals[idx] = v
 
 		case OpI32Load, OpI64Load, OpI32Load8S, OpI32Load8U:
 			_, n1, err := decodeULEB128Slice(code[pc:]) // align
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			pc += n1
 			memOffset, n2, err := decodeULEB128Slice(code[pc:])
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			pc += n2
 			baseAddr, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			eff := uint64(uint32(baseAddr)) + uint64(memOffset)
 			switch op {
 			case OpI32Load:
 				if eff+4 > uint64(len(inst.memory)) {
-					return nil, ErrMemoryOutOfBounds
+					return cleanupErr(ErrMemoryOutOfBounds)
 				}
 				push(uint64(binary.LittleEndian.Uint32(inst.memory[eff : eff+4])))
 			case OpI64Load:
 				if eff+8 > uint64(len(inst.memory)) {
-					return nil, ErrMemoryOutOfBounds
+					return cleanupErr(ErrMemoryOutOfBounds)
 				}
 				push(binary.LittleEndian.Uint64(inst.memory[eff : eff+8]))
 			case OpI32Load8S:
 				if eff+1 > uint64(len(inst.memory)) {
-					return nil, ErrMemoryOutOfBounds
+					return cleanupErr(ErrMemoryOutOfBounds)
 				}
 				push(uint64(uint32(int32(int8(inst.memory[eff])))))
 			case OpI32Load8U:
 				if eff+1 > uint64(len(inst.memory)) {
-					return nil, ErrMemoryOutOfBounds
+					return cleanupErr(ErrMemoryOutOfBounds)
 				}
 				push(uint64(inst.memory[eff]))
 			}
@@ -1456,56 +1574,56 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpI32Store, OpI64Store, OpI32Store8:
 			_, n1, err := decodeULEB128Slice(code[pc:]) // align
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			pc += n1
 			memOffset, n2, err := decodeULEB128Slice(code[pc:])
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			pc += n2
 			val, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			baseAddr, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			eff := uint64(uint32(baseAddr)) + uint64(memOffset)
 			switch op {
 			case OpI32Store:
 				if eff+4 > uint64(len(inst.memory)) {
-					return nil, ErrMemoryOutOfBounds
+					return cleanupErr(ErrMemoryOutOfBounds)
 				}
 				binary.LittleEndian.PutUint32(inst.memory[eff:eff+4], uint32(val))
 			case OpI64Store:
 				if eff+8 > uint64(len(inst.memory)) {
-					return nil, ErrMemoryOutOfBounds
+					return cleanupErr(ErrMemoryOutOfBounds)
 				}
 				binary.LittleEndian.PutUint64(inst.memory[eff:eff+8], val)
 			case OpI32Store8:
 				if eff+1 > uint64(len(inst.memory)) {
-					return nil, ErrMemoryOutOfBounds
+					return cleanupErr(ErrMemoryOutOfBounds)
 				}
 				inst.memory[eff] = byte(val)
 			}
 
 		case OpMemorySize:
 			if pc >= len(code) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			pc++ // reserved 0x00 byte
 			push(uint64(len(inst.memory) / PageSize))
 
 		case OpMemoryGrow:
 			if pc >= len(code) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			pc++ // reserved 0x00 byte
 			delta, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			curPages := uint32(len(inst.memory) / PageSize)
 			newPages := curPages + uint32(delta)
@@ -1524,7 +1642,7 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpI32Const:
 			v, n, err := decodeSLEB128Slice(code[pc:], 32)
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			pc += n
 			push(uint64(uint32(int32(v))))
@@ -1532,14 +1650,14 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpI64Const:
 			v, n, err := decodeSLEB128Slice(code[pc:], 64)
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			pc += n
 			push(uint64(v))
 
 		case OpF32Const:
 			if pc+4 > len(code) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			bits := binary.LittleEndian.Uint32(code[pc : pc+4])
 			pc += 4
@@ -1547,7 +1665,7 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 
 		case OpF64Const:
 			if pc+8 > len(code) {
-				return nil, ErrMalformedModule
+				return cleanupErr(ErrMalformedModule)
 			}
 			bits := binary.LittleEndian.Uint64(code[pc : pc+8])
 			pc += 8
@@ -1556,7 +1674,7 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpI32Eqz:
 			v, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			if uint32(v) == 0 {
 				push(1)
@@ -1567,11 +1685,11 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpI32Eq, OpI32Ne, OpI32LtS, OpI32LtU, OpI32GtS, OpI32GtU, OpI32LeS, OpI32LeU, OpI32GeS, OpI32GeU:
 			b, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			a, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			au, bu := uint32(a), uint32(b)
 			as, bs := int32(au), int32(bu)
@@ -1607,7 +1725,7 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpI64Eqz:
 			v, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			if v == 0 {
 				push(1)
@@ -1618,11 +1736,11 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpI64Eq, OpI64Ne, OpI64LtS, OpI64GtS, OpI64LeS, OpI64GeS:
 			b, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			a, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			var res bool
 			switch op {
@@ -1648,11 +1766,11 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpF64Eq, OpF64Ne, OpF64Lt, OpF64Gt, OpF64Le, OpF64Ge:
 			b, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			a, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			fa, fb := math.Float64frombits(a), math.Float64frombits(b)
 			var res bool
@@ -1679,11 +1797,11 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpI32Add, OpI32Sub, OpI32Mul, OpI32DivS, OpI32DivU, OpI32RemS, OpI32RemU, OpI32And, OpI32Or, OpI32Xor, OpI32Shl, OpI32ShrS, OpI32ShrU:
 			b, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			a, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			au, bu := uint32(a), uint32(b)
 			as, bs := int32(au), int32(bu)
@@ -1697,22 +1815,22 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 				out = au * bu
 			case OpI32DivS:
 				if bs == 0 {
-					return nil, ErrTrapUnreachable
+					return cleanupErr(ErrTrapUnreachable)
 				}
 				out = uint32(as / bs)
 			case OpI32DivU:
 				if bu == 0 {
-					return nil, ErrTrapUnreachable
+					return cleanupErr(ErrTrapUnreachable)
 				}
 				out = au / bu
 			case OpI32RemS:
 				if bs == 0 {
-					return nil, ErrTrapUnreachable
+					return cleanupErr(ErrTrapUnreachable)
 				}
 				out = uint32(as % bs)
 			case OpI32RemU:
 				if bu == 0 {
-					return nil, ErrTrapUnreachable
+					return cleanupErr(ErrTrapUnreachable)
 				}
 				out = au % bu
 			case OpI32And:
@@ -1733,11 +1851,11 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpI64Add, OpI64Sub, OpI64Mul, OpI64DivS, OpI64And, OpI64Or, OpI64Xor:
 			b, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			a, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			var out uint64
 			switch op {
@@ -1749,7 +1867,7 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 				out = a * b
 			case OpI64DivS:
 				if int64(b) == 0 {
-					return nil, ErrTrapUnreachable
+					return cleanupErr(ErrTrapUnreachable)
 				}
 				out = uint64(int64(a) / int64(b))
 			case OpI64And:
@@ -1764,11 +1882,11 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpF64Add, OpF64Sub, OpF64Mul, OpF64Div:
 			b, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			a, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			fa, fb := math.Float64frombits(a), math.Float64frombits(b)
 			var out float64
@@ -1787,115 +1905,114 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 		case OpI32WrapI64:
 			v, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			push(uint64(uint32(v)))
 
 		case OpI64ExtendI32S:
 			v, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			push(uint64(int64(int32(uint32(v)))))
 
 		case OpI64ExtendI32U:
 			v, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			push(uint64(uint32(v)))
 
 		case OpF64ConvertI32S:
 			v, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			push(math.Float64bits(float64(int32(uint32(v)))))
 
 		case OpF64ConvertI64S:
 			v, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			push(math.Float64bits(float64(int64(v))))
 
 		case OpI32TruncF64S:
 			v, err := pop()
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			push(uint64(uint32(int32(math.Trunc(math.Float64frombits(v))))))
 
 		case OpPrefixFC:
 			subOp, nSub, err := decodeULEB128Slice(code[pc:])
 			if err != nil {
-				return nil, err
+				return cleanupErr(err)
 			}
 			pc += nSub
 			switch subOp {
 			case BulkOpMemoryCopy:
 				if pc+2 > len(code) {
-					return nil, ErrMalformedModule
+					return cleanupErr(ErrMalformedModule)
 				}
 				dstMem, srcMem := code[pc], code[pc+1]
 				pc += 2
 				if dstMem != 0 || srcMem != 0 {
-					return nil, ErrMalformedModule
+					return cleanupErr(ErrMalformedModule)
 				}
 				n64, err := pop()
 				if err != nil {
-					return nil, err
+					return cleanupErr(err)
 				}
 				src64, err := pop()
 				if err != nil {
-					return nil, err
+					return cleanupErr(err)
 				}
 				dst64, err := pop()
 				if err != nil {
-					return nil, err
+					return cleanupErr(err)
 				}
 				nLen := uint64(uint32(n64))
 				src := uint64(uint32(src64))
 				dst := uint64(uint32(dst64))
 				if dst+nLen > uint64(len(inst.memory)) || src+nLen > uint64(len(inst.memory)) {
-					return nil, ErrMemoryOutOfBounds
+					return cleanupErr(ErrMemoryOutOfBounds)
 				}
 				if err := inst.consumeFuel(nLen); err != nil {
-					return nil, err
+					return cleanupErr(err)
 				}
 				if nLen > 0 {
-					// Go's built-in copy handles overlapping ranges identically to memmove.
 					copy(inst.memory[dst:dst+nLen], inst.memory[src:src+nLen])
 				}
 
 			case BulkOpMemoryFill:
 				if pc+1 > len(code) {
-					return nil, ErrMalformedModule
+					return cleanupErr(ErrMalformedModule)
 				}
 				memIdx := code[pc]
 				pc++
 				if memIdx != 0 {
-					return nil, ErrMalformedModule
+					return cleanupErr(ErrMalformedModule)
 				}
 				n64, err := pop()
 				if err != nil {
-					return nil, err
+					return cleanupErr(err)
 				}
 				val64, err := pop()
 				if err != nil {
-					return nil, err
+					return cleanupErr(err)
 				}
 				dst64, err := pop()
 				if err != nil {
-					return nil, err
+					return cleanupErr(err)
 				}
 				nLen := uint64(uint32(n64))
 				dst := uint64(uint32(dst64))
 				if dst+nLen > uint64(len(inst.memory)) {
-					return nil, ErrMemoryOutOfBounds
+					return cleanupErr(ErrMemoryOutOfBounds)
 				}
 				if err := inst.consumeFuel(nLen); err != nil {
-					return nil, err
+					return cleanupErr(err)
 				}
 				fillByte := byte(val64)
 				sub := inst.memory[dst : dst+nLen]
@@ -1904,30 +2021,50 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 				}
 
 			default:
-				return nil, fmt.Errorf("%w: unsupported 0xfc sub-opcode 0x%x", ErrMalformedModule, subOp)
+				return cleanupErr(fmt.Errorf("%w: unsupported 0xfc sub-opcode 0x%x", ErrMalformedModule, subOp))
 			}
 
 		default:
-			return nil, fmt.Errorf("%w: unsupported opcode 0x%02x", ErrMalformedModule, op)
+			return cleanupErr(fmt.Errorf("%w: unsupported opcode 0x%02x", ErrMalformedModule, op))
 		}
 	}
 
 	numRes := len(sig.Results)
-	if len(stack) < numRes {
-		return nil, ErrMalformedModule
+	if len(inst.operandBuf)-stackBase < numRes {
+		return cleanupErr(ErrMalformedModule)
 	}
-	res := make([]uint64, numRes)
-	for i := numRes - 1; i >= 0; i-- {
-		res[i] = stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
+	top := len(inst.operandBuf)
+	if top-numRes != stackBase {
+		copy(inst.operandBuf[stackBase:stackBase+numRes], inst.operandBuf[top-numRes:top])
 	}
-	return res, nil
+	inst.operandBuf = inst.operandBuf[:stackBase+numRes]
+	inst.localsBuf = inst.localsBuf[:localsBase]
+	inst.ctrlBuf = inst.ctrlBuf[:ctrlBase]
+	return nil
 }
 
-func precomputeBlockTargets(code []byte) (map[int]int, map[int]int, error) {
-	endMap := make(map[int]int)
-	elseMap := make(map[int]int)
-	var blockStack []int
+func precomputeBlockTargetsFlat(code []byte) ([]int32, []int32, error) {
+	var blockStackBuf [32]int
+	blockStack := blockStackBuf[:0]
+	var endPC []int32
+	var elsePC []int32
+
+	ensureEnd := func() {
+		if endPC == nil {
+			endPC = make([]int32, len(code))
+			for i := range endPC {
+				endPC[i] = -1
+			}
+		}
+	}
+	ensureElse := func() {
+		if elsePC == nil {
+			elsePC = make([]int32, len(code))
+			for i := range elsePC {
+				elsePC[i] = -1
+			}
+		}
+	}
 
 	pc := 0
 	for pc < len(code) {
@@ -1940,17 +2077,19 @@ func precomputeBlockTargets(code []byte) (map[int]int, map[int]int, error) {
 				return nil, nil, ErrMalformedModule
 			}
 			pc++ // block type byte
+			ensureEnd()
 			blockStack = append(blockStack, opPos)
 		case OpElse:
 			if len(blockStack) == 0 {
 				return nil, nil, ErrMalformedModule
 			}
-			elseMap[blockStack[len(blockStack)-1]] = opPos
+			ensureElse()
+			elsePC[blockStack[len(blockStack)-1]] = int32(opPos)
 		case OpEnd:
 			if len(blockStack) > 0 {
 				openPos := blockStack[len(blockStack)-1]
 				blockStack = blockStack[:len(blockStack)-1]
-				endMap[openPos] = opPos
+				endPC[openPos] = int32(opPos)
 			}
 		case OpBr, OpBrIf, OpCall, OpLocalGet, OpLocalSet, OpLocalTee, OpGlobalGet, OpGlobalSet:
 			_, n, err := decodeULEB128Slice(code[pc:])
@@ -1964,7 +2103,10 @@ func precomputeBlockTargets(code []byte) (map[int]int, map[int]int, error) {
 				return nil, nil, err
 			}
 			pc += n0
-			for i := uint32(0); i <= vecLen; i++ {
+			if uint64(vecLen) > uint64(len(code)-pc) {
+				return nil, nil, ErrMalformedModule
+			}
+			for i := uint64(0); i <= uint64(vecLen); i++ {
 				_, nl, err := decodeULEB128Slice(code[pc:])
 				if err != nil {
 					return nil, nil, err
@@ -1989,8 +2131,14 @@ func precomputeBlockTargets(code []byte) (map[int]int, map[int]int, error) {
 			pc += n
 			switch subOp {
 			case BulkOpMemoryCopy:
+				if pc+2 > len(code) {
+					return nil, nil, ErrMalformedModule
+				}
 				pc += 2
 			case BulkOpMemoryFill:
+				if pc+1 > len(code) {
+					return nil, nil, ErrMalformedModule
+				}
 				pc += 1
 			default:
 				return nil, nil, ErrMalformedModule
@@ -2007,6 +2155,9 @@ func precomputeBlockTargets(code []byte) (map[int]int, map[int]int, error) {
 			}
 			pc += n2
 		case OpMemorySize, OpMemoryGrow:
+			if pc >= len(code) {
+				return nil, nil, ErrMalformedModule
+			}
 			pc++
 		case OpI32Const:
 			_, n, err := decodeSLEB128Slice(code[pc:], 32)
@@ -2021,12 +2172,18 @@ func precomputeBlockTargets(code []byte) (map[int]int, map[int]int, error) {
 			}
 			pc += n
 		case OpF32Const:
+			if pc+4 > len(code) {
+				return nil, nil, ErrMalformedModule
+			}
 			pc += 4
 		case OpF64Const:
+			if pc+8 > len(code) {
+				return nil, nil, ErrMalformedModule
+			}
 			pc += 8
 		}
 	}
-	return endMap, elseMap, nil
+	return endPC, elsePC, nil
 }
 
 // =============================================================================

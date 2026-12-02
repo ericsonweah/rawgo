@@ -233,15 +233,15 @@ func (v *Vault) restoreSensitiveStateLocked() error {
 }
 
 func (v *Vault) persistLocked() error {
+	if v.storageDir == "" {
+		return nil
+	}
 	if !v.sealed && len(v.masterKey) == 32 {
 		ct, err := v.encryptSensitiveStateLocked()
 		if err != nil {
 			return err
 		}
 		v.sealedCipher = ct
-	}
-	if v.storageDir == "" {
-		return nil
 	}
 	env := persistedVaultEnvelope{
 		Version:         1,

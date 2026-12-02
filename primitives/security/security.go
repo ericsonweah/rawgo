@@ -1,7 +1,3 @@
-// Package security provides standard-library cryptographic password hashing (PBKDF2-SHA256),
-// HKDF key derivation, AES-256-GCM authenticated encryption, HMAC signed tokens,
-// CSRF protection, security headers, rate limiting, authentication principals,
-// and RBAC/policy authorization with zero third-party dependencies.
 package security
 
 import (
@@ -33,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -830,19 +827,42 @@ func MaskedCSRFTokenFromContext(ctx context.Context) string {
 // MaskCSRFToken applies a random one-time-pad XOR mask ("m1.<padB64>.<xoredB64>")
 // to rawToken to defeat BREACH compression side-channel attacks on rendered HTML forms.
 func MaskCSRFToken(rawToken string) (string, error) {
-	if rawToken == "" {
+	n := len(rawToken)
+	if n == 0 {
 		return "", ErrCSRFInvalid
 	}
-	rawBytes := []byte(rawToken)
-	pad := make([]byte, len(rawBytes))
+	encLen := base64.RawURLEncoding.EncodedLen(n)
+	if n <= 128 {
+		var padBuf, xorBuf [128]byte
+		pad := padBuf[:n]
+		if _, err := rand.Read(pad); err != nil {
+			return "", err
+		}
+		xored := xorBuf[:n]
+		for i := 0; i < n; i++ {
+			xored[i] = rawToken[i] ^ pad[i]
+		}
+		var outBuf [384]byte
+		outBuf[0], outBuf[1], outBuf[2] = 'm', '1', '.'
+		base64.RawURLEncoding.Encode(outBuf[3:3+encLen], pad)
+		outBuf[3+encLen] = '.'
+		base64.RawURLEncoding.Encode(outBuf[4+encLen:4+2*encLen], xored)
+		return string(outBuf[:4+2*encLen]), nil
+	}
+	pad := make([]byte, n)
 	if _, err := rand.Read(pad); err != nil {
 		return "", err
 	}
-	xored := make([]byte, len(rawBytes))
-	for i := range rawBytes {
-		xored[i] = rawBytes[i] ^ pad[i]
+	xored := make([]byte, n)
+	for i := 0; i < n; i++ {
+		xored[i] = rawToken[i] ^ pad[i]
 	}
-	return "m1." + base64.RawURLEncoding.EncodeToString(pad) + "." + base64.RawURLEncoding.EncodeToString(xored), nil
+	out := make([]byte, 4+2*encLen)
+	out[0], out[1], out[2] = 'm', '1', '.'
+	base64.RawURLEncoding.Encode(out[3:3+encLen], pad)
+	out[3+encLen] = '.'
+	base64.RawURLEncoding.Encode(out[4+encLen:4+2*encLen], xored)
+	return string(out), nil
 }
 
 // UnmaskCSRFToken reverses a "m1.<padB64>.<xoredB64>" BREACH mask, or returns token
@@ -857,16 +877,34 @@ func UnmaskCSRFToken(token string) string {
 	if dot <= 0 || dot == len(rest)-1 {
 		return ""
 	}
-	pad, err1 := base64.RawURLEncoding.DecodeString(rest[:dot])
-	xored, err2 := base64.RawURLEncoding.DecodeString(rest[dot+1:])
+	padB64 := rest[:dot]
+	xorB64 := rest[dot+1:]
+	if len(padB64) <= 176 && len(xorB64) <= 176 &&
+		base64.RawURLEncoding.DecodedLen(len(padB64)) <= 128 &&
+		base64.RawURLEncoding.DecodedLen(len(xorB64)) <= 128 {
+		var padBuf, xorBuf [128]byte
+		var src1, src2 [176]byte
+		copy(src1[:], padB64)
+		copy(src2[:], xorB64)
+		n1, err1 := base64.RawURLEncoding.Decode(padBuf[:], src1[:len(padB64)])
+		n2, err2 := base64.RawURLEncoding.Decode(xorBuf[:], src2[:len(xorB64)])
+		if err1 != nil || err2 != nil || n1 == 0 || n1 != n2 {
+			return ""
+		}
+		for i := 0; i < n1; i++ {
+			padBuf[i] ^= xorBuf[i]
+		}
+		return string(padBuf[:n1])
+	}
+	pad, err1 := base64.RawURLEncoding.DecodeString(padB64)
+	xored, err2 := base64.RawURLEncoding.DecodeString(xorB64)
 	if err1 != nil || err2 != nil || len(pad) == 0 || len(pad) > 512 || len(pad) != len(xored) {
 		return ""
 	}
-	out := make([]byte, len(pad))
 	for i := range pad {
-		out[i] = pad[i] ^ xored[i]
+		pad[i] ^= xored[i]
 	}
-	return string(out)
+	return string(pad)
 }
 
 // CSRFOptions configures CSRF protection middleware.
@@ -1339,23 +1377,67 @@ func SecurityHeadersMiddleware(opts SecurityHeadersOptions) func(http.Handler) h
 	}
 }
 
-// RateLimiter implements a bounded token-bucket / fixed-window rate limiter per client key.
+const rateLimiterShardCount = 32
+
+type rateBucketEntry struct {
+	key         string
+	count       int
+	resetAtNano int64
+	prev        int32
+	next        int32
+}
+
+type rateLimiterShard struct {
+	mu      sync.Mutex
+	buckets map[string]int32
+	entries []rateBucketEntry
+	head    int32
+	tail    int32
+	freeTop int32
+	maxSize int32
+	_       [64]byte // cache-line padding to isolate per-shard mutexes
+}
+
+func (s *rateLimiterShard) unlink(idx int32) {
+	e := &s.entries[idx]
+	if e.prev >= 0 {
+		s.entries[e.prev].next = e.next
+	} else {
+		s.head = e.next
+	}
+	if e.next >= 0 {
+		s.entries[e.next].prev = e.prev
+	} else {
+		s.tail = e.prev
+	}
+	e.prev = -1
+	e.next = -1
+}
+
+func (s *rateLimiterShard) pushTail(idx int32) {
+	e := &s.entries[idx]
+	e.prev = s.tail
+	e.next = -1
+	if s.tail >= 0 {
+		s.entries[s.tail].next = idx
+	} else {
+		s.head = idx
+	}
+	s.tail = idx
+}
+
+// RateLimiter implements a bounded 32-shard fixed-window rate limiter per client key.
 type RateLimiter struct {
-	mu           sync.Mutex
-	buckets      map[string]*rateBucket
+	shards       [rateLimiterShardCount]rateLimiterShard
 	limit        int
 	window       time.Duration
+	windowNano   int64
 	maxTracked   int
 	keyExtractor func(r *http.Request) string
 }
 
-type rateBucket struct {
-	count   int
-	resetAt time.Time
-}
-
 // NewRateLimiter creates a RateLimiter allowing limit requests per window per key,
-// tracking at most maxTracked keys concurrently.
+// tracking at most maxTracked keys concurrently across 32 cache-line-isolated FNV-1a shards.
 func NewRateLimiter(limit int, window time.Duration, maxTracked int) *RateLimiter {
 	if limit <= 0 {
 		limit = 60
@@ -1366,10 +1448,14 @@ func NewRateLimiter(limit int, window time.Duration, maxTracked int) *RateLimite
 	if maxTracked <= 0 {
 		maxTracked = 4096
 	}
-	return &RateLimiter{
-		buckets:    make(map[string]*rateBucket),
+	perShard := (maxTracked + rateLimiterShardCount - 1) / rateLimiterShardCount
+	if perShard < 4 {
+		perShard = 4
+	}
+	rl := &RateLimiter{
 		limit:      limit,
 		window:     window,
+		windowNano: window.Nanoseconds(),
 		maxTracked: maxTracked,
 		keyExtractor: func(r *http.Request) string {
 			host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -1379,50 +1465,70 @@ func NewRateLimiter(limit int, window time.Duration, maxTracked int) *RateLimite
 			return r.RemoteAddr
 		},
 	}
+	for i := 0; i < rateLimiterShardCount; i++ {
+		sh := &rl.shards[i]
+		sh.buckets = make(map[string]int32, perShard)
+		sh.entries = make([]rateBucketEntry, perShard)
+		sh.head = -1
+		sh.tail = -1
+		sh.maxSize = int32(perShard)
+	}
+	return rl
 }
 
 // Allow reports whether key is allowed to proceed at the current instant and returns
 // the remaining quota and reset duration.
 func (rl *RateLimiter) Allow(key string) (bool, int, time.Duration) {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
+	var h uint32 = 2166136261
+	for i := 0; i < len(key); i++ {
+		h ^= uint32(key[i])
+		h *= 16777619
+	}
+	sh := &rl.shards[h&(rateLimiterShardCount-1)]
+	nowNano := time.Now().UnixNano()
 
-	now := time.Now()
-	b, ok := rl.buckets[key]
-	if !ok || !now.Before(b.resetAt) {
-		if !ok && len(rl.buckets) >= rl.maxTracked {
-			rl.evictExpiredOrOldest(now)
+	sh.mu.Lock()
+	if idx, ok := sh.buckets[key]; ok {
+		e := &sh.entries[idx]
+		if nowNano >= e.resetAtNano {
+			e.count = 1
+			e.resetAtNano = nowNano + rl.windowNano
+			if sh.tail != idx {
+				sh.unlink(idx)
+				sh.pushTail(idx)
+			}
+			sh.mu.Unlock()
+			return true, rl.limit - 1, rl.window
 		}
-		b = &rateBucket{
-			count:   1,
-			resetAt: now.Add(rl.window),
+		if e.count >= rl.limit {
+			rem := time.Duration(e.resetAtNano - nowNano)
+			sh.mu.Unlock()
+			return false, 0, rem
 		}
-		rl.buckets[key] = b
-		return true, rl.limit - 1, rl.window
+		e.count++
+		remCount := rl.limit - e.count
+		rem := time.Duration(e.resetAtNano - nowNano)
+		sh.mu.Unlock()
+		return true, remCount, rem
 	}
-	if b.count >= rl.limit {
-		return false, 0, b.resetAt.Sub(now)
-	}
-	b.count++
-	return true, rl.limit - b.count, b.resetAt.Sub(now)
-}
 
-func (rl *RateLimiter) evictExpiredOrOldest(now time.Time) {
-	var oldestKey string
-	var oldestTime time.Time
-	for k, b := range rl.buckets {
-		if !now.Before(b.resetAt) {
-			delete(rl.buckets, k)
-			return
-		}
-		if oldestKey == "" || b.resetAt.Before(oldestTime) {
-			oldestKey = k
-			oldestTime = b.resetAt
-		}
+	var idx int32
+	if sh.freeTop < sh.maxSize {
+		idx = sh.freeTop
+		sh.freeTop++
+	} else {
+		idx = sh.head
+		sh.unlink(idx)
+		delete(sh.buckets, sh.entries[idx].key)
 	}
-	if oldestKey != "" {
-		delete(rl.buckets, oldestKey)
-	}
+	e := &sh.entries[idx]
+	e.key = key
+	e.count = 1
+	e.resetAtNano = nowNano + rl.windowNano
+	sh.pushTail(idx)
+	sh.buckets[key] = idx
+	sh.mu.Unlock()
+	return true, rl.limit - 1, rl.window
 }
 
 // Middleware returns an http.Handler middleware enforcing the rate limit.
@@ -1482,41 +1588,81 @@ func PrincipalFromContext(ctx context.Context) (*Principal, bool) {
 // PolicyFunc evaluates whether Principal p is permitted to perform an action on resource.
 type PolicyFunc func(ctx context.Context, p *Principal, resource any) bool
 
-// Gate manages role permissions (RBAC) and resource-level authorization policies.
-type Gate struct {
-	mu              sync.RWMutex
+type gateSnapshot struct {
 	rolePermissions map[string]map[string]bool
 	policies        map[string]PolicyFunc
 	superAdminRole  string
 }
 
+// Gate manages role permissions (RBAC) and resource-level authorization policies.
+// Hot-path authorization reads execute lock-free against an immutable atomic snapshot.
+type Gate struct {
+	mu              sync.Mutex
+	rolePermissions map[string]map[string]bool
+	policies        map[string]PolicyFunc
+	superAdminRole  string
+	snap            atomic.Pointer[gateSnapshot]
+}
+
 // NewGate creates a new authorization Gate. If superAdminRole is non-empty, principals
 // with that role are granted access by default unless a policy explicitly evaluates otherwise.
 func NewGate(superAdminRole string) *Gate {
-	return &Gate{
+	g := &Gate{
 		rolePermissions: make(map[string]map[string]bool),
 		policies:        make(map[string]PolicyFunc),
 		superAdminRole:  superAdminRole,
 	}
+	g.snap.Store(&gateSnapshot{
+		superAdminRole: superAdminRole,
+	})
+	return g
+}
+
+func (g *Gate) rebuildSnapshotLocked() {
+	rolesCopy := make(map[string]map[string]bool, len(g.rolePermissions))
+	for role, perms := range g.rolePermissions {
+		inner := make(map[string]bool, len(perms))
+		for perm, ok := range perms {
+			inner[perm] = ok
+		}
+		rolesCopy[role] = inner
+	}
+	policiesCopy := make(map[string]PolicyFunc, len(g.policies))
+	for action, fn := range g.policies {
+		policiesCopy[action] = fn
+	}
+	g.snap.Store(&gateSnapshot{
+		rolePermissions: rolesCopy,
+		policies:        policiesCopy,
+		superAdminRole:  g.superAdminRole,
+	})
 }
 
 // GrantRolePermissions assigns one or more action permissions to role.
 func (g *Gate) GrantRolePermissions(role string, permissions ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.rolePermissions == nil {
+		g.rolePermissions = make(map[string]map[string]bool)
+	}
 	if g.rolePermissions[role] == nil {
 		g.rolePermissions[role] = make(map[string]bool)
 	}
 	for _, perm := range permissions {
 		g.rolePermissions[role][perm] = true
 	}
+	g.rebuildSnapshotLocked()
 }
 
 // DefinePolicy registers a resource-aware policy function for action.
 func (g *Gate) DefinePolicy(action string, fn PolicyFunc) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.policies == nil {
+		g.policies = make(map[string]PolicyFunc)
+	}
 	g.policies[action] = fn
+	g.rebuildSnapshotLocked()
 }
 
 // Allows reports whether p is authorized for action on resource.
@@ -1524,25 +1670,22 @@ func (g *Gate) Allows(ctx context.Context, p *Principal, action string, resource
 	if p == nil || p.ID == "" {
 		return false
 	}
-	g.mu.RLock()
-	policy := g.policies[action]
-	superRole := g.superAdminRole
-	hasRolePerm := false
-	for _, r := range p.Roles {
-		if perms := g.rolePermissions[r]; perms != nil && perms[action] {
-			hasRolePerm = true
-			break
-		}
+	snap := g.snap.Load()
+	if snap == nil {
+		return g.superAdminRole != "" && p.HasRole(g.superAdminRole)
 	}
-	g.mu.RUnlock()
-
-	if policy != nil {
+	if policy := snap.policies[action]; policy != nil {
 		return policy(ctx, p, resource)
 	}
-	if superRole != "" && p.HasRole(superRole) {
+	if snap.superAdminRole != "" && p.HasRole(snap.superAdminRole) {
 		return true
 	}
-	return hasRolePerm
+	for _, r := range p.Roles {
+		if perms := snap.rolePermissions[r]; perms != nil && perms[action] {
+			return true
+		}
+	}
+	return false
 }
 
 // Authorize returns nil if p is permitted to perform action on resource,

@@ -33,13 +33,104 @@ var (
 // 1. Cryptographic Transit Engine (Convergent HKDF + AES-256-GCM & Dual PQ Signing)
 // ============================================================================
 
+const maxCachedTransitContexts = 4096
+
+type transitDerivedContext struct {
+	aead   cipher.AEAD
+	prfKey [32]byte
+	ipad   [64]byte
+	opad   [64]byte
+}
+
+func newTransitDerivedContext(aesKey, noncePRFKey []byte) (*transitDerivedContext, error) {
+	block, err := aes.NewCipher(aesKey)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	dc := &transitDerivedContext{aead: gcm}
+	copy(dc.prfKey[:], noncePRFKey)
+	for i := 0; i < 64; i++ {
+		var kb byte
+		if i < len(noncePRFKey) {
+			kb = noncePRFKey[i]
+		}
+		dc.ipad[i] = kb ^ 0x36
+		dc.opad[i] = kb ^ 0x5c
+	}
+	return dc, nil
+}
+
+func (dc *transitDerivedContext) hmacSum256(msg []byte) [32]byte {
+	if len(msg) <= 192 {
+		var innerBuf [256]byte
+		copy(innerBuf[:64], dc.ipad[:])
+		copy(innerBuf[64:], msg)
+		innerSum := sha256.Sum256(innerBuf[:64+len(msg)])
+		var outerBuf [96]byte
+		copy(outerBuf[:64], dc.opad[:])
+		copy(outerBuf[64:], innerSum[:])
+		return sha256.Sum256(outerBuf[:])
+	}
+	mac := hmac.New(sha256.New, dc.prfKey[:])
+	_, _ = mac.Write(msg)
+	var out [32]byte
+	mac.Sum(out[:0])
+	return out
+}
+
 type transitKeyEpoch struct {
 	version   int
 	createdAt time.Time
 	symSeed   []byte            // 32-byte master key seed (never leaves TransitEngine)
 	mldsaPriv *mldsa.PrivateKey // FIPS 204 ML-DSA-65 private key (never leaves TransitEngine)
+	mldsaPub  *mldsa.PublicKey  // cached parsed FIPS 204 ML-DSA-65 public key
 	edPriv    ed25519.PrivateKey
 	edPub     ed25519.PublicKey
+
+	cacheMu  sync.RWMutex
+	ctxCache map[string]*transitDerivedContext
+}
+
+func (ep *transitKeyEpoch) getDerived(keyName string, context []byte) (*transitDerivedContext, error) {
+	ep.cacheMu.RLock()
+	dc, ok := ep.ctxCache[string(context)]
+	ep.cacheMu.RUnlock()
+	if ok {
+		return dc, nil
+	}
+
+	aesKey, noncePRFKey, err := deriveTransitKeys(ep.symSeed, keyName, ep.version, context)
+	if err != nil {
+		return nil, err
+	}
+	dc, err = newTransitDerivedContext(aesKey, noncePRFKey)
+	clear(aesKey)
+	clear(noncePRFKey)
+	if err != nil {
+		return nil, err
+	}
+
+	ep.cacheMu.Lock()
+	if ep.ctxCache == nil {
+		ep.ctxCache = make(map[string]*transitDerivedContext, 8)
+	}
+	if existing, exists := ep.ctxCache[string(context)]; exists {
+		ep.cacheMu.Unlock()
+		return existing, nil
+	}
+	if len(ep.ctxCache) >= maxCachedTransitContexts {
+		for k := range ep.ctxCache {
+			delete(ep.ctxCache, k)
+			break
+		}
+	}
+	ep.ctxCache[string(context)] = dc
+	ep.cacheMu.Unlock()
+	return dc, nil
 }
 
 type transitKeyRing struct {
@@ -76,16 +167,36 @@ type DualPQSignature struct {
 
 // ParseDualPQSignature parses a wire-encoded `vault:v<ver>:mldsa65+ed25519:<b64_pq>:<b64_ed>` signature.
 func ParseDualPQSignature(wire string) (DualPQSignature, error) {
-	parts := strings.Split(strings.TrimSpace(wire), ":")
-	if len(parts) != 5 || parts[0] != "vault" || !strings.HasPrefix(parts[1], "v") || parts[2] != "mldsa65+ed25519" {
+	wire = strings.TrimSpace(wire)
+	if !strings.HasPrefix(wire, "vault:v") {
 		return DualPQSignature{}, ErrDualPQSignatureInvalid
 	}
-	ver, err := strconv.Atoi(strings.TrimPrefix(parts[1], "v"))
+	rest := wire[7:]
+	c1 := strings.IndexByte(rest, ':')
+	if c1 <= 0 {
+		return DualPQSignature{}, ErrDualPQSignatureInvalid
+	}
+	ver, err := strconv.Atoi(rest[:c1])
 	if err != nil || ver < 1 {
 		return DualPQSignature{}, ErrDualPQSignatureInvalid
 	}
-	pqBytes, err1 := base64.StdEncoding.DecodeString(parts[3])
-	edBytes, err2 := base64.StdEncoding.DecodeString(parts[4])
+	rest = rest[c1+1:]
+	const algPrefix = "mldsa65+ed25519:"
+	if !strings.HasPrefix(rest, algPrefix) {
+		return DualPQSignature{}, ErrDualPQSignatureInvalid
+	}
+	rest = rest[len(algPrefix):]
+	c2 := strings.IndexByte(rest, ':')
+	if c2 <= 0 || c2 == len(rest)-1 {
+		return DualPQSignature{}, ErrDualPQSignatureInvalid
+	}
+	pqPart := rest[:c2]
+	edPart := rest[c2+1:]
+	if strings.IndexByte(edPart, ':') >= 0 {
+		return DualPQSignature{}, ErrDualPQSignatureInvalid
+	}
+	pqBytes, err1 := decodeTransitBase64Alloc(pqPart)
+	edBytes, err2 := decodeTransitBase64Alloc(edPart)
 	if err1 != nil || err2 != nil || len(pqBytes) != mldsa.MLDSA65SignatureSize || len(edBytes) != ed25519.SignatureSize {
 		return DualPQSignature{}, ErrDualPQSignatureInvalid
 	}
@@ -94,7 +205,7 @@ func ParseDualPQSignature(wire string) (DualPQSignature, error) {
 		Algorithm:    "mldsa65+ed25519",
 		MLDSA65Sig:   pqBytes,
 		Ed25519Sig:   edBytes,
-		WireEncoding: strings.TrimSpace(wire),
+		WireEncoding: wire,
 	}, nil
 }
 
@@ -153,13 +264,19 @@ func newTransitEpoch(version int) (*transitKeyEpoch, error) {
 		createdAt: time.Now().UTC(),
 		symSeed:   seed,
 		mldsaPriv: pqPriv,
+		mldsaPub:  pqPriv.PublicKey(),
 		edPriv:    edPriv,
 		edPub:     edPub,
+		ctxCache:  make(map[string]*transitDerivedContext, 8),
 	}, nil
 }
 
 func snapshotTransitKeyInfo(kr *transitKeyRing) TransitKeyInfo {
 	ep := kr.epochs[kr.latestVersion]
+	pub := ep.mldsaPub
+	if pub == nil {
+		pub = ep.mldsaPriv.PublicKey()
+	}
 	return TransitKeyInfo{
 		Name:                 kr.name,
 		Convergent:           kr.convergent,
@@ -167,7 +284,7 @@ func snapshotTransitKeyInfo(kr *transitKeyRing) TransitKeyInfo {
 		MinDecryptionVersion: kr.minDecryptionVersion,
 		CreatedAt:            kr.createdAt,
 		RotatedAt:            kr.rotatedAt,
-		MLDSA65PublicKeyB64:  base64.StdEncoding.EncodeToString(ep.mldsaPriv.PublicKey().Bytes()),
+		MLDSA65PublicKeyB64:  base64.StdEncoding.EncodeToString(pub.Bytes()),
 		Ed25519PublicKeyB64:  base64.StdEncoding.EncodeToString(ep.edPub),
 	}
 }
@@ -257,53 +374,91 @@ func deriveTransitKeys(symSeed []byte, keyName string, version int, context []by
 	return aesKey, noncePRFKey, nil
 }
 
+func decodeTransitBase64Into(dst []byte, b64Part string) ([]byte, error) {
+	enc := base64.RawStdEncoding
+	if strings.IndexByte(b64Part, '=') >= 0 {
+		enc = base64.StdEncoding
+	}
+	maxDec := enc.DecodedLen(len(b64Part))
+	if maxDec <= len(dst) && len(b64Part) <= 384 {
+		var srcBuf [384]byte
+		copy(srcBuf[:], b64Part)
+		n, err := enc.Decode(dst[:maxDec], srcBuf[:len(b64Part)])
+		if err != nil {
+			return nil, err
+		}
+		return dst[:n], nil
+	}
+	return enc.DecodeString(b64Part)
+}
+
+func decodeTransitBase64Alloc(b64Part string) ([]byte, error) {
+	if strings.IndexByte(b64Part, '=') >= 0 {
+		return base64.StdEncoding.DecodeString(b64Part)
+	}
+	return base64.RawStdEncoding.DecodeString(b64Part)
+}
+
 func encryptWithEpoch(keyName string, convergent bool, ep *transitKeyEpoch, plaintext, context []byte) (string, error) {
-	aesKey, noncePRFKey, err := deriveTransitKeys(ep.symSeed, keyName, ep.version, context)
+	dc, err := ep.getDerived(keyName, context)
 	if err != nil {
 		return "", err
 	}
-	defer func() {
-		clear(aesKey)
-		clear(noncePRFKey)
-	}()
+	nonceSize := dc.aead.NonceSize()
+	sealedLen := nonceSize + len(plaintext) + dc.aead.Overhead()
 
-	block, err := aes.NewCipher(aesKey)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-
-	nonce := make([]byte, gcm.NonceSize())
-	if convergent {
-		// Vault Convergent Encryption v3 construction: context-derived DEK + HMAC-SHA256(noncePRFKey, plaintext)[:12].
-		// Ensures identical (plaintext, context) -> identical ciphertext while distinct plaintexts never reuse nonces.
-		mac := hmac.New(sha256.New, noncePRFKey)
-		_, _ = mac.Write(plaintext)
-		sum := mac.Sum(nil)
-		copy(nonce, sum[:gcm.NonceSize()])
+	var stackSealed [256]byte
+	var sealedBuf []byte
+	if sealedLen <= len(stackSealed) {
+		sealedBuf = stackSealed[:nonceSize]
 	} else {
-		if _, err := rand.Read(nonce); err != nil {
+		sealedBuf = make([]byte, nonceSize, sealedLen)
+	}
+
+	if convergent {
+		sum := dc.hmacSum256(plaintext)
+		copy(sealedBuf[:nonceSize], sum[:nonceSize])
+	} else {
+		if _, err := rand.Read(sealedBuf[:nonceSize]); err != nil {
 			return "", err
 		}
 	}
 
-	sealed := gcm.Seal(nonce, nonce, plaintext, context)
-	return fmt.Sprintf("vault:v%d:%s", ep.version, base64.StdEncoding.EncodeToString(sealed)), nil
+	sealed := dc.aead.Seal(sealedBuf[:nonceSize], sealedBuf[:nonceSize], plaintext, context)
+	encCap := 7 + 12 + 1 + base64.RawStdEncoding.EncodedLen(len(sealed))
+	var stackOut [512]byte
+	var out []byte
+	if encCap <= len(stackOut) {
+		out = stackOut[:0]
+	} else {
+		out = make([]byte, 0, encCap)
+	}
+	out = append(out, "vault:v"...)
+	out = strconv.AppendInt(out, int64(ep.version), 10)
+	out = append(out, ':')
+	out = base64.RawStdEncoding.AppendEncode(out, sealed)
+	return string(out), nil
 }
 
-func parseTransitCiphertext(ct string) (int, []byte, error) {
-	parts := strings.Split(strings.TrimSpace(ct), ":")
-	if len(parts) != 3 || parts[0] != "vault" || !strings.HasPrefix(parts[1], "v") {
+func parseTransitCiphertextInto(dst []byte, ct string) (int, []byte, error) {
+	ct = strings.TrimSpace(ct)
+	if !strings.HasPrefix(ct, "vault:v") {
 		return 0, nil, ErrInvalidTransitCiphertext
 	}
-	ver, err := strconv.Atoi(strings.TrimPrefix(parts[1], "v"))
+	rest := ct[7:]
+	colon := strings.IndexByte(rest, ':')
+	if colon <= 0 || colon == len(rest)-1 {
+		return 0, nil, ErrInvalidTransitCiphertext
+	}
+	ver, err := strconv.Atoi(rest[:colon])
 	if err != nil || ver < 1 {
 		return 0, nil, ErrInvalidTransitCiphertext
 	}
-	raw, err := base64.StdEncoding.DecodeString(parts[2])
+	b64Part := rest[colon+1:]
+	if strings.IndexByte(b64Part, ':') >= 0 {
+		return 0, nil, ErrInvalidTransitCiphertext
+	}
+	raw, err := decodeTransitBase64Into(dst, b64Part)
 	if err != nil || len(raw) < 12+16 {
 		return 0, nil, ErrInvalidTransitCiphertext
 	}
@@ -311,37 +466,23 @@ func parseTransitCiphertext(ct string) (int, []byte, error) {
 }
 
 func decryptWithEpoch(keyName string, convergent bool, ep *transitKeyEpoch, rawSealed, context []byte) ([]byte, error) {
-	aesKey, noncePRFKey, err := deriveTransitKeys(ep.symSeed, keyName, ep.version, context)
+	dc, err := ep.getDerived(keyName, context)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		clear(aesKey)
-		clear(noncePRFKey)
-	}()
-
-	block, err := aes.NewCipher(aesKey)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	if len(rawSealed) < gcm.NonceSize()+gcm.Overhead() {
+	nonceSize := dc.aead.NonceSize()
+	if len(rawSealed) < nonceSize+dc.aead.Overhead() {
 		return nil, ErrInvalidTransitCiphertext
 	}
-	nonce := rawSealed[:gcm.NonceSize()]
-	body := rawSealed[gcm.NonceSize():]
-	pt, err := gcm.Open(nil, nonce, body, context)
+	nonce := rawSealed[:nonceSize]
+	body := rawSealed[nonceSize:]
+	pt, err := dc.aead.Open(nil, nonce, body, context)
 	if err != nil {
 		return nil, ErrInvalidTransitCiphertext
 	}
 	if convergent {
-		mac := hmac.New(sha256.New, noncePRFKey)
-		_, _ = mac.Write(pt)
-		expected := mac.Sum(nil)[:gcm.NonceSize()]
-		if !hmac.Equal(nonce, expected) {
+		sum := dc.hmacSum256(pt)
+		if !hmac.Equal(nonce, sum[:nonceSize]) {
 			clear(pt)
 			return nil, ErrInvalidTransitCiphertext
 		}
@@ -376,7 +517,8 @@ func (te *TransitEngine) DecryptTransit(keyName, ciphertext string, context []by
 	if err := te.checkUnsealedAndAudit("transit.decrypt", keyName); err != nil {
 		return nil, err
 	}
-	ver, rawSealed, err := parseTransitCiphertext(ciphertext)
+	var stackRaw [256]byte
+	ver, rawSealed, err := parseTransitCiphertextInto(stackRaw[:], ciphertext)
 	if err != nil {
 		return nil, err
 	}
@@ -407,7 +549,8 @@ func (te *TransitEngine) RewrapCiphertext(keyName, ciphertext string, context []
 	if err := te.checkUnsealedAndAudit("transit.rewrap", keyName); err != nil {
 		return "", err
 	}
-	ver, rawSealed, err := parseTransitCiphertext(ciphertext)
+	var stackRaw [256]byte
+	ver, rawSealed, err := parseTransitCiphertextInto(stackRaw[:], ciphertext)
 	if err != nil {
 		return "", err
 	}
@@ -442,10 +585,20 @@ func (te *TransitEngine) RewrapCiphertext(keyName, ciphertext string, context []
 func buildTransitSignTranscript(keyName string, version int, context, message []byte) (string, []byte) {
 	ctxHash := sha256.Sum256(context)
 	// <= 255-byte FIPS 204 ML-DSA context string binding keyName, version, and SHA-256(context)
-	pqCtx := fmt.Sprintf("rawgo.transit.v2|%s|v%d|%x", keyName, version, ctxHash[:16])
-	if len(pqCtx) > 255 {
-		pqCtx = pqCtx[:255]
+	var pqBuf [320]byte
+	b := pqBuf[:0]
+	b = append(b, "rawgo.transit.v2|"...)
+	b = append(b, keyName...)
+	b = append(b, "|v"...)
+	b = strconv.AppendInt(b, int64(version), 10)
+	b = append(b, '|')
+	var hexHash [32]byte
+	hex.Encode(hexHash[:], ctxHash[:16])
+	b = append(b, hexHash[:]...)
+	if len(b) > 255 {
+		b = b[:255]
 	}
+	pqCtx := string(b)
 	edMsg := make([]byte, 0, len(pqCtx)+1+len(message))
 	edMsg = append(edMsg, pqCtx...)
 	edMsg = append(edMsg, 0x00)
@@ -476,11 +629,16 @@ func (te *TransitEngine) SignTransitDualPQ(keyName string, message, context []by
 	}
 	edSig := ed25519.Sign(ep.edPriv, edTranscript)
 
-	wire := fmt.Sprintf("vault:v%d:mldsa65+ed25519:%s:%s",
-		ep.version,
-		base64.StdEncoding.EncodeToString(pqSig),
-		base64.StdEncoding.EncodeToString(edSig),
-	)
+	wireCap := 32 + base64.RawStdEncoding.EncodedLen(len(pqSig)) + 1 + base64.RawStdEncoding.EncodedLen(len(edSig))
+	wireBuf := make([]byte, 0, wireCap)
+	wireBuf = append(wireBuf, "vault:v"...)
+	wireBuf = strconv.AppendInt(wireBuf, int64(ep.version), 10)
+	wireBuf = append(wireBuf, ":mldsa65+ed25519:"...)
+	wireBuf = base64.RawStdEncoding.AppendEncode(wireBuf, pqSig)
+	wireBuf = append(wireBuf, ':')
+	wireBuf = base64.RawStdEncoding.AppendEncode(wireBuf, edSig)
+	wire := string(wireBuf)
+
 	return DualPQSignature{
 		KeyVersion:   ep.version,
 		Algorithm:    "mldsa65+ed25519",
@@ -524,8 +682,12 @@ func (te *TransitEngine) VerifyTransitDualPQ(keyName string, message, context []
 		return ErrDualPQSignatureInvalid
 	}
 
+	pub := ep.mldsaPub
+	if pub == nil {
+		pub = ep.mldsaPriv.PublicKey()
+	}
 	pqCtx, edTranscript := buildTransitSignTranscript(keyName, ep.version, context, message)
-	if err := mldsa.Verify(ep.mldsaPriv.PublicKey(), message, sig.MLDSA65Sig, &mldsa.Options{Context: pqCtx}); err != nil {
+	if err := mldsa.Verify(pub, message, sig.MLDSA65Sig, &mldsa.Options{Context: pqCtx}); err != nil {
 		return ErrDualPQSignatureInvalid
 	}
 	if !ed25519.Verify(ep.edPub, edTranscript, sig.Ed25519Sig) {

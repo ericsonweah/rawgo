@@ -228,31 +228,111 @@ func cedarToFloat64(v any) (float64, bool) {
 	}
 }
 
-func evalCedarValuesOp(left any, op string, right any) (bool, string) {
-	switch op {
-	case "==":
-		if lf, ok1 := cedarToFloat64(left); ok1 {
-			if rf, ok2 := cedarToFloat64(right); ok2 {
-				return lf == rf, ""
+func cedarValuesEqual(a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if lf, ok1 := cedarToFloat64(a); ok1 {
+		if rf, ok2 := cedarToFloat64(b); ok2 {
+			return lf == rf
+		}
+		return false
+	}
+	if _, ok2 := cedarToFloat64(b); ok2 {
+		return false
+	}
+	switch av := a.(type) {
+	case string:
+		bv, ok := b.(string)
+		return ok && av == bv
+	case bool:
+		bv, ok := b.(bool)
+		return ok && av == bv
+	case CedarEntityUID:
+		bv, ok := b.(CedarEntityUID)
+		return ok && av == bv
+	case []string:
+		bv, ok := b.([]string)
+		return ok && slices.Equal(av, bv)
+	case []int:
+		bv, ok := b.([]int)
+		return ok && slices.Equal(av, bv)
+	case []int64:
+		bv, ok := b.([]int64)
+		return ok && slices.Equal(av, bv)
+	case []float64:
+		bv, ok := b.([]float64)
+		return ok && slices.Equal(av, bv)
+	case []bool:
+		bv, ok := b.([]bool)
+		return ok && slices.Equal(av, bv)
+	case []CedarEntityUID:
+		bv, ok := b.([]CedarEntityUID)
+		return ok && slices.Equal(av, bv)
+	case []any:
+		bv, ok := b.([]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		for i := range av {
+			if !cedarValuesEqual(av[i], bv[i]) {
+				return false
 			}
 		}
-		return fmt.Sprintf("%T:%v", left, left) == fmt.Sprintf("%T:%v", right, right), ""
+		return true
+	default:
+		return fmt.Sprintf("%T:%v", a, a) == fmt.Sprintf("%T:%v", b, b)
+	}
+}
+
+type cedarDiagKind uint8
+
+const (
+	cedarDiagNone cedarDiagKind = iota
+	cedarDiagTypeMismatch
+	cedarDiagContainsType
+	cedarDiagUnsupportedOp
+)
+
+type cedarDiag struct {
+	kind  cedarDiagKind
+	op    string
+	left  any
+	right any
+}
+
+func (d cedarDiag) format() string {
+	switch d.kind {
+	case cedarDiagTypeMismatch:
+		return fmt.Sprintf("type mismatch for %q on (%T, %T)", d.op, d.left, d.right)
+	case cedarDiagContainsType:
+		return fmt.Sprintf("contains requires slice or string, got %T", d.left)
+	case cedarDiagUnsupportedOp:
+		return fmt.Sprintf("unsupported condition operator %q", d.op)
+	default:
+		return ""
+	}
+}
+
+func evalCedarValuesFast(left any, op string, right any) (bool, cedarDiag) {
+	switch op {
+	case "==":
+		return cedarValuesEqual(left, right), cedarDiag{}
 	case "!=":
-		eq, diag := evalCedarValuesOp(left, "==", right)
-		return !eq, diag
+		return !cedarValuesEqual(left, right), cedarDiag{}
 	case "<", "<=", ">", ">=":
 		lf, ok1 := cedarToFloat64(left)
 		rf, ok2 := cedarToFloat64(right)
 		if ok1 && ok2 {
 			switch op {
 			case "<":
-				return lf < rf, ""
+				return lf < rf, cedarDiag{}
 			case "<=":
-				return lf <= rf, ""
+				return lf <= rf, cedarDiag{}
 			case ">":
-				return lf > rf, ""
+				return lf > rf, cedarDiag{}
 			case ">=":
-				return lf >= rf, ""
+				return lf >= rf, cedarDiag{}
 			}
 		}
 		ls, oks1 := left.(string)
@@ -260,36 +340,49 @@ func evalCedarValuesOp(left any, op string, right any) (bool, string) {
 		if oks1 && oks2 {
 			switch op {
 			case "<":
-				return ls < rs, ""
+				return ls < rs, cedarDiag{}
 			case "<=":
-				return ls <= rs, ""
+				return ls <= rs, cedarDiag{}
 			case ">":
-				return ls > rs, ""
+				return ls > rs, cedarDiag{}
 			case ">=":
-				return ls >= rs, ""
+				return ls >= rs, cedarDiag{}
 			}
 		}
-		return false, fmt.Sprintf("type mismatch for %q on (%T, %T)", op, left, right)
+		return false, cedarDiag{kind: cedarDiagTypeMismatch, op: op, left: left, right: right}
 	case "contains":
 		switch coll := left.(type) {
 		case []string:
-			want := fmt.Sprint(right)
-			return slices.Contains(coll, want), ""
+			if ws, ok := right.(string); ok {
+				return slices.Contains(coll, ws), cedarDiag{}
+			}
+			return slices.Contains(coll, fmt.Sprint(right)), cedarDiag{}
 		case []any:
 			for _, item := range coll {
-				if eq, _ := evalCedarValuesOp(item, "==", right); eq {
-					return true, ""
+				if cedarValuesEqual(item, right) {
+					return true, cedarDiag{}
 				}
 			}
-			return false, ""
+			return false, cedarDiag{}
 		case string:
-			return strings.Contains(coll, fmt.Sprint(right)), ""
+			if ws, ok := right.(string); ok {
+				return strings.Contains(coll, ws), cedarDiag{}
+			}
+			return strings.Contains(coll, fmt.Sprint(right)), cedarDiag{}
 		default:
-			return false, fmt.Sprintf("contains requires slice or string, got %T", left)
+			return false, cedarDiag{kind: cedarDiagContainsType, left: left}
 		}
 	default:
-		return false, fmt.Sprintf("unsupported condition operator %q", op)
+		return false, cedarDiag{kind: cedarDiagUnsupportedOp, op: op}
 	}
+}
+
+func evalCedarValuesOp(left any, op string, right any) (bool, string) {
+	ok, d := evalCedarValuesFast(left, op, right)
+	if d.kind == cedarDiagNone {
+		return ok, ""
+	}
+	return ok, d.format()
 }
 
 func evalCedarCondition(idx *cedarHierarchyIndex, cond CedarCondition, req CedarRequest) (bool, string) {
@@ -304,28 +397,222 @@ func evalCedarCondition(idx *cedarHierarchyIndex, cond CedarCondition, req Cedar
 
 	lhs, exists := idx.lookupAttr(cond.Target, cond.Attribute, req)
 	if !exists {
-		return false, fmt.Sprintf("missing attribute %s.%s", cond.Target, cond.Attribute)
+		return false, ""
 	}
 
 	rhs := cond.Value
 	if ref, isRef := cond.Value.(CedarAttrRef); isRef {
 		rv, rExists := idx.lookupAttr(ref.Target, ref.Attribute, req)
 		if !rExists {
-			return false, fmt.Sprintf("missing referenced attribute %s.%s", ref.Target, ref.Attribute)
+			return false, ""
 		}
 		rhs = rv
 	}
 	return evalCedarValuesOp(lhs, op, rhs)
 }
 
-func matchesCedarScope(idx *cedarHierarchyIndex, p CedarPolicy, req CedarRequest) bool {
+type cedarEntityGraph struct {
+	entities []CedarEntity
+	byUID    map[CedarEntityUID]int
+	pIdx     int // cached index of req.Principal (-1 = absent, -2 = uncomputed)
+	rIdx     int // cached index of req.Resource (-1 = absent, -2 = uncomputed)
+}
+
+func newCedarEntityGraph(entities []CedarEntity) cedarEntityGraph {
+	g := cedarEntityGraph{
+		entities: entities,
+		pIdx:     -2,
+		rIdx:     -2,
+	}
+	if len(entities) > 64 {
+		m := make(map[CedarEntityUID]int, len(entities))
+		for i := range entities {
+			m[entities[i].UID] = i
+		}
+		g.byUID = m
+	}
+	return g
+}
+
+func (g *cedarEntityGraph) findIndex(uid CedarEntityUID) int {
+	if g.byUID != nil {
+		if idx, ok := g.byUID[uid]; ok {
+			return idx
+		}
+		return -1
+	}
+	for i := len(g.entities) - 1; i >= 0; i-- {
+		if g.entities[i].UID == uid {
+			return i
+		}
+	}
+	return -1
+}
+
+func (g *cedarEntityGraph) isIn(member, ancestor CedarEntityUID) bool {
+	if member == ancestor {
+		return true
+	}
+	startIdx := g.findIndex(member)
+	if startIdx < 0 {
+		return false
+	}
+	parents := g.entities[startIdx].Parents
+	if len(parents) == 0 {
+		return false
+	}
+
+	var visitedBuf [16]CedarEntityUID
+	var queueBuf [16]CedarEntityUID
+	visited := visitedBuf[:0]
+	queue := queueBuf[:0]
+	var visitedMap map[CedarEntityUID]bool
+
+	markVisited := func(u CedarEntityUID) bool {
+		if visitedMap != nil {
+			if visitedMap[u] {
+				return false
+			}
+			visitedMap[u] = true
+			return true
+		}
+		for i := 0; i < len(visited); i++ {
+			if visited[i] == u {
+				return false
+			}
+		}
+		if len(visited) < cap(visited) {
+			visited = append(visited, u)
+			return true
+		}
+		visitedMap = make(map[CedarEntityUID]bool, 32)
+		for _, ex := range visited {
+			visitedMap[ex] = true
+		}
+		visitedMap[u] = true
+		return true
+	}
+
+	markVisited(member)
+	for _, p := range parents {
+		if p == ancestor {
+			return true
+		}
+		if markVisited(p) {
+			queue = append(queue, p)
+		}
+	}
+
+	qHead := 0
+	for qHead < len(queue) {
+		cur := queue[qHead]
+		qHead++
+		cIdx := g.findIndex(cur)
+		if cIdx < 0 {
+			continue
+		}
+		for _, p := range g.entities[cIdx].Parents {
+			if p == ancestor {
+				return true
+			}
+			if markVisited(p) {
+				queue = append(queue, p)
+			}
+		}
+	}
+	return false
+}
+
+func cedarTargetKind(target string) byte {
+	switch target {
+	case "principal", "Principal", "PRINCIPAL":
+		return 'p'
+	case "resource", "Resource", "RESOURCE":
+		return 'r'
+	case "context", "Context", "CONTEXT", "":
+		return 'c'
+	default:
+		switch strings.ToLower(strings.TrimSpace(target)) {
+		case "principal":
+			return 'p'
+		case "resource":
+			return 'r'
+		case "context", "":
+			return 'c'
+		default:
+			return 0
+		}
+	}
+}
+
+func (g *cedarEntityGraph) lookupAttr(target string, attr string, req *CedarRequest) (any, bool) {
+	switch cedarTargetKind(target) {
+	case 'p':
+		if g.pIdx == -2 {
+			g.pIdx = g.findIndex(req.Principal)
+		}
+		if g.pIdx >= 0 && g.entities[g.pIdx].Attributes != nil {
+			v, exists := g.entities[g.pIdx].Attributes[attr]
+			return v, exists
+		}
+		return nil, false
+	case 'r':
+		if g.rIdx == -2 {
+			g.rIdx = g.findIndex(req.Resource)
+		}
+		if g.rIdx >= 0 && g.entities[g.rIdx].Attributes != nil {
+			v, exists := g.entities[g.rIdx].Attributes[attr]
+			return v, exists
+		}
+		return nil, false
+	case 'c':
+		if req.Context == nil {
+			return nil, false
+		}
+		v, exists := req.Context[attr]
+		return v, exists
+	default:
+		return nil, false
+	}
+}
+
+func evalCedarConditionGraph(g *cedarEntityGraph, cond *CedarCondition, req *CedarRequest) (bool, cedarDiag) {
+	op := cond.Op
+	if len(op) > 0 && (op[0] == ' ' || op[len(op)-1] == ' ') {
+		op = strings.TrimSpace(op)
+	}
+	if op == "has" {
+		_, exists := g.lookupAttr(cond.Target, cond.Attribute, req)
+		if wantBool, ok := cond.Value.(bool); ok {
+			return exists == wantBool, cedarDiag{}
+		}
+		return exists, cedarDiag{}
+	}
+
+	lhs, exists := g.lookupAttr(cond.Target, cond.Attribute, req)
+	if !exists {
+		return false, cedarDiag{}
+	}
+
+	rhs := cond.Value
+	if ref, isRef := cond.Value.(CedarAttrRef); isRef {
+		rv, rExists := g.lookupAttr(ref.Target, ref.Attribute, req)
+		if !rExists {
+			return false, cedarDiag{}
+		}
+		rhs = rv
+	}
+	return evalCedarValuesFast(lhs, op, rhs)
+}
+
+func matchesCedarScopeGraph(g *cedarEntityGraph, p *CedarPolicy, req *CedarRequest) bool {
 	if p.PrincipalIs != "" && req.Principal.Type != p.PrincipalIs {
 		return false
 	}
 	if p.PrincipalEq != nil && req.Principal != *p.PrincipalEq {
 		return false
 	}
-	if p.PrincipalIn != nil && !idx.isIn(req.Principal, *p.PrincipalIn) {
+	if p.PrincipalIn != nil && !g.isIn(req.Principal, *p.PrincipalIn) {
 		return false
 	}
 
@@ -335,7 +622,7 @@ func matchesCedarScope(idx *cedarHierarchyIndex, p CedarPolicy, req CedarRequest
 	if len(p.ActionIn) > 0 {
 		matchedAction := false
 		for _, cand := range p.ActionIn {
-			if idx.isIn(req.Action, cand) {
+			if g.isIn(req.Action, cand) {
 				matchedAction = true
 				break
 			}
@@ -351,10 +638,17 @@ func matchesCedarScope(idx *cedarHierarchyIndex, p CedarPolicy, req CedarRequest
 	if p.ResourceEq != nil && req.Resource != *p.ResourceEq {
 		return false
 	}
-	if p.ResourceIn != nil && !idx.isIn(req.Resource, *p.ResourceIn) {
+	if p.ResourceIn != nil && !g.isIn(req.Resource, *p.ResourceIn) {
 		return false
 	}
 	return true
+}
+
+func resolveCedarPolicyID(id string, idx int) string {
+	if id != "" {
+		return id
+	}
+	return "policy_" + strconv.Itoa(idx)
 }
 
 // EvaluateCedar evaluates a CedarRequest against a CedarPolicySet and entity hierarchy DAG.
@@ -363,25 +657,22 @@ func matchesCedarScope(idx *cedarHierarchyIndex, p CedarPolicy, req CedarRequest
 //   - Default-deny when zero `permit` policies match
 //   - Explicit `forbid`-overrides-`permit` whenever any `forbid` policy matches
 func EvaluateCedar(ps CedarPolicySet, entities []CedarEntity, req CedarRequest) CedarDecision {
-	idx := buildCedarHierarchyIndex(entities)
+	g := newCedarEntityGraph(entities)
 	var permits []string
 	var forbids []string
 	var diags []string
 
-	for i, pol := range ps.Policies {
-		polID := pol.ID
-		if polID == "" {
-			polID = fmt.Sprintf("policy_%d", i)
-		}
-		if !matchesCedarScope(idx, pol, req) {
+	for i := range ps.Policies {
+		pol := &ps.Policies[i]
+		if !matchesCedarScopeGraph(&g, pol, &req) {
 			continue
 		}
 
 		whenOK := true
-		for _, w := range pol.When {
-			ok, diag := evalCedarCondition(idx, w, req)
-			if diag != "" {
-				diags = append(diags, fmt.Sprintf("%s: %s", polID, diag))
+		for wi := range pol.When {
+			ok, d := evalCedarConditionGraph(&g, &pol.When[wi], &req)
+			if d.kind != cedarDiagNone {
+				diags = append(diags, resolveCedarPolicyID(pol.ID, i)+": "+d.format())
 			}
 			if !ok {
 				whenOK = false
@@ -393,10 +684,10 @@ func EvaluateCedar(ps CedarPolicySet, entities []CedarEntity, req CedarRequest) 
 		}
 
 		unlessTriggered := false
-		for _, u := range pol.Unless {
-			ok, diag := evalCedarCondition(idx, u, req)
-			if diag != "" {
-				diags = append(diags, fmt.Sprintf("%s: %s", polID, diag))
+		for ui := range pol.Unless {
+			ok, d := evalCedarConditionGraph(&g, &pol.Unless[ui], &req)
+			if d.kind != cedarDiagNone {
+				diags = append(diags, resolveCedarPolicyID(pol.ID, i)+": "+d.format())
 			}
 			if ok {
 				unlessTriggered = true
@@ -408,9 +699,9 @@ func EvaluateCedar(ps CedarPolicySet, entities []CedarEntity, req CedarRequest) 
 		}
 
 		if pol.Effect == CedarForbid {
-			forbids = append(forbids, polID)
+			forbids = append(forbids, resolveCedarPolicyID(pol.ID, i))
 		} else if pol.Effect == CedarPermit {
-			permits = append(permits, polID)
+			permits = append(permits, resolveCedarPolicyID(pol.ID, i))
 		}
 	}
 

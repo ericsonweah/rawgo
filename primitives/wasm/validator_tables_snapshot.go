@@ -210,141 +210,213 @@ func ValidateModule(mod *Module) error {
 		}
 	}
 
+	var st validatorState
 	for ci, body := range mod.Codes {
 		sig := mod.Types[mod.FuncTypeIdxs[ci]]
-		if err := validateFunctionBody(mod, ci, sig, body); err != nil {
+		if err := st.validateFunctionBody(mod, ci, sig, body); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+var (
+	singleValI32 = [...]ValType{ValI32}
+	singleValI64 = [...]ValType{ValI64}
+	singleValF32 = [...]ValType{ValF32}
+	singleValF64 = [...]ValType{ValF64}
+)
+
 func decodeBlockEndTypes(bt byte) ([]ValType, error) {
-	if bt == BlockEmptyType {
+	switch bt {
+	case BlockEmptyType:
 		return nil, nil
-	}
-	vt := ValType(bt)
-	if !isValidValType(vt) {
+	case byte(ValI32):
+		return singleValI32[:], nil
+	case byte(ValI64):
+		return singleValI64[:], nil
+	case byte(ValF32):
+		return singleValF32[:], nil
+	case byte(ValF64):
+		return singleValF64[:], nil
+	default:
 		return nil, fmt.Errorf("%w: invalid block result type 0x%02x", ErrValidation, bt)
 	}
-	return []ValType{vt}, nil
 }
 
-func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) error {
+type validatorState struct {
+	localBuf  [64]ValType
+	valBuf    [128]ValType
+	ctrlBuf   [32]valCtrlFrame
+	locals    []ValType
+	valStack  []ValType
+	ctrlStack []valCtrlFrame
+	defIdx    int
+}
+
+func (s *validatorState) reset(defIdx int) {
+	s.defIdx = defIdx
+	if s.locals == nil {
+		s.locals = s.localBuf[:0]
+	} else {
+		s.locals = s.locals[:0]
+	}
+	if s.valStack == nil {
+		s.valStack = s.valBuf[:0]
+	} else {
+		s.valStack = s.valStack[:0]
+	}
+	if s.ctrlStack == nil {
+		s.ctrlStack = s.ctrlBuf[:0]
+	} else {
+		s.ctrlStack = s.ctrlStack[:0]
+	}
+}
+
+func (s *validatorState) push1(t ValType) {
+	s.valStack = append(s.valStack, t)
+}
+
+func (s *validatorState) pushVals(ts []ValType) {
+	s.valStack = append(s.valStack, ts...)
+}
+
+func (s *validatorState) popVal() (ValType, error) {
+	if len(s.ctrlStack) == 0 {
+		return 0, fmt.Errorf("%w: func %d empty control stack", ErrValidation, s.defIdx)
+	}
+	top := s.ctrlStack[len(s.ctrlStack)-1]
+	if len(s.valStack) == top.height {
+		if top.unreachable {
+			return valUnknown, nil
+		}
+		return 0, fmt.Errorf("%w: func %d operand stack underflow", ErrValidation, s.defIdx)
+	}
+	v := s.valStack[len(s.valStack)-1]
+	s.valStack = s.valStack[:len(s.valStack)-1]
+	return v, nil
+}
+
+func (s *validatorState) popExpect(expect ValType) (ValType, error) {
+	actual, err := s.popVal()
+	if err != nil {
+		return 0, err
+	}
+	if actual == valUnknown {
+		return expect, nil
+	}
+	if expect == valUnknown {
+		return actual, nil
+	}
+	if actual != expect {
+		return 0, fmt.Errorf("%w: func %d type mismatch: expected 0x%02x, got 0x%02x", ErrValidation, s.defIdx, byte(expect), byte(actual))
+	}
+	return actual, nil
+}
+
+func (s *validatorState) pop1(expect ValType) error {
+	_, err := s.popExpect(expect)
+	return err
+}
+
+func (s *validatorState) pop2(e1, e2 ValType) error {
+	if _, err := s.popExpect(e2); err != nil {
+		return err
+	}
+	_, err := s.popExpect(e1)
+	return err
+}
+
+func (s *validatorState) pop3(e1, e2, e3 ValType) error {
+	if _, err := s.popExpect(e3); err != nil {
+		return err
+	}
+	if _, err := s.popExpect(e2); err != nil {
+		return err
+	}
+	_, err := s.popExpect(e1)
+	return err
+}
+
+func (s *validatorState) popVals(expects []ValType) error {
+	for i := len(expects) - 1; i >= 0; i-- {
+		if _, err := s.popExpect(expects[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *validatorState) pushCtrl(opcode byte, in, out []ValType) {
+	s.ctrlStack = append(s.ctrlStack, valCtrlFrame{
+		opcode:     opcode,
+		startTypes: in,
+		endTypes:   out,
+		height:     len(s.valStack),
+	})
+	s.pushVals(in)
+}
+
+func (s *validatorState) popCtrl() (valCtrlFrame, error) {
+	if len(s.ctrlStack) == 0 {
+		return valCtrlFrame{}, fmt.Errorf("%w: func %d unexpected end with empty control stack", ErrValidation, s.defIdx)
+	}
+	frame := s.ctrlStack[len(s.ctrlStack)-1]
+	if err := s.popVals(frame.endTypes); err != nil {
+		return valCtrlFrame{}, err
+	}
+	if len(s.valStack) != frame.height {
+		return valCtrlFrame{}, fmt.Errorf("%w: func %d stack height mismatch at block end: have %d, want %d", ErrValidation, s.defIdx, len(s.valStack), frame.height)
+	}
+	s.ctrlStack = s.ctrlStack[:len(s.ctrlStack)-1]
+	return frame, nil
+}
+
+func (s *validatorState) markUnreachable() {
+	top := &s.ctrlStack[len(s.ctrlStack)-1]
+	s.valStack = s.valStack[:top.height]
+	top.unreachable = true
+}
+
+func checkMemArg(hasMemory bool, defIdx int, code []byte, pc int, maxAlignLog2 uint32) (int, error) {
+	if !hasMemory {
+		return 0, fmt.Errorf("%w: func %d memory instruction without declared memory", ErrValidation, defIdx)
+	}
+	align, n1, err := decodeULEB128Slice(code[pc:])
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	if align > maxAlignLog2 {
+		return 0, fmt.Errorf("%w: func %d alignment 2^%d exceeds natural access width 2^%d", ErrValidation, defIdx, align, maxAlignLog2)
+	}
+	_, n2, err := decodeULEB128Slice(code[pc+n1:])
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	return pc + n1 + n2, nil
+}
+
+func (s *validatorState) validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) error {
 	for li, lt := range body.Locals {
 		if !isValidValType(lt) {
 			return fmt.Errorf("%w: func %d local %d invalid type 0x%02x", ErrValidation, defIdx, li, byte(lt))
 		}
 	}
-	localTypes := make([]ValType, 0, len(sig.Params)+len(body.Locals))
-	localTypes = append(localTypes, sig.Params...)
-	localTypes = append(localTypes, body.Locals...)
-
-	var valStack []ValType
-	var ctrlStack []valCtrlFrame
-
-	pushVal := func(t ValType) {
-		valStack = append(valStack, t)
-	}
-	pushVals := func(ts []ValType) {
-		valStack = append(valStack, ts...)
-	}
-	popVal := func() (ValType, error) {
-		if len(ctrlStack) == 0 {
-			return 0, fmt.Errorf("%w: func %d empty control stack", ErrValidation, defIdx)
-		}
-		top := ctrlStack[len(ctrlStack)-1]
-		if len(valStack) == top.height {
-			if top.unreachable {
-				return valUnknown, nil
-			}
-			return 0, fmt.Errorf("%w: func %d operand stack underflow", ErrValidation, defIdx)
-		}
-		v := valStack[len(valStack)-1]
-		valStack = valStack[:len(valStack)-1]
-		return v, nil
-	}
-	popExpect := func(expect ValType) (ValType, error) {
-		actual, err := popVal()
-		if err != nil {
-			return 0, err
-		}
-		if actual == valUnknown {
-			return expect, nil
-		}
-		if expect == valUnknown {
-			return actual, nil
-		}
-		if actual != expect {
-			return 0, fmt.Errorf("%w: func %d type mismatch: expected 0x%02x, got 0x%02x", ErrValidation, defIdx, byte(expect), byte(actual))
-		}
-		return actual, nil
-	}
-	popVals := func(expects []ValType) error {
-		for i := len(expects) - 1; i >= 0; i-- {
-			if _, err := popExpect(expects[i]); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	pushCtrl := func(opcode byte, in, out []ValType) {
-		ctrlStack = append(ctrlStack, valCtrlFrame{
-			opcode:     opcode,
-			startTypes: in,
-			endTypes:   out,
-			height:     len(valStack),
-		})
-		pushVals(in)
-	}
-	popCtrl := func() (valCtrlFrame, error) {
-		if len(ctrlStack) == 0 {
-			return valCtrlFrame{}, fmt.Errorf("%w: func %d unexpected end with empty control stack", ErrValidation, defIdx)
-		}
-		frame := ctrlStack[len(ctrlStack)-1]
-		if err := popVals(frame.endTypes); err != nil {
-			return valCtrlFrame{}, err
-		}
-		if len(valStack) != frame.height {
-			return valCtrlFrame{}, fmt.Errorf("%w: func %d stack height mismatch at block end: have %d, want %d", ErrValidation, defIdx, len(valStack), frame.height)
-		}
-		ctrlStack = ctrlStack[:len(ctrlStack)-1]
-		return frame, nil
-	}
-	markUnreachable := func() {
-		top := &ctrlStack[len(ctrlStack)-1]
-		valStack = valStack[:top.height]
-		top.unreachable = true
-	}
+	s.reset(defIdx)
+	s.locals = append(s.locals, sig.Params...)
+	s.locals = append(s.locals, body.Locals...)
+	localTypes := s.locals
 
 	code := body.Code
 	if len(code) == 0 {
 		return fmt.Errorf("%w: func %d empty code body", ErrValidation, defIdx)
 	}
 
-	pushCtrl(opFuncFrame, nil, sig.Results)
-
-	checkMemArg := func(pc int, maxAlignLog2 uint32) (int, error) {
-		if !mod.HasMemory {
-			return 0, fmt.Errorf("%w: func %d memory instruction without declared memory", ErrValidation, defIdx)
-		}
-		align, n1, err := decodeULEB128Slice(code[pc:])
-		if err != nil {
-			return 0, fmt.Errorf("%w: %v", ErrValidation, err)
-		}
-		if align > maxAlignLog2 {
-			return 0, fmt.Errorf("%w: func %d alignment 2^%d exceeds natural access width 2^%d", ErrValidation, defIdx, align, maxAlignLog2)
-		}
-		_, n2, err := decodeULEB128Slice(code[pc+n1:])
-		if err != nil {
-			return 0, fmt.Errorf("%w: %v", ErrValidation, err)
-		}
-		return pc + n1 + n2, nil
-	}
+	s.pushCtrl(opFuncFrame, nil, sig.Results)
 
 	pc := 0
 	for pc < len(code) {
-		if len(ctrlStack) == 0 {
+		if len(s.ctrlStack) == 0 {
 			return fmt.Errorf("%w: func %d trailing instructions after function end", ErrValidation, defIdx)
 		}
 		op := code[pc]
@@ -352,7 +424,7 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 
 		switch op {
 		case OpUnreachable:
-			markUnreachable()
+			s.markUnreachable()
 
 		case OpNop:
 			// valid no-op
@@ -366,7 +438,7 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 				return err
 			}
 			pc++
-			pushCtrl(op, nil, endTypes)
+			s.pushCtrl(op, nil, endTypes)
 
 		case OpIf:
 			if pc >= len(code) {
@@ -377,31 +449,31 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 				return err
 			}
 			pc++
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
-			pushCtrl(OpIf, nil, endTypes)
+			s.pushCtrl(OpIf, nil, endTypes)
 
 		case OpElse:
-			frame, err := popCtrl()
+			frame, err := s.popCtrl()
 			if err != nil {
 				return err
 			}
 			if frame.opcode != OpIf {
 				return fmt.Errorf("%w: func %d else without matching if", ErrValidation, defIdx)
 			}
-			pushCtrl(OpElse, frame.startTypes, frame.endTypes)
+			s.pushCtrl(OpElse, frame.startTypes, frame.endTypes)
 
 		case OpEnd:
-			frame, err := popCtrl()
+			frame, err := s.popCtrl()
 			if err != nil {
 				return err
 			}
 			if frame.opcode == OpIf && len(frame.endTypes) != len(frame.startTypes) {
 				return fmt.Errorf("%w: func %d one-armed if without else cannot produce result values", ErrValidation, defIdx)
 			}
-			if len(ctrlStack) > 0 {
-				pushVals(frame.endTypes)
+			if len(s.ctrlStack) > 0 {
+				s.pushVals(frame.endTypes)
 			}
 
 		case OpBr:
@@ -410,14 +482,14 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 				return fmt.Errorf("%w: %v", ErrValidation, err)
 			}
 			pc += n
-			if int(depth) >= len(ctrlStack) {
+			if int(depth) >= len(s.ctrlStack) {
 				return fmt.Errorf("%w: func %d br depth %d out of range", ErrValidation, defIdx, depth)
 			}
-			lt := ctrlStack[len(ctrlStack)-1-int(depth)].labelTypes()
-			if err := popVals(lt); err != nil {
+			lt := s.ctrlStack[len(s.ctrlStack)-1-int(depth)].labelTypes()
+			if err := s.popVals(lt); err != nil {
 				return err
 			}
-			markUnreachable()
+			s.markUnreachable()
 
 		case OpBrIf:
 			depth, n, err := decodeULEB128Slice(code[pc:])
@@ -425,17 +497,17 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 				return fmt.Errorf("%w: %v", ErrValidation, err)
 			}
 			pc += n
-			if int(depth) >= len(ctrlStack) {
+			if int(depth) >= len(s.ctrlStack) {
 				return fmt.Errorf("%w: func %d br_if depth %d out of range", ErrValidation, defIdx, depth)
 			}
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
-			lt := ctrlStack[len(ctrlStack)-1-int(depth)].labelTypes()
-			if err := popVals(lt); err != nil {
+			lt := s.ctrlStack[len(s.ctrlStack)-1-int(depth)].labelTypes()
+			if err := s.popVals(lt); err != nil {
 				return err
 			}
-			pushVals(lt)
+			s.pushVals(lt)
 
 		case OpBrTable:
 			vecLen, n0, err := decodeULEB128Slice(code[pc:])
@@ -443,21 +515,30 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 				return fmt.Errorf("%w: %v", ErrValidation, err)
 			}
 			pc += n0
-			depths := make([]uint32, vecLen+1)
-			for i := uint32(0); i <= vecLen; i++ {
+			if uint64(vecLen) > uint64(len(code)-pc) {
+				return fmt.Errorf("%w: func %d truncated br_table targets", ErrValidation, defIdx)
+			}
+			var depthBuf [32]uint32
+			var depths []uint32
+			if uint64(vecLen)+1 <= uint64(len(depthBuf)) {
+				depths = depthBuf[:vecLen+1]
+			} else {
+				depths = make([]uint32, uint64(vecLen)+1)
+			}
+			for i := uint64(0); i <= uint64(vecLen); i++ {
 				d, nl, err := decodeULEB128Slice(code[pc:])
 				if err != nil {
 					return fmt.Errorf("%w: %v", ErrValidation, err)
 				}
 				pc += nl
-				if int(d) >= len(ctrlStack) {
+				if int(d) >= len(s.ctrlStack) {
 					return fmt.Errorf("%w: func %d br_table depth %d out of range", ErrValidation, defIdx, d)
 				}
 				depths[i] = d
 			}
-			defaultTypes := ctrlStack[len(ctrlStack)-1-int(depths[vecLen])].labelTypes()
-			for i := uint32(0); i < vecLen; i++ {
-				lt := ctrlStack[len(ctrlStack)-1-int(depths[i])].labelTypes()
+			defaultTypes := s.ctrlStack[len(s.ctrlStack)-1-int(depths[vecLen])].labelTypes()
+			for i := uint64(0); i < uint64(vecLen); i++ {
+				lt := s.ctrlStack[len(s.ctrlStack)-1-int(depths[i])].labelTypes()
 				if len(lt) != len(defaultTypes) {
 					return fmt.Errorf("%w: func %d br_table label arity mismatch", ErrValidation, defIdx)
 				}
@@ -467,19 +548,19 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 					}
 				}
 			}
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
-			if err := popVals(defaultTypes); err != nil {
+			if err := s.popVals(defaultTypes); err != nil {
 				return err
 			}
-			markUnreachable()
+			s.markUnreachable()
 
 		case OpReturn:
-			if err := popVals(ctrlStack[0].endTypes); err != nil {
+			if err := s.popVals(s.ctrlStack[0].endTypes); err != nil {
 				return err
 			}
-			markUnreachable()
+			s.markUnreachable()
 
 		case OpCall:
 			calleeIdx, n, err := decodeULEB128Slice(code[pc:])
@@ -491,10 +572,10 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 			if !ok {
 				return fmt.Errorf("%w: func %d call target %d out of bounds", ErrValidation, defIdx, calleeIdx)
 			}
-			if err := popVals(calleeSig.Params); err != nil {
+			if err := s.popVals(calleeSig.Params); err != nil {
 				return err
 			}
-			pushVals(calleeSig.Results)
+			s.pushVals(calleeSig.Results)
 
 		case OpCallIndirect:
 			typeIdx, n, err := decodeULEB128Slice(code[pc:])
@@ -513,30 +594,29 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 			if int(typeIdx) >= len(mod.Types) {
 				return fmt.Errorf("%w: func %d call_indirect type index %d out of bounds", ErrValidation, defIdx, typeIdx)
 			}
-			// Table element index (i32) is on top of stack above callee arguments
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
 			calleeSig := mod.Types[typeIdx]
-			if err := popVals(calleeSig.Params); err != nil {
+			if err := s.popVals(calleeSig.Params); err != nil {
 				return err
 			}
-			pushVals(calleeSig.Results)
+			s.pushVals(calleeSig.Results)
 
 		case OpDrop:
-			if _, err := popVal(); err != nil {
+			if _, err := s.popVal(); err != nil {
 				return err
 			}
 
 		case OpSelect:
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
-			t2, err := popVal()
+			t2, err := s.popVal()
 			if err != nil {
 				return err
 			}
-			t1, err := popVal()
+			t1, err := s.popVal()
 			if err != nil {
 				return err
 			}
@@ -544,9 +624,9 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 				return fmt.Errorf("%w: func %d select operand types 0x%02x and 0x%02x do not match", ErrValidation, defIdx, byte(t1), byte(t2))
 			}
 			if t1 == valUnknown {
-				pushVal(t2)
+				s.push1(t2)
 			} else {
-				pushVal(t1)
+				s.push1(t1)
 			}
 
 		case OpLocalGet:
@@ -558,7 +638,7 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 			if int(idx) >= len(localTypes) {
 				return fmt.Errorf("%w: func %d local.get index %d out of bounds", ErrValidation, defIdx, idx)
 			}
-			pushVal(localTypes[idx])
+			s.push1(localTypes[idx])
 
 		case OpLocalSet:
 			idx, n, err := decodeULEB128Slice(code[pc:])
@@ -569,7 +649,7 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 			if int(idx) >= len(localTypes) {
 				return fmt.Errorf("%w: func %d local.set index %d out of bounds", ErrValidation, defIdx, idx)
 			}
-			if _, err := popExpect(localTypes[idx]); err != nil {
+			if err := s.pop1(localTypes[idx]); err != nil {
 				return err
 			}
 
@@ -583,10 +663,10 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 				return fmt.Errorf("%w: func %d local.tee index %d out of bounds", ErrValidation, defIdx, idx)
 			}
 			vt := localTypes[idx]
-			if _, err := popExpect(vt); err != nil {
+			if err := s.pop1(vt); err != nil {
 				return err
 			}
-			pushVal(vt)
+			s.push1(vt)
 
 		case OpGlobalGet:
 			idx, n, err := decodeULEB128Slice(code[pc:])
@@ -597,7 +677,7 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 			if int(idx) >= len(mod.Globals) {
 				return fmt.Errorf("%w: func %d global.get index %d out of bounds", ErrValidation, defIdx, idx)
 			}
-			pushVal(mod.Globals[idx].Type)
+			s.push1(mod.Globals[idx].Type)
 
 		case OpGlobalSet:
 			idx, n, err := decodeULEB128Slice(code[pc:])
@@ -611,70 +691,70 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 			if !mod.Globals[idx].Mutable {
 				return fmt.Errorf("%w: func %d global.set on immutable global %d", ErrValidation, defIdx, idx)
 			}
-			if _, err := popExpect(mod.Globals[idx].Type); err != nil {
+			if err := s.pop1(mod.Globals[idx].Type); err != nil {
 				return err
 			}
 
 		case OpI32Load:
-			nextPC, err := checkMemArg(pc, 2) // 4 bytes => align <= 2
+			nextPC, err := checkMemArg(mod.HasMemory, defIdx, code, pc, 2)
 			if err != nil {
 				return err
 			}
 			pc = nextPC
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpI64Load:
-			nextPC, err := checkMemArg(pc, 3) // 8 bytes => align <= 3
+			nextPC, err := checkMemArg(mod.HasMemory, defIdx, code, pc, 3)
 			if err != nil {
 				return err
 			}
 			pc = nextPC
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
-			pushVal(ValI64)
+			s.push1(ValI64)
 
 		case OpI32Load8S, OpI32Load8U:
-			nextPC, err := checkMemArg(pc, 0) // 1 byte => align == 0
+			nextPC, err := checkMemArg(mod.HasMemory, defIdx, code, pc, 0)
 			if err != nil {
 				return err
 			}
 			pc = nextPC
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpI32Store:
-			nextPC, err := checkMemArg(pc, 2) // 4 bytes => align <= 2
+			nextPC, err := checkMemArg(mod.HasMemory, defIdx, code, pc, 2)
 			if err != nil {
 				return err
 			}
 			pc = nextPC
-			if err := popVals([]ValType{ValI32, ValI32}); err != nil {
+			if err := s.pop2(ValI32, ValI32); err != nil {
 				return err
 			}
 
 		case OpI64Store:
-			nextPC, err := checkMemArg(pc, 3) // 8 bytes => align <= 3
+			nextPC, err := checkMemArg(mod.HasMemory, defIdx, code, pc, 3)
 			if err != nil {
 				return err
 			}
 			pc = nextPC
-			if err := popVals([]ValType{ValI32, ValI64}); err != nil {
+			if err := s.pop2(ValI32, ValI64); err != nil {
 				return err
 			}
 
 		case OpI32Store8:
-			nextPC, err := checkMemArg(pc, 0) // 1 byte => align == 0
+			nextPC, err := checkMemArg(mod.HasMemory, defIdx, code, pc, 0)
 			if err != nil {
 				return err
 			}
 			pc = nextPC
-			if err := popVals([]ValType{ValI32, ValI32}); err != nil {
+			if err := s.pop2(ValI32, ValI32); err != nil {
 				return err
 			}
 
@@ -683,17 +763,17 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 				return fmt.Errorf("%w: func %d invalid memory.size", ErrValidation, defIdx)
 			}
 			pc++
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpMemoryGrow:
 			if !mod.HasMemory || pc >= len(code) || code[pc] != 0x00 {
 				return fmt.Errorf("%w: func %d invalid memory.grow", ErrValidation, defIdx)
 			}
 			pc++
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpI32Const:
 			_, n, err := decodeSLEB128Slice(code[pc:], 32)
@@ -701,7 +781,7 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 				return fmt.Errorf("%w: %v", ErrValidation, err)
 			}
 			pc += n
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpI64Const:
 			_, n, err := decodeSLEB128Slice(code[pc:], 64)
@@ -709,99 +789,99 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 				return fmt.Errorf("%w: %v", ErrValidation, err)
 			}
 			pc += n
-			pushVal(ValI64)
+			s.push1(ValI64)
 
 		case OpF32Const:
 			if pc+4 > len(code) {
 				return fmt.Errorf("%w: func %d truncated f32.const", ErrValidation, defIdx)
 			}
 			pc += 4
-			pushVal(ValF32)
+			s.push1(ValF32)
 
 		case OpF64Const:
 			if pc+8 > len(code) {
 				return fmt.Errorf("%w: func %d truncated f64.const", ErrValidation, defIdx)
 			}
 			pc += 8
-			pushVal(ValF64)
+			s.push1(ValF64)
 
 		case OpI32Eqz:
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpI32Eq, OpI32Ne, OpI32LtS, OpI32LtU, OpI32GtS, OpI32GtU, OpI32LeS, OpI32LeU, OpI32GeS, OpI32GeU:
-			if err := popVals([]ValType{ValI32, ValI32}); err != nil {
+			if err := s.pop2(ValI32, ValI32); err != nil {
 				return err
 			}
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpI64Eqz:
-			if _, err := popExpect(ValI64); err != nil {
+			if err := s.pop1(ValI64); err != nil {
 				return err
 			}
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpI64Eq, OpI64Ne, OpI64LtS, OpI64GtS, OpI64LeS, OpI64GeS:
-			if err := popVals([]ValType{ValI64, ValI64}); err != nil {
+			if err := s.pop2(ValI64, ValI64); err != nil {
 				return err
 			}
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpF64Eq, OpF64Ne, OpF64Lt, OpF64Gt, OpF64Le, OpF64Ge:
-			if err := popVals([]ValType{ValF64, ValF64}); err != nil {
+			if err := s.pop2(ValF64, ValF64); err != nil {
 				return err
 			}
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpI32Add, OpI32Sub, OpI32Mul, OpI32DivS, OpI32DivU, OpI32RemS, OpI32RemU, OpI32And, OpI32Or, OpI32Xor, OpI32Shl, OpI32ShrS, OpI32ShrU:
-			if err := popVals([]ValType{ValI32, ValI32}); err != nil {
+			if err := s.pop2(ValI32, ValI32); err != nil {
 				return err
 			}
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpI64Add, OpI64Sub, OpI64Mul, OpI64DivS, OpI64And, OpI64Or, OpI64Xor:
-			if err := popVals([]ValType{ValI64, ValI64}); err != nil {
+			if err := s.pop2(ValI64, ValI64); err != nil {
 				return err
 			}
-			pushVal(ValI64)
+			s.push1(ValI64)
 
 		case OpF64Add, OpF64Sub, OpF64Mul, OpF64Div:
-			if err := popVals([]ValType{ValF64, ValF64}); err != nil {
+			if err := s.pop2(ValF64, ValF64); err != nil {
 				return err
 			}
-			pushVal(ValF64)
+			s.push1(ValF64)
 
 		case OpI32WrapI64:
-			if _, err := popExpect(ValI64); err != nil {
+			if err := s.pop1(ValI64); err != nil {
 				return err
 			}
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpI32TruncF64S:
-			if _, err := popExpect(ValF64); err != nil {
+			if err := s.pop1(ValF64); err != nil {
 				return err
 			}
-			pushVal(ValI32)
+			s.push1(ValI32)
 
 		case OpI64ExtendI32S, OpI64ExtendI32U:
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
-			pushVal(ValI64)
+			s.push1(ValI64)
 
 		case OpF64ConvertI32S:
-			if _, err := popExpect(ValI32); err != nil {
+			if err := s.pop1(ValI32); err != nil {
 				return err
 			}
-			pushVal(ValF64)
+			s.push1(ValF64)
 
 		case OpF64ConvertI64S:
-			if _, err := popExpect(ValI64); err != nil {
+			if err := s.pop1(ValI64); err != nil {
 				return err
 			}
-			pushVal(ValF64)
+			s.push1(ValF64)
 
 		case OpPrefixFC:
 			subOp, nSub, err := decodeULEB128Slice(code[pc:])
@@ -815,7 +895,7 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 					return fmt.Errorf("%w: func %d invalid memory.copy", ErrValidation, defIdx)
 				}
 				pc += 2
-				if err := popVals([]ValType{ValI32, ValI32, ValI32}); err != nil {
+				if err := s.pop3(ValI32, ValI32, ValI32); err != nil {
 					return err
 				}
 			case BulkOpMemoryFill:
@@ -823,7 +903,7 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 					return fmt.Errorf("%w: func %d invalid memory.fill", ErrValidation, defIdx)
 				}
 				pc += 1
-				if err := popVals([]ValType{ValI32, ValI32, ValI32}); err != nil {
+				if err := s.pop3(ValI32, ValI32, ValI32); err != nil {
 					return err
 				}
 			default:
@@ -835,7 +915,7 @@ func validateFunctionBody(mod *Module, defIdx int, sig FuncType, body CodeBody) 
 		}
 	}
 
-	if len(ctrlStack) != 0 {
+	if len(s.ctrlStack) != 0 {
 		return fmt.Errorf("%w: func %d unclosed control frame(s) at end of bytecode", ErrValidation, defIdx)
 	}
 	return nil

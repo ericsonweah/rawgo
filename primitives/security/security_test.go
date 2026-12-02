@@ -369,3 +369,40 @@ func TestSecurityHeadersAndCORSDownstreamHeaderSliceMutationIsolation(t *testing
 		t.Fatalf("global CORS Vary slice was poisoned: got %q, want Origin", got)
 	}
 }
+
+func TestGateAtomicSnapshotConcurrentReadsAndMutations(t *testing.T) {
+	gate := security.NewGate("superadmin")
+	gate.GrantRolePermissions("reader", "item.read")
+	alice := &security.Principal{ID: "u-1", Roles: []string{"reader"}}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				if id == 0 && i%25 == 0 {
+					gate.GrantRolePermissions("writer", "item.write")
+					gate.DefinePolicy("item.custom", func(ctx context.Context, p *security.Principal, resource any) bool {
+						return p.ID == "u-1"
+					})
+				}
+				if !gate.Allows(context.Background(), alice, "item.read", nil) {
+					t.Errorf("expected reader to retain item.read")
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func TestSecurityCLISelfTestJSON(t *testing.T) {
+	var out, errBuf strings.Builder
+	code := security.RunCLI(context.Background(), []string{"self-test", "--json"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("RunCLI exit=%d stderr=%s stdout=%s", code, errBuf.String(), out.String())
+	}
+	if !strings.Contains(out.String(), `"ok":true`) {
+		t.Fatalf("expected ok:true in JSON output, got %s", out.String())
+	}
+}
