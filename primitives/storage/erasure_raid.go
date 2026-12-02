@@ -18,35 +18,15 @@ var (
 	ErrErasureQuorumLost = errors.New("storage/erasure: fewer than k healthy shards remain")
 )
 
-var (
-	erasureGFExp [512]byte
-	erasureGFLog [256]byte
-)
-
-func init() {
-	x := 1
-	for i := 0; i < 255; i++ {
-		erasureGFExp[i] = byte(x)
-		erasureGFExp[i+255] = byte(x)
-		erasureGFLog[x] = byte(i)
-		x <<= 1
-		if x&0x100 != 0 {
-			x ^= 0x11D
-		}
-	}
-	erasureGFExp[510] = erasureGFExp[0]
-	erasureGFExp[511] = erasureGFExp[1]
-}
-
 func gfMul(a, b byte) byte {
 	if a == 0 || b == 0 {
 		return 0
 	}
-	return erasureGFExp[int(erasureGFLog[a])+int(erasureGFLog[b])]
+	return gf256Exp[int(gf256Log[a])+int(gf256Log[b])]
 }
 
 func gfInv(a byte) byte {
-	return erasureGFExp[255-int(erasureGFLog[a])]
+	return gf256Exp[255-int(gf256Log[a])]
 }
 
 func buildCauchyMatrix(k, m int) [][]byte {

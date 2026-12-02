@@ -9,6 +9,7 @@
 - `S3Disk.GetVerified` performs a single streaming `GET` (previously downloaded each object twice).
 - `S3Disk.GetStream` and `CompressedDisk.GetStream` stream directly instead of buffering whole objects in memory.
 - `SymlinkDeny` is now enforced by `LocalDisk.FS()` and `LocalDisk.ListContents`.
+- Removed the two import-time `func init()` GF(2^8) table builders (`erasure_raid.go`, `reedsolomon_scrub.go`); both now share compile-time `gf256Exp`/`gf256Log` literals (`gf256_tables.go`), proven bit-identical by `TestGF256TablesMatchGenerator`.
 
 ### Changed
 - `LocalDisk.Checksum` uses a pooled 32 KiB buffer with `io.CopyBuffer`.

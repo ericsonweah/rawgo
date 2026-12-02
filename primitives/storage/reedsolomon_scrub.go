@@ -3,38 +3,18 @@ package storage
 
 import "errors"
 
-var (
-	rsExp [512]byte
-	rsLog [256]byte
-)
-
-func init() {
-	x := 1
-	for i := 0; i < 255; i++ {
-		rsExp[i] = byte(x)
-		rsLog[x] = byte(i)
-		x <<= 1
-		if x&0x100 != 0 {
-			x ^= 0x11d
-		}
-	}
-	for i := 255; i < 512; i++ {
-		rsExp[i] = rsExp[i-255]
-	}
-}
-
 func rsMul(a, b byte) byte {
 	if a == 0 || b == 0 {
 		return 0
 	}
-	return rsExp[int(rsLog[a])+int(rsLog[b])]
+	return gf256Exp[int(gf256Log[a])+int(gf256Log[b])]
 }
 
 func rsDiv(a, b byte) byte {
 	if a == 0 {
 		return 0
 	}
-	return rsExp[int(rsLog[a])+255-int(rsLog[b])]
+	return gf256Exp[int(gf256Log[a])+255-int(gf256Log[b])]
 }
 
 func rsPow(a byte, n int) byte {
@@ -44,11 +24,11 @@ func rsPow(a byte, n int) byte {
 	if a == 0 {
 		return 0
 	}
-	e := (int(rsLog[a]) * n) % 255
+	e := (int(gf256Log[a]) * n) % 255
 	if e < 0 {
 		e += 255
 	}
-	return rsExp[e]
+	return gf256Exp[e]
 }
 
 // ReedSolomonBlockScrubber protects storage blocks against silent bit-rot using GF(2^8)
@@ -65,7 +45,7 @@ func NewReedSolomonBlockScrubber(parityBytes int) (*ReedSolomonBlockScrubber, er
 	}
 	gen := []byte{1}
 	for i := 0; i < parityBytes; i++ {
-		root := rsExp[i]
+		root := gf256Exp[i]
 		next := make([]byte, len(gen)+1)
 		for j := 0; j < len(gen); j++ {
 			next[j] ^= gen[j]
@@ -100,7 +80,7 @@ func (s *ReedSolomonBlockScrubber) ScrubAndHeal(sealedBlock []byte) ([]byte, []i
 	synd := make([]byte, s.ParityBytes)
 	clean := true
 	for i := 0; i < s.ParityBytes; i++ {
-		alphaI := rsExp[i]
+		alphaI := gf256Exp[i]
 		var v byte
 		for _, b := range sealedBlock {
 			v = rsMul(v, alphaI) ^ b
@@ -156,7 +136,7 @@ func (s *ReedSolomonBlockScrubber) ScrubAndHeal(sealedBlock []byte) ([]byte, []i
 	var positions []int
 	n := len(sealedBlock)
 	for pos := 0; pos < n; pos++ {
-		xInv := rsPow(2, -(n-1-pos))
+		xInv := rsPow(2, -(n - 1 - pos))
 		var eval byte
 		xp := byte(1)
 		for k := 0; k < len(lambda); k++ {
@@ -183,7 +163,7 @@ func (s *ReedSolomonBlockScrubber) ScrubAndHeal(sealedBlock []byte) ([]byte, []i
 	repaired := append([]byte(nil), sealedBlock...)
 	for _, pos := range positions {
 		X := rsPow(2, n-1-pos)
-		XInv := rsPow(2, -(n-1-pos))
+		XInv := rsPow(2, -(n - 1 - pos))
 		var om, deriv byte
 		xp := byte(1)
 		for k := 0; k < len(omega); k++ {
