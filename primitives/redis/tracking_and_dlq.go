@@ -242,6 +242,16 @@ type trackedEntry struct {
 	expiresAt int64
 }
 
+type trackingFlight struct {
+	done chan struct{}
+	val  string
+	err  error
+
+	mu            sync.Mutex
+	activeWaiters int
+	cancelLeader  context.CancelFunc
+}
+
 // ClientTrackingCacheStats reports L1 client-side tracking cache metrics.
 type ClientTrackingCacheStats struct {
 	L1Hits        uint64 `json:"l1_hits"`
@@ -251,7 +261,8 @@ type ClientTrackingCacheStats struct {
 }
 
 // ClientTrackingCache maintains a bounded in-memory L1 read cache in front of a Redis
-// Client that automatically processes RESP3 Push ("invalidate") or Pub/Sub invalidations.
+// Client that automatically processes RESP3 Push ("invalidate") or Pub/Sub invalidations
+// and coalesces concurrent misses per key via singleflight.
 type ClientTrackingCache struct {
 	client   *Client
 	localTTL time.Duration
@@ -260,6 +271,10 @@ type ClientTrackingCache struct {
 	mu    sync.RWMutex
 	items map[string]trackedEntry
 
+	flightMu sync.Mutex
+	inflight map[string]*trackingFlight
+
+	invEpoch      atomic.Uint64
 	l1Hits        atomic.Uint64
 	remoteFetches atomic.Uint64
 	invalidations atomic.Uint64
@@ -278,6 +293,7 @@ func NewClientTrackingCache(client *Client, maxItems int, localTTL time.Duration
 		localTTL: localTTL,
 		maxItems: maxItems,
 		items:    make(map[string]trackedEntry, min(maxItems, 256)),
+		inflight: make(map[string]*trackingFlight),
 	}
 }
 
@@ -305,6 +321,7 @@ func (tc *ClientTrackingCache) Invalidate(keys ...string) {
 		return
 	}
 	tc.mu.Lock()
+	tc.invEpoch.Add(1)
 	for _, k := range keys {
 		if _, ok := tc.items[k]; ok {
 			delete(tc.items, k)
@@ -317,6 +334,7 @@ func (tc *ClientTrackingCache) Invalidate(keys ...string) {
 // FlushAll clears all locally cached keys (e.g. on Redis FLUSHDB null-invalidation push).
 func (tc *ClientTrackingCache) FlushAll() {
 	tc.mu.Lock()
+	tc.invEpoch.Add(1)
 	n := len(tc.items)
 	clear(tc.items)
 	tc.mu.Unlock()
@@ -326,7 +344,7 @@ func (tc *ClientTrackingCache) FlushAll() {
 }
 
 // Get returns key from L1 memory on a valid hit (0 network I/O), or fetches from Redis GET
-// and caches the result up to localTTL.
+// with per-key singleflight miss coalescing and caches the result up to localTTL.
 func (tc *ClientTrackingCache) Get(ctx context.Context, key string) (string, error) {
 	nowNano := time.Now().UnixNano()
 	tc.mu.RLock()
@@ -336,7 +354,100 @@ func (tc *ClientTrackingCache) Get(ctx context.Context, key string) (string, err
 		tc.l1Hits.Add(1)
 		return ent.val, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
+	tc.flightMu.Lock()
+	tc.mu.RLock()
+	ent, ok = tc.items[key]
+	tc.mu.RUnlock()
+	if ok && time.Now().UnixNano() < ent.expiresAt {
+		tc.flightMu.Unlock()
+		tc.l1Hits.Add(1)
+		return ent.val, nil
+	}
+
+	if flight, dup := tc.inflight[key]; dup {
+		if flight.cancelLeader != nil {
+			flight.mu.Lock()
+			if flight.activeWaiters > 0 {
+				flight.activeWaiters++
+			}
+			flight.mu.Unlock()
+		}
+		tc.flightMu.Unlock()
+		if ctx.Done() == nil {
+			<-flight.done
+			return flight.val, flight.err
+		}
+		select {
+		case <-flight.done:
+			return flight.val, flight.err
+		case <-ctx.Done():
+			if flight.cancelLeader != nil {
+				flight.mu.Lock()
+				flight.activeWaiters--
+				if flight.activeWaiters == 0 {
+					flight.cancelLeader()
+				}
+				flight.mu.Unlock()
+			}
+			return "", ctx.Err()
+		}
+	}
+
+	if ctx.Done() == nil {
+		flight := &trackingFlight{done: make(chan struct{})}
+		tc.inflight[key] = flight
+		tc.flightMu.Unlock()
+
+		val, err := tc.fetchAndStore(ctx, key)
+		flight.val = val
+		flight.err = err
+		tc.flightMu.Lock()
+		delete(tc.inflight, key)
+		tc.flightMu.Unlock()
+		close(flight.done)
+		return val, err
+	}
+
+	leaderCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	flight := &trackingFlight{
+		done:          make(chan struct{}),
+		activeWaiters: 1,
+		cancelLeader:  cancel,
+	}
+	tc.inflight[key] = flight
+	tc.flightMu.Unlock()
+
+	go func() {
+		defer cancel()
+		val, err := tc.fetchAndStore(leaderCtx, key)
+		flight.val = val
+		flight.err = err
+		tc.flightMu.Lock()
+		delete(tc.inflight, key)
+		tc.flightMu.Unlock()
+		close(flight.done)
+	}()
+
+	select {
+	case <-flight.done:
+		return flight.val, flight.err
+	case <-ctx.Done():
+		flight.mu.Lock()
+		flight.activeWaiters--
+		if flight.activeWaiters == 0 {
+			flight.cancelLeader()
+		}
+		flight.mu.Unlock()
+		return "", ctx.Err()
+	}
+}
+
+func (tc *ClientTrackingCache) fetchAndStore(ctx context.Context, key string) (string, error) {
+	startEpoch := tc.invEpoch.Load()
 	tc.remoteFetches.Add(1)
 	v, err := tc.client.Do(ctx, "GET", key)
 	if err != nil {
@@ -349,13 +460,15 @@ func (tc *ClientTrackingCache) Get(ctx context.Context, key string) (string, err
 
 	exp := time.Now().Add(tc.localTTL).UnixNano()
 	tc.mu.Lock()
-	if len(tc.items) >= tc.maxItems {
-		for victim := range tc.items {
-			delete(tc.items, victim)
-			break
+	if tc.invEpoch.Load() == startEpoch {
+		if len(tc.items) >= tc.maxItems {
+			for victim := range tc.items {
+				delete(tc.items, victim)
+				break
+			}
 		}
+		tc.items[key] = trackedEntry{val: val, expiresAt: exp}
 	}
-	tc.items[key] = trackedEntry{val: val, expiresAt: exp}
 	tc.mu.Unlock()
 	return val, nil
 }

@@ -103,6 +103,7 @@ type MiniServer struct {
 	cmdsTotal atomic.Uint64
 
 	aofFile   *os.File
+	aofWr     *Writer
 	replaying bool
 
 	// Wakeup broadcast for BLPOP / BRPOP / XREAD BLOCK / XREADGROUP BLOCK
@@ -219,6 +220,7 @@ func NewMiniServer(opts ...MiniServerOptions) (*MiniServer, error) {
 			return nil, err
 		}
 		s.aofFile = f
+		s.aofWr = NewWriterSize(f, 4096)
 	}
 
 	s.wg.Add(1)
@@ -247,6 +249,10 @@ func (s *MiniServer) Close() error {
 		s.wg.Wait()
 
 		s.mu.Lock()
+		if s.aofWr != nil {
+			_ = s.aofWr.Flush()
+			s.aofWr = nil
+		}
 		if s.aofFile != nil {
 			_ = s.aofFile.Sync()
 			_ = s.aofFile.Close()
@@ -443,12 +449,17 @@ func (s *MiniServer) appendAOFLocked(dbIdx int, args []string) {
 	if s.replaying || s.aofFile == nil || len(args) == 0 {
 		return
 	}
-	wr := NewWriterSize(s.aofFile, 4096)
-	if dbIdx != 0 {
-		_ = wr.WriteStringsCommand([]string{"SELECT", strconv.Itoa(dbIdx)})
+	if s.aofWr == nil {
+		s.aofWr = NewWriterSize(s.aofFile, 4096)
 	}
-	_ = wr.WriteStringsCommand(args)
-	_ = wr.Flush()
+	if dbIdx != 0 {
+		var selectArgs [2]string
+		selectArgs[0] = "SELECT"
+		selectArgs[1] = strconv.Itoa(dbIdx)
+		_ = s.aofWr.WriteStringsCommand(selectArgs[:])
+	}
+	_ = s.aofWr.WriteStringsCommand(args)
+	_ = s.aofWr.Flush()
 }
 
 func (s *MiniServer) acceptLoop() {

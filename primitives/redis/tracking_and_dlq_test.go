@@ -1,7 +1,10 @@
 package redis
 
 import (
+	"bytes"
 	"context"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -116,6 +119,46 @@ func TestRedisV020XAutoClaimJustIDDeadLetterSweeperCASTxAndTrackingCache(t *test
 	v3, err := tc.Get(ctx, "cfg:mode")
 	if err != nil || v3 != "stable" || tc.Stats().Invalidations != 1 {
 		t.Fatalf("expected post-invalidation fresh value 'stable', got %q stats=%+v", v3, tc.Stats())
+	}
+
+	// 4. Per-key singleflight miss coalescing under concurrent stampede
+	_, _ = cl.Do(ctx, "SET", "cfg:stampede", "coalesced")
+	srv.SetResponseDelay(8 * time.Millisecond)
+	var wg sync.WaitGroup
+	errs := make(chan error, 24)
+	for g := 0; g < 24; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, gErr := tc.Get(ctx, "cfg:stampede")
+			if gErr != nil {
+				errs <- gErr
+				return
+			}
+			if got != "coalesced" {
+				errs <- ErrProtocol
+			}
+		}()
+	}
+	wg.Wait()
+	srv.SetResponseDelay(0)
+	close(errs)
+	for gErr := range errs {
+		t.Fatalf("concurrent stampede Get failed: %v", gErr)
+	}
+	// Earlier test did 2 remote fetches (initial + post-invalidation); stampede of 24 must add only 1!
+	if st := tc.Stats(); st.RemoteFetches != 3 {
+		t.Fatalf("expected singleflight to coalesce 24 misses into 1 remote fetch (total 3), got %+v", st)
+	}
+}
+
+func TestRedisCLISelfTest(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := RunCLI(context.Background(), []string{"self-test", "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("self-test --json exit=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"ok":true`) {
+		t.Fatalf("expected ok:true, got %s", out.String())
 	}
 }
 

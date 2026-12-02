@@ -335,9 +335,6 @@ func (m *MemTable) randomHeight() int {
 
 // Put inserts or updates an Entry in the MemTable.
 func (m *MemTable) Put(e Entry) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	keyCopy := make([]byte, len(e.Key))
 	copy(keyCopy, e.Key)
 	var valCopy []byte
@@ -347,6 +344,13 @@ func (m *MemTable) Put(e Entry) {
 	}
 	e.Key = keyCopy
 	e.Value = valCopy
+	m.putOwned(e)
+}
+
+// putOwned inserts an Entry whose Key and Value slices are already owned and immutable.
+func (m *MemTable) putOwned(e Entry) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	if m.minSeq == 0 || e.SeqNum < m.minSeq {
 		m.minSeq = e.SeqNum
@@ -358,7 +362,7 @@ func (m *MemTable) Put(e Entry) {
 	var update [maxSkipListHeight]*skipNode
 	curr := m.head
 	for i := m.height - 1; i >= 0; i-- {
-		for curr.next[i] != nil && compareKeySeq(curr.next[i].entry.Key, curr.next[i].entry.SeqNum, keyCopy, e.SeqNum) < 0 {
+		for curr.next[i] != nil && compareKeySeq(curr.next[i].entry.Key, curr.next[i].entry.SeqNum, e.Key, e.SeqNum) < 0 {
 			curr = curr.next[i]
 		}
 		update[i] = curr
@@ -366,16 +370,16 @@ func (m *MemTable) Put(e Entry) {
 	target := curr.next[0]
 
 	// Overwrite in-place when no snapshot pins older versions on this MemTable (or exact same SeqNum).
-	if target != nil && bytes.Equal(target.entry.Key, keyCopy) {
+	if target != nil && bytes.Equal(target.entry.Key, e.Key) {
 		if e.SeqNum == target.entry.SeqNum || (m.pinnedCount.Load() == 0 && e.SeqNum >= target.entry.SeqNum) {
-			m.byteSize += int64(len(valCopy)) - int64(len(target.entry.Value))
+			m.byteSize += int64(len(e.Value)) - int64(len(target.entry.Value))
 			target.entry = e
 			return
 		}
 	}
 
-	keyAlreadyExists := (target != nil && bytes.Equal(target.entry.Key, keyCopy)) ||
-		(curr != m.head && bytes.Equal(curr.entry.Key, keyCopy))
+	keyAlreadyExists := (target != nil && bytes.Equal(target.entry.Key, e.Key)) ||
+		(curr != m.head && bytes.Equal(curr.entry.Key, e.Key))
 
 	lvl := m.randomHeight()
 	if lvl > m.height {
@@ -396,13 +400,22 @@ func (m *MemTable) Put(e Entry) {
 		m.count++
 	}
 	m.nodeCount++
-	m.byteSize += int64(len(keyCopy)+len(valCopy)) + 32
+	m.byteSize += int64(len(e.Key)+len(e.Value)) + 32
 }
 
 // Get looks up the latest version of key in the MemTable.
 // The second bool reports whether the key was present in the MemTable (even if Tombstone).
 func (m *MemTable) Get(key []byte) (Entry, bool) {
-	return m.getAt(key, math.MaxUint64)
+	ent, ok := m.getAt(key, math.MaxUint64)
+	if !ok {
+		return Entry{}, false
+	}
+	if key != nil {
+		keyCopy := make([]byte, len(key))
+		copy(keyCopy, key)
+		ent.Key = keyCopy
+	}
+	return ent, true
 }
 
 func (m *MemTable) getAt(key []byte, maxSeq uint64) (Entry, bool) {
@@ -417,7 +430,16 @@ func (m *MemTable) getAt(key []byte, maxSeq uint64) (Entry, bool) {
 	}
 	target := curr.next[0]
 	if target != nil && bytes.Equal(target.entry.Key, key) && target.entry.SeqNum <= maxSeq {
-		return cloneEntry(target.entry), true
+		ent := target.entry
+		ent.Key = nil
+		if len(ent.Value) > 0 {
+			valCopy := make([]byte, len(ent.Value))
+			copy(valCopy, ent.Value)
+			ent.Value = valCopy
+		} else {
+			ent.Value = nil
+		}
+		return ent, true
 	}
 	return Entry{}, false
 }
@@ -520,15 +542,21 @@ func encodeWALRecordBody(dst []byte, e Entry) []byte {
 	return dst
 }
 
+// encodeWALFrameAppend appends a v2 Castagnoli CRC32C WAL frame [CRC32C(4)][BodyLen(4)][Body] onto dst.
+func encodeWALFrameAppend(dst []byte, e Entry) []byte {
+	start := len(dst)
+	dst = append(dst, 0, 0, 0, 0, 0, 0, 0, 0)
+	dst = encodeWALRecordBody(dst, e)
+	body := dst[start+8:]
+	binary.LittleEndian.PutUint32(dst[start:start+4], checksumCRC32C(body))
+	binary.LittleEndian.PutUint32(dst[start+4:start+8], uint32(len(body)))
+	return dst
+}
+
 // encodeWALRecord encodes a v2 Castagnoli CRC32C WAL frame: [CRC32C(4)][BodyLen(4)][Body].
 func encodeWALRecord(e Entry) []byte {
 	bodyCap := 17 + 2*binary.MaxVarintLen64 + len(e.Key) + len(e.Value)
-	frame := make([]byte, 8, 8+bodyCap)
-	frame = encodeWALRecordBody(frame, e)
-	body := frame[8:]
-	binary.LittleEndian.PutUint32(frame[0:4], checksumCRC32C(body))
-	binary.LittleEndian.PutUint32(frame[4:8], uint32(len(body)))
-	return frame
+	return encodeWALFrameAppend(make([]byte, 0, 8+bodyCap), e)
 }
 
 func decodeSingleWALFrame(buf []byte, isV2 bool) (Entry, int, bool) {
@@ -701,8 +729,10 @@ func writeFreshWALV2(walPath string, existing []Entry, syncDisk bool) error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
+	var scratch []byte
 	for _, ent := range existing {
-		if _, err := bw.Write(encodeWALRecord(ent)); err != nil {
+		scratch = encodeWALFrameAppend(scratch[:0], ent)
+		if _, err := bw.Write(scratch); err != nil {
 			_ = f.Close()
 			_ = os.Remove(tmpPath)
 			return err
@@ -1716,10 +1746,17 @@ func (s *SSTable) getInternal(key []byte) (ent Entry, found bool, bloomSkipped b
 	if len(s.index) == 0 {
 		return Entry{}, false, false, false, nil
 	}
-	// Binary search sparse index for largest FirstKey <= key
-	blkIdx := sort.Search(len(s.index), func(i int) bool {
-		return bytes.Compare(s.index[i].FirstKey, key) > 0
-	}) - 1
+	// Inline binary search on sparse index for largest FirstKey <= key.
+	lo, hi := 0, len(s.index)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if bytes.Compare(s.index[mid].FirstKey, key) > 0 {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	blkIdx := lo - 1
 	if blkIdx < 0 {
 		return Entry{}, false, false, false, nil
 	}
@@ -1727,11 +1764,17 @@ func (s *SSTable) getInternal(key []byte) (ent Entry, found bool, bloomSkipped b
 	if err != nil {
 		return Entry{}, false, false, false, err
 	}
-	idx := sort.Search(len(entries), func(i int) bool {
-		return bytes.Compare(entries[i].Key, key) >= 0
-	})
-	if idx < len(entries) && bytes.Equal(entries[idx].Key, key) {
-		return entries[idx], true, false, hit, nil
+	lo, hi = 0, len(entries)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if bytes.Compare(entries[mid].Key, key) >= 0 {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	if lo < len(entries) && bytes.Equal(entries[lo].Key, key) {
+		return entries[lo], true, false, hit, nil
 	}
 	return Entry{}, false, false, hit, nil
 }
@@ -1992,6 +2035,7 @@ type Engine struct {
 	mem              *MemTable
 	walFile          *os.File
 	walPath          string
+	walScratch       []byte
 	blockCache       *blockCache
 	levels           [][]*SSTable
 	obsoleteTables   []*SSTable
@@ -2159,7 +2203,7 @@ func Open(opts Options) (*Engine, error) {
 		maxSeq = walRes.maxSeq
 	}
 	for _, e := range walRes.entries {
-		eng.mem.Put(e)
+		eng.mem.putOwned(e)
 	}
 	eng.seq.Store(maxSeq)
 
@@ -2277,9 +2321,16 @@ func (e *Engine) PutWithTTL(key, value []byte, ttl time.Duration) error {
 	if ttl > 0 {
 		expNano = time.Now().Add(ttl).UnixNano()
 	}
+	keyCopy := make([]byte, len(key))
+	copy(keyCopy, key)
+	var valCopy []byte
+	if len(value) > 0 {
+		valCopy = make([]byte, len(value))
+		copy(valCopy, value)
+	}
 	ent := Entry{
-		Key:               append([]byte(nil), key...),
-		Value:             append([]byte(nil), value...),
+		Key:               keyCopy,
+		Value:             valCopy,
 		SeqNum:            seq,
 		Tombstone:         false,
 		ExpiresAtUnixNano: expNano,
@@ -2287,7 +2338,7 @@ func (e *Engine) PutWithTTL(key, value []byte, ttl time.Duration) error {
 	if err := e.appendWALLocked(ent, e.opts.SyncMode == SyncAlways); err != nil {
 		return err
 	}
-	e.mem.Put(ent)
+	e.mem.putOwned(ent)
 
 	if e.mem.ApproximateSize() >= e.opts.MemTableFlushThreshold {
 		return e.flushLocked()
@@ -2307,15 +2358,17 @@ func (e *Engine) Delete(key []byte) error {
 	}
 
 	seq := e.seq.Add(1)
+	keyCopy := make([]byte, len(key))
+	copy(keyCopy, key)
 	ent := Entry{
-		Key:       append([]byte(nil), key...),
+		Key:       keyCopy,
 		SeqNum:    seq,
 		Tombstone: true,
 	}
 	if err := e.appendWALLocked(ent, e.opts.SyncMode == SyncAlways); err != nil {
 		return err
 	}
-	e.mem.Put(ent)
+	e.mem.putOwned(ent)
 
 	if e.mem.ApproximateSize() >= e.opts.MemTableFlushThreshold {
 		return e.flushLocked()
@@ -2341,30 +2394,37 @@ func (e *Engine) WriteBatch(ops []BatchOp) error {
 	}
 
 	now := time.Now()
-	var walBuf bytes.Buffer
-	entries := make([]Entry, 0, len(ops))
-	for _, op := range ops {
+	e.walScratch = e.walScratch[:0]
+	entries := make([]Entry, len(ops))
+	for i, op := range ops {
 		seq := e.seq.Add(1)
 		var expNano int64
 		if op.TTL > 0 && !op.Delete {
 			expNano = now.Add(op.TTL).UnixNano()
 		}
+		keyCopy := make([]byte, len(op.Key))
+		copy(keyCopy, op.Key)
 		var valCopy []byte
 		if !op.Delete && len(op.Value) > 0 {
-			valCopy = append([]byte(nil), op.Value...)
+			valCopy = make([]byte, len(op.Value))
+			copy(valCopy, op.Value)
 		}
 		ent := Entry{
-			Key:               append([]byte(nil), op.Key...),
+			Key:               keyCopy,
 			Value:             valCopy,
 			SeqNum:            seq,
 			Tombstone:         op.Delete,
 			ExpiresAtUnixNano: expNano,
 		}
-		walBuf.Write(encodeWALRecord(ent))
-		entries = append(entries, ent)
+		e.walScratch = encodeWALFrameAppend(e.walScratch, ent)
+		entries[i] = ent
 	}
-	if _, err := e.walFile.Write(walBuf.Bytes()); err != nil {
-		return err
+	_, writeErr := e.walFile.Write(e.walScratch)
+	if cap(e.walScratch) > 1<<20 {
+		e.walScratch = nil
+	}
+	if writeErr != nil {
+		return writeErr
 	}
 	if e.opts.SyncMode == SyncBatch || e.opts.SyncMode == SyncAlways {
 		if err := e.syncWALLocked(); err != nil {
@@ -2372,7 +2432,7 @@ func (e *Engine) WriteBatch(ops []BatchOp) error {
 		}
 	}
 	for _, ent := range entries {
-		e.mem.Put(ent)
+		e.mem.putOwned(ent)
 	}
 	if e.mem.ApproximateSize() >= e.opts.MemTableFlushThreshold {
 		return e.flushLocked()
@@ -2381,9 +2441,13 @@ func (e *Engine) WriteBatch(ops []BatchOp) error {
 }
 
 func (e *Engine) appendWALLocked(ent Entry, syncNow bool) error {
-	frame := encodeWALRecord(ent)
-	if _, err := e.walFile.Write(frame); err != nil {
-		return err
+	e.walScratch = encodeWALFrameAppend(e.walScratch[:0], ent)
+	_, writeErr := e.walFile.Write(e.walScratch)
+	if cap(e.walScratch) > 1<<20 {
+		e.walScratch = nil
+	}
+	if writeErr != nil {
+		return writeErr
 	}
 	if syncNow {
 		return e.syncWALLocked()
@@ -2436,14 +2500,20 @@ func (e *Engine) getFromView(key []byte, readSeq uint64, nowNano int64, mem *Mem
 			continue
 		}
 
-		// L1+ tables have disjoint sorted key intervals [minKey, maxKey]; binary search in O(log T).
-		tIdx := sort.Search(len(lvlTables), func(i int) bool {
-			return len(lvlTables[i].maxKey) > 0 && bytes.Compare(lvlTables[i].maxKey, key) >= 0
-		})
-		if tIdx >= len(lvlTables) {
+		// L1+ tables have disjoint sorted key intervals [minKey, maxKey]; inline binary search in O(log T).
+		lo, hi := 0, len(lvlTables)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if len(lvlTables[mid].maxKey) > 0 && bytes.Compare(lvlTables[mid].maxKey, key) >= 0 {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
+		}
+		if lo >= len(lvlTables) {
 			continue
 		}
-		sst := lvlTables[tIdx]
+		sst := lvlTables[lo]
 		if len(sst.minKey) > 0 && bytes.Compare(key, sst.minKey) < 0 {
 			e.bloomSavedOps.Add(1)
 			continue

@@ -178,6 +178,7 @@ type SWIMNode struct {
 	suspectTimeout time.Duration
 	deadRetention  time.Duration
 	onChange       func(Member)
+	onPeerReaped   func(string)
 	members        map[string]Member
 	updates        map[string]*GossipUpdate
 	suspectSince   map[string]time.Time
@@ -382,9 +383,11 @@ func (n *SWIMNode) MarkSuspect(nodeID string, now time.Time) bool {
 func (n *SWIMNode) SweepTimeouts(now time.Time) []GossipUpdate {
 	var transitions []GossipUpdate
 	var callbacks []Member
+	var reaped []string
 
 	n.mu.Lock()
 	cb := n.onChange
+	reapFn := n.onPeerReaped
 	for id, since := range n.suspectSince {
 		mem, ok := n.members[id]
 		if !ok || mem.Status != StatusSuspect {
@@ -416,11 +419,17 @@ func (n *SWIMNode) SweepTimeouts(now time.Time) []GossipUpdate {
 			if now.Sub(since) >= n.deadRetention {
 				delete(n.deadSince, id)
 				delete(n.members, id)
+				reaped = append(reaped, id)
 			}
 		}
 	}
 	n.mu.Unlock()
 
+	if reapFn != nil {
+		for _, id := range reaped {
+			reapFn(id)
+		}
+	}
 	if cb != nil {
 		for _, m := range callbacks {
 			cb(m)

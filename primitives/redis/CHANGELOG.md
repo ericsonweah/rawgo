@@ -37,6 +37,19 @@ All notable changes to `rawgo-redis` follow Semantic Versioning (`MAJOR.MINOR.PA
 ## `v0.2.0` (2026-11-16)
 
 ### Added
-- `XAutoClaimResult` (`COUNT`, `JUSTID`, deleted-PEL cursor) and `SweepStreamDeadLetters` (`v020_xautoclaim_cas_and_tracking.go`).
+- `XAutoClaimResult` (`COUNT`, `JUSTID`, deleted-PEL cursor) and `SweepStreamDeadLetters` (`tracking_and_dlq.go`).
 - `CompareAndSwapTx` & `CompareAndDeleteTx`: Lua-free optimistic `WATCH`/`MULTI`/`EXEC` compare-and-swap and compare-and-delete (`233.9 µs/op` loopback).
 - `ClientTrackingCache`: RESP3 Push-invalidated L1 cache (`170.0 ns/op`, `0 B/op`, `0 allocs/op`).
+
+## `v0.3.0` (2026-12-02)
+
+### Added
+- Standalone static `CGO_ENABLED=0` CLI (`cmd/rawgo-redis`, `RunCLI`) with `self-test [--json]` against an in-process loopback `MiniServer`, and `doc.go`.
+- Per-key singleflight miss coalescing in `ClientTrackingCache` with invalidation-epoch protection.
+
+### Changed
+- `Reader.readFrame` shares one immutable backing allocation between `Value.Bytes` and `Value.Str` for bulk replies (`BenchmarkReadReplyRESP3`: `128 -> 64 B/op`, `2 -> 1 allocs/op`).
+- `Writer.WriteValue` writes prefix, sanitized line and CRLF directly instead of concatenating heap strings; interned `OK`/`PONG`/`QUEUED`.
+- `Pipeline` uses an inline 16-slot result slab (`BenchmarkPipeline50Commands`: `259 -> 208 allocs/op`).
+- `MiniServer` reuses one persistent AOF writer instead of allocating a 4 KiB writer per mutation.
+- Renamed `v020_xautoclaim_cas_and_tracking*.go` -> `tracking_and_dlq*.go` and `v030_snapshot_and_auth_rotation*.go` -> `snapshot_and_auth*.go`.

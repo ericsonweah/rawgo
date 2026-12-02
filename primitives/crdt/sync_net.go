@@ -1,6 +1,7 @@
 package crdt
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -383,6 +384,23 @@ func computeFrameMAC(secret string, hdrPrefix []byte, payload []byte) [32]byte {
 	return out
 }
 
+var crdtConnReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(nil, 4096)
+	},
+}
+
+func acquireConnReader(r io.Reader) *bufio.Reader {
+	br := crdtConnReaderPool.Get().(*bufio.Reader)
+	br.Reset(r)
+	return br
+}
+
+func releaseConnReader(br *bufio.Reader) {
+	br.Reset(nil)
+	crdtConnReaderPool.Put(br)
+}
+
 func (n *SyncNode) writeFrame(w io.Writer, frameType uint8, v any) error {
 	payload, err := json.Marshal(v)
 	if err != nil {
@@ -399,10 +417,9 @@ func (n *SyncNode) writeFrame(w io.Writer, frameType uint8, v any) error {
 	mac := computeFrameMAC(n.cfg.ClusterSecret, hdr[0:10], payload)
 	copy(hdr[10:42], mac[:])
 
-	if err := writeAll(w, hdr[:]); err != nil {
-		return err
-	}
-	return writeAll(w, payload)
+	bufs := net.Buffers{hdr[:], payload}
+	_, err = (&bufs).WriteTo(w)
+	return err
 }
 
 func (n *SyncNode) readFrame(r io.Reader, verifyAuth bool) (uint8, []byte, error) {
@@ -456,10 +473,9 @@ func (n *SyncNode) writeErrorFrame(w io.Writer, code, msg string) error {
 	binary.BigEndian.PutUint32(hdr[6:10], uint32(len(payload)))
 	mac := computeFrameMAC(n.cfg.ClusterSecret, hdr[0:10], payload)
 	copy(hdr[10:42], mac[:])
-	if err := writeAll(w, hdr[:]); err != nil {
-		return err
-	}
-	return writeAll(w, payload)
+	bufs := net.Buffers{hdr[:], payload}
+	_, err = (&bufs).WriteTo(w)
+	return err
 }
 
 func (n *SyncNode) sendErrorAndHalfClose(conn net.Conn, code, msg string) {
@@ -477,9 +493,9 @@ func (n *SyncNode) sendErrorAndHalfClose(conn net.Conn, code, msg string) {
 	_, _ = conn.Read(b[:])
 }
 
-func (n *SyncNode) readPendingRemoteError(conn net.Conn) error {
+func (n *SyncNode) readPendingRemoteError(conn net.Conn, r io.Reader) error {
 	_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-	fType, payload, err := n.readFrame(conn, false)
+	fType, payload, err := n.readFrame(r, false)
 	if err != nil || fType != frameError {
 		return nil
 	}
@@ -502,8 +518,10 @@ func (n *SyncNode) readPendingRemoteError(conn net.Conn) error {
 
 func (n *SyncNode) handleInboundConn(conn net.Conn) {
 	_ = conn.SetDeadline(time.Now().Add(n.cfg.IOTimeout))
+	br := acquireConnReader(conn)
+	defer releaseConnReader(br)
 
-	fType, payload, err := n.readFrame(conn, true)
+	fType, payload, err := n.readFrame(br, true)
 	if err != nil {
 		if errors.Is(err, ErrAuthFailed) {
 			n.sendErrorAndHalfClose(conn, "auth_failed", ErrAuthFailed.Error())
@@ -565,7 +583,7 @@ func (n *SyncNode) handleInboundConn(conn net.Conn) {
 	}
 
 	// Read peer's incremental delta (or full state fallback)
-	fType2, payload2, err := n.readFrame(conn, true)
+	fType2, payload2, err := n.readFrame(br, true)
 	if err != nil {
 		if errors.Is(err, ErrAuthFailed) {
 			n.sendErrorAndHalfClose(conn, "auth_failed", ErrAuthFailed.Error())
@@ -650,15 +668,15 @@ func (n *SyncNode) SyncDocumentTCP(ctx context.Context, peerAddr, docID string) 
 	}
 
 	// Abort socket immediately if ctx is cancelled mid-exchange.
-	doneWatch := make(chan struct{})
-	defer close(doneWatch)
-	go func() {
-		select {
-		case <-ctx.Done():
+	if ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, func() {
 			_ = conn.Close()
-		case <-doneWatch:
-		}
-	}()
+		})
+		defer stop()
+	}
+
+	br := acquireConnReader(conn)
+	defer releaseConnReader(br)
 
 	doc := n.GetOrCreateDocument(docID)
 	dID, localVClock, localCompacted, localDigest := doc.SnapshotSyncMeta()
@@ -671,7 +689,7 @@ func (n *SyncNode) SyncDocumentTCP(ctx context.Context, peerAddr, docID string) 
 		MerkleDigest:   localDigest,
 	}
 	if err := n.writeFrame(conn, frameHello, hello); err != nil {
-		if remErr := n.readPendingRemoteError(conn); remErr != nil {
+		if remErr := n.readPendingRemoteError(conn, br); remErr != nil {
 			return SyncReport{}, remErr
 		}
 		if ctx.Err() != nil {
@@ -680,7 +698,7 @@ func (n *SyncNode) SyncDocumentTCP(ctx context.Context, peerAddr, docID string) 
 		return SyncReport{}, err
 	}
 
-	fType, ackBytes, err := n.readFrame(conn, true)
+	fType, ackBytes, err := n.readFrame(br, true)
 	if err != nil {
 		if errors.Is(err, ErrAuthFailed) {
 			return SyncReport{}, ErrAuthFailed
@@ -748,7 +766,7 @@ func (n *SyncNode) SyncDocumentTCP(ctx context.Context, peerAddr, docID string) 
 		PostSyncDigest: postDigest,
 	}
 	if err := n.writeFrame(conn, framePushDelta, push); err != nil {
-		if remErr := n.readPendingRemoteError(conn); remErr != nil {
+		if remErr := n.readPendingRemoteError(conn, br); remErr != nil {
 			return SyncReport{}, remErr
 		}
 		if ctx.Err() != nil {
@@ -757,7 +775,7 @@ func (n *SyncNode) SyncDocumentTCP(ctx context.Context, peerAddr, docID string) 
 		return SyncReport{}, err
 	}
 
-	fTypeDone, doneBytes, err := n.readFrame(conn, true)
+	fTypeDone, doneBytes, err := n.readFrame(br, true)
 	if err != nil {
 		if errors.Is(err, ErrAuthFailed) {
 			return SyncReport{}, ErrAuthFailed

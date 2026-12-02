@@ -1,5 +1,16 @@
 # Changelog — `rawgo-cache`
 
+## `v0.4.0` (2026-12-02)
+
+### Added
+- RFC 5861 HTTP caching: zero-alloc `ParseCacheControl`, `ExtractSurrogateTags`, `If-Modified-Since` 304 handling, `stale-if-error` 5xx fallback, pooled HTTP recorders, and `FileBackend` torn-tail recovery and inspection.
+- Standalone static `CGO_ENABLED=0` CLI (`cmd/rawgo-cache`, `RunCLI`: `self-test`, `inspect-file`, `bench`) and `doc.go`.
+
+### Changed
+- `SingleflightGroup.Do` runs the loader inline on the leader goroutine when `ctx.Done() == nil`, avoiding a goroutine and two context allocations per uncancelled miss.
+- L1-only caches skip `tierMu.RLock()` on every miss via an `atomic.Bool` L2-tier flag.
+- `FlushWriteBehind` reuses one timer instead of allocating `time.After` per poll.
+
 ## v0.2.0 (Local Publication Candidate)
 
 ### Added

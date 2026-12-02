@@ -1,6 +1,7 @@
 package crdt
 
 import (
+	"bufio"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -93,15 +94,16 @@ type walDeleteEntry struct {
 // DocumentStore provides crash-durable persistence for CRDT Documents backed by a
 // CRC32C Castagnoli Write-Ahead Log ("RWCRDWL1"), atomic snapshots, and LOCK file fencing.
 type DocumentStore struct {
-	mu       sync.RWMutex
-	dir      string
-	opts     StoreOptions
-	lockFile *os.File
-	walFile  *os.File
-	walSize  int64
-	closed   bool
-	docs     map[string]*Document
-	stats    StoreStats
+	mu         sync.RWMutex
+	dir        string
+	opts       StoreOptions
+	lockFile   *os.File
+	walFile    *os.File
+	walScratch []byte
+	walSize    int64
+	closed     bool
+	docs       map[string]*Document
+	stats      StoreStats
 }
 
 // OpenDocumentStore opens or initializes a crash-durable DocumentStore at dir with fsync enabled.
@@ -267,8 +269,9 @@ func (s *DocumentStore) recoverLocked() error {
 		return nil
 	}
 
+	br := bufio.NewReaderSize(wf, 32*1024)
 	var magicBuf [len(WALMagic)]byte
-	if _, err := io.ReadFull(wf, magicBuf[:]); err != nil {
+	if _, err := io.ReadFull(br, magicBuf[:]); err != nil {
 		_ = wf.Close()
 		return err
 	}
@@ -281,7 +284,7 @@ func (s *DocumentStore) recoverLocked() error {
 	var hdr [walRecordHeaderBytes]byte
 
 	for {
-		_, err := io.ReadFull(wf, hdr[:])
+		_, err := io.ReadFull(br, hdr[:])
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -300,8 +303,31 @@ func (s *DocumentStore) recoverLocked() error {
 		kind := hdr[0]
 		payloadLen := binary.BigEndian.Uint32(hdr[1:5])
 		expectedCRC := binary.BigEndian.Uint32(hdr[5:9])
+		validKind := kind == walKindDelta || kind == walKindDocState || kind == walKindDeleteDoc
+		recordEnd := validOffset + walRecordHeaderBytes + int64(payloadLen)
 
-		if (kind != walKindDelta && kind != walKindDocState && kind != walKindDeleteDoc) || payloadLen > maxWALRecordBytes {
+		if !validKind || payloadLen > maxWALRecordBytes {
+			// Only treat invalid header as torn tail if it ends at EOF or all remaining bytes are zero.
+			if recordEnd != fileSize && fileSize-validOffset > walRecordHeaderBytes {
+				nonZero, nzErr := hasNonZeroTrailingBytes(wf, validOffset, fileSize)
+				if nzErr != nil {
+					_ = wf.Close()
+					return nzErr
+				}
+				if nonZero {
+					_ = wf.Close()
+					return fmt.Errorf("%w: mid-file WAL header corruption at offset %d", ErrCorruptWAL, validOffset)
+				}
+			}
+			if err := s.truncateTornTailOnOpen(wf, validOffset, fileSize); err != nil {
+				_ = wf.Close()
+				return err
+			}
+			break
+		}
+
+		if recordEnd > fileSize {
+			// Incomplete final record payload truncated at EOF.
 			if err := s.truncateTornTailOnOpen(wf, validOffset, fileSize); err != nil {
 				_ = wf.Close()
 				return err
@@ -310,7 +336,7 @@ func (s *DocumentStore) recoverLocked() error {
 		}
 
 		payload := make([]byte, payloadLen)
-		if _, err := io.ReadFull(wf, payload); err != nil {
+		if _, err := io.ReadFull(br, payload); err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				if err := s.truncateTornTailOnOpen(wf, validOffset, fileSize); err != nil {
 					_ = wf.Close()
@@ -323,6 +349,17 @@ func (s *DocumentStore) recoverLocked() error {
 		}
 
 		if computeRecordCRC32C(kind, payload) != expectedCRC {
+			if recordEnd < fileSize {
+				nonZero, nzErr := hasNonZeroTrailingBytes(wf, recordEnd, fileSize)
+				if nzErr != nil {
+					_ = wf.Close()
+					return nzErr
+				}
+				if nonZero {
+					_ = wf.Close()
+					return fmt.Errorf("%w: mid-file WAL CRC32C mismatch at offset %d", ErrCorruptWAL, validOffset)
+				}
+			}
 			if err := s.truncateTornTailOnOpen(wf, validOffset, fileSize); err != nil {
 				_ = wf.Close()
 				return err
@@ -331,6 +368,17 @@ func (s *DocumentStore) recoverLocked() error {
 		}
 
 		if err := s.applyWALRecordReplay(kind, payload); err != nil {
+			if recordEnd < fileSize {
+				nonZero, nzErr := hasNonZeroTrailingBytes(wf, recordEnd, fileSize)
+				if nzErr != nil {
+					_ = wf.Close()
+					return nzErr
+				}
+				if nonZero {
+					_ = wf.Close()
+					return fmt.Errorf("%w: mid-file WAL payload corruption at offset %d: %v", ErrCorruptWAL, validOffset, err)
+				}
+			}
 			if err := s.truncateTornTailOnOpen(wf, validOffset, fileSize); err != nil {
 				_ = wf.Close()
 				return err
@@ -338,7 +386,7 @@ func (s *DocumentStore) recoverLocked() error {
 			break
 		}
 
-		validOffset += walRecordHeaderBytes + int64(payloadLen)
+		validOffset = recordEnd
 		s.stats.WALRecords++
 	}
 
@@ -351,6 +399,36 @@ func (s *DocumentStore) recoverLocked() error {
 	s.stats.WALBytes = validOffset
 	s.stats.DocumentCount = len(s.docs)
 	return nil
+}
+
+func hasNonZeroTrailingBytes(f *os.File, startOffset, fileSize int64) (bool, error) {
+	if startOffset >= fileSize {
+		return false, nil
+	}
+	var buf [4096]byte
+	for off := startOffset; off < fileSize; {
+		toRead := int64(len(buf))
+		if rem := fileSize - off; rem < toRead {
+			toRead = rem
+		}
+		n, err := f.ReadAt(buf[:toRead], off)
+		for i := 0; i < n; i++ {
+			if buf[i] != 0 {
+				return true, nil
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return false, err
+		}
+		if n == 0 {
+			break
+		}
+		off += int64(n)
+	}
+	return false, nil
 }
 
 func (s *DocumentStore) truncateTornTailOnOpen(wf *os.File, validOffset, origSize int64) error {
@@ -433,21 +511,31 @@ func (s *DocumentStore) appendWALRecordLocked(kind uint8, payload []byte) error 
 	}
 
 	crc := computeRecordCRC32C(kind, payload)
-	frame := make([]byte, walRecordHeaderBytes+len(payload))
+	totalLen := walRecordHeaderBytes + len(payload)
+	if cap(s.walScratch) < totalLen {
+		s.walScratch = make([]byte, totalLen)
+	} else {
+		s.walScratch = s.walScratch[:totalLen]
+	}
+	frame := s.walScratch
 	frame[0] = kind
 	binary.BigEndian.PutUint32(frame[1:5], uint32(len(payload)))
 	binary.BigEndian.PutUint32(frame[5:9], crc)
 	copy(frame[walRecordHeaderBytes:], payload)
 
-	if err := writeAll(s.walFile, frame); err != nil {
-		return err
+	writeErr := writeAll(s.walFile, frame)
+	if cap(s.walScratch) > 1<<20 {
+		s.walScratch = nil
+	}
+	if writeErr != nil {
+		return writeErr
 	}
 	if s.opts.SyncWrites {
 		if err := s.walFile.Sync(); err != nil {
 			return err
 		}
 	}
-	s.walSize += int64(len(frame))
+	s.walSize += int64(totalLen)
 	s.stats.WALRecords++
 	s.stats.WALBytes = s.walSize
 
@@ -766,13 +854,14 @@ func InspectStoreDir(dir string) (StoreInspection, error) {
 				out.WALTornTailBytes = out.WALBytes
 			}
 		} else {
+			br := bufio.NewReaderSize(wf, 32*1024)
 			var magic [len(WALMagic)]byte
-			if _, err := io.ReadFull(wf, magic[:]); err == nil && string(magic[:]) == WALMagic {
+			if _, err := io.ReadFull(br, magic[:]); err == nil && string(magic[:]) == WALMagic {
 				out.WALMagicValid = true
 				validOffset := int64(len(WALMagic))
 				var hdr [walRecordHeaderBytes]byte
 				for {
-					_, err := io.ReadFull(wf, hdr[:])
+					_, err := io.ReadFull(br, hdr[:])
 					if errors.Is(err, io.EOF) {
 						break
 					}
@@ -784,52 +873,81 @@ func InspectStoreDir(dir string) (StoreInspection, error) {
 					kind := hdr[0]
 					pLen := binary.BigEndian.Uint32(hdr[1:5])
 					expCRC := binary.BigEndian.Uint32(hdr[5:9])
-					if (kind != walKindDelta && kind != walKindDocState && kind != walKindDeleteDoc) || pLen > maxWALRecordBytes {
+					validKind := kind == walKindDelta || kind == walKindDocState || kind == walKindDeleteDoc
+					recordEnd := validOffset + walRecordHeaderBytes + int64(pLen)
+
+					if !validKind || pLen > maxWALRecordBytes {
+						if recordEnd != out.WALBytes && out.WALBytes-validOffset > walRecordHeaderBytes {
+							if nonZero, nzErr := hasNonZeroTrailingBytes(wf, validOffset, out.WALBytes); nzErr != nil {
+								return out, nzErr
+							} else if nonZero {
+								return out, fmt.Errorf("%w: mid-file WAL header corruption at offset %d", ErrCorruptWAL, validOffset)
+							}
+						}
+						out.WALTornTail = true
+						out.WALTornTailBytes = out.WALBytes - validOffset
+						break
+					}
+					if recordEnd > out.WALBytes {
 						out.WALTornTail = true
 						out.WALTornTailBytes = out.WALBytes - validOffset
 						break
 					}
 					payload := make([]byte, pLen)
-					if _, err := io.ReadFull(wf, payload); err != nil {
+					if _, err := io.ReadFull(br, payload); err != nil {
 						out.WALTornTail = true
 						out.WALTornTailBytes = out.WALBytes - validOffset
 						break
 					}
 					if computeRecordCRC32C(kind, payload) != expCRC {
+						if recordEnd < out.WALBytes {
+							if nonZero, nzErr := hasNonZeroTrailingBytes(wf, recordEnd, out.WALBytes); nzErr != nil {
+								return out, nzErr
+							} else if nonZero {
+								return out, fmt.Errorf("%w: mid-file WAL CRC32C mismatch at offset %d", ErrCorruptWAL, validOffset)
+							}
+						}
 						out.WALTornTail = true
 						out.WALTornTailBytes = out.WALBytes - validOffset
 						break
 					}
+					payloadInvalid := false
 					switch kind {
 					case walKindDelta:
 						var b DeltaBatch
-						if json.Unmarshal(payload, &b) != nil {
-							out.WALTornTail = true
-							out.WALTornTailBytes = out.WALBytes - validOffset
-						} else if b.DocID != "" {
+						if json.Unmarshal(payload, &b) != nil || strings.TrimSpace(b.DocID) == "" {
+							payloadInvalid = true
+						} else {
 							docSet[b.DocID] = struct{}{}
 						}
 					case walKindDocState:
 						var e walDocStateEntry
-						if json.Unmarshal(payload, &e) != nil || e.Snapshot == nil {
-							out.WALTornTail = true
-							out.WALTornTailBytes = out.WALBytes - validOffset
-						} else if e.Snapshot.DocID != "" {
+						if json.Unmarshal(payload, &e) != nil || e.Snapshot == nil || strings.TrimSpace(e.Snapshot.DocID) == "" {
+							payloadInvalid = true
+						} else {
 							docSet[e.Snapshot.DocID] = struct{}{}
 						}
 					case walKindDeleteDoc:
 						var e walDeleteEntry
 						if json.Unmarshal(payload, &e) != nil {
-							out.WALTornTail = true
-							out.WALTornTailBytes = out.WALBytes - validOffset
+							payloadInvalid = true
 						} else {
 							delete(docSet, e.DocID)
 						}
 					}
-					if out.WALTornTail {
+					if payloadInvalid {
+						if recordEnd < out.WALBytes {
+							if nonZero, nzErr := hasNonZeroTrailingBytes(wf, recordEnd, out.WALBytes); nzErr != nil {
+								return out, nzErr
+							} else if nonZero {
+								return out, fmt.Errorf("%w: mid-file WAL payload corruption at offset %d", ErrCorruptWAL, validOffset)
+							}
+						}
+						out.WALTornTail = true
+						out.WALTornTailBytes = out.WALBytes - validOffset
 						break
 					}
-					validOffset += walRecordHeaderBytes + int64(pLen)
+					validOffset = recordEnd
 					out.WALValidRecords++
 				}
 			}

@@ -527,6 +527,7 @@ type Pipeline struct {
 	client  *Client
 	cmds    []*CmdResult
 	ptrsBuf [64]*CmdResult
+	slabBuf [16]CmdResult
 	slab    []CmdResult
 	slabPos int
 }
@@ -536,6 +537,7 @@ type Pipeline struct {
 func (c *Client) Pipeline() *Pipeline {
 	p := &Pipeline{client: c}
 	p.cmds = p.ptrsBuf[:0]
+	p.slab = p.slabBuf[:]
 	return p
 }
 
@@ -640,7 +642,8 @@ func (p *Pipeline) Len() int {
 // Discard clears any unexecuted commands from the pipeline buffer.
 func (p *Pipeline) Discard() {
 	p.cmds = p.cmds[:0]
-	p.slab = nil
+	clear(p.slabBuf[:])
+	p.slab = p.slabBuf[:]
 	p.slabPos = 0
 }
 

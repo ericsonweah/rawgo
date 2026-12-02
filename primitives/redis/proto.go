@@ -1,15 +1,3 @@
-// Package redis provides rawgo-redis: a 100% zero-third-party-dependency,
-// standalone, concurrency-safe, production-grade Redis primitive for Go.
-//
-// It implements RESP2 and RESP3 wire protocols, bounded connection pooling,
-// TLS and Redis 6+ ACL authentication with dynamic credential rotation,
-// typed data-structure commands, pipelines, optimistic WATCH/MULTI/EXEC
-// transactions, SHA-1 cached Lua scripting, Redis 7+ Functions, wire Pub/Sub
-// (standard, pattern, and sharded), Redis Streams and consumer groups,
-// distributed coordination (locks and atomic rate limiters), Redis Sentinel
-// automatic failover, Redis Cluster 16384-slot routing with MOVED/ASK
-// redirection, structured observability, and an in-process RESP2/RESP3 test
-// server (MiniServer) for deterministic offline verification.
 package redis
 
 import (
@@ -27,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 )
 
 // Sentinel errors returned by rawgo-redis operations.
@@ -1013,7 +1002,18 @@ func (r *Reader) readFrame(depth int) (Value, error) {
 
 	switch prefix {
 	case '+':
-		return Value{Type: TypeSimpleString, Str: string(body)}, nil
+		switch string(body) {
+		case "":
+			return Value{Type: TypeSimpleString, Str: ""}, nil
+		case "OK":
+			return Value{Type: TypeSimpleString, Str: "OK"}, nil
+		case "PONG":
+			return Value{Type: TypeSimpleString, Str: "PONG"}, nil
+		case "QUEUED":
+			return Value{Type: TypeSimpleString, Str: "QUEUED"}, nil
+		default:
+			return Value{Type: TypeSimpleString, Str: string(body)}, nil
+		}
 
 	case '-':
 		return Value{Type: TypeSimpleError, Str: string(body)}, nil
@@ -1041,7 +1041,7 @@ func (r *Reader) readFrame(depth int) (Value, error) {
 		return Value{}, fmt.Errorf("%w: invalid RESP3 boolean %q", ErrProtocol, string(body))
 
 	case ',':
-		f, err := parseRedisFloat(string(body))
+		f, err := parseRedisFloatBytes(body)
 		if err != nil {
 			return Value{}, fmt.Errorf("%w: invalid RESP3 double %q: %v", ErrProtocol, string(body), err)
 		}
@@ -1074,20 +1074,20 @@ func (r *Reader) readFrame(depth int) (Value, error) {
 		}
 		switch prefix {
 		case '$':
-			return Value{Type: TypeBulkString, Bytes: payload, Str: string(payload)}, nil
+			return Value{Type: TypeBulkString, Bytes: payload, Str: bytesToImmutableString(payload)}, nil
 		case '!':
-			return Value{Type: TypeBlobError, Bytes: payload, Str: string(payload)}, nil
+			return Value{Type: TypeBlobError, Bytes: payload, Str: bytesToImmutableString(payload)}, nil
 		default: // '=' verbatim string: 3-byte format + ':' + content
 			if len(payload) < 4 || payload[3] != ':' {
 				return Value{}, fmt.Errorf("%w: malformed RESP3 verbatim string header", ErrProtocol)
 			}
-			fmtTag := string(payload[:3])
+			fmtTag := bytesToImmutableString(payload[:3])
 			content := payload[4:]
 			return Value{
 				Type:           TypeVerbatimString,
 				VerbatimFormat: fmtTag,
 				Bytes:          content,
-				Str:            string(content),
+				Str:            bytesToImmutableString(content),
 			}, nil
 		}
 
@@ -1286,6 +1286,28 @@ func parseIntBytes(b []byte) (int64, error) {
 		return 0, errors.New("int64 overflow")
 	}
 	return int64(u), nil
+}
+
+func bytesToImmutableString(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	return unsafe.String(unsafe.SliceData(b), len(b))
+}
+
+func parseRedisFloatBytes(b []byte) (float64, error) {
+	b = bytes.TrimSpace(b)
+	switch {
+	case bytes.EqualFold(b, []byte("inf")), bytes.EqualFold(b, []byte("+inf")),
+		bytes.EqualFold(b, []byte("infinity")), bytes.EqualFold(b, []byte("+infinity")):
+		return math.Inf(1), nil
+	case bytes.EqualFold(b, []byte("-inf")), bytes.EqualFold(b, []byte("-infinity")):
+		return math.Inf(-1), nil
+	case bytes.EqualFold(b, []byte("nan")), bytes.EqualFold(b, []byte("-nan")), bytes.EqualFold(b, []byte("+nan")):
+		return math.NaN(), nil
+	default:
+		return strconv.ParseFloat(string(b), 64)
+	}
 }
 
 func parseRedisFloat(s string) (float64, error) {
@@ -1566,30 +1588,42 @@ func (w *Writer) WriteValue(v Value, protoVer int) error {
 
 	switch v.Type {
 	case TypeSimpleString:
-		_, err := w.bw.WriteString("+" + sanitizeSingleLine(v.Str) + "\r\n")
-		return err
+		if v.Bytes != nil && v.Str == "" {
+			return w.writeSanitizedBytesLine('+', v.Bytes)
+		}
+		return w.writeSanitizedLine('+', v.Str)
 
 	case TypeSimpleError:
-		_, err := w.bw.WriteString("-" + sanitizeSingleLine(v.Str) + "\r\n")
-		return err
+		if v.Bytes != nil && v.Str == "" {
+			return w.writeSanitizedBytesLine('-', v.Bytes)
+		}
+		return w.writeSanitizedLine('-', v.Str)
 
 	case TypeBlobError:
-		payload := v.Bytes
-		if payload == nil {
-			payload = []byte(v.Str)
-		}
 		if protoVer >= 3 {
-			if err := w.writeHeader('!', int64(len(payload))); err != nil {
+			if v.Bytes != nil || v.Str == "" {
+				if err := w.writeHeader('!', int64(len(v.Bytes))); err != nil {
+					return err
+				}
+				if _, err := w.bw.Write(v.Bytes); err != nil {
+					return err
+				}
+				_, err := w.bw.WriteString("\r\n")
 				return err
 			}
-			if _, err := w.bw.Write(payload); err != nil {
+			if err := w.writeHeader('!', int64(len(v.Str))); err != nil {
+				return err
+			}
+			if _, err := w.bw.WriteString(v.Str); err != nil {
 				return err
 			}
 			_, err := w.bw.WriteString("\r\n")
 			return err
 		}
-		_, err := w.bw.WriteString("-" + sanitizeSingleLine(string(payload)) + "\r\n")
-		return err
+		if v.Bytes != nil || v.Str == "" {
+			return w.writeSanitizedBytesLine('-', v.Bytes)
+		}
+		return w.writeSanitizedLine('-', v.Str)
 
 	case TypeInteger:
 		return w.writeHeader(':', v.Int)
@@ -1634,8 +1668,13 @@ func (w *Writer) WriteValue(v Value, protoVer int) error {
 
 	case TypeBigNumber:
 		if protoVer >= 3 {
-			_, err := w.bw.WriteString("(" + sanitizeSingleLine(v.Str) + "\r\n")
-			return err
+			if v.Bytes != nil && v.Str == "" {
+				return w.writeSanitizedBytesLine('(', v.Bytes)
+			}
+			return w.writeSanitizedLine('(', v.Str)
+		}
+		if v.Bytes != nil && v.Str == "" {
+			return w.writeBulkBytes(v.Bytes)
 		}
 		return w.writeBulkString(v.Str)
 
@@ -1646,28 +1685,43 @@ func (w *Writer) WriteValue(v Value, protoVer int) error {
 		return w.writeBulkString(v.Str)
 
 	case TypeVerbatimString:
-		payload := v.Bytes
-		if payload == nil {
-			payload = []byte(v.Str)
-		}
 		if protoVer >= 3 {
 			fmtTag := v.VerbatimFormat
 			if len(fmtTag) != 3 {
 				fmtTag = "txt"
 			}
-			if err := w.writeHeader('=', int64(4+len(payload))); err != nil {
+			payloadLen := len(v.Bytes)
+			if v.Bytes == nil {
+				payloadLen = len(v.Str)
+			}
+			if err := w.writeHeader('=', int64(4+payloadLen)); err != nil {
 				return err
 			}
-			if _, err := w.bw.WriteString(fmtTag + ":"); err != nil {
+			if _, err := w.bw.WriteString(fmtTag); err != nil {
 				return err
 			}
-			if _, err := w.bw.Write(payload); err != nil {
+			if err := w.bw.WriteByte(':'); err != nil {
 				return err
+			}
+			if v.Bytes != nil {
+				if _, err := w.bw.Write(v.Bytes); err != nil {
+					return err
+				}
+			} else if v.Str != "" {
+				if _, err := w.bw.WriteString(v.Str); err != nil {
+					return err
+				}
 			}
 			_, err := w.bw.WriteString("\r\n")
 			return err
 		}
-		return w.writeBulkBytes(payload)
+		if v.Bytes != nil && v.Str == "" {
+			return w.writeBulkBytes(v.Bytes)
+		}
+		if v.Bytes != nil {
+			return w.writeBulkBytes(v.Bytes)
+		}
+		return w.writeBulkString(v.Str)
 
 	case TypeArray:
 		if err := w.writeHeader('*', int64(len(v.Array))); err != nil {
@@ -1734,6 +1788,51 @@ func (w *Writer) WriteValue(v Value, protoVer int) error {
 		_, err := w.bw.WriteString("$-1\r\n")
 		return err
 	}
+}
+
+func (w *Writer) writeSanitizedLine(prefix byte, s string) error {
+	if err := w.bw.WriteByte(prefix); err != nil {
+		return err
+	}
+	if !strings.ContainsAny(s, "\r\n") {
+		if _, err := w.bw.WriteString(s); err != nil {
+			return err
+		}
+	} else {
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if c == '\r' || c == '\n' {
+				c = ' '
+			}
+			if err := w.bw.WriteByte(c); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := w.bw.WriteString("\r\n")
+	return err
+}
+
+func (w *Writer) writeSanitizedBytesLine(prefix byte, p []byte) error {
+	if err := w.bw.WriteByte(prefix); err != nil {
+		return err
+	}
+	if bytes.IndexAny(p, "\r\n") < 0 {
+		if _, err := w.bw.Write(p); err != nil {
+			return err
+		}
+	} else {
+		for _, c := range p {
+			if c == '\r' || c == '\n' {
+				c = ' '
+			}
+			if err := w.bw.WriteByte(c); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := w.bw.WriteString("\r\n")
+	return err
 }
 
 func sanitizeSingleLine(s string) string {

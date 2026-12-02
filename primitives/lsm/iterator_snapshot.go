@@ -3,7 +3,6 @@ package lsm
 import (
 	"bytes"
 	"io"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,25 +25,26 @@ type mergeCursor struct {
 	endKey []byte
 
 	// MemTable cursor state
-	mem       *MemTable
-	readSeq   uint64
-	memBatch  []Entry
-	memIdx    int
-	memEOF    bool
-	memLastK  []byte
+	mem      *MemTable
+	readSeq  uint64
+	memBatch []Entry
+	memIdx   int
+	memEOF   bool
+	memLastK []byte
 
 	// SSTable cursor state (1 table for L0/compaction, or sorted disjoint slice for L1+)
-	eng        *Engine
-	tables     []*SSTable
-	tableIdx   int
-	blkIdx     int
-	blkEntries []Entry
-	entryIdx   int
-	useCache   bool
+	eng         *Engine
+	singleTable [1]*SSTable
+	tables      []*SSTable
+	tableIdx    int
+	blkIdx      int
+	blkEntries  []Entry
+	entryIdx    int
+	useCache    bool
 }
 
-func newMemMergeCursor(mem *MemTable, startKey, endKey []byte, readSeq uint64, sourceOrder int) *mergeCursor {
-	c := &mergeCursor{
+func initMemMergeCursor(c *mergeCursor, mem *MemTable, startKey, endKey []byte, readSeq uint64, sourceOrder int) {
+	*c = mergeCursor{
 		kind:        cursorKindMem,
 		sourceOrder: sourceOrder,
 		endKey:      endKey,
@@ -56,7 +56,7 @@ func newMemMergeCursor(mem *MemTable, startKey, endKey []byte, readSeq uint64, s
 	if len(batch) == 0 {
 		c.valid = false
 		c.memEOF = true
-		return c
+		return
 	}
 	if len(batch) < batchCap {
 		c.memEOF = true
@@ -66,15 +66,29 @@ func newMemMergeCursor(mem *MemTable, startKey, endKey []byte, readSeq uint64, s
 	c.curr = batch[0]
 	c.memLastK = append(c.memLastK[:0], batch[len(batch)-1].Key...)
 	c.valid = true
+}
+
+func newMemMergeCursor(mem *MemTable, startKey, endKey []byte, readSeq uint64, sourceOrder int) *mergeCursor {
+	c := &mergeCursor{}
+	initMemMergeCursor(c, mem, startKey, endKey, readSeq, sourceOrder)
 	return c
 }
 
-func newSSTBlockCursor(sst *SSTable, startKey, endKey []byte, useCache bool, sourceOrder int) (*mergeCursor, error) {
-	return newSSTLevelCursor(nil, []*SSTable{sst}, startKey, endKey, useCache, sourceOrder)
+func initSSTSingleCursor(c *mergeCursor, eng *Engine, sst *SSTable, startKey, endKey []byte, useCache bool, sourceOrder int) error {
+	*c = mergeCursor{
+		kind:        cursorKindSST,
+		sourceOrder: sourceOrder,
+		endKey:      endKey,
+		eng:         eng,
+		useCache:    useCache,
+	}
+	c.singleTable[0] = sst
+	c.tables = c.singleTable[:]
+	return c.seekInitial(startKey)
 }
 
-func newSSTLevelCursor(eng *Engine, tables []*SSTable, startKey, endKey []byte, useCache bool, sourceOrder int) (*mergeCursor, error) {
-	c := &mergeCursor{
+func initSSTLevelCursor(c *mergeCursor, eng *Engine, tables []*SSTable, startKey, endKey []byte, useCache bool, sourceOrder int) error {
+	*c = mergeCursor{
 		kind:        cursorKindSST,
 		sourceOrder: sourceOrder,
 		endKey:      endKey,
@@ -82,7 +96,20 @@ func newSSTLevelCursor(eng *Engine, tables []*SSTable, startKey, endKey []byte, 
 		tables:      tables,
 		useCache:    useCache,
 	}
-	if err := c.seekInitial(startKey); err != nil {
+	return c.seekInitial(startKey)
+}
+
+func newSSTBlockCursor(sst *SSTable, startKey, endKey []byte, useCache bool, sourceOrder int) (*mergeCursor, error) {
+	c := &mergeCursor{}
+	if err := initSSTSingleCursor(c, nil, sst, startKey, endKey, useCache, sourceOrder); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func newSSTLevelCursor(eng *Engine, tables []*SSTable, startKey, endKey []byte, useCache bool, sourceOrder int) (*mergeCursor, error) {
+	c := &mergeCursor{}
+	if err := initSSTLevelCursor(c, eng, tables, startKey, endKey, useCache, sourceOrder); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -118,11 +145,17 @@ func (c *mergeCursor) seekInitial(startKey []byte) error {
 
 		blkIdx := 0
 		if len(seekKey) > 0 {
-			pos := sort.Search(len(t.index), func(i int) bool {
-				return bytes.Compare(t.index[i].FirstKey, seekKey) > 0
-			})
-			if pos > 0 {
-				blkIdx = pos - 1
+			lo, hi := 0, len(t.index)
+			for lo < hi {
+				mid := int(uint(lo+hi) >> 1)
+				if bytes.Compare(t.index[mid].FirstKey, seekKey) > 0 {
+					hi = mid
+				} else {
+					lo = mid + 1
+				}
+			}
+			if lo > 0 {
+				blkIdx = lo - 1
 			}
 		}
 
@@ -138,9 +171,16 @@ func (c *mergeCursor) seekInitial(startKey []byte) error {
 			}
 			eIdx := 0
 			if len(seekKey) > 0 {
-				eIdx = sort.Search(len(entries), func(i int) bool {
-					return bytes.Compare(entries[i].Key, seekKey) >= 0
-				})
+				lo, hi := 0, len(entries)
+				for lo < hi {
+					mid := int(uint(lo+hi) >> 1)
+					if bytes.Compare(entries[mid].Key, seekKey) >= 0 {
+						hi = mid
+					} else {
+						lo = mid + 1
+					}
+				}
+				eIdx = lo
 			}
 			if eIdx < len(entries) {
 				if len(c.endKey) > 0 && bytes.Compare(entries[eIdx].Key, c.endKey) >= 0 {
@@ -317,6 +357,10 @@ type Iterator struct {
 	eng          *Engine
 	pinnedMem    *MemTable
 	pinnedTables []*SSTable
+	pinnedBuf    [4]*SSTable
+	cursorBuf    [4]mergeCursor
+	cursorUsed   int
+	heapBuf      [4]*mergeCursor
 	heap         mergeCursorHeap
 	endKey       []byte
 	readSeq      uint64
@@ -325,7 +369,17 @@ type Iterator struct {
 	valid        bool
 	err          error
 	keyScratch   []byte
+	valScratch   []byte
 	closeOnce    sync.Once
+}
+
+func (it *Iterator) allocCursor() *mergeCursor {
+	if it.cursorUsed < len(it.cursorBuf) {
+		c := &it.cursorBuf[it.cursorUsed]
+		it.cursorUsed++
+		return c
+	}
+	return &mergeCursor{}
 }
 
 // NewIterator creates a streaming, block-seeking k-way merge iterator over [startKey, endKey).
@@ -347,22 +401,34 @@ func (e *Engine) NewIterator(startKey, endKey []byte) (*Iterator, error) {
 func (e *Engine) buildIteratorFromView(startKey, endKey []byte, readSeq uint64, nowNano int64, mem *MemTable, levels [][]*SSTable) (*Iterator, error) {
 	var startCopy, endCopy []byte
 	if len(startKey) > 0 {
-		startCopy = append([]byte(nil), startKey...)
+		startCopy = make([]byte, len(startKey))
+		copy(startCopy, startKey)
 	}
 	if len(endKey) > 0 {
-		endCopy = append([]byte(nil), endKey...)
+		endCopy = make([]byte, len(endKey))
+		copy(endCopy, endKey)
 	}
 	if len(startCopy) > 0 && len(endCopy) > 0 && bytes.Compare(startCopy, endCopy) >= 0 {
 		return &Iterator{eng: e, endKey: endCopy, readSeq: readSeq, nowNano: nowNano}, nil
 	}
 
+	it := &Iterator{
+		eng:       e,
+		pinnedMem: mem,
+		endKey:    endCopy,
+		readSeq:   readSeq,
+		nowNano:   nowNano,
+	}
+	it.pinnedTables = it.pinnedBuf[:0]
+	it.heap = it.heapBuf[:0]
+
 	mem.pinnedCount.Add(1)
-	var pinnedTables []*SSTable
 	type levelSelection struct {
-		isL0   bool
+		single *SSTable
 		tables []*SSTable
 	}
-	var selections []levelSelection
+	var selBuf [8]levelSelection
+	selections := selBuf[:0]
 
 	for lvlIdx, lvlTables := range levels {
 		if len(lvlTables) == 0 {
@@ -377,22 +443,30 @@ func (e *Engine) buildIteratorFromView(startKey, endKey []byte, readSeq uint64, 
 					continue
 				}
 				sst.incRef()
-				pinnedTables = append(pinnedTables, sst)
-				selections = append(selections, levelSelection{isL0: true, tables: []*SSTable{sst}})
+				it.pinnedTables = append(it.pinnedTables, sst)
+				selections = append(selections, levelSelection{single: sst})
 			}
 			continue
 		}
 
-		// L1+: binary search first table with maxKey >= startCopy
+		// L1+: inline binary search first table with maxKey >= startCopy
 		firstIdx := 0
 		if len(startCopy) > 0 {
-			firstIdx = sort.Search(len(lvlTables), func(i int) bool {
-				return len(lvlTables[i].maxKey) == 0 || bytes.Compare(lvlTables[i].maxKey, startCopy) >= 0
-			})
+			lo, hi := 0, len(lvlTables)
+			for lo < hi {
+				mid := int(uint(lo+hi) >> 1)
+				if len(lvlTables[mid].maxKey) == 0 || bytes.Compare(lvlTables[mid].maxKey, startCopy) >= 0 {
+					hi = mid
+				} else {
+					lo = mid + 1
+				}
+			}
+			firstIdx = lo
 		}
 		if firstIdx >= len(lvlTables) {
 			continue
 		}
+		var singleFirst *SSTable
 		var disjoint []*SSTable
 		for i := firstIdx; i < len(lvlTables); i++ {
 			sst := lvlTables[i]
@@ -400,33 +474,41 @@ func (e *Engine) buildIteratorFromView(startKey, endKey []byte, readSeq uint64, 
 				break
 			}
 			sst.incRef()
-			pinnedTables = append(pinnedTables, sst)
-			disjoint = append(disjoint, sst)
+			it.pinnedTables = append(it.pinnedTables, sst)
+			if singleFirst == nil && disjoint == nil {
+				singleFirst = sst
+			} else {
+				if disjoint == nil {
+					disjoint = make([]*SSTable, 0, len(lvlTables)-firstIdx)
+					disjoint = append(disjoint, singleFirst)
+					singleFirst = nil
+				}
+				disjoint = append(disjoint, sst)
+			}
 		}
-		if len(disjoint) > 0 {
-			selections = append(selections, levelSelection{isL0: false, tables: disjoint})
+		if singleFirst != nil {
+			selections = append(selections, levelSelection{single: singleFirst})
+		} else if len(disjoint) > 0 {
+			selections = append(selections, levelSelection{tables: disjoint})
 		}
 	}
 
-	it := &Iterator{
-		eng:          e,
-		pinnedMem:    mem,
-		pinnedTables: pinnedTables,
-		endKey:       endCopy,
-		readSeq:      readSeq,
-		nowNano:      nowNano,
-	}
-
-	// Build cursors outside e.mu if desired (refs are already pinned!)
 	sourceOrder := 0
-	memCur := newMemMergeCursor(mem, startCopy, endCopy, readSeq, sourceOrder)
+	memCur := it.allocCursor()
+	initMemMergeCursor(memCur, mem, startCopy, endCopy, readSeq, sourceOrder)
 	sourceOrder++
 	if memCur.valid {
 		it.heap = append(it.heap, memCur)
 	}
 
 	for _, sel := range selections {
-		cur, err := newSSTLevelCursor(e, sel.tables, startCopy, endCopy, true, sourceOrder)
+		cur := it.allocCursor()
+		var err error
+		if sel.single != nil {
+			err = initSSTSingleCursor(cur, e, sel.single, startCopy, endCopy, true, sourceOrder)
+		} else {
+			err = initSSTLevelCursor(cur, e, sel.tables, startCopy, endCopy, true, sourceOrder)
+		}
 		if err != nil {
 			_ = it.Close()
 			return nil, err
@@ -476,8 +558,19 @@ func (it *Iterator) advance() {
 		}
 
 		// cand is the highest visible version (SeqNum <= readSeq) for cand.Key.
-		winner := cloneEntry(cand)
-		it.keyScratch = append(it.keyScratch[:0], winner.Key...)
+		// Copy into reusable scratch slices so Entry() clones once instead of twice.
+		candSeq := cand.SeqNum
+		candTomb := cand.Tombstone
+		candExp := cand.ExpiresAtUnixNano
+		dead := candTomb || (candExp > 0 && it.nowNano >= candExp)
+		it.keyScratch = append(it.keyScratch[:0], cand.Key...)
+		if !dead {
+			if len(cand.Value) > 0 {
+				it.valScratch = append(it.valScratch[:0], cand.Value...)
+			} else {
+				it.valScratch = it.valScratch[:0]
+			}
+		}
 
 		for len(it.heap) > 0 && bytes.Equal(it.heap[0].curr.Key, it.keyScratch) {
 			if err := advanceTopCursor(&it.heap); err != nil {
@@ -487,10 +580,20 @@ func (it *Iterator) advance() {
 			}
 		}
 
-		if winner.Tombstone || winner.IsExpired(it.nowNano) {
+		if dead {
 			continue
 		}
-		it.curr = winner
+		var currVal []byte
+		if len(it.valScratch) > 0 {
+			currVal = it.valScratch
+		}
+		it.curr = Entry{
+			Key:               it.keyScratch,
+			Value:             currVal,
+			SeqNum:            candSeq,
+			Tombstone:         false,
+			ExpiresAtUnixNano: candExp,
+		}
 		it.valid = true
 		return
 	}

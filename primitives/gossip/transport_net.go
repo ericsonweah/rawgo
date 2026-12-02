@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -199,8 +200,13 @@ type ClusterAgent struct {
 	started     bool
 	closing     atomic.Bool
 	stopCh      chan struct{}
+	stopCtx     context.Context
+	stopCancel  context.CancelFunc
 	wg          sync.WaitGroup
 	relaySem    chan struct{}
+	tcpSem      chan struct{}
+	tcpConnsMu  sync.Mutex
+	tcpConns    map[net.Conn]struct{}
 	seq         atomic.Uint64
 	pendingMu   sync.Mutex
 	pendingAcks map[uint64]chan struct{}
@@ -267,6 +273,7 @@ func NewClusterAgent(cfg ClusterConfig) (*ClusterAgent, error) {
 		cfg.ClusterSecret = sec
 	}
 
+	det := NewPhiAccrualDetector(32, 10.0)
 	swim := NewSWIMNodeWithConfig(cfg.NodeID, cfg.BindUDPAddr, SWIMConfig{
 		SelfTCPAddr:    cfg.BindTCPAddr,
 		MaxTransmits:   cfg.MaxTransmits,
@@ -274,8 +281,9 @@ func NewClusterAgent(cfg ClusterConfig) (*ClusterAgent, error) {
 		DeadRetention:  cfg.DeadRetention,
 		OnChange:       cfg.OnMemberChange,
 	})
-	det := NewPhiAccrualDetector(32, 10.0)
+	swim.onPeerReaped = det.Forget
 	store := NewAntiEntropyStoreWithOptions(cfg.NodeID, cfg.StoreOptions)
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 
 	return &ClusterAgent{
 		cfg:         cfg,
@@ -283,7 +291,11 @@ func NewClusterAgent(cfg ClusterConfig) (*ClusterAgent, error) {
 		detector:    det,
 		store:       store,
 		stopCh:      make(chan struct{}),
+		stopCtx:     stopCtx,
+		stopCancel:  stopCancel,
 		relaySem:    make(chan struct{}, 32),
+		tcpSem:      make(chan struct{}, 64),
+		tcpConns:    make(map[net.Conn]struct{}),
 		pendingAcks: make(map[uint64]chan struct{}),
 	}, nil
 }
@@ -343,7 +355,7 @@ func (a *ClusterAgent) Start(ctx context.Context) error {
 		return ErrAgentClosed
 	}
 
-	uAddr, err := net.ResolveUDPAddr("udp", a.cfg.BindUDPAddr)
+	uAddr, err := resolvePeerUDPAddr(a.cfg.BindUDPAddr)
 	if err != nil {
 		a.mu.Unlock()
 		return err
@@ -388,11 +400,39 @@ func (a *ClusterAgent) Start(ctx context.Context) error {
 	return nil
 }
 
+func (a *ClusterAgent) trackTCPConn(c net.Conn) bool {
+	a.tcpConnsMu.Lock()
+	if a.closing.Load() {
+		a.tcpConnsMu.Unlock()
+		_ = c.Close()
+		return false
+	}
+	a.tcpConns[c] = struct{}{}
+	a.tcpConnsMu.Unlock()
+	return true
+}
+
+func (a *ClusterAgent) untrackTCPConn(c net.Conn) {
+	a.tcpConnsMu.Lock()
+	delete(a.tcpConns, c)
+	a.tcpConnsMu.Unlock()
+}
+
+func (a *ClusterAgent) closeActiveTCPConns() {
+	a.tcpConnsMu.Lock()
+	for c := range a.tcpConns {
+		_ = c.Close()
+	}
+	clear(a.tcpConns)
+	a.tcpConnsMu.Unlock()
+}
+
 // Shutdown gracefully stops background loops, closes UDP and TCP sockets, and waits for goroutine drain.
 func (a *ClusterAgent) Shutdown(ctx context.Context) error {
 	if !a.closing.CompareAndSwap(false, true) {
 		return nil
 	}
+	a.stopCancel()
 	close(a.stopCh)
 
 	a.mu.RLock()
@@ -406,6 +446,7 @@ func (a *ClusterAgent) Shutdown(ctx context.Context) error {
 	if tl != nil {
 		_ = tl.Close()
 	}
+	a.closeActiveTCPConns()
 
 	done := make(chan struct{})
 	go func() {
@@ -421,6 +462,7 @@ func (a *ClusterAgent) Shutdown(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
+		a.closeActiveTCPConns()
 		return ctx.Err()
 	}
 }
@@ -521,6 +563,13 @@ func (a *ClusterAgent) fulfillAck(seq uint64) bool {
 	return ok
 }
 
+func resolvePeerUDPAddr(remoteAddr string) (*net.UDPAddr, error) {
+	if ap, err := netip.ParseAddrPort(remoteAddr); err == nil {
+		return net.UDPAddrFromAddrPort(ap), nil
+	}
+	return net.ResolveUDPAddr("udp", remoteAddr)
+}
+
 func (a *ClusterAgent) sendUDPMessage(remoteAddr string, base SWIMWireMessage, attachPiggyback bool) error {
 	a.mu.RLock()
 	uc := a.udpConn
@@ -541,24 +590,35 @@ func (a *ClusterAgent) sendUDPMessage(remoteAddr string, base SWIMWireMessage, a
 		base.FromTCPAddr = selfTCP
 	}
 
+	var pkt []byte
+	var err error
 	if attachPiggyback && len(base.Updates) == 0 {
 		selected, trimmed := a.swim.SelectPiggybackFitting(a.cfg.MaxPiggybackPerPkt, func(cand []GossipUpdate) bool {
 			probe := base
 			probe.Updates = cand
-			_, err := EncodeRGS1Datagram(probe, a.cfg.ClusterSecret, a.cfg.MaxDatagramBytes)
-			return err == nil
+			encoded, encErr := EncodeRGS1Datagram(probe, a.cfg.ClusterSecret, a.cfg.MaxDatagramBytes)
+			if encErr != nil {
+				return false
+			}
+			pkt = encoded
+			return true
 		})
 		base.Updates = selected
 		if trimmed > 0 {
 			a.piggybackTrimmed.Add(uint64(trimmed))
 		}
+		if len(selected) == 0 {
+			pkt = nil
+		}
 	}
 
-	pkt, err := EncodeRGS1Datagram(base, a.cfg.ClusterSecret, a.cfg.MaxDatagramBytes)
-	if err != nil {
-		return err
+	if pkt == nil {
+		pkt, err = EncodeRGS1Datagram(base, a.cfg.ClusterSecret, a.cfg.MaxDatagramBytes)
+		if err != nil {
+			return err
+		}
 	}
-	rAddr, err := net.ResolveUDPAddr("udp", remoteAddr)
+	rAddr, err := resolvePeerUDPAddr(remoteAddr)
 	if err != nil {
 		return err
 	}
@@ -750,7 +810,7 @@ func (a *ClusterAgent) handleUDPMessage(msg SWIMWireMessage, remoteUDPAddr strin
 		a.fulfillAck(msg.Seq)
 
 	case swimMsgPingReq:
-		if msg.TargetAddr == "" || msg.OriginAddr == "" {
+		if msg.TargetAddr == "" || msg.OriginAddr == "" || a.closing.Load() {
 			return
 		}
 		select {
@@ -762,7 +822,7 @@ func (a *ClusterAgent) handleUDPMessage(msg SWIMWireMessage, remoteUDPAddr strin
 		go func(req SWIMWireMessage) {
 			defer a.wg.Done()
 			defer func() { <-a.relaySem }()
-			if err := a.pingAddressDirect(context.Background(), req.TargetAddr); err == nil {
+			if err := a.pingAddressDirect(a.stopCtx, req.TargetAddr); err == nil {
 				_ = a.sendUDPMessage(req.OriginAddr, SWIMWireMessage{
 					MsgType:    swimMsgAck,
 					Seq:        req.Seq,
@@ -791,7 +851,7 @@ func (a *ClusterAgent) protocolLoop() {
 				a.deathsDeclared.Add(uint64(len(deaths)))
 			}
 			if target, ok := a.swim.NextProbeTarget(); ok {
-				_ = a.ProbePeer(context.Background(), target)
+				_ = a.ProbePeer(a.stopCtx, target)
 			}
 		}
 	}
@@ -819,7 +879,7 @@ func (a *ClusterAgent) antiEntropyLoop() {
 			}
 			peer := candidates[cursor%len(candidates)]
 			cursor++
-			ctx, cancel := context.WithTimeout(context.Background(), a.cfg.TCPTimeout)
+			ctx, cancel := context.WithTimeout(a.stopCtx, a.cfg.TCPTimeout)
 			_, _, _ = a.SyncAntiEntropyTCP(ctx, peer.TCPAddr)
 			cancel()
 		}
@@ -927,10 +987,27 @@ func (a *ClusterAgent) tcpAcceptLoop() {
 			}
 			continue
 		}
+		select {
+		case a.tcpSem <- struct{}{}:
+		case <-a.stopCh:
+			_ = conn.Close()
+			return
+		default:
+			_ = conn.Close()
+			continue
+		}
+		if !a.trackTCPConn(conn) {
+			<-a.tcpSem
+			return
+		}
 		a.wg.Add(1)
 		go func(c net.Conn) {
 			defer a.wg.Done()
-			defer c.Close()
+			defer func() {
+				a.untrackTCPConn(c)
+				_ = c.Close()
+				<-a.tcpSem
+			}()
 			_ = c.SetDeadline(time.Now().Add(a.cfg.TCPTimeout))
 			a.handleTCPSyncConn(c)
 		}(conn)
@@ -993,7 +1070,19 @@ func (a *ClusterAgent) SyncAntiEntropyTCP(ctx context.Context, peerTCPAddr strin
 	if err != nil {
 		return 0, 0, fmt.Errorf("gossip tcp sync dial %s: %w", peerTCPAddr, err)
 	}
-	defer conn.Close()
+	if !a.trackTCPConn(conn) {
+		return 0, 0, ErrAgentClosed
+	}
+	defer func() {
+		a.untrackTCPConn(conn)
+		_ = conn.Close()
+	}()
+	if ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, func() {
+			_ = conn.Close()
+		})
+		defer stop()
+	}
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 
 	a.tcpSyncRuns.Add(1)
