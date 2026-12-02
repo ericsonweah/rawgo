@@ -82,6 +82,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/stm v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/succinct v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/tsdb v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ukkonen v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/unified v0.12.1 // indirect
 	github.com/ericsonweah/rawgo/primitives/validation v0.2.1 // indirect

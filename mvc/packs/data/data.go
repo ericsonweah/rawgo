@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/ericsonweah/rawgo/mvc/core"
 	"github.com/ericsonweah/rawgo/primitives/eventsource"
@@ -19,23 +21,32 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/search"
 	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
 	"github.com/ericsonweah/rawgo/primitives/sqlite"
+	"github.com/ericsonweah/rawgo/primitives/tsdb"
 )
 
 // Options configures the Data & Search Extension pack.
 type Options struct {
-	DatabaseFile string
-	SearchOpts   *search.Options
+	DatabaseFile       string
+	SearchOpts         *search.Options
+	TSDBOpts           *tsdb.Options
+	OutboxPollInterval time.Duration
 }
 
-// Pack attaches rawgo-sqlite, rawgo-sql, rawgo-queue SQLBroker, rawgo-eventsource, and rawgo-search onto a core.App instance.
+// Pack attaches rawgo-sqlite, rawgo-sql, rawgo-queue SQLBroker, rawgo-eventsource, rawgo-tsdb, and rawgo-search onto a core.App instance.
 type Pack struct {
-	opts       Options
-	SQLitePath string
-	SQLiteDB   *sql.DB
-	RawSQL     *rawsql.DB
-	JobBroker  *queue.SQLBroker
-	EventStore *eventsource.SnapshotEventStore
-	Search     *search.Engine
+	opts             Options
+	attachedApp      *core.App
+	SQLitePath       string
+	SQLiteDB         *sql.DB
+	RawSQL           *rawsql.DB
+	JobBroker        *queue.SQLBroker
+	EventStore       *eventsource.SnapshotEventStore
+	Search           *search.Engine
+	TSDB             *tsdb.Engine
+
+	outboxMu   sync.Mutex
+	outboxStop context.CancelFunc
+	outboxWG   sync.WaitGroup
 }
 
 // New creates an opt-in Data + Search Extension pack for core.App.
@@ -160,8 +171,11 @@ func (p *Pack) Attach(app *core.App) error {
 			"ivm_incremental_views_supported":   true,
 			"pivot_unpivot_supported":           true,
 			"qualify_window_supported":          true,
-			"lateral_joins_supported":           true,
-			"zonemap_column_pruning_supported":  true,
+			"lateral_joins_supported":               true,
+			"zonemap_column_pruning_supported":      true,
+			"tsdb_gorilla_rollups_supported":        true,
+			"transactional_outbox_relay_supported":  true,
+			"cache_surrogate_key_purge_supported":   true,
 		})
 	}))
 
@@ -235,7 +249,10 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/data/wave10-suite", wave10Handler)
 	app.Router.Handle(http.MethodPost, "/api/data/wave10-suite", wave10Handler)
-	return p.attachDistributedQueueAndEvents(app)
+	if err := p.attachDistributedQueueAndEvents(app); err != nil {
+		return err
+	}
+	return p.attachTSDBOutboxAndCache(app)
 }
 
 // SQLiteV0120ProbeResult summarizes runtime verification of SQLite v0.12.0 STRICT tables,
@@ -325,9 +342,15 @@ func ProbeSQLiteV0120Capabilities(ctx context.Context, eng *sqlite.Engine) (*SQL
 	}, nil
 }
 
-func (p *Pack) Start(_ context.Context) error { return nil }
+func (p *Pack) Start(ctx context.Context) error {
+	return p.startOutboxRelayLoop(ctx)
+}
 
 func (p *Pack) Shutdown(_ context.Context) error {
+	p.stopOutboxRelayLoop()
+	if p.TSDB != nil {
+		_ = p.TSDB.Close()
+	}
 	if p.Search != nil {
 		_ = p.Search.Close()
 	}

@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -339,8 +341,21 @@ type CachedHTTPResponse struct {
 type HTTPCacheOptions struct {
 	// TTL is the fresh duration for cached 200 OK GET/HEAD responses (default 1 minute).
 	TTL time.Duration
-	// StaleTTL enables Stale-While-Revalidate for HTTP responses when > 0.
+	// StaleTTL enables Stale-While-Revalidate (RFC 5861 §3) for HTTP responses when > 0.
 	StaleTTL time.Duration
+	// StaleIfErrorTTL enables RFC 5861 §4 origin failure resilience when > 0: if the upstream
+	// handler returns HTTP 500/502/503/504, a previously cached 200 OK response within
+	// TTL + StaleIfErrorTTL is served with X-RawGo-Cache: STALE-IF-ERROR.
+	StaleIfErrorTTL time.Duration
+	// RespectOriginCacheControl parses s-maxage, max-age, stale-while-revalidate, and
+	// stale-if-error directives from the origin's Cache-Control response header when present.
+	RespectOriginCacheControl bool
+	// ExtractSurrogateKeys indexes space- and comma-separated tags from Surrogate-Key and
+	// Cache-Tag response headers into the Cache's O(1) inverted tag index.
+	ExtractSurrogateKeys bool
+	// StripSurrogateKeyHeader removes internal Surrogate-Key and Cache-Tag headers from
+	// responses written to downstream HTTP clients.
+	StripSurrogateKeyHeader bool
 	// Tags associates every cached HTTP response with invalidation tags (e.g. "http", "incidents").
 	Tags []string
 	// VaryHeaders lists request headers included in the cache key (default: Accept, Accept-Encoding, X-RawGo-SPA, X-RawGo-Fragment).
@@ -361,6 +376,122 @@ type HTTPCacheOptions struct {
 	ShouldCache func(r *http.Request, statusCode int, hdr http.Header) bool
 }
 
+// CacheControlDirectives represents parsed RFC 9111 & RFC 5861 Cache-Control directives.
+type CacheControlDirectives struct {
+	NoStore              bool
+	NoCache              bool
+	Private              bool
+	Public               bool
+	MustRevalidate       bool
+	HasMaxAge            bool
+	MaxAge               time.Duration
+	HasSMaxAge           bool
+	SMaxAge              time.Duration
+	HasStaleWhileReval   bool
+	StaleWhileRevalidate time.Duration
+	HasStaleIfError      bool
+	StaleIfError         time.Duration
+}
+
+// ParseCacheControl parses an HTTP Cache-Control header value without regular expressions or heap allocations.
+func ParseCacheControl(header string) CacheControlDirectives {
+	var d CacheControlDirectives
+	rem := header
+	for len(rem) > 0 {
+		var part string
+		if idx := strings.IndexByte(rem, ','); idx >= 0 {
+			part = rem[:idx]
+			rem = rem[idx+1:]
+		} else {
+			part = rem
+			rem = ""
+		}
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		var name, val string
+		if eq := strings.IndexByte(part, '='); eq >= 0 {
+			name = strings.TrimSpace(part[:eq])
+			val = strings.TrimSpace(part[eq+1:])
+			if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
+				val = val[1 : len(val)-1]
+			}
+		} else {
+			name = part
+		}
+		switch {
+		case strings.EqualFold(name, "no-store"):
+			d.NoStore = true
+		case strings.EqualFold(name, "no-cache"):
+			d.NoCache = true
+		case strings.EqualFold(name, "private"):
+			d.Private = true
+		case strings.EqualFold(name, "public"):
+			d.Public = true
+		case strings.EqualFold(name, "must-revalidate"):
+			d.MustRevalidate = true
+		case strings.EqualFold(name, "max-age"):
+			if secs, err := strconv.ParseInt(val, 10, 64); err == nil && secs >= 0 {
+				d.HasMaxAge = true
+				d.MaxAge = time.Duration(secs) * time.Second
+			}
+		case strings.EqualFold(name, "s-maxage"):
+			if secs, err := strconv.ParseInt(val, 10, 64); err == nil && secs >= 0 {
+				d.HasSMaxAge = true
+				d.SMaxAge = time.Duration(secs) * time.Second
+			}
+		case strings.EqualFold(name, "stale-while-revalidate"):
+			if secs, err := strconv.ParseInt(val, 10, 64); err == nil && secs >= 0 {
+				d.HasStaleWhileReval = true
+				d.StaleWhileRevalidate = time.Duration(secs) * time.Second
+			}
+		case strings.EqualFold(name, "stale-if-error"):
+			if secs, err := strconv.ParseInt(val, 10, 64); err == nil && secs >= 0 {
+				d.HasStaleIfError = true
+				d.StaleIfError = time.Duration(secs) * time.Second
+			}
+		}
+	}
+	return d
+}
+
+// ExtractSurrogateTags extracts deduplicated invalidation tags from Surrogate-Key and Cache-Tag headers.
+func ExtractSurrogateTags(h http.Header) []string {
+	if len(h) == 0 {
+		return nil
+	}
+	skVals := h.Values("Surrogate-Key")
+	ctVals := h.Values("Cache-Tag")
+	if len(skVals) == 0 && len(ctVals) == 0 {
+		return nil
+	}
+	var tags []string
+	addUnique := func(tok string) {
+		for _, existing := range tags {
+			if existing == tok {
+				return
+			}
+		}
+		tags = append(tags, tok)
+	}
+	appendTokens := func(vals []string) {
+		for _, raw := range vals {
+			for _, field := range strings.FieldsFunc(raw, func(r rune) bool {
+				return r == ' ' || r == '\t' || r == ','
+			}) {
+				tok := strings.TrimSpace(field)
+				if tok != "" {
+					addUnique(tok)
+				}
+			}
+		}
+	}
+	appendTokens(skVals)
+	appendTokens(ctVals)
+	return cleanTags(tags)
+}
+
 type boundedHTTPRecorder struct {
 	w          http.ResponseWriter
 	hdr        http.Header
@@ -371,13 +502,38 @@ type boundedHTTPRecorder struct {
 	wroteHdr   bool
 }
 
+var httpRecorderPool = sync.Pool{
+	New: func() any {
+		return &boundedHTTPRecorder{
+			hdr: make(http.Header, 8),
+		}
+	},
+}
+
 func newBoundedHTTPRecorder(w http.ResponseWriter, maxBytes int64) *boundedHTTPRecorder {
-	return &boundedHTTPRecorder{
-		w:          w,
-		hdr:        make(http.Header),
-		statusCode: http.StatusOK,
-		maxBytes:   maxBytes,
+	rec := httpRecorderPool.Get().(*boundedHTTPRecorder)
+	clear(rec.hdr)
+	rec.body.Reset()
+	rec.w = w
+	rec.statusCode = http.StatusOK
+	rec.maxBytes = maxBytes
+	rec.overflowed = false
+	rec.wroteHdr = false
+	return rec
+}
+
+func releaseBoundedHTTPRecorder(rec *boundedHTTPRecorder) {
+	if rec == nil {
+		return
 	}
+	clear(rec.hdr)
+	if rec.body.Cap() <= 64<<10 {
+		rec.body.Reset()
+	} else {
+		rec.body = bytes.Buffer{}
+	}
+	rec.w = nil
+	httpRecorderPool.Put(rec)
 }
 
 func (r *boundedHTTPRecorder) Header() http.Header {
@@ -447,6 +603,38 @@ func etagMatchesIfNoneMatch(inmHeader, targetETag string) bool {
 	return false
 }
 
+func notModifiedSince(imsHeader string, cached CachedHTTPResponse) bool {
+	ims := strings.TrimSpace(imsHeader)
+	if ims == "" {
+		return false
+	}
+	var lastMod string
+	if len(cached.MultiHeaders) > 0 {
+		if vals := cached.MultiHeaders["Last-Modified"]; len(vals) > 0 {
+			lastMod = vals[0]
+		}
+	}
+	if lastMod == "" && len(cached.Headers) > 0 {
+		lastMod = cached.Headers["Last-Modified"]
+	}
+	if lastMod == "" {
+		return false
+	}
+	imsTime, err1 := http.ParseTime(ims)
+	lmTime, err2 := http.ParseTime(lastMod)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return !lmTime.Truncate(time.Second).After(imsTime.Truncate(time.Second))
+}
+
+func isOriginServerErrorStatus(code int) bool {
+	return code == http.StatusInternalServerError ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
+}
+
 func isUncacheableResponseHeader(h http.Header) bool {
 	if len(h.Values("Set-Cookie")) > 0 {
 		return true
@@ -454,11 +642,50 @@ func isUncacheableResponseHeader(h http.Header) bool {
 	if strings.TrimSpace(h.Get("Vary")) == "*" {
 		return true
 	}
-	cc := strings.ToLower(h.Get("Cache-Control"))
-	if strings.Contains(cc, "private") || strings.Contains(cc, "no-store") || strings.Contains(cc, "no-cache") {
+	cc := ParseCacheControl(h.Get("Cache-Control"))
+	if cc.Private || cc.NoStore || cc.NoCache {
+		return true
+	}
+	if (cc.HasSMaxAge && cc.SMaxAge == 0) || (!cc.HasSMaxAge && cc.HasMaxAge && cc.MaxAge == 0) {
 		return true
 	}
 	return false
+}
+
+func resolveEffectiveHTTPTTLs(opts HTTPCacheOptions, hdr http.Header) (freshTTL, swrTTL, sieTTL time.Duration, custom bool) {
+	freshTTL = opts.TTL
+	swrTTL = opts.StaleTTL
+	sieTTL = opts.StaleIfErrorTTL
+	if !opts.RespectOriginCacheControl {
+		return freshTTL, swrTTL, sieTTL, false
+	}
+	cc := ParseCacheControl(hdr.Get("Cache-Control"))
+	if cc.HasSMaxAge {
+		freshTTL = cc.SMaxAge
+		custom = true
+	} else if cc.HasMaxAge {
+		freshTTL = cc.MaxAge
+		custom = true
+	}
+	if cc.HasStaleWhileReval {
+		swrTTL = cc.StaleWhileRevalidate
+		custom = true
+	}
+	if cc.HasStaleIfError {
+		sieTTL = cc.StaleIfError
+		custom = true
+	}
+	return freshTTL, swrTTL, sieTTL, custom
+}
+
+func mergeHTTPTags(base []string, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	combined := make([]string, 0, len(base)+len(extra))
+	combined = append(combined, base...)
+	combined = append(combined, extra...)
+	return cleanTags(combined)
 }
 
 func writeCachedHTTPResponse(w http.ResponseWriter, r *http.Request, cached CachedHTTPResponse, cacheStatus string) {
@@ -477,8 +704,16 @@ func writeCachedHTTPResponse(w http.ResponseWriter, r *http.Request, cached Cach
 	if cached.ETag != "" {
 		w.Header().Set("ETag", cached.ETag)
 	}
+	if cacheStatus == "STALE-IF-ERROR" {
+		w.Header().Set("Warning", `111 - "Revalidation Failed"`)
+	}
 	w.Header().Set("X-RawGo-Cache", cacheStatus)
-	if etagMatchesIfNoneMatch(r.Header.Get("If-None-Match"), cached.ETag) {
+	if inm := r.Header.Get("If-None-Match"); inm != "" {
+		if etagMatchesIfNoneMatch(inm, cached.ETag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	} else if notModifiedSince(r.Header.Get("If-Modified-Since"), cached) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -489,9 +724,10 @@ func writeCachedHTTPResponse(w http.ResponseWriter, r *http.Request, cached Cach
 }
 
 // HTTPMiddleware returns a standard net/http middleware that caches 200 OK GET/HEAD responses,
-// sets X-RawGo-Cache (HIT | MISS | BYPASS), computes SHA-256 ETags, short-circuits If-None-Match
-// (RFC 9110 weak/strong lists) with 304 Not Modified, coalesces concurrent cache misses, and
-// blocks Web Cache Deception on authenticated or Set-Cookie responses.
+// sets X-RawGo-Cache (HIT | MISS | STALE-IF-ERROR | BYPASS), computes SHA-256 ETags, short-circuits
+// If-None-Match and If-Modified-Since (RFC 9110) with 304 Not Modified, indexes Surrogate-Key /
+// Cache-Tag headers, supports RFC 5861 stale-while-revalidate and stale-if-error resilience,
+// coalesces concurrent cache misses, and blocks Web Cache Deception on authenticated or Set-Cookie responses.
 func (c *Cache) HTTPMiddleware(opts HTTPCacheOptions) func(http.Handler) http.Handler {
 	if opts.TTL <= 0 {
 		opts.TTL = time.Minute
@@ -505,6 +741,7 @@ func (c *Cache) HTTPMiddleware(opts HTTPCacheOptions) func(http.Handler) http.Ha
 	if len(opts.VaryHeaders) == 0 {
 		opts.VaryHeaders = []string{"Accept", "Accept-Encoding", "X-RawGo-SPA", "X-RawGo-Fragment"}
 	}
+	baseTags := cleanTags(opts.Tags)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -512,8 +749,8 @@ func (c *Cache) HTTPMiddleware(opts HTTPCacheOptions) func(http.Handler) http.Ha
 				next.ServeHTTP(w, r)
 				return
 			}
-			cc := strings.ToLower(r.Header.Get("Cache-Control"))
-			if strings.Contains(cc, "no-cache") || strings.Contains(cc, "no-store") {
+			reqCC := ParseCacheControl(r.Header.Get("Cache-Control"))
+			if reqCC.NoCache || reqCC.NoStore {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -546,6 +783,7 @@ func (c *Cache) HTTPMiddleware(opts HTTPCacheOptions) func(http.Handler) http.Ha
 				}
 				cacheKey = keyBuf.String()
 			}
+			sieKey := "__sie:" + cacheKey
 
 			if cached, ok, err := GetTyped[CachedHTTPResponse](r.Context(), c, cacheKey); err == nil && ok {
 				writeCachedHTTPResponse(w, r, cached, "HIT")
@@ -555,15 +793,38 @@ func (c *Cache) HTTPMiddleware(opts HTTPCacheOptions) func(http.Handler) http.Ha
 			// Execute origin handler (coalescing concurrent GET misses when enabled)
 			if !opts.DisableMissCoalescing && r.Method == http.MethodGet {
 				var leaderExecuted atomic.Bool
+				var servedStaleIfError atomic.Bool
 				var uncacheableRes CachedHTTPResponse
+				var dynamicTags []string
+				var effFresh, effSWR, effSIE time.Duration
+				var customTTL bool
+
 				res, err := RememberTypedSWR[CachedHTTPResponse](r.Context(), c, cacheKey, opts.TTL, opts.StaleTTL, func(lctx context.Context) (CachedHTTPResponse, error) {
 					leaderExecuted.Store(true)
 					rec := newBoundedHTTPRecorder(w, opts.MaxBodyBytes)
+					defer releaseBoundedHTTPRecorder(rec)
 					next.ServeHTTP(rec, r.WithContext(lctx))
 					if rec.overflowed {
 						return CachedHTTPResponse{}, errBypassedStream
 					}
-					cacheable := rec.statusCode == http.StatusOK && !isUncacheableResponseHeader(rec.hdr)
+					if isOriginServerErrorStatus(rec.statusCode) {
+						if fallback, ok, fErr := GetTyped[CachedHTTPResponse](lctx, c, sieKey); fErr == nil && ok {
+							servedStaleIfError.Store(true)
+							uncacheableRes = fallback
+							return CachedHTTPResponse{}, errStaleIfErrorFallback
+						}
+					}
+
+					if opts.ExtractSurrogateKeys {
+						dynamicTags = ExtractSurrogateTags(rec.hdr)
+					}
+					if opts.StripSurrogateKeyHeader {
+						rec.hdr.Del("Surrogate-Key")
+						rec.hdr.Del("Cache-Tag")
+					}
+
+					effFresh, effSWR, effSIE, customTTL = resolveEffectiveHTTPTTLs(opts, rec.hdr)
+					cacheable := rec.statusCode == http.StatusOK && effFresh > 0 && !isUncacheableResponseHeader(rec.hdr)
 					if opts.ShouldCache != nil {
 						cacheable = cacheable && opts.ShouldCache(r, rec.statusCode, rec.hdr)
 					}
@@ -599,28 +860,51 @@ func (c *Cache) HTTPMiddleware(opts HTTPCacheOptions) func(http.Handler) http.Ha
 						Body:         bodyCopy,
 						ETag:         etag,
 					}, nil
-				}, opts.Tags...)
+				}, baseTags...)
 
 				if err == errBypassedStream {
 					if !leaderExecuted.Load() {
-						// Coalesced waiter falls back to direct execution when response exceeded MaxBodyBytes
 						next.ServeHTTP(w, r)
 					}
+					return
+				}
+				if err == errStaleIfErrorFallback {
+					if servedStaleIfError.Load() && uncacheableRes.StatusCode == http.StatusOK {
+						writeCachedHTTPResponse(w, r, uncacheableRes, "STALE-IF-ERROR")
+						return
+					}
+					if fallback, ok, fErr := GetTyped[CachedHTTPResponse](r.Context(), c, sieKey); fErr == nil && ok {
+						writeCachedHTTPResponse(w, r, fallback, "STALE-IF-ERROR")
+						return
+					}
+					next.ServeHTTP(w, r)
 					return
 				}
 				if err == errUncacheableResp {
 					if leaderExecuted.Load() {
 						writeCachedHTTPResponse(w, r, uncacheableRes, "BYPASS")
 					} else {
-						// Never share private / Set-Cookie responses with concurrent waiters
 						w.Header().Set("X-RawGo-Cache", "BYPASS")
 						next.ServeHTTP(w, r)
 					}
 					return
 				}
 				if err != nil {
+					if fallback, ok, fErr := GetTyped[CachedHTTPResponse](r.Context(), c, sieKey); fErr == nil && ok {
+						writeCachedHTTPResponse(w, r, fallback, "STALE-IF-ERROR")
+						return
+					}
 					next.ServeHTTP(w, r)
 					return
+				}
+				if leaderExecuted.Load() {
+					allTags := mergeHTTPTags(baseTags, dynamicTags)
+					if len(dynamicTags) > 0 || customTTL {
+						_ = c.SetWithStale(r.Context(), cacheKey, res, effFresh, effSWR, allTags...)
+					}
+					if effSIE > 0 {
+						_ = c.Set(r.Context(), sieKey, res, effFresh+effSIE, allTags...)
+					}
 				}
 				statusLabel := "HIT"
 				if leaderExecuted.Load() {
@@ -631,16 +915,34 @@ func (c *Cache) HTTPMiddleware(opts HTTPCacheOptions) func(http.Handler) http.Ha
 			}
 
 			rec := newBoundedHTTPRecorder(w, opts.MaxBodyBytes)
+			defer releaseBoundedHTTPRecorder(rec)
 			next.ServeHTTP(rec, r)
 			if rec.overflowed {
 				return
 			}
+			if isOriginServerErrorStatus(rec.statusCode) {
+				if fallback, ok, fErr := GetTyped[CachedHTTPResponse](r.Context(), c, sieKey); fErr == nil && ok {
+					writeCachedHTTPResponse(w, r, fallback, "STALE-IF-ERROR")
+					return
+				}
+			}
+
+			var dynamicTags []string
+			if opts.ExtractSurrogateKeys {
+				dynamicTags = ExtractSurrogateTags(rec.hdr)
+			}
+			if opts.StripSurrogateKeyHeader {
+				rec.hdr.Del("Surrogate-Key")
+				rec.hdr.Del("Cache-Tag")
+			}
+
 			for hk, vals := range rec.hdr {
 				for _, hv := range vals {
 					w.Header().Add(hk, hv)
 				}
 			}
-			cacheable := rec.statusCode == http.StatusOK && !isUncacheableResponseHeader(rec.hdr)
+			effFresh, effSWR, effSIE, _ := resolveEffectiveHTTPTTLs(opts, rec.hdr)
+			cacheable := rec.statusCode == http.StatusOK && effFresh > 0 && !isUncacheableResponseHeader(rec.hdr)
 			if opts.ShouldCache != nil {
 				cacheable = cacheable && opts.ShouldCache(r, rec.statusCode, rec.hdr)
 			}
@@ -663,13 +965,18 @@ func (c *Cache) HTTPMiddleware(opts HTTPCacheOptions) func(http.Handler) http.Ha
 						headersMulti[hk] = append([]string(nil), vals...)
 					}
 				}
-				_ = c.SetWithStale(r.Context(), cacheKey, CachedHTTPResponse{
+				cachedResp := CachedHTTPResponse{
 					StatusCode:   rec.statusCode,
 					Headers:      headersSingle,
 					MultiHeaders: headersMulti,
 					Body:         bodyCopy,
 					ETag:         etag,
-				}, opts.TTL, opts.StaleTTL, opts.Tags...)
+				}
+				allTags := mergeHTTPTags(baseTags, dynamicTags)
+				_ = c.SetWithStale(r.Context(), cacheKey, cachedResp, effFresh, effSWR, allTags...)
+				if effSIE > 0 {
+					_ = c.Set(r.Context(), sieKey, cachedResp, effFresh+effSIE, allTags...)
+				}
 			} else {
 				w.Header().Set("X-RawGo-Cache", "BYPASS")
 			}
@@ -682,6 +989,7 @@ func (c *Cache) HTTPMiddleware(opts HTTPCacheOptions) func(http.Handler) http.Ha
 }
 
 var (
-	errBypassedStream  = fmt.Errorf("cache: http stream bypassed MaxBodyBytes")
-	errUncacheableResp = fmt.Errorf("cache: http response not cacheable")
+	errBypassedStream       = fmt.Errorf("cache: http stream bypassed MaxBodyBytes")
+	errUncacheableResp      = fmt.Errorf("cache: http response not cacheable")
+	errStaleIfErrorFallback = fmt.Errorf("cache: http origin 5xx served via stale-if-error")
 )

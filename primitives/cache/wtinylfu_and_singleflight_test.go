@@ -1,9 +1,11 @@
 package cache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math/rand"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -458,5 +460,15 @@ func BenchmarkWTinyLFUZipfMixed(b *testing.B) {
 		if _, ok := c.Get(k); !ok {
 			c.Set(k, k)
 		}
+	}
+}
+
+func TestCacheCLISelfTest(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := RunCLI(context.Background(), []string{"self-test", "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("self-test --json exit=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"ok":true`) {
+		t.Fatalf("expected ok:true, got %s", out.String())
 	}
 }

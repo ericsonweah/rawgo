@@ -1,10 +1,3 @@
-// Package cache provides rawgo-cache: a zero-dependency, 64-shard, cache-line-padded
-// L1/L2 caching engine with configurable eviction policies (Clock-TinyLFU with scan-resistant
-// admission, LRU, LFU, FIFO, Random), O(1) sharded inverted tag indexing, Stale-While-Revalidate (SWR),
-// proactive refresh-ahead, negative caching, single-lock atomic conditional operations (Add, Replace,
-// CompareAndSwap, Increment, Pull), compile-time Go generics, crash-safe FileBackend persistence,
-// Gzip compression, key-bound AES-256-GCM encryption, Write-Through / Write-Behind modes,
-// multi-node Pub/Sub L1 coherence, and Web-Cache-Deception-safe HTTP ETag middleware.
 package cache
 
 import (
@@ -455,6 +448,7 @@ type Cache struct {
 	cuckooFilter   atomic.Pointer[CuckooFilter]
 
 	// L2 Distributed / Persistent Tiers
+	hasL2Tier     atomic.Bool
 	tierMu        sync.RWMutex
 	resp          *RESPClient
 	redisClient   *RedisClient
@@ -703,11 +697,17 @@ func (c *Cache) FlushWriteBehind(ctx context.Context) error {
 	if c.wbCh == nil {
 		return nil
 	}
+	if len(c.wbCh) == 0 && c.wbInFlight.Load() == 0 {
+		return nil
+	}
+	timer := time.NewTimer(time.Millisecond)
+	defer timer.Stop()
 	for len(c.wbCh) > 0 || c.wbInFlight.Load() > 0 {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Millisecond):
+		case <-timer.C:
+			timer.Reset(time.Millisecond)
 		}
 	}
 	return nil
@@ -744,10 +744,15 @@ func (c *Cache) fireEvicted(notices []evictedNotice) {
 	}
 }
 
+func (c *Cache) refreshHasL2Locked() {
+	c.hasL2Tier.Store(c.distBackend != nil || c.redisClient != nil || c.resp != nil)
+}
+
 // WithRESPBackend attaches a distributed pooled TCP RESP2 client as an L2 cache tier.
 func (c *Cache) WithRESPBackend(client *RESPClient) *Cache {
 	c.tierMu.Lock()
 	c.resp = client
+	c.refreshHasL2Locked()
 	c.tierMu.Unlock()
 	return c
 }
@@ -761,6 +766,7 @@ func (c *Cache) WithRedisTier(client *RedisClient) *Cache {
 		c.redisSub = nil
 	}
 	c.redisClient = client
+	c.refreshHasL2Locked()
 	if client != nil && client.Engine() != nil {
 		sub := client.Engine().Subscribe(invalidationChannel)
 		c.redisSub = sub
@@ -789,6 +795,7 @@ func (c *Cache) WithDistributedBackend(backend DistributedBackend) *Cache {
 		c.distSubCloser = nil
 	}
 	c.distBackend = backend
+	c.refreshHasL2Locked()
 	if backend != nil {
 		if closer, err := backend.Subscribe(context.Background(), invalidationChannel, c.applyInvalidationPayload); err == nil {
 			c.distSubCloser = closer
@@ -835,6 +842,9 @@ type invalidationPacket struct {
 }
 
 func (c *Cache) publishCoherenceInvalidation(ctx context.Context, op, target string) {
+	if !c.hasL2Tier.Load() {
+		return
+	}
 	c.tierMu.RLock()
 	rc := c.redisClient
 	dist := c.distBackend
@@ -1474,10 +1484,7 @@ func (c *Cache) Touch(ctx context.Context, key string, ttl time.Duration) (bool,
 }
 
 func (c *Cache) hasL2() bool {
-	c.tierMu.RLock()
-	has := c.distBackend != nil || c.redisClient != nil || c.resp != nil
-	c.tierMu.RUnlock()
-	return has
+	return c.hasL2Tier.Load()
 }
 
 func (c *Cache) handleL2Err(err error) error {
@@ -1492,6 +1499,9 @@ func (c *Cache) handleL2Err(err error) error {
 }
 
 func (c *Cache) fetchAndPromoteFromL2(ctx context.Context, key string, h uint64) (any, bool, error) {
+	if !c.hasL2Tier.Load() {
+		return nil, false, nil
+	}
 	c.tierMu.RLock()
 	dist := c.distBackend
 	rc := c.redisClient

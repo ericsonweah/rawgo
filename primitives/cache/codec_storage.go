@@ -326,6 +326,24 @@ type FileBackendOptions struct {
 	SyncWrites bool
 	// AutoCompactOps triggers atomic log compaction after this many mutations (default 4096).
 	AutoCompactOps int
+	// TrimTornTail truncates an incomplete trailing frame caused by an unclean OS crash on startup
+	// while still failing with ErrIntegrityFailure on mid-file CRC32 bitrot (default false).
+	TrimTornTail bool
+}
+
+// FileBackendReport summarizes non-mutating offline verification of an RGCACHE1 FileBackend file.
+type FileBackendReport struct {
+	Path          string `json:"path"`
+	Exists        bool   `json:"exists"`
+	Bytes         int64  `json:"bytes"`
+	ValidRecords  int    `json:"valid_records"`
+	SetOps        int    `json:"set_ops"`
+	DelOps        int    `json:"del_ops"`
+	FlushOps      int    `json:"flush_ops"`
+	LiveKeys      int    `json:"live_keys"`
+	ExpiredKeys   int    `json:"expired_keys"`
+	TornTailBytes int64  `json:"torn_tail_bytes"`
+	CRC32Valid    bool   `json:"crc32_valid"`
 }
 
 type fileEntry struct {
@@ -344,6 +362,7 @@ type FileBackend struct {
 	mu             sync.RWMutex
 	path           string
 	syncWrites     bool
+	trimTornTail   bool
 	autoCompactOps int
 	mutOps         int
 	items          map[string]fileEntry
@@ -368,6 +387,7 @@ func NewFileBackend(opts FileBackendOptions) (*FileBackend, error) {
 	fb := &FileBackend{
 		path:           opts.Path,
 		syncWrites:     opts.SyncWrites,
+		trimTornTail:   opts.TrimTornTail,
 		autoCompactOps: opts.AutoCompactOps,
 		items:          make(map[string]fileEntry),
 	}
@@ -422,6 +442,9 @@ func (fb *FileBackend) replayExisting() error {
 	}
 
 	nowNano := time.Now().UnixNano()
+	validOffset := int64(len(fileMagicHeader))
+	needsTruncate := false
+
 	for {
 		// Record wire format:
 		// [4B CRC32][1B op][8B expiresAtNano][4B keyLen][4B valLen][key][val]
@@ -431,7 +454,10 @@ func (fb *FileBackend) replayExisting() error {
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			// If truncated tail from crash mid-write, return ErrIntegrityFailure if non-EOF
+			if fb.trimTornTail && errors.Is(err, io.ErrUnexpectedEOF) {
+				needsTruncate = true
+				break
+			}
 			return fmt.Errorf("%w: truncated FileBackend record header", ErrIntegrityFailure)
 		}
 		wantCRC := binary.LittleEndian.Uint32(hdr[0:4])
@@ -444,6 +470,10 @@ func (fb *FileBackend) replayExisting() error {
 		}
 		body := make([]byte, int(kLen)+int(vLen))
 		if _, err := io.ReadFull(r, body); err != nil {
+			if fb.trimTornTail && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+				needsTruncate = true
+				break
+			}
 			return fmt.Errorf("%w: truncated FileBackend record payload", ErrIntegrityFailure)
 		}
 		crc := crc32.NewIEEE()
@@ -469,8 +499,106 @@ func (fb *FileBackend) replayExisting() error {
 		default:
 			return fmt.Errorf("%w: unknown FileBackend op %d", ErrIntegrityFailure, op)
 		}
+		validOffset += int64(21 + len(body))
+	}
+
+	if needsTruncate {
+		_ = f.Close()
+		_ = os.Truncate(fb.path, validOffset)
 	}
 	return nil
+}
+
+// InspectFileBackend performs a non-mutating offline integrity check of an RGCACHE1 persistent file.
+func InspectFileBackend(path string) (FileBackendReport, error) {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		absPath = path
+	}
+	rep := FileBackendReport{
+		Path:       filepath.Clean(absPath),
+		CRC32Valid: true,
+	}
+	st, err := os.Stat(rep.Path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return rep, nil
+		}
+		rep.CRC32Valid = false
+		return rep, err
+	}
+	rep.Exists = true
+	rep.Bytes = st.Size()
+	if st.Size() == 0 {
+		return rep, nil
+	}
+
+	data, err := os.ReadFile(rep.Path)
+	if err != nil {
+		rep.CRC32Valid = false
+		return rep, err
+	}
+	if len(data) < len(fileMagicHeader) || string(data[:len(fileMagicHeader)]) != fileMagicHeader {
+		rep.CRC32Valid = false
+		return rep, fmt.Errorf("%w: unrecognized FileBackend magic", ErrIntegrityFailure)
+	}
+
+	nowNano := time.Now().UnixNano()
+	live := make(map[string]int64)
+	pos := len(fileMagicHeader)
+	for pos < len(data) {
+		if pos+21 > len(data) {
+			rep.TornTailBytes = int64(len(data) - pos)
+			break
+		}
+		hdr := data[pos : pos+21]
+		wantCRC := binary.LittleEndian.Uint32(hdr[0:4])
+		op := hdr[4]
+		expNano := int64(binary.LittleEndian.Uint64(hdr[5:13]))
+		kLen := int(binary.LittleEndian.Uint32(hdr[13:17]))
+		vLen := int(binary.LittleEndian.Uint32(hdr[17:21]))
+		if kLen < 0 || vLen < 0 || kLen > 1<<20 || vLen > int(defaultMaxDecompressedB) {
+			rep.CRC32Valid = false
+			return rep, fmt.Errorf("%w: oversized FileBackend record", ErrIntegrityFailure)
+		}
+		if pos+21+kLen+vLen > len(data) {
+			rep.TornTailBytes = int64(len(data) - pos)
+			break
+		}
+		body := data[pos+21 : pos+21+kLen+vLen]
+		crc := crc32.NewIEEE()
+		_, _ = crc.Write(hdr[4:21])
+		_, _ = crc.Write(body)
+		if crc.Sum32() != wantCRC {
+			rep.CRC32Valid = false
+			return rep, fmt.Errorf("%w: FileBackend record CRC32 mismatch", ErrIntegrityFailure)
+		}
+		key := string(body[:kLen])
+		rep.ValidRecords++
+		switch op {
+		case fileOpSet:
+			rep.SetOps++
+			live[key] = expNano
+		case fileOpDel:
+			rep.DelOps++
+			delete(live, key)
+		case fileOpFlush:
+			rep.FlushOps++
+			clear(live)
+		default:
+			rep.CRC32Valid = false
+			return rep, fmt.Errorf("%w: unknown FileBackend op %d", ErrIntegrityFailure, op)
+		}
+		pos += 21 + kLen + vLen
+	}
+	for _, exp := range live {
+		if exp > 0 && nowNano >= exp {
+			rep.ExpiredKeys++
+		} else {
+			rep.LiveKeys++
+		}
+	}
+	return rep, nil
 }
 
 func writeFileRecord(w io.Writer, op byte, expNano int64, key, val string) error {

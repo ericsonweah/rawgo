@@ -326,79 +326,112 @@ func DecodeGorillaChunk(chunk GorillaChunk) ([]Sample, error) {
 	if chunk.Count == 0 || len(chunk.Data) == 0 {
 		return nil, nil
 	}
-	br := newBitReader(chunk.Data)
-	countU64, err := br.readBits(32)
-	if err != nil {
-		return nil, err
+	if len(chunk.Data) < 20 {
+		return nil, ErrCorruptChunk
 	}
-	count := int(countU64)
-	if count <= 0 {
+	maxPossible := ((len(chunk.Data)*8 - 160) / 2) + 1
+	countHeader := int(binary.BigEndian.Uint32(chunk.Data[0:4]))
+	if countHeader <= 0 {
+		if countHeader < 0 {
+			return nil, ErrCorruptChunk
+		}
 		return nil, nil
 	}
-
-	t0U64, err := br.readBits(64)
-	if err != nil {
-		return nil, err
+	if countHeader > maxPossible {
+		return nil, ErrCorruptChunk
 	}
-	v0U64, err := br.readBits(64)
+	out := make([]Sample, 0, countHeader)
+	return decodeGorillaChunkRangeAppend(out, chunk, math.MinInt64, math.MaxInt64)
+}
+
+// decodeGorillaChunkRangeAppend streams Gorilla-compressed samples from chunk and appends
+// those with TimestampMs in [minMs, maxMs] directly onto dst without intermediate slice allocation.
+func decodeGorillaChunkRangeAppend(dst []Sample, chunk GorillaChunk, minMs, maxMs int64) ([]Sample, error) {
+	if chunk.Count == 0 || len(chunk.Data) == 0 {
+		return dst, nil
+	}
+	if len(chunk.Data) < 20 {
+		return dst, ErrCorruptChunk
+	}
+	origLen := len(dst)
+	br := bitReader{buf: chunk.Data}
+	countU64, err := (&br).readBits(32)
 	if err != nil {
-		return nil, err
+		return dst[:origLen], err
+	}
+	if countU64 == 0 {
+		return dst, nil
+	}
+	maxPossible := uint64(((len(chunk.Data)*8 - 160) / 2) + 1)
+	if countU64 > maxPossible {
+		return dst[:origLen], ErrCorruptChunk
+	}
+	count := int(countU64)
+
+	t0U64, err := (&br).readBits(64)
+	if err != nil {
+		return dst[:origLen], err
+	}
+	v0U64, err := (&br).readBits(64)
+	if err != nil {
+		return dst[:origLen], err
 	}
 
-	out := make([]Sample, count)
 	prevTS := int64(t0U64)
 	var prevDelta int64
 	prevVal := v0U64
 	var prevLeading, prevTrailing uint8
 
-	out[0] = Sample{
-		TimestampMs: prevTS,
-		Value:       math.Float64frombits(prevVal),
+	if prevTS >= minMs && prevTS <= maxMs {
+		dst = append(dst, Sample{
+			TimestampMs: prevTS,
+			Value:       math.Float64frombits(prevVal),
+		})
 	}
 
 	for i := 1; i < count; i++ {
-		b0, err := br.readBit()
+		b0, err := (&br).readBit()
 		if err != nil {
-			return nil, err
+			return dst[:origLen], err
 		}
 		var dod int64
 		if b0 == 1 {
-			b1, err := br.readBit()
+			b1, err := (&br).readBit()
 			if err != nil {
-				return nil, err
+				return dst[:origLen], err
 			}
 			if b1 == 0 {
-				zz, err := br.readBits(7)
+				zz, err := (&br).readBits(7)
 				if err != nil {
-					return nil, err
+					return dst[:origLen], err
 				}
 				dod = decodeZigZag64(zz)
 			} else {
-				b2, err := br.readBit()
+				b2, err := (&br).readBit()
 				if err != nil {
-					return nil, err
+					return dst[:origLen], err
 				}
 				if b2 == 0 {
-					zz, err := br.readBits(14)
+					zz, err := (&br).readBits(14)
 					if err != nil {
-						return nil, err
+						return dst[:origLen], err
 					}
 					dod = decodeZigZag64(zz)
 				} else {
-					b3, err := br.readBit()
+					b3, err := (&br).readBit()
 					if err != nil {
-						return nil, err
+						return dst[:origLen], err
 					}
 					if b3 == 0 {
-						zz, err := br.readBits(24)
+						zz, err := (&br).readBits(24)
 						if err != nil {
-							return nil, err
+							return dst[:origLen], err
 						}
 						dod = decodeZigZag64(zz)
 					} else {
-						zz, err := br.readBits(64)
+						zz, err := (&br).readBits(64)
 						if err != nil {
-							return nil, err
+							return dst[:origLen], err
 						}
 						dod = decodeZigZag64(zz)
 					}
@@ -411,40 +444,40 @@ func DecodeGorillaChunk(chunk GorillaChunk) ([]Sample, error) {
 		prevDelta = delta
 		prevTS = ts
 
-		vb0, err := br.readBit()
+		vb0, err := (&br).readBit()
 		if err != nil {
-			return nil, err
+			return dst[:origLen], err
 		}
 		if vb0 == 1 {
-			ctrl, err := br.readBit()
+			ctrl, err := (&br).readBit()
 			if err != nil {
-				return nil, err
+				return dst[:origLen], err
 			}
 			if ctrl == 0 {
 				sigBits := 64 - int(prevLeading) - int(prevTrailing)
 				if sigBits <= 0 || sigBits > 64 {
-					return nil, ErrCorruptChunk
+					return dst[:origLen], ErrCorruptChunk
 				}
-				bitsVal, err := br.readBits(sigBits)
+				bitsVal, err := (&br).readBits(sigBits)
 				if err != nil {
-					return nil, err
+					return dst[:origLen], err
 				}
 				prevVal ^= bitsVal << prevTrailing
 			} else {
-				hdr, err := br.readBits(11)
+				hdr, err := (&br).readBits(11)
 				if err != nil {
-					return nil, err
+					return dst[:origLen], err
 				}
 				leadU := (hdr >> 6) & 0x1F
 				sigMinusOne := hdr & 0x3F
 				sigBits := int(sigMinusOne) + 1
 				if int(leadU)+sigBits > 64 {
-					return nil, ErrCorruptChunk
+					return dst[:origLen], ErrCorruptChunk
 				}
 				trailing := uint8(64 - int(leadU) - sigBits)
-				bitsVal, err := br.readBits(sigBits)
+				bitsVal, err := (&br).readBits(sigBits)
 				if err != nil {
-					return nil, err
+					return dst[:origLen], err
 				}
 				prevLeading = uint8(leadU)
 				prevTrailing = trailing
@@ -452,13 +485,15 @@ func DecodeGorillaChunk(chunk GorillaChunk) ([]Sample, error) {
 			}
 		}
 
-		out[i] = Sample{
-			TimestampMs: ts,
-			Value:       math.Float64frombits(prevVal),
+		if ts >= minMs && ts <= maxMs {
+			dst = append(dst, Sample{
+				TimestampMs: ts,
+				Value:       math.Float64frombits(prevVal),
+			})
 		}
 	}
 
-	return out, nil
+	return dst, nil
 }
 
 // ============================================================================
@@ -515,6 +550,7 @@ type Engine struct {
 	keysDirty        bool
 	postings         map[string]map[string]map[string]struct{} // labelName -> labelValue -> set of seriesKey
 	metricSeries     map[string]map[string]struct{}            // metricName -> set of seriesKey
+	rollupRules      map[string]*rollupRuleState
 	wal              *walStore
 
 	samplesIngested atomic.Uint64
@@ -538,6 +574,7 @@ func NewEngineWithOptions(opts Options) *Engine {
 		seriesByKey:  make(map[string]*timeSeries),
 		postings:     make(map[string]map[string]map[string]struct{}),
 		metricSeries: make(map[string]map[string]struct{}),
+		rollupRules:  make(map[string]*rollupRuleState),
 	}
 }
 
@@ -576,37 +613,98 @@ func (e *Engine) Close() error {
 	return nil
 }
 
-func canonicalSeriesKey(metric string, labels map[string]string) (string, map[string]string) {
-	cleanLabels := make(map[string]string, len(labels))
+type labelKV struct {
+	k string
+	v string
+}
+
+// appendCanonicalSeriesKey formats the canonical series key into dst without heap allocations
+// when len(labels) <= 16 and the formatted key fits in dst's capacity.
+func appendCanonicalSeriesKey(dst []byte, metric string, labels map[string]string) []byte {
 	if len(labels) == 0 {
-		return metric + "{}", cleanLabels
+		dst = append(dst, metric...)
+		dst = append(dst, '{', '}')
+		return dst
 	}
-	var stackKeys [8]string
-	keys := stackKeys[:0]
+	var stackPairs [16]labelKV
+	pairs := stackPairs[:0]
+	for k, v := range labels {
+		ck := strings.TrimSpace(k)
+		if ck == "" || ck == "__name__" {
+			continue
+		}
+		pairs = append(pairs, labelKV{k: ck, v: strings.TrimSpace(v)})
+	}
+	if len(pairs) == 0 {
+		dst = append(dst, metric...)
+		dst = append(dst, '{', '}')
+		return dst
+	}
+	// Insertion sort without closure capture so stackPairs stays 100% stack-allocated.
+	for i := 1; i < len(pairs); i++ {
+		cur := pairs[i]
+		j := i - 1
+		for j >= 0 && pairs[j].k > cur.k {
+			pairs[j+1] = pairs[j]
+			j--
+		}
+		pairs[j+1] = cur
+	}
+
+	// Deduplicate any whitespace-colliding keys deterministically.
+	w := 0
+	for i := 1; i < len(pairs); i++ {
+		if pairs[i].k == pairs[w].k {
+			pairs[w].v = pairs[i].v
+		} else {
+			w++
+			pairs[w] = pairs[i]
+		}
+	}
+	pairs = pairs[:w+1]
+
+	dst = append(dst, metric...)
+	dst = append(dst, '{')
+	for i := range pairs {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		dst = append(dst, pairs[i].k...)
+		dst = append(dst, '=', '"')
+		dst = append(dst, pairs[i].v...)
+		dst = append(dst, '"')
+	}
+	dst = append(dst, '}')
+	return dst
+}
+
+func buildCleanLabels(labels map[string]string) map[string]string {
+	cleanLabels := make(map[string]string, len(labels))
 	for k, v := range labels {
 		ck := strings.TrimSpace(k)
 		if ck == "" || ck == "__name__" {
 			continue
 		}
 		cleanLabels[ck] = strings.TrimSpace(v)
-		keys = append(keys, ck)
 	}
-	sort.Strings(keys)
-	var b strings.Builder
-	b.Grow(len(metric) + 2 + len(keys)*16)
-	b.WriteString(metric)
-	b.WriteByte('{')
-	for i, k := range keys {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(k)
-		b.WriteString(`="`)
-		b.WriteString(cleanLabels[k])
-		b.WriteByte('"')
+	return cleanLabels
+}
+
+func canonicalSeriesKey(metric string, labels map[string]string) (string, map[string]string) {
+	var stackKey [256]byte
+	keyBuf := appendCanonicalSeriesKey(stackKey[:0], metric, labels)
+	return string(keyBuf), buildCleanLabels(labels)
+}
+
+func (e *Engine) lookupOrCreateSeriesLocked(keyBuf []byte, metric string, labels map[string]string) (*timeSeries, bool, error) {
+	if ts, exists := e.seriesByKey[string(keyBuf)]; exists {
+		return ts, false, nil
 	}
-	b.WriteByte('}')
-	return b.String(), cleanLabels
+	if e.opts.MaxSeries > 0 && len(e.seriesByKey) >= e.opts.MaxSeries {
+		e.seriesRejected.Add(1)
+		return nil, false, ErrMaxSeriesExceeded
+	}
+	return e.registerSeriesLocked(string(keyBuf), metric, buildCleanLabels(labels), 0)
 }
 
 func (e *Engine) registerSeriesLocked(sKey, metric string, normLabels map[string]string, fixedID uint32) (*timeSeries, bool, error) {
@@ -696,7 +794,8 @@ func (e *Engine) Ingest(metric string, labels map[string]string, timestampMs int
 		timestampMs = time.Now().UTC().UnixMilli()
 	}
 
-	sKey, normLabels := canonicalSeriesKey(metric, labels)
+	var stackKey [256]byte
+	keyBuf := appendCanonicalSeriesKey(stackKey[:0], metric, labels)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -704,7 +803,7 @@ func (e *Engine) Ingest(metric string, labels map[string]string, timestampMs int
 		return ErrEngineClosed
 	}
 
-	ts, created, err := e.registerSeriesLocked(sKey, metric, normLabels, 0)
+	ts, created, err := e.lookupOrCreateSeriesLocked(keyBuf, metric, labels)
 	if err != nil {
 		return err
 	}
@@ -745,6 +844,7 @@ func (e *Engine) IngestBatch(batch []BatchSample) error {
 		return ErrEngineClosed
 	}
 
+	var stackKey [256]byte
 	for i := range batch {
 		item := &batch[i]
 		metric := strings.TrimSpace(item.Metric)
@@ -752,8 +852,8 @@ func (e *Engine) IngestBatch(batch []BatchSample) error {
 		if tsMs <= 0 {
 			tsMs = nowMs
 		}
-		sKey, normLabels := canonicalSeriesKey(metric, item.Labels)
-		ts, created, err := e.registerSeriesLocked(sKey, metric, normLabels, 0)
+		keyBuf := appendCanonicalSeriesKey(stackKey[:0], metric, item.Labels)
+		ts, created, err := e.lookupOrCreateSeriesLocked(keyBuf, metric, item.Labels)
 		if err != nil {
 			return err
 		}
@@ -792,7 +892,20 @@ func (e *Engine) FlushChunks() int {
 }
 
 func (ts *timeSeries) allSamplesBoundedLocked(minMs, maxMs int64, budgetRem *int) ([]Sample, error) {
+	capHint := len(ts.Samples)
+	for _, ch := range ts.Chunks {
+		if ch.MaxTimestamp < minMs || ch.MinTimestamp > maxMs {
+			continue
+		}
+		capHint += ch.Count
+	}
+	if capHint > 4096 {
+		capHint = 4096
+	}
 	var out []Sample
+	if capHint > 0 {
+		out = make([]Sample, 0, capHint)
+	}
 	needSort := false
 	var lastAppendedTS int64 = math.MinInt64
 
@@ -806,18 +919,19 @@ func (ts *timeSeries) allSamplesBoundedLocked(minMs, maxMs int64, budgetRem *int
 				return nil, ErrQueryBudgetExceeded
 			}
 		}
-		decoded, err := DecodeGorillaChunk(ch)
+		prevLen := len(out)
+		var err error
+		out, err = decodeGorillaChunkRangeAppend(out, ch, minMs, maxMs)
 		if err != nil {
+			out = out[:prevLen]
 			continue
 		}
-		for _, s := range decoded {
-			if s.TimestampMs >= minMs && s.TimestampMs <= maxMs {
-				if s.TimestampMs < lastAppendedTS {
-					needSort = true
-				}
-				lastAppendedTS = s.TimestampMs
-				out = append(out, s)
+		for i := prevLen; i < len(out); i++ {
+			t := out[i].TimestampMs
+			if t < lastAppendedTS {
+				needSort = true
 			}
+			lastAppendedTS = t
 		}
 	}
 	if budgetRem != nil && len(ts.Samples) > 0 {

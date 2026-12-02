@@ -883,11 +883,30 @@ func (g *SingleflightGroup[K, V]) Do(
 	}
 
 	g.mu.Lock()
+	if g.calls == nil {
+		g.calls = make(map[K]*sfCall[V])
+	}
 	if existing, ok := g.calls[key]; ok {
 		existing.waiters++
 		existing.everShared = true
 		g.mu.Unlock()
 		return g.waitCall(ctx, key, existing)
+	}
+
+	if ctx.Done() == nil {
+		call := &sfCall[V]{
+			done:    make(chan struct{}),
+			waiters: 1,
+		}
+		g.calls[key] = call
+		g.mu.Unlock()
+
+		g.runLeader(ctx, key, call, fn)
+
+		g.mu.Lock()
+		shared = call.everShared
+		g.mu.Unlock()
+		return call.val, shared, call.err
 	}
 
 	ldrCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -917,7 +936,9 @@ func (g *SingleflightGroup[K, V]) runLeader(
 				Stack: debug.Stack(),
 			}
 		}
-		call.cancelLdr()
+		if call.cancelLdr != nil {
+			call.cancelLdr()
+		}
 		g.mu.Lock()
 		if !call.forgotten && g.calls[key] == call {
 			delete(g.calls, key)
@@ -934,6 +955,14 @@ func (g *SingleflightGroup[K, V]) waitCall(
 	key K,
 	call *sfCall[V],
 ) (V, bool, error) {
+	if ctx.Done() == nil {
+		<-call.done
+		g.mu.Lock()
+		shared := call.everShared
+		g.mu.Unlock()
+		return call.val, shared, call.err
+	}
+
 	select {
 	case <-call.done:
 		g.mu.Lock()
@@ -957,7 +986,9 @@ func (g *SingleflightGroup[K, V]) waitCall(
 			if !call.forgotten && g.calls[key] == call {
 				delete(g.calls, key)
 			}
-			call.cancelLdr()
+			if call.cancelLdr != nil {
+				call.cancelLdr()
+			}
 		}
 		g.mu.Unlock()
 		var zero V

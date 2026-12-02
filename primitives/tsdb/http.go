@@ -26,7 +26,7 @@ func (e *Engine) HTTPHandler() http.Handler {
 
 	mapEngineErr := func(err error) int {
 		switch {
-		case errors.Is(err, ErrInvalidMetricName), errors.Is(err, ErrPromQLSyntax):
+		case errors.Is(err, ErrInvalidMetricName), errors.Is(err, ErrPromQLSyntax), errors.Is(err, ErrInvalidRollupRule):
 			return http.StatusBadRequest
 		case errors.Is(err, ErrMaxSeriesExceeded):
 			return http.StatusTooManyRequests
@@ -112,9 +112,59 @@ func (e *Engine) HTTPHandler() http.Handler {
 
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":    true,
-			"stats": e.DetailedStats(),
+			"ok":           true,
+			"stats":        e.DetailedStats(),
+			"rollup_rules": e.ListRollupRules(),
 		})
+	})
+
+	mux.HandleFunc("/api/v1/rollups", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rules": e.ListRollupRules()})
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "GET or POST required"})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, defaultMaxHTTPBodyBytes)
+		var payload struct {
+			Rule   *RollupRule `json:"rule,omitempty"`
+			UpToMs int64       `json:"up_to_ms,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			writeJSON(w, mapEngineErr(err), map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if payload.Rule != nil {
+			if err := e.RegisterRollupRule(*payload.Rule); err != nil {
+				writeJSON(w, mapEngineErr(err), map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
+		var matRes RollupCompactionResult
+		if payload.UpToMs > 0 {
+			var err error
+			matRes, err = e.MaterializeRollups(payload.UpToMs)
+			if err != nil {
+				writeJSON(w, mapEngineErr(err), map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"rules":  e.ListRollupRules(),
+			"result": matRes,
+		})
+	})
+
+	mux.HandleFunc("/api/v1/compact", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		rep := e.CompactChunks()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "compaction": rep})
 	})
 
 	return mux
