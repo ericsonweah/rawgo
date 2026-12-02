@@ -470,10 +470,13 @@ func (tc *ThemeCoordinator) ResolveStandaloneSnapshot(tenantID, explicitTheme st
 	if tc == nil {
 		return nil
 	}
-	if tc.cfg.DevReload {
-		// In DevReload mode, re-scan disk themes before building if needed; keep fast for pure memory apps.
-		if tc.cfg.ViewsDir != "" {
-			if info, err := os.Stat(filepath.Join(tc.cfg.ViewsDir, "layouts", "themes")); err == nil && info.IsDir() {
+	hasDiskThemes := false
+	hasViewsDirOnDisk := false
+	if tc.cfg.DevReload && tc.cfg.ViewsDir != "" {
+		if info, err := os.Stat(tc.cfg.ViewsDir); err == nil && info.IsDir() {
+			hasViewsDirOnDisk = true
+			if tInfo, tErr := os.Stat(filepath.Join(tc.cfg.ViewsDir, "layouts", "themes")); tErr == nil && tInfo.IsDir() {
+				hasDiskThemes = true
 				tc.refreshDiskThemesQuietly()
 			}
 		}
@@ -481,8 +484,11 @@ func (tc *ThemeCoordinator) ResolveStandaloneSnapshot(tenantID, explicitTheme st
 	tid := strings.TrimSpace(tenantID)
 	reqSlug := view.ThemeNameSlug(explicitTheme)
 	key := tid + "|" + reqSlug
+	if tc.cfg.DevReload && hasViewsDirOnDisk {
+		key += "|disk"
+	}
 
-	if !tc.cfg.DevReload {
+	if !hasDiskThemes {
 		if cur := tc.snapshots.Load(); cur != nil {
 			if snap, ok := (*cur)[key]; ok {
 				return snap
@@ -491,12 +497,18 @@ func (tc *ThemeCoordinator) ResolveStandaloneSnapshot(tenantID, explicitTheme st
 	}
 
 	snap := tc.compileStandaloneSnapshot(tid, reqSlug)
-	if !tc.cfg.DevReload {
+	if !hasDiskThemes {
 		tc.mu.Lock()
 		old := tc.snapshots.Load()
-		next := make(map[string]*CoreThemeSnapshot, len(*old)+2)
-		for k, v := range *old {
-			next[k] = v
+		oldLen := 0
+		if old != nil {
+			oldLen = len(*old)
+		}
+		next := make(map[string]*CoreThemeSnapshot, oldLen+2)
+		if old != nil {
+			for k, v := range *old {
+				next[k] = v
+			}
 		}
 		next[key] = snap
 		tc.snapshots.Store(&next)
@@ -586,9 +598,10 @@ func (tc *ThemeCoordinator) compileStandaloneSnapshot(tid, explicitSlug string) 
 	etag := `"` + hex.EncodeToString(sum[:])[:16] + `"`
 
 	var gzBuf bytes.Buffer
-	if gz, gErr := gzip.NewWriterLevel(&gzBuf, gzip.BestSpeed); gErr == nil {
+	if gz := acquireThemeGzipWriter(&gzBuf); gz != nil {
 		_, _ = gz.Write(cssBytes)
 		_ = gz.Close()
+		releaseThemeGzipWriter(gz)
 	}
 
 	sources := tc.buildStandaloneViewSources(tid, targetSlug)
@@ -683,13 +696,87 @@ func (tc *ThemeCoordinator) buildStandaloneViewSources(tid, targetSlug string) [
 		}
 	}
 
-	canonicalFS := fstest.MapFS{
-		"layouts/theme.blade.html":          &fstest.MapFile{Data: []byte(canonicalStandaloneThemeLayoutBlade)},
-		"templates/theme/layout.blade.html": &fstest.MapFile{Data: []byte(canonicalStandaloneThemeLayoutBlade)},
-		"components/theme-shell.blade.html": &fstest.MapFile{Data: []byte(canonicalStandaloneThemeShellBlade)},
-	}
-	sources = append(sources, view.ViewSource{Name: "theme", FS: canonicalFS})
+	sources = append(sources, view.ViewSource{Name: "theme", FS: canonicalStandaloneThemeMapFS})
 	return sources
+}
+
+var canonicalStandaloneThemeMapFS = fstest.MapFS{
+	"layouts/theme.blade.html":          &fstest.MapFile{Data: []byte(canonicalStandaloneThemeLayoutBlade)},
+	"templates/theme/layout.blade.html": &fstest.MapFile{Data: []byte(canonicalStandaloneThemeLayoutBlade)},
+	"components/theme-shell.blade.html": &fstest.MapFile{Data: []byte(canonicalStandaloneThemeShellBlade)},
+}
+
+var themeGzipWriterPool = sync.Pool{}
+
+func acquireThemeGzipWriter(dst *bytes.Buffer) *gzip.Writer {
+	if v := themeGzipWriterPool.Get(); v != nil {
+		gz := v.(*gzip.Writer)
+		gz.Reset(dst)
+		return gz
+	}
+	gz, err := gzip.NewWriterLevel(dst, gzip.BestSpeed)
+	if err != nil {
+		return nil
+	}
+	return gz
+}
+
+func releaseThemeGzipWriter(gz *gzip.Writer) {
+	if gz == nil {
+		return
+	}
+	themeGzipWriterPool.Put(gz)
+}
+
+type lazyThemeRenderResolver struct {
+	tc   *ThemeCoordinator
+	req  *http.Request
+	once sync.Once
+	ro   view.RenderOptions
+	ok   bool
+}
+
+func (l *lazyThemeRenderResolver) ResolveRenderOptions(ctx context.Context) (view.RenderOptions, bool) {
+	l.once.Do(func() {
+		req := l.req
+		lookupCtx := ctx
+		if lookupCtx == nil && req != nil {
+			lookupCtx = req.Context()
+		}
+		if req != nil && lookupCtx != nil && lookupCtx != req.Context() {
+			req = req.WithContext(lookupCtx)
+		}
+		pinned, _ := PinnedThemeFromContext(lookupCtx)
+
+		l.tc.mu.RLock()
+		adminProv := l.tc.adminProvider
+		l.tc.mu.RUnlock()
+
+		var ro view.RenderOptions
+		var ok bool
+		if adminProv != nil {
+			ro, ok = adminProv.ResolveRequestRenderOptions(req, pinned)
+		}
+		if !ok {
+			tid := store.CurrentTenantID(lookupCtx)
+			snap := l.tc.ResolveStandaloneSnapshot(tid, pinned)
+			if snap != nil {
+				ro = snap.RenderOptions
+				ok = true
+			}
+		}
+		if !ok {
+			return
+		}
+		if ro.CSPNonce == "" {
+			ro.CSPNonce = security.CSPNonceFromContext(lookupCtx)
+		}
+		ro.ExtraFuncs = l.tc.requestBoundFuncs(req)
+		ro.ExtraDirectives = l.tc.requestBoundDirectives(req)
+		l.ro = ro
+		l.ok = true
+	})
+	return l.ro, l.ok
 }
 
 // WithBoundRenderOptions attaches ro onto r.Context() populated with request-bound
@@ -706,36 +793,19 @@ func (tc *ThemeCoordinator) WithBoundRenderOptions(r *http.Request, ro view.Rend
 	return view.WithRenderOptions(r.Context(), ro)
 }
 
-// Middleware attaches request-scoped theme RenderOptions (tenant active theme, Customizer draft preview,
-// CSP nonce, and route-pinned overrides) onto r.Context() for zero-ceremony Engine.Render calls.
+// Middleware attaches a lazy request-scoped theme RenderOptionsResolver onto r.Context()
+// so Engine.Render calls automatically inherit tenant active theme, Customizer draft preview,
+// CSP nonce, and route-pinned overrides while non-HTML routes (JSON APIs, health checks,
+// static assets) incur zero FuncMap or theme snapshot allocations.
 func (tc *ThemeCoordinator) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if tc == nil || r == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
-		pinned, _ := PinnedThemeFromContext(r.Context())
-
-		tc.mu.RLock()
-		adminProv := tc.adminProvider
-		tc.mu.RUnlock()
-
-		var ro view.RenderOptions
-		var ok bool
-		if adminProv != nil {
-			ro, ok = adminProv.ResolveRequestRenderOptions(r, pinned)
-		}
-		if !ok {
-			tid := store.CurrentTenantID(r.Context())
-			snap := tc.ResolveStandaloneSnapshot(tid, pinned)
-			if snap != nil {
-				ro = snap.RenderOptions
-				ok = true
-			}
-		}
-		if ok {
-			r = r.WithContext(tc.WithBoundRenderOptions(r, ro))
-		}
+		resolver := &lazyThemeRenderResolver{tc: tc, req: r}
+		r = r.WithContext(view.WithRenderOptionsResolver(r.Context(), resolver))
+		resolver.req = r
 		next.ServeHTTP(w, r)
 	})
 }

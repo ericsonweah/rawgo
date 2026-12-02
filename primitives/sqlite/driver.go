@@ -303,8 +303,16 @@ func (c *driverConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	return &driverTx{conn: c}, nil
 }
 
-func namedValuesToParams(args []driver.NamedValue) ([]NamedParam, error) {
-	params := make([]NamedParam, len(args))
+func namedValuesToParamsInto(dst []NamedParam, args []driver.NamedValue) ([]NamedParam, error) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	var params []NamedParam
+	if cap(dst) >= len(args) {
+		params = dst[:len(args)]
+	} else {
+		params = make([]NamedParam, len(args))
+	}
 	for i, nv := range args {
 		v, err := ValueFromAny(nv.Value)
 		if err != nil {
@@ -314,8 +322,12 @@ func namedValuesToParams(args []driver.NamedValue) ([]NamedParam, error) {
 		if ord == 0 {
 			ord = i + 1
 		}
+		name := nv.Name
+		if name != "" {
+			name = strings.TrimLeft(name, ":@$")
+		}
 		params[i] = NamedParam{
-			Name:    strings.TrimLeft(nv.Name, ":@$"),
+			Name:    name,
 			Ordinal: ord,
 			Val:     v,
 		}
@@ -323,8 +335,16 @@ func namedValuesToParams(args []driver.NamedValue) ([]NamedParam, error) {
 	return params, nil
 }
 
-func valuesToParams(args []driver.Value) ([]NamedParam, error) {
-	params := make([]NamedParam, len(args))
+func valuesToParamsInto(dst []NamedParam, args []driver.Value) ([]NamedParam, error) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	var params []NamedParam
+	if cap(dst) >= len(args) {
+		params = dst[:len(args)]
+	} else {
+		params = make([]NamedParam, len(args))
+	}
 	for i, dv := range args {
 		v, err := ValueFromAny(dv)
 		if err != nil {
@@ -335,11 +355,24 @@ func valuesToParams(args []driver.Value) ([]NamedParam, error) {
 	return params, nil
 }
 
+var driverRowsPool = sync.Pool{
+	New: func() any { return &driverRows{} },
+}
+
+func newDriverRows(qr *QueryResult) *driverRows {
+	r := driverRowsPool.Get().(*driverRows)
+	r.res = qr
+	r.pos = 0
+	r.closed = false
+	return r
+}
+
 func (c *driverConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	if c.closed || c.engine.isClosed() {
 		return nil, driver.ErrBadConn
 	}
-	params, err := namedValuesToParams(args)
+	var paramBuf [8]NamedParam
+	params, err := namedValuesToParamsInto(paramBuf[:0], args)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +387,8 @@ func (c *driverConn) QueryContext(ctx context.Context, query string, args []driv
 	if c.closed || c.engine.isClosed() {
 		return nil, driver.ErrBadConn
 	}
-	params, err := namedValuesToParams(args)
+	var paramBuf [8]NamedParam
+	params, err := namedValuesToParamsInto(paramBuf[:0], args)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +396,7 @@ func (c *driverConn) QueryContext(ctx context.Context, query string, args []driv
 	if err != nil {
 		return nil, err
 	}
-	return &driverRows{res: qr}, nil
+	return newDriverRows(qr), nil
 }
 
 type driverStmt struct {
@@ -395,7 +429,8 @@ func (s *driverStmt) Exec(args []driver.Value) (driver.Result, error) {
 	if s.conn.closed || s.conn.engine.isClosed() {
 		return nil, driver.ErrBadConn
 	}
-	params, err := valuesToParams(args)
+	var paramBuf [8]NamedParam
+	params, err := valuesToParamsInto(paramBuf[:0], args)
 	if err != nil {
 		return nil, err
 	}
@@ -413,7 +448,8 @@ func (s *driverStmt) ExecContext(ctx context.Context, args []driver.NamedValue) 
 	if s.conn.closed || s.conn.engine.isClosed() {
 		return nil, driver.ErrBadConn
 	}
-	params, err := namedValuesToParams(args)
+	var paramBuf [8]NamedParam
+	params, err := namedValuesToParamsInto(paramBuf[:0], args)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +467,8 @@ func (s *driverStmt) Query(args []driver.Value) (driver.Rows, error) {
 	if s.conn.closed || s.conn.engine.isClosed() {
 		return nil, driver.ErrBadConn
 	}
-	params, err := valuesToParams(args)
+	var paramBuf [8]NamedParam
+	params, err := valuesToParamsInto(paramBuf[:0], args)
 	if err != nil {
 		return nil, err
 	}
@@ -439,7 +476,7 @@ func (s *driverStmt) Query(args []driver.Value) (driver.Rows, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &driverRows{res: qr}, nil
+	return newDriverRows(qr), nil
 }
 
 func (s *driverStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
@@ -449,7 +486,8 @@ func (s *driverStmt) QueryContext(ctx context.Context, args []driver.NamedValue)
 	if s.conn.closed || s.conn.engine.isClosed() {
 		return nil, driver.ErrBadConn
 	}
-	params, err := namedValuesToParams(args)
+	var paramBuf [8]NamedParam
+	params, err := namedValuesToParamsInto(paramBuf[:0], args)
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +495,7 @@ func (s *driverStmt) QueryContext(ctx context.Context, args []driver.NamedValue)
 	if err != nil {
 		return nil, err
 	}
-	return &driverRows{res: qr}, nil
+	return newDriverRows(qr), nil
 }
 
 type driverTx struct {
@@ -519,7 +557,12 @@ func (r *driverRows) ColumnTypeDatabaseTypeName(index int) string {
 }
 
 func (r *driverRows) Close() error {
-	r.closed = true
+	if !r.closed {
+		r.closed = true
+		r.res = nil
+		r.pos = 0
+		driverRowsPool.Put(r)
+	}
 	return nil
 }
 

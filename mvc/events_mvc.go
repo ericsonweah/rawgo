@@ -86,6 +86,7 @@ func redactRecordedEvents(recs []event.RecordedEvent) []event.RecordedEvent {
 // It also wires observation hooks into app.Metrics.
 func (app *App) ConfigureEventAsync(cfg event.AsyncConfig) error {
 	app.Events.SetHooks(event.ObservationHooks{
+		SkipUnmatchedOnPublish: true,
 		OnPublish: func(info event.PublishTelemetry) {
 			switch info.Outcome {
 			case event.OutcomeRejected:

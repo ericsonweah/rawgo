@@ -1307,6 +1307,8 @@ func (e *Engine) extractTableIndexPredicates(
 type coveringScanSpec struct {
 	allowCovering bool
 	neededCols    map[int]bool
+	neededMask    uint64
+	hasNeededMask bool
 	stmt          *SelectStmt
 	schName       string
 	alias         string
@@ -1334,7 +1336,12 @@ func buildSelectTableCoveringSpec(stmt *SelectStmt, schName string, ts *tableSch
 			stopLimit:     -1,
 		}
 	}
-	needed := make(map[int]bool)
+	var needed map[int]bool
+	var neededMask uint64
+	useMaskOnly := len(ts.Columns) <= 64
+	if !useMaskOnly {
+		needed = make(map[int]bool)
+	}
 	allNeeded := false
 
 	effName := ts.Name
@@ -1349,8 +1356,11 @@ func buildSelectTableCoveringSpec(stmt *SelectStmt, schName string, ts *tableSch
 	}
 	markAll := func() {
 		allNeeded = true
-		for i := range ts.Columns {
-			needed[i] = true
+		neededMask = ^uint64(0)
+		if !useMaskOnly {
+			for i := range ts.Columns {
+				needed[i] = true
+			}
 		}
 	}
 
@@ -1381,7 +1391,11 @@ func buildSelectTableCoveringSpec(stmt *SelectStmt, schName string, ts *tableSch
 			}
 			cLow := strings.ToLower(n.Name)
 			if ci, ok := ts.ColIndex[cLow]; ok {
-				needed[ci] = true
+				if useMaskOnly {
+					neededMask |= uint64(1) << uint(ci)
+				} else {
+					needed[ci] = true
+				}
 			}
 		case *UnaryExpr:
 			walkExpr(n.Expr)
@@ -1507,10 +1521,17 @@ func buildSelectTableCoveringSpec(stmt *SelectStmt, schName string, ts *tableSch
 	}
 
 	walkSelect(stmt)
+	if !useMaskOnly {
+		neededMask = ^uint64(0)
+	} else if allNeeded {
+		neededMask = ^uint64(0)
+	}
 	orderItems, _ := resolveSingleTableOrderByItems(stmt, ts, alias)
 	return &coveringScanSpec{
 		allowCovering: true,
 		neededCols:    needed,
+		neededMask:    neededMask,
+		hasNeededMask: true,
 		stmt:          stmt,
 		schName:       schName,
 		alias:         alias,
@@ -1566,6 +1587,16 @@ func isCoveringRowIDIndex(ts *tableSchema, idx *indexSchema, spec *coveringScanS
 		return false
 	}
 
+	if spec.hasNeededMask && len(ts.Columns) <= 64 {
+		for ci := 0; ci < len(ts.Columns); ci++ {
+			if (spec.neededMask & (uint64(1) << uint(ci))) != 0 {
+				if !colCovered(ci, nil) {
+					return false
+				}
+			}
+		}
+		return true
+	}
 	for ci := range spec.neededCols {
 		if !colCovered(ci, nil) {
 			return false

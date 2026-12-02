@@ -435,7 +435,49 @@ func buildIndexInteriorCell(leftChild uint32, entry indexCell) indexInteriorCell
 // Table B+Tree Operations (0x0d Leaf, 0x05 Interior)
 // ============================================================================
 
+type btreeVisitedSet struct {
+	inline   [32]uint32
+	count    int
+	overflow map[uint32]bool
+}
+
+func (v *btreeVisitedSet) add(pgno uint32) bool {
+	if v.overflow != nil {
+		if v.overflow[pgno] {
+			return false
+		}
+		v.overflow[pgno] = true
+		return true
+	}
+	for i := 0; i < v.count; i++ {
+		if v.inline[i] == pgno {
+			return false
+		}
+	}
+	if v.count < len(v.inline) {
+		v.inline[v.count] = pgno
+		v.count++
+		return true
+	}
+	v.overflow = make(map[uint32]bool, 64)
+	for i := 0; i < v.count; i++ {
+		v.overflow[v.inline[i]] = true
+	}
+	v.overflow[pgno] = true
+	return true
+}
+
 func (p *pager) tableGet(rootPg uint32, rowid int64) ([]byte, bool, error) {
+	return p.tableGetInternal(rootPg, rowid, true)
+}
+
+// tableGetBorrowed returns a read-only payload slice borrowed directly from the page cache
+// when no overflow chain is involved (callers must not mutate the returned slice).
+func (p *pager) tableGetBorrowed(rootPg uint32, rowid int64) ([]byte, bool, error) {
+	return p.tableGetInternal(rootPg, rowid, false)
+}
+
+func (p *pager) tableGetInternal(rootPg uint32, rowid int64, copyLocal bool) ([]byte, bool, error) {
 	if rootPg > 1 {
 		p.tableLookups.Add(1)
 	}
@@ -519,6 +561,9 @@ func (p *pager) tableGet(rootPg uint32, rowid int64) ([]byte, bool, error) {
 						return nil, false, fmt.Errorf("%w: page %d cell %d payload out of bounds", ErrCorruptPage, cur, lo)
 					}
 					if ovf == 0 {
+						if !copyLocal {
+							return buf[bodyOff : bodyOff+localLen], true, nil
+						}
 						cp := make([]byte, localLen)
 						copy(cp, buf[bodyOff:bodyOff+localLen])
 						return cp, true, nil
@@ -622,6 +667,170 @@ func (p *pager) tableMaxRowID(rootPg uint32) (int64, bool, error) {
 		}
 	}
 	return 0, false, fmt.Errorf("%w: cycle detected in table b-tree", ErrCorruptPage)
+}
+
+func (p *pager) tableCountCells(rootPg uint32) (int64, error) {
+	usable := p.usableSize()
+	var visited btreeVisitedSet
+	var total int64
+	var walk func(pgno uint32) error
+	walk = func(pgno uint32) error {
+		if !visited.add(pgno) {
+			return fmt.Errorf("%w: cycle at page %d", ErrCorruptPage, pgno)
+		}
+		buf, err := p.readPage(pgno)
+		if err != nil {
+			return err
+		}
+		if usable > len(buf) {
+			return fmt.Errorf("%w: usable size %d exceeds page buffer %d", ErrCorruptPage, usable, len(buf))
+		}
+		hdrOff := pageHeaderOffset(pgno)
+		pageType := buf[hdrOff]
+		hdrLen, err := btreeHeaderLen(pageType)
+		if err != nil {
+			return fmt.Errorf("page %d: %w", pgno, err)
+		}
+		ncells := int(binary.BigEndian.Uint16(buf[hdrOff+3 : hdrOff+5]))
+		cstart := int(binary.BigEndian.Uint16(buf[hdrOff+5 : hdrOff+7]))
+		if cstart == 0 {
+			cstart = 65536
+		}
+		ptrStart := hdrOff + hdrLen
+		ptrEnd := ptrStart + ncells*2
+		if ptrEnd > usable || ptrEnd > cstart {
+			return fmt.Errorf("%w: page %d cell pointer array (%d..%d) overlaps content start %d",
+				ErrCorruptPage, pgno, ptrStart, ptrEnd, cstart)
+		}
+		switch pageType {
+		case PageTypeLeafTable:
+			total += int64(ncells)
+			return nil
+		case PageTypeInteriorTable:
+			rightChild := binary.BigEndian.Uint32(buf[hdrOff+8 : hdrOff+12])
+			for i := 0; i < ncells; i++ {
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*i : ptrStart+2*i+2]))
+				if off < cstart || off+5 > usable {
+					return fmt.Errorf("%w: page %d interior cell %d offset %d out of bounds", ErrCorruptPage, pgno, i, off)
+				}
+				left := binary.BigEndian.Uint32(buf[off : off+4])
+				if err := walk(left); err != nil {
+					return err
+				}
+			}
+			return walk(rightChild)
+		default:
+			return fmt.Errorf("%w: unexpected page type 0x%02x in table count", ErrCorruptPage, pageType)
+		}
+	}
+	if err := walk(rootPg); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// tableScanBorrowed iterates a table B-Tree in rowid order without allocating parsedBTreePage
+// or copying local cell payloads (callers must not mutate payload).
+func (p *pager) tableScanBorrowed(rootPg uint32, fn func(rowid int64, payload []byte) (bool, error)) error {
+	usable := p.usableSize()
+	var visited btreeVisitedSet
+	var walk func(pgno uint32) (bool, error)
+	walk = func(pgno uint32) (bool, error) {
+		if !visited.add(pgno) {
+			return false, fmt.Errorf("%w: cycle at page %d", ErrCorruptPage, pgno)
+		}
+		if rootPg > 1 {
+			p.tableLookups.Add(1)
+		}
+		buf, err := p.readPage(pgno)
+		if err != nil {
+			return false, err
+		}
+		if usable > len(buf) {
+			return false, fmt.Errorf("%w: usable size %d exceeds page buffer %d", ErrCorruptPage, usable, len(buf))
+		}
+		hdrOff := pageHeaderOffset(pgno)
+		pageType := buf[hdrOff]
+		hdrLen, err := btreeHeaderLen(pageType)
+		if err != nil {
+			return false, fmt.Errorf("page %d: %w", pgno, err)
+		}
+		ncells := int(binary.BigEndian.Uint16(buf[hdrOff+3 : hdrOff+5]))
+		cstart := int(binary.BigEndian.Uint16(buf[hdrOff+5 : hdrOff+7]))
+		if cstart == 0 {
+			cstart = 65536
+		}
+		ptrStart := hdrOff + hdrLen
+		ptrEnd := ptrStart + ncells*2
+		if ptrEnd > usable || ptrEnd > cstart {
+			return false, fmt.Errorf("%w: page %d cell pointer array (%d..%d) overlaps content start %d",
+				ErrCorruptPage, pgno, ptrStart, ptrEnd, cstart)
+		}
+		switch pageType {
+		case PageTypeLeafTable:
+			for i := 0; i < ncells; i++ {
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*i : ptrStart+2*i+2]))
+				if off < cstart || off >= usable {
+					return false, fmt.Errorf("%w: page %d cell %d offset %d out of bounds [%d..%d)", ErrCorruptPage, pgno, i, off, cstart, usable)
+				}
+				pLenU64, n1 := GetVarint(buf[off:usable])
+				if n1 == 0 {
+					return false, fmt.Errorf("%w: page %d cell %d bad payload length varint", ErrCorruptPage, pgno, i)
+				}
+				rowidU64, n2 := GetVarint(buf[off+n1 : usable])
+				if n2 == 0 {
+					return false, fmt.Errorf("%w: page %d cell %d bad rowid varint", ErrCorruptPage, pgno, i)
+				}
+				pLen := int(pLenU64)
+				localLen := localPayloadSize(pLen, usable, false)
+				bodyOff := off + n1 + n2
+				cellEnd := bodyOff + localLen
+				var full []byte
+				if pLen > localLen {
+					if cellEnd+4 > usable {
+						return false, fmt.Errorf("%w: page %d cell %d overflow pointer out of bounds", ErrCorruptPage, pgno, i)
+					}
+					ovf := binary.BigEndian.Uint32(buf[cellEnd : cellEnd+4])
+					var rErr error
+					full, rErr = p.readFullPayload(buf[bodyOff:bodyOff+localLen], pLen, ovf)
+					if rErr != nil {
+						return false, rErr
+					}
+				} else {
+					if cellEnd > usable {
+						return false, fmt.Errorf("%w: page %d cell %d payload out of bounds", ErrCorruptPage, pgno, i)
+					}
+					full = buf[bodyOff:cellEnd]
+				}
+				cont, err := fn(int64(rowidU64), full)
+				if err != nil || !cont {
+					return cont, err
+				}
+			}
+			return true, nil
+		case PageTypeInteriorTable:
+			rightChild := binary.BigEndian.Uint32(buf[hdrOff+8 : hdrOff+12])
+			for i := 0; i < ncells; i++ {
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*i : ptrStart+2*i+2]))
+				if off < cstart || off+5 > usable {
+					return false, fmt.Errorf("%w: page %d interior cell %d offset %d out of bounds", ErrCorruptPage, pgno, i, off)
+				}
+				left := binary.BigEndian.Uint32(buf[off : off+4])
+				if _, n1 := GetVarint(buf[off+4 : usable]); n1 == 0 {
+					return false, fmt.Errorf("%w: page %d interior cell %d bad key varint", ErrCorruptPage, pgno, i)
+				}
+				cont, err := walk(left)
+				if err != nil || !cont {
+					return cont, err
+				}
+			}
+			return walk(rightChild)
+		default:
+			return false, fmt.Errorf("%w: unexpected page type 0x%02x in table scan", ErrCorruptPage, pageType)
+		}
+	}
+	_, err := walk(rootPg)
+	return err
 }
 
 func (p *pager) tableScan(rootPg uint32, fn func(rowid int64, payload []byte) (bool, error)) error {
@@ -1130,28 +1339,252 @@ func compareIndexPrefix(rec []Value, prefix []Value, desc []bool) int {
 	return 0
 }
 
-// indexLookupEqual finds all index entries whose leading columns equal prefix and invokes fn(fullKeys, rowid).
-func (p *pager) indexLookupEqual(rootPg uint32, prefix []Value, desc []bool, fn func(keys []Value, rowid int64) (bool, error)) error {
-	visited := make(map[uint32]bool)
+func (p *pager) rawIndexCellPayload(buf []byte, off int, usable int) ([]byte, error) {
+	pLenU64, n1 := GetVarint(buf[off:usable])
+	if n1 == 0 {
+		return nil, fmt.Errorf("%w: bad index payload varint", ErrCorruptPage)
+	}
+	pLen := int(pLenU64)
+	localLen := localPayloadSize(pLen, usable, true)
+	bodyOff := off + n1
+	cellEnd := bodyOff + localLen
+	if pLen > localLen {
+		if cellEnd+4 > usable {
+			return nil, fmt.Errorf("%w: index overflow pointer out of bounds", ErrCorruptPage)
+		}
+		ovf := binary.BigEndian.Uint32(buf[cellEnd : cellEnd+4])
+		return p.readFullPayload(buf[bodyOff:bodyOff+localLen], pLen, ovf)
+	}
+	if cellEnd > usable {
+		return nil, fmt.Errorf("%w: index payload out of bounds", ErrCorruptPage)
+	}
+	return buf[bodyOff:cellEnd], nil
+}
+
+// indexLookupEqualRowIDs finds all index entries whose leading columns equal prefix and invokes fn(rowid)
+// with zero per-page cell allocations.
+func (p *pager) indexLookupEqualRowIDs(rootPg uint32, prefix []Value, desc []bool, fn func(rowid int64) (bool, error)) error {
+	usable := p.usableSize()
+	var visited btreeVisitedSet
 	var search func(pgno uint32) (bool, error)
 	search = func(pgno uint32) (bool, error) {
-		if visited[pgno] {
+		if !visited.add(pgno) {
 			return false, fmt.Errorf("%w: cycle in index b-tree at page %d", ErrCorruptPage, pgno)
 		}
-		visited[pgno] = true
-		pg, err := p.parseBTreePage(pgno, true)
+		buf, err := p.readPage(pgno)
 		if err != nil {
 			return false, err
 		}
-		switch pg.pageType {
+		if usable > len(buf) {
+			return false, fmt.Errorf("%w: usable size %d exceeds page buffer %d", ErrCorruptPage, usable, len(buf))
+		}
+		hdrOff := pageHeaderOffset(pgno)
+		pageType := buf[hdrOff]
+		hdrLen, err := btreeHeaderLen(pageType)
+		if err != nil {
+			return false, fmt.Errorf("page %d: %w", pgno, err)
+		}
+		ncells := int(binary.BigEndian.Uint16(buf[hdrOff+3 : hdrOff+5]))
+		cstart := int(binary.BigEndian.Uint16(buf[hdrOff+5 : hdrOff+7]))
+		if cstart == 0 {
+			cstart = 65536
+		}
+		ptrStart := hdrOff + hdrLen
+		ptrEnd := ptrStart + ncells*2
+		if ptrEnd > usable || ptrEnd > cstart {
+			return false, fmt.Errorf("%w: page %d cell pointer array (%d..%d) overlaps content start %d",
+				ErrCorruptPage, pgno, ptrStart, ptrEnd, cstart)
+		}
+
+		switch pageType {
 		case PageTypeLeafIndex:
-			start := sort.Search(len(pg.indexLeaf), func(i int) bool {
-				return compareIndexPrefix(pg.indexLeaf[i].keys, prefix, desc) >= 0
-			})
-			for i := start; i < len(pg.indexLeaf); i++ {
-				k := pg.indexLeaf[i].keys
-				if compareIndexPrefix(k, prefix, desc) != 0 {
+			for i := 0; i < ncells; i++ {
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*i : ptrStart+2*i+2]))
+				if off < cstart || off >= usable {
+					return false, fmt.Errorf("%w: page %d index cell %d offset %d out of bounds", ErrCorruptPage, pgno, i, off)
+				}
+			}
+			lo, hi := 0, ncells
+			for lo < hi {
+				mid := int(uint(lo+hi) >> 1)
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*mid : ptrStart+2*mid+2]))
+				rec, rErr := p.rawIndexCellPayload(buf, off, usable)
+				if rErr != nil {
+					return false, rErr
+				}
+				cmp, cErr := compareRawRecordPrefix(rec, prefix, desc)
+				if cErr != nil {
+					return false, cErr
+				}
+				if cmp >= 0 {
+					hi = mid
+				} else {
+					lo = mid + 1
+				}
+			}
+			for i := lo; i < ncells; i++ {
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*i : ptrStart+2*i+2]))
+				rec, rErr := p.rawIndexCellPayload(buf, off, usable)
+				if rErr != nil {
+					return false, rErr
+				}
+				cmp, cErr := compareRawRecordPrefix(rec, prefix, desc)
+				if cErr != nil {
+					return false, cErr
+				}
+				if cmp != 0 {
 					break
+				}
+				rowid, idErr := extractRawRecordLastInt64(rec)
+				if idErr != nil {
+					return false, idErr
+				}
+				cont, err := fn(rowid)
+				if err != nil || !cont {
+					return cont, err
+				}
+			}
+			return true, nil
+
+		case PageTypeInteriorIndex:
+			rightChild := binary.BigEndian.Uint32(buf[hdrOff+8 : hdrOff+12])
+			for i := 0; i < ncells; i++ {
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*i : ptrStart+2*i+2]))
+				if off < cstart || off+4 >= usable {
+					return false, fmt.Errorf("%w: page %d interior index cell %d offset %d out of bounds", ErrCorruptPage, pgno, i, off)
+				}
+			}
+			lo, hi := 0, ncells
+			for lo < hi {
+				mid := int(uint(lo+hi) >> 1)
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*mid : ptrStart+2*mid+2]))
+				rec, rErr := p.rawIndexCellPayload(buf, off+4, usable)
+				if rErr != nil {
+					return false, rErr
+				}
+				cmp, cErr := compareRawRecordPrefix(rec, prefix, desc)
+				if cErr != nil {
+					return false, cErr
+				}
+				if cmp >= 0 {
+					hi = mid
+				} else {
+					lo = mid + 1
+				}
+			}
+			for i := lo; i < ncells; i++ {
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*i : ptrStart+2*i+2]))
+				leftChild := binary.BigEndian.Uint32(buf[off : off+4])
+				cont, err := search(leftChild)
+				if err != nil || !cont {
+					return cont, err
+				}
+				rec, rErr := p.rawIndexCellPayload(buf, off+4, usable)
+				if rErr != nil {
+					return false, rErr
+				}
+				cmp, cErr := compareRawRecordPrefix(rec, prefix, desc)
+				if cErr != nil {
+					return false, cErr
+				}
+				if cmp != 0 {
+					return true, nil
+				}
+				rowid, idErr := extractRawRecordLastInt64(rec)
+				if idErr != nil {
+					return false, idErr
+				}
+				cont, err = fn(rowid)
+				if err != nil || !cont {
+					return cont, err
+				}
+			}
+			return search(rightChild)
+
+		default:
+			return false, fmt.Errorf("%w: unexpected page type 0x%02x in index lookup", ErrCorruptPage, pageType)
+		}
+	}
+	_, err := search(rootPg)
+	return err
+}
+
+// indexLookupEqual finds all index entries whose leading columns equal prefix and invokes fn(fullKeys, rowid).
+func (p *pager) indexLookupEqual(rootPg uint32, prefix []Value, desc []bool, fn func(keys []Value, rowid int64) (bool, error)) error {
+	usable := p.usableSize()
+	var visited btreeVisitedSet
+	var search func(pgno uint32) (bool, error)
+	search = func(pgno uint32) (bool, error) {
+		if !visited.add(pgno) {
+			return false, fmt.Errorf("%w: cycle in index b-tree at page %d", ErrCorruptPage, pgno)
+		}
+		buf, err := p.readPage(pgno)
+		if err != nil {
+			return false, err
+		}
+		if usable > len(buf) {
+			return false, fmt.Errorf("%w: usable size %d exceeds page buffer %d", ErrCorruptPage, usable, len(buf))
+		}
+		hdrOff := pageHeaderOffset(pgno)
+		pageType := buf[hdrOff]
+		hdrLen, err := btreeHeaderLen(pageType)
+		if err != nil {
+			return false, fmt.Errorf("page %d: %w", pgno, err)
+		}
+		ncells := int(binary.BigEndian.Uint16(buf[hdrOff+3 : hdrOff+5]))
+		cstart := int(binary.BigEndian.Uint16(buf[hdrOff+5 : hdrOff+7]))
+		if cstart == 0 {
+			cstart = 65536
+		}
+		ptrStart := hdrOff + hdrLen
+		ptrEnd := ptrStart + ncells*2
+		if ptrEnd > usable || ptrEnd > cstart {
+			return false, fmt.Errorf("%w: page %d cell pointer array (%d..%d) overlaps content start %d",
+				ErrCorruptPage, pgno, ptrStart, ptrEnd, cstart)
+		}
+
+		switch pageType {
+		case PageTypeLeafIndex:
+			for i := 0; i < ncells; i++ {
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*i : ptrStart+2*i+2]))
+				if off < cstart || off >= usable {
+					return false, fmt.Errorf("%w: page %d index cell %d offset %d out of bounds", ErrCorruptPage, pgno, i, off)
+				}
+			}
+			lo, hi := 0, ncells
+			for lo < hi {
+				mid := int(uint(lo+hi) >> 1)
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*mid : ptrStart+2*mid+2]))
+				rec, rErr := p.rawIndexCellPayload(buf, off, usable)
+				if rErr != nil {
+					return false, rErr
+				}
+				cmp, cErr := compareRawRecordPrefix(rec, prefix, desc)
+				if cErr != nil {
+					return false, cErr
+				}
+				if cmp >= 0 {
+					hi = mid
+				} else {
+					lo = mid + 1
+				}
+			}
+			for i := lo; i < ncells; i++ {
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*i : ptrStart+2*i+2]))
+				rec, rErr := p.rawIndexCellPayload(buf, off, usable)
+				if rErr != nil {
+					return false, rErr
+				}
+				cmp, cErr := compareRawRecordPrefix(rec, prefix, desc)
+				if cErr != nil {
+					return false, cErr
+				}
+				if cmp != 0 {
+					break
+				}
+				k, dErr := DecodeRecord(rec)
+				if dErr != nil {
+					return false, dErr
 				}
 				rowid := k[len(k)-1].Int64()
 				cont, err := fn(k, rowid)
@@ -1162,29 +1595,63 @@ func (p *pager) indexLookupEqual(rootPg uint32, prefix []Value, desc []bool, fn 
 			return true, nil
 
 		case PageTypeInteriorIndex:
-			start := sort.Search(len(pg.indexInterior), func(i int) bool {
-				return compareIndexPrefix(pg.indexInterior[i].entry.keys, prefix, desc) >= 0
-			})
-			for i := start; i < len(pg.indexInterior); i++ {
-				cell := pg.indexInterior[i]
-				cont, err := search(cell.leftChild)
+			rightChild := binary.BigEndian.Uint32(buf[hdrOff+8 : hdrOff+12])
+			for i := 0; i < ncells; i++ {
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*i : ptrStart+2*i+2]))
+				if off < cstart || off+4 >= usable {
+					return false, fmt.Errorf("%w: page %d interior index cell %d offset %d out of bounds", ErrCorruptPage, pgno, i, off)
+				}
+			}
+			lo, hi := 0, ncells
+			for lo < hi {
+				mid := int(uint(lo+hi) >> 1)
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*mid : ptrStart+2*mid+2]))
+				rec, rErr := p.rawIndexCellPayload(buf, off+4, usable)
+				if rErr != nil {
+					return false, rErr
+				}
+				cmp, cErr := compareRawRecordPrefix(rec, prefix, desc)
+				if cErr != nil {
+					return false, cErr
+				}
+				if cmp >= 0 {
+					hi = mid
+				} else {
+					lo = mid + 1
+				}
+			}
+			for i := lo; i < ncells; i++ {
+				off := int(binary.BigEndian.Uint16(buf[ptrStart+2*i : ptrStart+2*i+2]))
+				leftChild := binary.BigEndian.Uint32(buf[off : off+4])
+				cont, err := search(leftChild)
 				if err != nil || !cont {
 					return cont, err
 				}
-				cmp := compareIndexPrefix(cell.entry.keys, prefix, desc)
+				rec, rErr := p.rawIndexCellPayload(buf, off+4, usable)
+				if rErr != nil {
+					return false, rErr
+				}
+				cmp, cErr := compareRawRecordPrefix(rec, prefix, desc)
+				if cErr != nil {
+					return false, cErr
+				}
 				if cmp != 0 {
 					return true, nil
 				}
-				rowid := cell.entry.keys[len(cell.entry.keys)-1].Int64()
-				cont, err = fn(cell.entry.keys, rowid)
+				k, dErr := DecodeRecord(rec)
+				if dErr != nil {
+					return false, dErr
+				}
+				rowid := k[len(k)-1].Int64()
+				cont, err = fn(k, rowid)
 				if err != nil || !cont {
 					return cont, err
 				}
 			}
-			return search(pg.rightChild)
+			return search(rightChild)
 
 		default:
-			return false, fmt.Errorf("%w: unexpected page type 0x%02x in index lookup", ErrCorruptPage, pg.pageType)
+			return false, fmt.Errorf("%w: unexpected page type 0x%02x in index lookup", ErrCorruptPage, pageType)
 		}
 	}
 	_, err := search(rootPg)
@@ -1202,7 +1669,7 @@ func (p *pager) indexInsert(rootPg uint32, keyCols []Value, rowid int64, unique 
 		}
 		if allNonNull {
 			var conflict bool
-			err := p.indexLookupEqual(rootPg, keyCols, desc, func(_ []Value, existingRowID int64) (bool, error) {
+			err := p.indexLookupEqualRowIDs(rootPg, keyCols, desc, func(existingRowID int64) (bool, error) {
 				if existingRowID != rowid {
 					conflict = true
 					return false, nil

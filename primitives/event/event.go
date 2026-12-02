@@ -982,8 +982,9 @@ type Bus struct {
 	closed      atomic.Bool
 
 	hooksMu sync.RWMutex
-	hooks   ObservationHooks
-	hasHook atomic.Bool
+	hooks            ObservationHooks
+	hasHook          atomic.Bool
+	hasUnmatchedHook atomic.Bool
 
 	// Async subsystem
 	asyncMu          sync.Mutex
@@ -1238,7 +1239,7 @@ func (b *Bus) HasPublishObserver(eventName string, baselineMiddlewares int) bool
 	if b == nil || b.closed.Load() {
 		return false
 	}
-	if b.historyLimit.Load() > 0 || b.hasHook.Load() {
+	if b.historyLimit.Load() > 0 || b.hasUnmatchedHook.Load() {
 		return true
 	}
 	snap := b.snap.Load()

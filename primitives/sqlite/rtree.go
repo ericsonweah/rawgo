@@ -292,12 +292,14 @@ func decodeRTreeEntries(raw []byte, expectedDims int) ([]rtreeEntry, error) {
 		return nil, fmt.Errorf("%w: truncated R-Tree node entries", ErrCorruptRecord)
 	}
 	entries := make([]rtreeEntry, count)
+	coordArena := make([]float64, count*2*dims)
 	off := 3
 	for i := 0; i < count; i++ {
 		id := int64(binary.BigEndian.Uint64(raw[off : off+8]))
 		off += 8
-		mins := make([]float64, dims)
-		maxs := make([]float64, dims)
+		base := i * 2 * dims
+		mins := coordArena[base : base+dims : base+dims]
+		maxs := coordArena[base+dims : base+2*dims : base+2*dims]
 		for d := 0; d < dims; d++ {
 			mins[d] = math.Float64frombits(binary.BigEndian.Uint64(raw[off : off+8]))
 			maxs[d] = math.Float64frombits(binary.BigEndian.Uint64(raw[off+8 : off+16]))
@@ -427,17 +429,17 @@ func (e *Engine) execDropRTreeVirtualTable(vt *vtabSchema) error {
 func (e *Engine) readRTreeMetaState(sh *rtreeShadowHandles) (rootNodeNo int64, nextNodeNo int64, err error) {
 	rootNodeNo = 1
 	nextNodeNo = 2
-	err = e.pager.tableScan(sh.metaTS.RootPage, func(rowid int64, payload []byte) (bool, error) {
-		vals, decErr := decodeTableRow(sh.metaTS, rowid, payload)
+	var valScratch [4]Value
+	err = e.pager.tableScanBorrowed(sh.metaTS.RootPage, func(_ int64, payload []byte) (bool, error) {
+		vals, decErr := decodeRecordInto(valScratch[:0], payload)
 		if decErr != nil || len(vals) < 2 {
 			return true, nil
 		}
-		switch strings.ToLower(vals[0].AsString()) {
-		case "root_nodeno":
+		if strings.EqualFold(vals[0].AsString(), "root_nodeno") {
 			if v, pErr := strconv.ParseInt(vals[1].AsString(), 10, 64); pErr == nil && v >= 1 {
 				rootNodeNo = v
 			}
-		case "next_nodeno":
+		} else if strings.EqualFold(vals[0].AsString(), "next_nodeno") {
 			if v, pErr := strconv.ParseInt(vals[1].AsString(), 10, 64); pErr == nil && v >= 2 {
 				nextNodeNo = v
 			}
@@ -475,20 +477,16 @@ func (e *Engine) writeRTreeMetaState(metaTS *tableSchema, origModule string, dim
 }
 
 func (e *Engine) getRTreeNode(nodesTS *tableSchema, dims int, nodeno int64) (*rtreeNode, error) {
-	payload, ok, err := e.pager.tableGet(nodesTS.RootPage, nodeno)
+	payload, ok, err := e.pager.tableGetBorrowed(nodesTS.RootPage, nodeno)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, fmt.Errorf("%w: missing R-Tree node %d", ErrCorruptPage, nodeno)
 	}
-	vals, err := decodeTableRow(nodesTS, nodeno, payload)
-	if err != nil || len(vals) < 4 {
+	level, parent, rawEntries, err := decodeRTreeNodeRecordRaw(payload)
+	if err != nil {
 		return nil, fmt.Errorf("%w: corrupt R-Tree node %d record", ErrCorruptRecord, nodeno)
-	}
-	var rawEntries []byte
-	if vals[3].Kind() == KindBlob {
-		rawEntries = vals[3].blob
 	}
 	entries, err := decodeRTreeEntries(rawEntries, dims)
 	if err != nil {
@@ -496,8 +494,8 @@ func (e *Engine) getRTreeNode(nodesTS *tableSchema, dims int, nodeno int64) (*rt
 	}
 	return &rtreeNode{
 		nodeno:  nodeno,
-		level:   int(vals[1].Int64()),
-		parent:  vals[2].Int64(),
+		level:   level,
+		parent:  parent,
 		entries: entries,
 	}, nil
 }
@@ -1809,11 +1807,7 @@ func (e *Engine) loadRTreeTableRef(
 	if err != nil {
 		return b, nil, err
 	}
-	var totalNodes int64
-	_ = e.pager.tableScan(sh.nodesTS.RootPage, func(_ int64, _ []byte) (bool, error) {
-		totalNodes++
-		return true, nil
-	})
+	totalNodes, _ := e.pager.tableCountCells(sh.nodesTS.RootPage)
 	lastRTreeTotalNodes.Store(totalNodes)
 
 	// Fast path 2: Hierarchical R-Tree bounding-box & custom-geometry traversal.

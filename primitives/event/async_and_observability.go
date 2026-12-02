@@ -117,9 +117,10 @@ type DeliveryTelemetry struct {
 // observing publication and delivery lifecycle transitions without retaining payloads.
 // All hooks are wrapped in panic recovery and reentrancy guards.
 type ObservationHooks struct {
-	OnPublish          func(info PublishTelemetry)
-	OnDeliveryStart    func(info DeliveryTelemetry)
-	OnDeliveryComplete func(info DeliveryTelemetry)
+	OnPublish              func(info PublishTelemetry)
+	OnDeliveryStart        func(info DeliveryTelemetry)
+	OnDeliveryComplete     func(info DeliveryTelemetry)
+	SkipUnmatchedOnPublish bool
 }
 
 // SetHooks installs or replaces the observation hooks on the Bus.
@@ -128,6 +129,7 @@ func (b *Bus) SetHooks(hooks ObservationHooks) {
 	b.hooks = hooks
 	active := hooks.OnPublish != nil || hooks.OnDeliveryStart != nil || hooks.OnDeliveryComplete != nil
 	b.hasHook.Store(active)
+	b.hasUnmatchedHook.Store(hooks.OnPublish != nil && !hooks.SkipUnmatchedOnPublish)
 	b.hooksMu.Unlock()
 }
 

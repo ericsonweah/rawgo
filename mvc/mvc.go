@@ -829,6 +829,9 @@ type App struct {
 	operationsMu              sync.RWMutex
 	operations                map[string]OperationFunc
 	operationSpanNames        map[string]string
+	typedOperations           map[string]any
+	operationsSnap            atomic.Pointer[map[string]mvcRegisteredOp]
+	typedOpsSnap              atomic.Pointer[map[string]mvcRegisteredTypedOp]
 	wsSessionsMu              sync.RWMutex
 	wsSessions                map[string]trackedWSSession
 	builtInProtectedRoutes    map[string]map[string]bool
@@ -3955,6 +3958,29 @@ func (app *App) RegisterLiveComponent(name string, factory live.Factory) {
 	}
 }
 
+type mvcRegisteredOp struct {
+	fn       OperationFunc
+	spanName string
+}
+
+type mvcRegisteredTypedOp struct {
+	fn       any
+	spanName string
+}
+
+// TypedOperationFunc is a strongly-typed, zero-boxing transport-agnostic domain operation on mvc.App.
+type TypedOperationFunc[In, Out any] func(ctx context.Context, app *App, input In) (Out, error)
+
+func shouldRecordOperationChildSpan(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	if sc, ok := telemetry.SpanContextFromContext(ctx); ok && sc.IsValid() {
+		return true
+	}
+	return telemetry.TracerFromContext(ctx) != nil
+}
+
 // RegisterOperation registers a reusable business operation by name so it can be called
 // from HTTP controllers, CLI commands, and background queue jobs without duplication.
 func (app *App) RegisterOperation(name string, fn OperationFunc) {
@@ -3969,21 +3995,84 @@ func (app *App) RegisterOperation(name string, fn OperationFunc) {
 	}
 	app.operations[clean] = fn
 	app.operationSpanNames[clean] = "Operation " + clean
+	snap := make(map[string]mvcRegisteredOp, len(app.operations))
+	for k, v := range app.operations {
+		snap[k] = mvcRegisteredOp{fn: v, spanName: app.operationSpanNames[k]}
+	}
+	app.operationsSnap.Store(&snap)
+}
+
+// RegisterTypedOperation registers a strongly-typed business operation on app so HTTP controllers,
+// CLI commands, and background workers can invoke it via ExecuteTypedOperation without map[string]any
+// heap boxing, while also registering a fallback OperationFunc entry for untyped callers.
+func RegisterTypedOperation[In, Out any](app *App, name string, fn TypedOperationFunc[In, Out]) {
+	if app == nil || fn == nil {
+		return
+	}
+	clean := strings.TrimSpace(name)
+	spanName := "Operation " + clean
+	app.operationsMu.Lock()
+	defer app.operationsMu.Unlock()
+	if app.typedOperations == nil {
+		app.typedOperations = make(map[string]any)
+	}
+	if app.operationSpanNames == nil {
+		app.operationSpanNames = make(map[string]string)
+	}
+	app.typedOperations[clean] = fn
+	app.operationSpanNames[clean] = spanName
+	tsnap := make(map[string]mvcRegisteredTypedOp, len(app.typedOperations))
+	for k, v := range app.typedOperations {
+		tsnap[k] = mvcRegisteredTypedOp{fn: v, spanName: app.operationSpanNames[k]}
+	}
+	app.typedOpsSnap.Store(&tsnap)
+
+	if app.operations == nil {
+		app.operations = make(map[string]OperationFunc)
+	}
+	app.operations[clean] = func(ctx context.Context, a *App, raw map[string]any) (any, error) {
+		var zeroIn In
+		if raw != nil {
+			if boxed, ok := raw["input"].(In); ok {
+				return fn(ctx, a, boxed)
+			}
+			if asIn, ok := any(raw).(In); ok {
+				return fn(ctx, a, asIn)
+			}
+		}
+		return fn(ctx, a, zeroIn)
+	}
+	osnap := make(map[string]mvcRegisteredOp, len(app.operations))
+	for k, v := range app.operations {
+		osnap[k] = mvcRegisteredOp{fn: v, spanName: app.operationSpanNames[k]}
+	}
+	app.operationsSnap.Store(&osnap)
 }
 
 // ExecuteOperation invokes a registered business operation by name and emits
 // an "operation.completed" or "operation.failed" telemetry event on app.Events.
 func (app *App) ExecuteOperation(ctx context.Context, name string, input map[string]any) (any, error) {
-	opName := strings.TrimSpace(name)
-	app.operationsMu.RLock()
-	fn, ok := app.operations[opName]
-	spanName := app.operationSpanNames[opName]
-	app.operationsMu.RUnlock()
+	opName := trimSpaceFastMVC(name)
+	var fn OperationFunc
+	var spanName string
+	var ok bool
+	if snap := app.operationsSnap.Load(); snap != nil {
+		if entry, found := (*snap)[opName]; found {
+			fn = entry.fn
+			spanName = entry.spanName
+			ok = true
+		}
+	} else {
+		app.operationsMu.RLock()
+		fn, ok = app.operations[opName]
+		spanName = app.operationSpanNames[opName]
+		app.operationsMu.RUnlock()
+	}
 	if !ok {
 		return nil, fmt.Errorf("mvc: unknown operation %q", name)
 	}
 	var opSpan *telemetry.Span
-	if app.Telemetry != nil {
+	if app.Telemetry != nil && shouldRecordOperationChildSpan(ctx) {
 		if spanName == "" {
 			spanName = "Operation " + opName
 		}
@@ -3994,7 +4083,11 @@ func (app *App) ExecuteOperation(ctx context.Context, name string, input map[str
 			NodeID:    app.NodeID(),
 		})
 	}
-	start := time.Now()
+	needPublish := app.hasBroadcastPatterns.Load() || app.Events.HasPublishObserver("operation.completed", 1)
+	var start time.Time
+	if needPublish {
+		start = time.Now()
+	}
 	res, err := fn(ctx, app, input)
 	if opSpan != nil {
 		if err != nil {
@@ -4004,11 +4097,7 @@ func (app *App) ExecuteOperation(ctx context.Context, name string, input map[str
 		}
 		opSpan.End()
 	}
-	evName := "operation.completed"
-	if err != nil {
-		evName = "operation.failed"
-	}
-	if err == nil && !app.hasBroadcastPatterns.Load() && !app.Events.HasPublishObserver(evName, 1) {
+	if err == nil && !needPublish {
 		if rErr := app.Events.RecordUnmatchedFast(ctx); rErr == nil {
 			if app.eventsPublishedCounter != nil {
 				app.eventsPublishedCounter.Inc()
@@ -4016,12 +4105,112 @@ func (app *App) ExecuteOperation(ctx context.Context, name string, input map[str
 			if app.opCompletedEventCounter != nil {
 				app.opCompletedEventCounter.Inc()
 			} else {
-				app.incrementEventByNameCounter(evName)
+				app.incrementEventByNameCounter("operation.completed")
 			}
 		}
 		return res, nil
 	}
-	durMS := float64(time.Since(start).Microseconds()) / 1000.0
+	evName := "operation.completed"
+	if err != nil {
+		evName = "operation.failed"
+	}
+	var durMS float64
+	if !start.IsZero() {
+		durMS = float64(time.Since(start).Microseconds()) / 1000.0
+	}
+	meta := map[string]any{
+		"operation":   opName,
+		"duration_ms": durMS,
+	}
+	if err != nil {
+		meta["error"] = err.Error()
+	}
+	_ = app.Events.Publish(ctx, event.Event{
+		Name:     evName,
+		Source:   "mvc",
+		Payload:  res,
+		Metadata: meta,
+	})
+	return res, err
+}
+
+// ExecuteTypedOperation runs a strongly-typed operation registered via RegisterTypedOperation
+// with zero map[string]any or interface boxing allocations on the fast path.
+func ExecuteTypedOperation[In, Out any](ctx context.Context, app *App, name string, input In) (Out, error) {
+	var zero Out
+	if app == nil {
+		return zero, errors.New("mvc: nil App")
+	}
+	opName := trimSpaceFastMVC(name)
+	var rawFn any
+	var spanName string
+	var ok bool
+	if tsnap := app.typedOpsSnap.Load(); tsnap != nil {
+		if entry, found := (*tsnap)[opName]; found {
+			rawFn = entry.fn
+			spanName = entry.spanName
+			ok = true
+		}
+	} else {
+		app.operationsMu.RLock()
+		rawFn, ok = app.typedOperations[opName]
+		spanName = app.operationSpanNames[opName]
+		app.operationsMu.RUnlock()
+	}
+	if !ok {
+		return zero, fmt.Errorf("mvc: unknown typed operation %q", name)
+	}
+	fn, typeOK := rawFn.(TypedOperationFunc[In, Out])
+	if !typeOK {
+		return zero, fmt.Errorf("mvc: typed operation %q signature mismatch", name)
+	}
+	var opSpan *telemetry.Span
+	if app.Telemetry != nil && shouldRecordOperationChildSpan(ctx) {
+		if spanName == "" {
+			spanName = "Operation " + opName
+		}
+		ctx, opSpan = app.Telemetry.StartWithConfig(ctx, spanName, telemetry.StartConfig{
+			Kind:      telemetry.SpanKindInternal,
+			Transport: "internal",
+			Operation: opName,
+			NodeID:    app.NodeID(),
+		})
+	}
+	needPublish := app.hasBroadcastPatterns.Load() || app.Events.HasPublishObserver("operation.completed", 1)
+	var start time.Time
+	if needPublish {
+		start = time.Now()
+	}
+	res, err := fn(ctx, app, input)
+	if opSpan != nil {
+		if err != nil {
+			opSpan.RecordError(err)
+		} else {
+			opSpan.SetStatus(telemetry.StatusOK, "")
+		}
+		opSpan.End()
+	}
+	if err == nil && !needPublish {
+		if rErr := app.Events.RecordUnmatchedFast(ctx); rErr == nil {
+			if app.eventsPublishedCounter != nil {
+				app.eventsPublishedCounter.Inc()
+			}
+			if app.opCompletedEventCounter != nil {
+				app.opCompletedEventCounter.Inc()
+			} else {
+				app.incrementEventByNameCounter("operation.completed")
+			}
+		}
+		return res, nil
+	}
+	evName := "operation.completed"
+	if err != nil {
+		evName = "operation.failed"
+	}
+	var durMS float64
+	if !start.IsZero() {
+		durMS = float64(time.Since(start).Microseconds()) / 1000.0
+	}
 	meta := map[string]any{
 		"operation":   opName,
 		"duration_ms": durMS,

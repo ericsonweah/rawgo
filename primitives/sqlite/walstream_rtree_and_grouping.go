@@ -1092,27 +1092,31 @@ func rtreeBoxesIdentical(a, b rtreeBox) bool {
 }
 
 func (e *Engine) readRTreeAuxValues(sh *rtreeShadowHandles, id int64, auxCount int) ([]Value, error) {
+	return e.readRTreeAuxValuesInto(nil, sh, id, auxCount)
+}
+
+func (e *Engine) readRTreeAuxValuesInto(dst []Value, sh *rtreeShadowHandles, id int64, auxCount int) ([]Value, error) {
 	if auxCount <= 0 {
 		return nil, nil
 	}
-	payload, ok, err := e.pager.tableGet(sh.rowTS.RootPage, id)
+	payload, ok, err := e.pager.tableGetBorrowed(sh.rowTS.RootPage, id)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Value, auxCount)
+	var out []Value
+	if cap(dst) >= auxCount {
+		out = dst[:auxCount]
+	} else {
+		out = make([]Value, auxCount)
+	}
 	for i := range out {
 		out[i] = NullValue()
 	}
 	if !ok {
 		return out, nil
 	}
-	vals, err := decodeTableRow(sh.rowTS, id, payload)
-	if err != nil {
+	if err := decodeRecordRangeInto(out, payload, 2+2*sh.dims); err != nil {
 		return nil, err
-	}
-	base := 2 + 2*sh.dims
-	for i := 0; i < auxCount && base+i < len(vals); i++ {
-		out[i] = vals[base+i]
 	}
 	return out, nil
 }
@@ -1438,11 +1442,7 @@ func (e *Engine) queryRTreeKNNInternal(ctx context.Context, schemaName, table st
 	if err != nil {
 		return nil, err
 	}
-	var totalNodes int64
-	_ = relEng.pager.tableScan(sh.nodesTS.RootPage, func(_ int64, _ []byte) (bool, error) {
-		totalNodes++
-		return true, nil
-	})
+	totalNodes, _ := relEng.pager.tableCountCells(sh.nodesTS.RootPage)
 	lastRTreeTotalNodes.Store(totalNodes)
 
 	rootNode, err := relEng.getRTreeNode(sh.nodesTS, sh.dims, rootNodeNo)
@@ -1453,8 +1453,7 @@ func (e *Engine) queryRTreeKNNInternal(ctx context.Context, schemaName, table st
 
 	auxCount := rtreeAuxColCount(vt)
 	var visited int64
-	pq := make(rtreeKNNMinHeap, 0, 32)
-	heap.Init(&pq)
+	pq := make(rtreeKNNMinHeap, 0, 64)
 
 	// Visit root node and enqueue its children/entries ordered by exact MINDIST^2.
 	visited++
@@ -1479,6 +1478,11 @@ func (e *Engine) queryRTreeKNNInternal(ctx context.Context, schemaName, table st
 	}
 
 	hits := make([]RTreeKNNHit, 0, k)
+	coordsArena := make([]float64, k*2*sh.dims)
+	var auxArena []Value
+	if auxCount > 0 {
+		auxArena = make([]Value, k*auxCount)
+	}
 	for pq.Len() > 0 && len(hits) < k {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -1487,14 +1491,17 @@ func (e *Engine) queryRTreeKNNInternal(ctx context.Context, schemaName, table st
 		}
 		item := heap.Pop(&pq).(rtreeKNNQueueItem)
 		if item.isLeafEntry {
-			coords := make([]float64, 2*sh.dims)
+			hitIdx := len(hits)
+			cBase := hitIdx * 2 * sh.dims
+			coords := coordsArena[cBase : cBase+2*sh.dims : cBase+2*sh.dims]
 			for d := 0; d < sh.dims; d++ {
 				coords[2*d] = item.box.mins[d]
 				coords[2*d+1] = item.box.maxs[d]
 			}
 			var auxVals []Value
 			if auxCount > 0 {
-				auxVals, err = relEng.readRTreeAuxValues(sh, item.id, auxCount)
+				aBase := hitIdx * auxCount
+				auxVals, err = relEng.readRTreeAuxValuesInto(auxArena[aBase:aBase:aBase+auxCount], sh, item.id, auxCount)
 				if err != nil {
 					return nil, err
 				}
@@ -1703,9 +1710,12 @@ func (e *Engine) evalRTreeKNNTableFuncRows(outerEC *evalContext, ref TableRef) (
 	}
 
 	auxCount := rtreeAuxColCount(vt)
+	colStride := 2 + auxCount
 	out := make([]rowSlice, len(hits))
+	valArena := make([]Value, len(hits)*colStride)
 	for i, hit := range hits {
-		vals := make([]Value, 2+auxCount)
+		base := i * colStride
+		vals := valArena[base : base+colStride : base+colStride]
 		vals[0] = IntValue(hit.RowID)
 		vals[1] = FloatValue(hit.Distance)
 		for a := 0; a < auxCount; a++ {

@@ -739,6 +739,422 @@ func EncodeRecord(values []Value) []byte {
 
 // DecodeRecord decodes a SQLite Serial Type Record payload into a slice of Values.
 func DecodeRecord(data []byte) ([]Value, error) {
+	return decodeRecordInto(nil, data)
+}
+
+func decodeSerialValueFromRaw(st uint64, raw []byte) Value {
+	switch st {
+	case 0:
+		return NullValue()
+	case 8:
+		return IntValue(0)
+	case 9:
+		return IntValue(1)
+	case 1:
+		return IntValue(int64(int8(raw[0])))
+	case 2:
+		u := binary.BigEndian.Uint16(raw)
+		return IntValue(int64(int16(u)))
+	case 3:
+		u := int32(raw[0])<<16 | int32(raw[1])<<8 | int32(raw[2])
+		if u&0x800000 != 0 {
+			u |= -0x1000000
+		}
+		return IntValue(int64(u))
+	case 4:
+		u := binary.BigEndian.Uint32(raw)
+		return IntValue(int64(int32(u)))
+	case 5:
+		u := int64(raw[0])<<40 | int64(raw[1])<<32 | int64(raw[2])<<24 |
+			int64(raw[3])<<16 | int64(raw[4])<<8 | int64(raw[5])
+		if u&0x0000800000000000 != 0 {
+			u |= ^int64(0x0000ffffffffffff)
+		}
+		return IntValue(u)
+	case 6:
+		u := binary.BigEndian.Uint64(raw)
+		return IntValue(int64(u))
+	case 7:
+		u := binary.BigEndian.Uint64(raw)
+		return FloatValue(math.Float64frombits(u))
+	default:
+		if st%2 == 0 {
+			return BlobValue(raw)
+		}
+		return TextValue(string(raw))
+	}
+}
+
+func compareBytesToString(b []byte, s string) int {
+	minLen := len(b)
+	if len(s) < minLen {
+		minLen = len(s)
+	}
+	for i := 0; i < minLen; i++ {
+		if b[i] != s[i] {
+			if b[i] < s[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(b) < len(s) {
+		return -1
+	}
+	if len(b) > len(s) {
+		return 1
+	}
+	return 0
+}
+
+func compareSerialFieldToValue(st uint64, raw []byte, target Value) int {
+	if st >= 12 {
+		if st%2 == 1 {
+			switch target.kind {
+			case KindNull, KindInt64, KindFloat64:
+				return 1
+			case KindText:
+				return compareBytesToString(raw, target.str)
+			case KindBlob:
+				return -1
+			default:
+				return 1
+			}
+		}
+		if target.kind == KindBlob {
+			return bytes.Compare(raw, target.blob)
+		}
+		return 1
+	}
+	return CompareValues(decodeSerialValueFromRaw(st, raw), target)
+}
+
+func isSerialTypeNull(st uint64, raw []byte) bool {
+	if st == 0 {
+		return true
+	}
+	if st == 7 && len(raw) == 8 {
+		return math.IsNaN(math.Float64frombits(binary.BigEndian.Uint64(raw)))
+	}
+	return false
+}
+
+func compareRawRecordPrefix(data []byte, prefix []Value, desc []bool) (int, error) {
+	if len(data) == 0 {
+		return 0, fmt.Errorf("%w: empty record", ErrCorruptRecord)
+	}
+	hdrLenU64, n := GetVarint(data)
+	if n == 0 || hdrLenU64 > uint64(len(data)) || hdrLenU64 < uint64(n) {
+		return 0, fmt.Errorf("%w: invalid record header length", ErrCorruptRecord)
+	}
+	hdrLen := int(hdrLenU64)
+	pos := n
+	bodyPos := hdrLen
+	for i := 0; i < len(prefix); i++ {
+		if pos >= hdrLen {
+			return 0, fmt.Errorf("%w: record has fewer columns than index prefix", ErrCorruptRecord)
+		}
+		st, m := GetVarint(data[pos:hdrLen])
+		if m == 0 {
+			return 0, fmt.Errorf("%w: truncated serial type in record header", ErrCorruptRecord)
+		}
+		pos += m
+		cl, err := serialTypeContentLen(st)
+		if err != nil {
+			return 0, err
+		}
+		if cl < 0 || bodyPos+cl > len(data) {
+			return 0, fmt.Errorf("%w: record body truncated for serial type %d", ErrCorruptRecord, st)
+		}
+		raw := data[bodyPos : bodyPos+cl]
+		bodyPos += cl
+		cmp := compareSerialFieldToValue(st, raw, prefix[i])
+		if cmp != 0 {
+			if i < len(desc) && desc[i] {
+				return -cmp, nil
+			}
+			return cmp, nil
+		}
+	}
+	return 0, nil
+}
+
+func compareRawRecordRangeStart(
+	data []byte,
+	eqPrefix []Value,
+	hasStart bool,
+	startVal Value,
+	startInc bool,
+	skipNullRangeCol bool,
+	desc []bool,
+) (int, error) {
+	if len(data) == 0 {
+		return 0, fmt.Errorf("%w: empty record", ErrCorruptRecord)
+	}
+	hdrLenU64, n := GetVarint(data)
+	if n == 0 || hdrLenU64 > uint64(len(data)) || hdrLenU64 < uint64(n) {
+		return 0, fmt.Errorf("%w: invalid record header length", ErrCorruptRecord)
+	}
+	hdrLen := int(hdrLenU64)
+	pos := n
+	bodyPos := hdrLen
+	k := len(eqPrefix)
+	for i := 0; i < k; i++ {
+		if pos >= hdrLen {
+			return -1, nil
+		}
+		st, m := GetVarint(data[pos:hdrLen])
+		if m == 0 {
+			return 0, fmt.Errorf("%w: truncated serial type in record header", ErrCorruptRecord)
+		}
+		pos += m
+		cl, err := serialTypeContentLen(st)
+		if err != nil {
+			return 0, err
+		}
+		if cl < 0 || bodyPos+cl > len(data) {
+			return 0, fmt.Errorf("%w: record body truncated for serial type %d", ErrCorruptRecord, st)
+		}
+		raw := data[bodyPos : bodyPos+cl]
+		bodyPos += cl
+		cmpP := compareSerialFieldToValue(st, raw, eqPrefix[i])
+		if cmpP != 0 {
+			if i < len(desc) && desc[i] {
+				return -cmpP, nil
+			}
+			return cmpP, nil
+		}
+	}
+	if pos >= hdrLen {
+		return 0, nil
+	}
+	stK, m := GetVarint(data[pos:hdrLen])
+	if m == 0 {
+		return 0, fmt.Errorf("%w: truncated serial type in record header", ErrCorruptRecord)
+	}
+	clK, err := serialTypeContentLen(stK)
+	if err != nil {
+		return 0, err
+	}
+	if clK < 0 || bodyPos+clK > len(data) {
+		return 0, fmt.Errorf("%w: record body truncated for serial type %d", ErrCorruptRecord, stK)
+	}
+	rawK := data[bodyPos : bodyPos+clK]
+	isDescK := k < len(desc) && desc[k]
+	if skipNullRangeCol && isSerialTypeNull(stK, rawK) && !isDescK {
+		return -1, nil
+	}
+	if !hasStart {
+		return 0, nil
+	}
+	c := compareSerialFieldToValue(stK, rawK, startVal)
+	if isDescK {
+		c = -c
+	}
+	if c < 0 || (c == 0 && !startInc) {
+		return -1, nil
+	}
+	return 0, nil
+}
+
+func evalRawRecordRangeEnd(
+	data []byte,
+	eqPrefix []Value,
+	hasEnd bool,
+	endVal Value,
+	endInc bool,
+	skipNullRangeCol bool,
+	desc []bool,
+) (pastEnd bool, skipNull bool, err error) {
+	if len(data) == 0 {
+		return false, false, fmt.Errorf("%w: empty record", ErrCorruptRecord)
+	}
+	hdrLenU64, n := GetVarint(data)
+	if n == 0 || hdrLenU64 > uint64(len(data)) || hdrLenU64 < uint64(n) {
+		return false, false, fmt.Errorf("%w: invalid record header length", ErrCorruptRecord)
+	}
+	hdrLen := int(hdrLenU64)
+	pos := n
+	bodyPos := hdrLen
+	k := len(eqPrefix)
+	for i := 0; i < k; i++ {
+		if pos >= hdrLen {
+			return false, false, nil
+		}
+		st, m := GetVarint(data[pos:hdrLen])
+		if m == 0 {
+			return false, false, fmt.Errorf("%w: truncated serial type in record header", ErrCorruptRecord)
+		}
+		pos += m
+		cl, cerr := serialTypeContentLen(st)
+		if cerr != nil {
+			return false, false, cerr
+		}
+		if cl < 0 || bodyPos+cl > len(data) {
+			return false, false, fmt.Errorf("%w: record body truncated for serial type %d", ErrCorruptRecord, st)
+		}
+		raw := data[bodyPos : bodyPos+cl]
+		bodyPos += cl
+		cmpP := compareSerialFieldToValue(st, raw, eqPrefix[i])
+		if cmpP != 0 {
+			if i < len(desc) && desc[i] {
+				cmpP = -cmpP
+			}
+			return cmpP > 0, false, nil
+		}
+	}
+	if pos >= hdrLen {
+		return false, false, nil
+	}
+	stK, m := GetVarint(data[pos:hdrLen])
+	if m == 0 {
+		return false, false, fmt.Errorf("%w: truncated serial type in record header", ErrCorruptRecord)
+	}
+	clK, cerr := serialTypeContentLen(stK)
+	if cerr != nil {
+		return false, false, cerr
+	}
+	if clK < 0 || bodyPos+clK > len(data) {
+		return false, false, fmt.Errorf("%w: record body truncated for serial type %d", ErrCorruptRecord, stK)
+	}
+	rawK := data[bodyPos : bodyPos+clK]
+	isDescK := k < len(desc) && desc[k]
+	isNullK := isSerialTypeNull(stK, rawK)
+	if skipNullRangeCol && isNullK && isDescK {
+		return true, false, nil
+	}
+	if hasEnd {
+		c := compareSerialFieldToValue(stK, rawK, endVal)
+		if isDescK {
+			c = -c
+		}
+		if c > 0 || (c == 0 && !endInc) {
+			return true, false, nil
+		}
+	}
+	return false, skipNullRangeCol && isNullK, nil
+}
+
+func extractRawRecordLastInt64(data []byte) (int64, error) {
+	if len(data) == 0 {
+		return 0, fmt.Errorf("%w: empty record", ErrCorruptRecord)
+	}
+	hdrLenU64, n := GetVarint(data)
+	if n == 0 || hdrLenU64 > uint64(len(data)) || hdrLenU64 < uint64(n) {
+		return 0, fmt.Errorf("%w: invalid record header length", ErrCorruptRecord)
+	}
+	hdrLen := int(hdrLenU64)
+	pos := n
+	bodyPos := hdrLen
+	var lastST uint64
+	var lastOff, lastLen int
+	hasCol := false
+	for pos < hdrLen {
+		st, m := GetVarint(data[pos:hdrLen])
+		if m == 0 {
+			return 0, fmt.Errorf("%w: truncated serial type in record header", ErrCorruptRecord)
+		}
+		pos += m
+		cl, err := serialTypeContentLen(st)
+		if err != nil {
+			return 0, err
+		}
+		if cl < 0 || bodyPos+cl > len(data) {
+			return 0, fmt.Errorf("%w: record body truncated for serial type %d", ErrCorruptRecord, st)
+		}
+		lastST = st
+		lastOff = bodyPos
+		lastLen = cl
+		bodyPos += cl
+		hasCol = true
+	}
+	if !hasCol {
+		return 0, fmt.Errorf("%w: empty index record columns", ErrCorruptRecord)
+	}
+	return decodeSerialValueFromRaw(lastST, data[lastOff:lastOff+lastLen]).Int64(), nil
+}
+
+func decodeRTreeNodeRecordRaw(data []byte) (level int, parent int64, rawEntries []byte, err error) {
+	if len(data) == 0 {
+		return 0, 0, nil, fmt.Errorf("%w: empty record", ErrCorruptRecord)
+	}
+	hdrLenU64, n := GetVarint(data)
+	if n == 0 || hdrLenU64 > uint64(len(data)) || hdrLenU64 < uint64(n) {
+		return 0, 0, nil, fmt.Errorf("%w: invalid record header length", ErrCorruptRecord)
+	}
+	hdrLen := int(hdrLenU64)
+	var st [4]uint64
+	pos := n
+	for i := 0; i < 4; i++ {
+		if pos >= hdrLen {
+			return 0, 0, nil, fmt.Errorf("%w: R-Tree node record has < 4 columns", ErrCorruptRecord)
+		}
+		v, m := GetVarint(data[pos:hdrLen])
+		if m == 0 {
+			return 0, 0, nil, fmt.Errorf("%w: truncated serial type in record header", ErrCorruptRecord)
+		}
+		st[i] = v
+		pos += m
+	}
+	bodyPos := hdrLen
+	for i := 0; i < 4; i++ {
+		cl, cerr := serialTypeContentLen(st[i])
+		if cerr != nil {
+			return 0, 0, nil, cerr
+		}
+		if cl < 0 || bodyPos+cl > len(data) {
+			return 0, 0, nil, fmt.Errorf("%w: record body truncated for serial type %d", ErrCorruptRecord, st[i])
+		}
+		raw := data[bodyPos : bodyPos+cl]
+		bodyPos += cl
+		switch i {
+		case 1:
+			level = int(decodeSerialValueFromRaw(st[1], raw).Int64())
+		case 2:
+			parent = decodeSerialValueFromRaw(st[2], raw).Int64()
+		case 3:
+			if st[3] >= 12 && st[3]%2 == 0 {
+				rawEntries = raw
+			}
+		}
+	}
+	return level, parent, rawEntries, nil
+}
+
+func decodeRecordRangeInto(dst []Value, data []byte, startCol int) error {
+	if len(data) == 0 {
+		return fmt.Errorf("%w: empty record", ErrCorruptRecord)
+	}
+	hdrLenU64, n := GetVarint(data)
+	if n == 0 || hdrLenU64 > uint64(len(data)) || hdrLenU64 < uint64(n) {
+		return fmt.Errorf("%w: invalid record header length", ErrCorruptRecord)
+	}
+	hdrLen := int(hdrLenU64)
+	pos := n
+	bodyPos := hdrLen
+	endCol := startCol + len(dst)
+	for col := 0; pos < hdrLen && col < endCol; col++ {
+		st, m := GetVarint(data[pos:hdrLen])
+		if m == 0 {
+			return fmt.Errorf("%w: truncated serial type in record header", ErrCorruptRecord)
+		}
+		pos += m
+		cl, err := serialTypeContentLen(st)
+		if err != nil {
+			return err
+		}
+		if cl < 0 || bodyPos+cl > len(data) {
+			return fmt.Errorf("%w: record body truncated for serial type %d", ErrCorruptRecord, st)
+		}
+		if col >= startCol {
+			dst[col-startCol] = decodeSerialValueFromRaw(st, data[bodyPos:bodyPos+cl])
+		}
+		bodyPos += cl
+	}
+	return nil
+}
+
+func decodeRecordInto(dst []Value, data []byte) ([]Value, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("%w: empty record", ErrCorruptRecord)
 	}
@@ -748,7 +1164,8 @@ func DecodeRecord(data []byte) ([]Value, error) {
 	}
 	hdrLen := int(hdrLenU64)
 
-	var serialTypes []uint64
+	var stBuf [32]uint64
+	serialTypes := stBuf[:0]
 	pos := n
 	for pos < hdrLen {
 		st, m := GetVarint(data[pos:hdrLen])
@@ -759,7 +1176,12 @@ func DecodeRecord(data []byte) ([]Value, error) {
 		pos += m
 	}
 
-	values := make([]Value, len(serialTypes))
+	var values []Value
+	if cap(dst) >= len(serialTypes) {
+		values = dst[:len(serialTypes)]
+	} else {
+		values = make([]Value, len(serialTypes))
+	}
 	bodyPos := hdrLen
 	for i, st := range serialTypes {
 		cl, err := serialTypeContentLen(st)
@@ -771,48 +1193,96 @@ func DecodeRecord(data []byte) ([]Value, error) {
 		}
 		raw := data[bodyPos : bodyPos+cl]
 		bodyPos += cl
-
-		switch st {
-		case 0:
-			values[i] = NullValue()
-		case 8:
-			values[i] = IntValue(0)
-		case 9:
-			values[i] = IntValue(1)
-		case 1:
-			values[i] = IntValue(int64(int8(raw[0])))
-		case 2:
-			u := binary.BigEndian.Uint16(raw)
-			values[i] = IntValue(int64(int16(u)))
-		case 3:
-			u := int32(raw[0])<<16 | int32(raw[1])<<8 | int32(raw[2])
-			if u&0x800000 != 0 {
-				u |= -0x1000000
-			}
-			values[i] = IntValue(int64(u))
-		case 4:
-			u := binary.BigEndian.Uint32(raw)
-			values[i] = IntValue(int64(int32(u)))
-		case 5:
-			u := int64(raw[0])<<40 | int64(raw[1])<<32 | int64(raw[2])<<24 |
-				int64(raw[3])<<16 | int64(raw[4])<<8 | int64(raw[5])
-			if u&0x0000800000000000 != 0 {
-				u |= ^int64(0x0000ffffffffffff)
-			}
-			values[i] = IntValue(u)
-		case 6:
-			u := binary.BigEndian.Uint64(raw)
-			values[i] = IntValue(int64(u))
-		case 7:
-			u := binary.BigEndian.Uint64(raw)
-			values[i] = FloatValue(math.Float64frombits(u))
-		default:
-			if st%2 == 0 {
-				values[i] = BlobValue(raw)
-			} else {
-				values[i] = TextValue(string(raw))
-			}
-		}
+		values[i] = decodeSerialValueFromRaw(st, raw)
 	}
 	return values, nil
+}
+
+func decodeTableRowProjectedInto(dst []Value, ts *tableSchema, rowid int64, data []byte, neededMask uint64) ([]Value, error) {
+	if ts.HasVirtualGenerated {
+		neededMask = ^uint64(0)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("%w: empty record", ErrCorruptRecord)
+	}
+	hdrLenU64, n := GetVarint(data)
+	if n == 0 || hdrLenU64 > uint64(len(data)) || hdrLenU64 < uint64(n) {
+		return nil, fmt.Errorf("%w: invalid record header length", ErrCorruptRecord)
+	}
+	hdrLen := int(hdrLenU64)
+
+	var stBuf [32]uint64
+	serialTypes := stBuf[:0]
+	pos := n
+	for pos < hdrLen {
+		st, m := GetVarint(data[pos:hdrLen])
+		if m == 0 {
+			return nil, fmt.Errorf("%w: truncated serial type in record header", ErrCorruptRecord)
+		}
+		serialTypes = append(serialTypes, st)
+		pos += m
+	}
+
+	nCols := len(ts.Columns)
+	var out []Value
+	if cap(dst) >= nCols {
+		out = dst[:nCols]
+	} else {
+		out = make([]Value, nCols)
+	}
+
+	hasPhysMap := len(ts.PhysicalColIndices) > 0 || ts.HasVirtualGenerated
+	physCount := nCols
+	if hasPhysMap {
+		physCount = len(ts.PhysicalColIndices)
+	}
+
+	bodyPos := hdrLen
+	for pSlot, st := range serialTypes {
+		cl, err := serialTypeContentLen(st)
+		if err != nil {
+			return nil, err
+		}
+		if cl < 0 || bodyPos+cl > len(data) {
+			return nil, fmt.Errorf("%w: record body truncated for serial type %d", ErrCorruptRecord, st)
+		}
+		raw := data[bodyPos : bodyPos+cl]
+		bodyPos += cl
+
+		if pSlot >= physCount {
+			continue
+		}
+		lIdx := pSlot
+		if hasPhysMap {
+			lIdx = ts.PhysicalColIndices[pSlot]
+		}
+		if lIdx == ts.RowIDColIdx {
+			out[lIdx] = IntValue(rowid)
+		} else if neededMask == ^uint64(0) || lIdx >= 64 || (neededMask&(uint64(1)<<uint(lIdx))) != 0 {
+			out[lIdx] = decodeSerialValueFromRaw(st, raw)
+		} else {
+			out[lIdx] = NullValue()
+		}
+	}
+
+	for pSlot := len(serialTypes); pSlot < physCount; pSlot++ {
+		lIdx := pSlot
+		if hasPhysMap {
+			lIdx = ts.PhysicalColIndices[pSlot]
+		}
+		if lIdx == ts.RowIDColIdx {
+			out[lIdx] = IntValue(rowid)
+		} else if ts.Columns[lIdx].HasLiteralDefault {
+			out[lIdx] = ts.Columns[lIdx].DefaultVal
+		} else {
+			out[lIdx] = NullValue()
+		}
+	}
+
+	if ts.HasVirtualGenerated {
+		if err := evalVirtualGeneratedColumns(ts, rowid, true, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

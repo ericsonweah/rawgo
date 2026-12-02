@@ -10,6 +10,8 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"math/bits"
 )
 
 // Version identifies the primitives/pqc release version.
@@ -64,6 +66,26 @@ type MLDSAKeyPair struct {
 	PublicKeyBytes []byte            `json:"public_key_bytes"`
 	PublicKey      *mldsa.PublicKey  `json:"-"`
 	PrivateKey     *mldsa.PrivateKey `json:"-"`
+}
+
+// String redacts the 32-byte FIPS 204 private xi seed from logs.
+func (kp *MLDSAKeyPair) String() string {
+	if kp == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("MLDSAKeyPair{Level:%q, [REDACTED]}", kp.Level)
+}
+
+// GoString redacts the 32-byte FIPS 204 private xi seed from %#v formatting.
+func (kp *MLDSAKeyPair) GoString() string { return kp.String() }
+
+// Zeroize scrubs the retained 32-byte xi seed and detaches the private key handle.
+func (kp *MLDSAKeyPair) Zeroize() {
+	if kp == nil {
+		return
+	}
+	clear(kp.Seed[:])
+	kp.PrivateKey = nil
 }
 
 func resolveMLDSAParams(level MLDSALevel) (mldsa.Parameters, error) {
@@ -166,26 +188,66 @@ func VerifyMLDSA(level MLDSALevel, publicKeyBytes, message, signature []byte, co
 // MLDSAPoly represents an element of the FIPS 204 Dilithium ring R_q = Z_8380417[X]/(X^256 + 1).
 type MLDSAPoly [MLDSAN]int32
 
+// mldsaBarrettMu64 is floor((2^64 - 1) / 8380417), computed exactly by the Go compiler.
+// For every uint64 x, bits.Mul64(x, mldsaBarrettMu64) yields hi in {floor(x/q) - 1, floor(x/q)},
+// enabling 100% branchless, division-free constant-time modular reduction.
+const mldsaBarrettMu64 uint64 = ^uint64(0) / uint64(MLDSAQ)
+
+func barrettModQU64(x uint64) uint32 {
+	const q = uint64(MLDSAQ)
+	hi, _ := bits.Mul64(x, mldsaBarrettMu64)
+	r := x - hi*q // guaranteed in [0, 2q]
+	geMask1 := -(((q - 1) - r) >> 63)
+	r -= geMask1 & q
+	geMask2 := -(((q - 1) - r) >> 63)
+	r -= geMask2 & q
+	return uint32(r)
+}
+
 func mldsaModQ(x int64) int32 {
-	r := x % int64(MLDSAQ)
-	if r < 0 {
-		r += int64(MLDSAQ)
-	}
-	return int32(r)
+	// Branchless magnitude + sign extraction without variable-time IDIV.
+	negMask := uint64(x >> 63) // all-1s if x < 0, else 0
+	mag := (uint64(x) ^ negMask) - negMask
+	rem := uint64(barrettModQU64(mag))
+	// nonZeroMask is all-1s iff rem != 0.
+	nonZeroMask := -((rem | -rem) >> 63)
+	// If x < 0 and rem != 0, result is q - rem; otherwise rem.
+	negRes := uint64(MLDSAQ) - rem
+	sel := negMask & nonZeroMask
+	out := (rem & ^sel) | (negRes & sel)
+	return int32(out)
+}
+
+func mldsaAddModQ(a, b int32) int32 {
+	sum := uint32(a) + uint32(b)
+	// mask is all-1s iff sum >= MLDSAQ.
+	mask := -((uint32(MLDSAQ-1) - sum) >> 31)
+	return int32(sum - (mask & uint32(MLDSAQ)))
+}
+
+func mldsaSubModQ(a, b int32) int32 {
+	diff := uint32(a) - uint32(b)
+	// mask is all-1s iff a < b (unsigned borrow bit).
+	mask := -(diff >> 31)
+	return int32(diff + (mask & uint32(MLDSAQ)))
+}
+
+func mldsaMulModQ(a, b int32) int32 {
+	return int32(barrettModQU64(uint64(uint32(a)) * uint64(uint32(b))))
 }
 
 func mldsaModPow(base, exp int64) int32 {
-	res := int64(1)
-	b := ((base % int64(MLDSAQ)) + int64(MLDSAQ)) % int64(MLDSAQ)
+	res := int32(1)
+	b := mldsaModQ(base)
 	e := exp
 	for e > 0 {
 		if e&1 == 1 {
-			res = (res * b) % int64(MLDSAQ)
+			res = mldsaMulModQ(res, b)
 		}
-		b = (b * b) % int64(MLDSAQ)
+		b = mldsaMulModQ(b, b)
 		e >>= 1
 	}
-	return int32(res)
+	return res
 }
 
 func bitRev8(x int) int {
@@ -206,9 +268,10 @@ var mldsaZetas = func() [MLDSAN]int32 {
 }()
 
 // mldsaInv256 is 256^-1 mod 8380417 = 8347681.
-const mldsaInv256 int64 = 8347681
+const mldsaInv256 int32 = 8347681
 
-// MLDSANTT256 computes the forward FIPS 204 Algorithm 41 Number-Theoretic Transform over Z_8380417[X]/(X^256 + 1).
+// MLDSANTT256 computes the forward FIPS 204 Algorithm 41 Number-Theoretic Transform
+// over Z_8380417[X]/(X^256 + 1) using branchless, division-free constant-time butterfly arithmetic.
 func MLDSANTT256(w MLDSAPoly) MLDSAPoly {
 	var out MLDSAPoly
 	for i := 0; i < MLDSAN; i++ {
@@ -218,26 +281,20 @@ func MLDSANTT256(w MLDSAPoly) MLDSAPoly {
 	for length := 128; length >= 1; length >>= 1 {
 		for start := 0; start < MLDSAN; start += 2 * length {
 			m++
-			z := int64(mldsaZetas[m])
+			z := mldsaZetas[m]
 			for j := start; j < start+length; j++ {
-				t := int32((z * int64(out[j+length])) % int64(MLDSAQ))
-				diff := out[j] - t
-				if diff < 0 {
-					diff += MLDSAQ
-				}
-				sum := out[j] + t
-				if sum >= MLDSAQ {
-					sum -= MLDSAQ
-				}
-				out[j+length] = diff
-				out[j] = sum
+				t := mldsaMulModQ(z, out[j+length])
+				u := out[j]
+				out[j+length] = mldsaSubModQ(u, t)
+				out[j] = mldsaAddModQ(u, t)
 			}
 		}
 	}
 	return out
 }
 
-// MLDSAInvNTT256 computes the inverse FIPS 204 Algorithm 42 Number-Theoretic Transform over Z_8380417[X]/(X^256 + 1).
+// MLDSAInvNTT256 computes the inverse FIPS 204 Algorithm 42 Number-Theoretic Transform
+// over Z_8380417[X]/(X^256 + 1) using branchless, division-free constant-time butterfly arithmetic.
 func MLDSAInvNTT256(wHat MLDSAPoly) MLDSAPoly {
 	var out MLDSAPoly
 	for i := 0; i < MLDSAN; i++ {
@@ -247,24 +304,17 @@ func MLDSAInvNTT256(wHat MLDSAPoly) MLDSAPoly {
 	for length := 1; length < MLDSAN; length <<= 1 {
 		for start := 0; start < MLDSAN; start += 2 * length {
 			m--
-			zNeg := int64(MLDSAQ - mldsaZetas[m])
+			zNeg := MLDSAQ - mldsaZetas[m]
 			for j := start; j < start+length; j++ {
 				t := out[j]
-				sum := t + out[j+length]
-				if sum >= MLDSAQ {
-					sum -= MLDSAQ
-				}
-				diff := t - out[j+length]
-				if diff < 0 {
-					diff += MLDSAQ
-				}
-				out[j] = sum
-				out[j+length] = int32((zNeg * int64(diff)) % int64(MLDSAQ))
+				v := out[j+length]
+				out[j] = mldsaAddModQ(t, v)
+				out[j+length] = mldsaMulModQ(zNeg, mldsaSubModQ(t, v))
 			}
 		}
 	}
 	for j := 0; j < MLDSAN; j++ {
-		out[j] = int32((mldsaInv256 * int64(out[j])) % int64(MLDSAQ))
+		out[j] = mldsaMulModQ(mldsaInv256, out[j])
 	}
 	return out
 }
@@ -275,7 +325,7 @@ func MLDSAPolyMulNTT(a, b MLDSAPoly) MLDSAPoly {
 	bHat := MLDSANTT256(b)
 	var cHat MLDSAPoly
 	for i := 0; i < MLDSAN; i++ {
-		cHat[i] = int32((int64(aHat[i]) * int64(bHat[i])) % int64(MLDSAQ))
+		cHat[i] = mldsaMulModQ(aHat[i], bHat[i])
 	}
 	return MLDSAInvNTT256(cHat)
 }

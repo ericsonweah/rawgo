@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing/fstest"
 	"time"
 
@@ -194,13 +195,17 @@ type App struct {
 
 	principalResolver PrincipalResolver
 
-	operationsMu sync.RWMutex
-	operations   map[string]OperationFunc
+	operationsMu    sync.RWMutex
+	operations      map[string]OperationFunc
+	typedOperations map[string]any
+	operationsSnap  atomic.Pointer[map[string]OperationFunc]
+	typedOpsSnap    atomic.Pointer[map[string]any]
 
 	extMu                 sync.RWMutex
 	extensions            []Extension
 	extByName             map[string]Extension
 	csrfDelegatedPrefixes []string
+	csrfDelegatedSnap     atomic.Pointer[[]string]
 
 	lifecycleGate chan struct{}
 	started       bool
@@ -931,14 +936,18 @@ func (app *App) DelegateCSRFForPrefix(prefix string) {
 	}
 	app.extMu.Lock()
 	app.csrfDelegatedPrefixes = append(app.csrfDelegatedPrefixes, clean)
+	snap := append([]string(nil), app.csrfDelegatedPrefixes...)
+	app.csrfDelegatedSnap.Store(&snap)
 	app.extMu.Unlock()
 }
 
 func (app *App) isCSRFDelegatedPath(urlPath string) bool {
-	app.extMu.RLock()
-	defer app.extMu.RUnlock()
-	for _, pfx := range app.csrfDelegatedPrefixes {
-		if urlPath == pfx || strings.HasPrefix(urlPath, pfx+"/") {
+	snap := app.csrfDelegatedSnap.Load()
+	if snap == nil {
+		return false
+	}
+	for _, pfx := range *snap {
+		if urlPath == pfx || (len(urlPath) > len(pfx) && urlPath[len(pfx)] == '/' && strings.HasPrefix(urlPath, pfx)) {
 			return true
 		}
 	}
@@ -977,11 +986,76 @@ func (app *App) RegisterMigrations(migrations ...store.Migration) error {
 	return nil
 }
 
+func trimOpNameCore(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	if s[0] > ' ' && s[0] < 0x80 && s[n-1] > ' ' && s[n-1] < 0x80 {
+		return s
+	}
+	return strings.TrimSpace(s)
+}
+
+// TypedOperationFunc is a strongly-typed, zero-boxing transport-agnostic domain operation.
+type TypedOperationFunc[In, Out any] func(ctx context.Context, app *App, input In) (Out, error)
+
 // RegisterOperation registers a reusable business operation by name.
 func (app *App) RegisterOperation(name string, fn OperationFunc) {
+	clean := strings.TrimSpace(name)
 	app.operationsMu.Lock()
 	defer app.operationsMu.Unlock()
-	app.operations[strings.TrimSpace(name)] = fn
+	if app.operations == nil {
+		app.operations = make(map[string]OperationFunc)
+	}
+	app.operations[clean] = fn
+	snap := make(map[string]OperationFunc, len(app.operations))
+	for k, v := range app.operations {
+		snap[k] = v
+	}
+	app.operationsSnap.Store(&snap)
+}
+
+// RegisterTypedOperation registers a strongly-typed business operation on app so HTTP controllers,
+// CLI commands, and background workers can invoke it via ExecuteTypedOperation without map[string]any
+// heap boxing, while also exposing a fallback OperationFunc entry for OperationNames and untyped callers.
+func RegisterTypedOperation[In, Out any](app *App, name string, fn TypedOperationFunc[In, Out]) {
+	if app == nil || fn == nil {
+		return
+	}
+	clean := strings.TrimSpace(name)
+	app.operationsMu.Lock()
+	defer app.operationsMu.Unlock()
+	if app.typedOperations == nil {
+		app.typedOperations = make(map[string]any)
+	}
+	app.typedOperations[clean] = fn
+	tsnap := make(map[string]any, len(app.typedOperations))
+	for k, v := range app.typedOperations {
+		tsnap[k] = v
+	}
+	app.typedOpsSnap.Store(&tsnap)
+
+	if app.operations == nil {
+		app.operations = make(map[string]OperationFunc)
+	}
+	app.operations[clean] = func(ctx context.Context, a *App, raw map[string]any) (any, error) {
+		var zeroIn In
+		if raw != nil {
+			if boxed, ok := raw["input"].(In); ok {
+				return fn(ctx, a, boxed)
+			}
+			if asIn, ok := any(raw).(In); ok {
+				return fn(ctx, a, asIn)
+			}
+		}
+		return fn(ctx, a, zeroIn)
+	}
+	osnap := make(map[string]OperationFunc, len(app.operations))
+	for k, v := range app.operations {
+		osnap[k] = v
+	}
+	app.operationsSnap.Store(&osnap)
 }
 
 // OperationNames returns all registered operation names.
@@ -997,26 +1071,98 @@ func (app *App) OperationNames() []string {
 
 // ExecuteOperation runs a registered business operation and publishes a completion/failure event.
 func (app *App) ExecuteOperation(ctx context.Context, name string, input map[string]any) (any, error) {
-	opName := strings.TrimSpace(name)
-	app.operationsMu.RLock()
-	fn, ok := app.operations[opName]
-	app.operationsMu.RUnlock()
+	opName := trimOpNameCore(name)
+	var fn OperationFunc
+	var ok bool
+	if snap := app.operationsSnap.Load(); snap != nil {
+		fn, ok = (*snap)[opName]
+	} else {
+		app.operationsMu.RLock()
+		fn, ok = app.operations[opName]
+		app.operationsMu.RUnlock()
+	}
 	if !ok {
 		return nil, fmt.Errorf("core: unknown operation %q", name)
 	}
-	start := time.Now()
+	hasObs := app.Events.HasPublishObserver("operation.completed", 0)
+	var start time.Time
+	if hasObs {
+		start = time.Now()
+	}
 	res, err := fn(ctx, app, input)
+	if err == nil && !hasObs {
+		_ = app.Events.RecordUnmatchedFast(ctx)
+		return res, nil
+	}
 	evtName := "operation.completed"
 	if err != nil {
 		evtName = "operation.failed"
 	}
-	if err == nil && !app.Events.HasPublishObserver(evtName, 0) {
-		_ = app.Events.RecordUnmatchedFast(ctx)
-		return res, nil
+	var durMS float64
+	if !start.IsZero() {
+		durMS = float64(time.Since(start).Microseconds()) / 1000.0
 	}
 	meta := map[string]any{
 		"operation":   opName,
-		"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
+		"duration_ms": durMS,
+	}
+	if err != nil {
+		meta["error"] = err.Error()
+	}
+	_ = app.Events.Publish(ctx, event.Event{
+		Name:     evtName,
+		Source:   "core",
+		Payload:  res,
+		Metadata: meta,
+	})
+	return res, err
+}
+
+// ExecuteTypedOperation runs a strongly-typed operation registered via RegisterTypedOperation
+// with zero map[string]any or interface boxing allocations on the fast path.
+func ExecuteTypedOperation[In, Out any](ctx context.Context, app *App, name string, input In) (Out, error) {
+	var zero Out
+	if app == nil {
+		return zero, errors.New("core: nil App")
+	}
+	opName := trimOpNameCore(name)
+	var rawFn any
+	var ok bool
+	if tsnap := app.typedOpsSnap.Load(); tsnap != nil {
+		rawFn, ok = (*tsnap)[opName]
+	} else {
+		app.operationsMu.RLock()
+		rawFn, ok = app.typedOperations[opName]
+		app.operationsMu.RUnlock()
+	}
+	if !ok {
+		return zero, fmt.Errorf("core: unknown typed operation %q", name)
+	}
+	fn, typeOK := rawFn.(TypedOperationFunc[In, Out])
+	if !typeOK {
+		return zero, fmt.Errorf("core: typed operation %q signature mismatch", name)
+	}
+	hasObs := app.Events.HasPublishObserver("operation.completed", 0)
+	var start time.Time
+	if hasObs {
+		start = time.Now()
+	}
+	res, err := fn(ctx, app, input)
+	if err == nil && !hasObs {
+		_ = app.Events.RecordUnmatchedFast(ctx)
+		return res, nil
+	}
+	evtName := "operation.completed"
+	if err != nil {
+		evtName = "operation.failed"
+	}
+	var durMS float64
+	if !start.IsZero() {
+		durMS = float64(time.Since(start).Microseconds()) / 1000.0
+	}
+	meta := map[string]any{
+		"operation":   opName,
+		"duration_ms": durMS,
 	}
 	if err != nil {
 		meta["error"] = err.Error()

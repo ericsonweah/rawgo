@@ -632,8 +632,16 @@ func (e *Engine) abortCallerTxIfOwned(callerID uint64) {
 	}
 }
 
-func convertAnyArgs(args []any) ([]NamedParam, error) {
-	params := make([]NamedParam, len(args))
+func convertAnyArgsInto(dst []NamedParam, args []any) ([]NamedParam, error) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	var params []NamedParam
+	if cap(dst) >= len(args) {
+		params = dst[:len(args)]
+	} else {
+		params = make([]NamedParam, len(args))
+	}
 	for i, a := range args {
 		if np, ok := a.(NamedParam); ok {
 			if np.Ordinal == 0 {
@@ -653,7 +661,8 @@ func convertAnyArgs(args []any) ([]NamedParam, error) {
 
 // Exec parses and executes one or more SQL statements, returning LastInsertID and RowsAffected.
 func (e *Engine) Exec(ctx context.Context, sqlText string, args ...any) (ExecResult, error) {
-	params, err := convertAnyArgs(args)
+	var paramBuf [8]NamedParam
+	params, err := convertAnyArgsInto(paramBuf[:0], args)
 	if err != nil {
 		return ExecResult{}, err
 	}
@@ -669,7 +678,8 @@ func (e *Engine) Exec(ctx context.Context, sqlText string, args ...any) (ExecRes
 
 // Query parses and executes a SQL statement (SELECT, PRAGMA, or DML with RETURNING), returning a *QueryResult.
 func (e *Engine) Query(ctx context.Context, sqlText string, args ...any) (*QueryResult, error) {
-	params, err := convertAnyArgs(args)
+	var paramBuf [8]NamedParam
+	params, err := convertAnyArgsInto(paramBuf[:0], args)
 	if err != nil {
 		return nil, err
 	}

@@ -40,11 +40,7 @@ func encodeTableRow(ts *tableSchema, logicalVals []Value) []byte {
 }
 
 func decodeTableRow(ts *tableSchema, rowid int64, payload []byte) ([]Value, error) {
-	raw, err := DecodeRecord(payload)
-	if err != nil {
-		return nil, err
-	}
-	return decodeTableLogicalValues(ts, rowid, raw)
+	return decodeTableRowProjectedInto(nil, ts, rowid, payload, ^uint64(0))
 }
 
 func extractIndexKeyCols(idx *indexSchema, logicalVals []Value) []Value {
@@ -1521,24 +1517,66 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 		return e.scanWithoutRowIDTableWithFilterOrder(ctx, ts, alias, where, params, cteScope, covSpec)
 	}
 	bindings := singleTableBinding(ts, alias)
-	ec := &evalContext{
+	ec := evalContext{
 		ctx:      ctx,
 		engine:   e,
 		params:   params,
 		bindings: bindings,
 		cteScope: cteScope,
 	}
+	var filterRowSlices [1]rowSlice
+	filterRow := evalRow{slices: filterRowSlices[:]}
 
 	matchesFilter := func(rs rowSlice) (bool, error) {
 		if where == nil {
 			return true, nil
 		}
-		ec.row = &evalRow{slices: []rowSlice{rs}}
-		v, err := evalExpr(ec, where)
+		filterRowSlices[0] = rs
+		ec.row = &filterRow
+		v, err := evalExpr(&ec, where)
 		if err != nil {
 			return false, err
 		}
 		return isTruthyWhere(v), nil
+	}
+
+	neededMask := ^uint64(0)
+	if covSpec != nil && covSpec.hasNeededMask {
+		neededMask = covSpec.neededMask
+	}
+	nCols := len(ts.Columns)
+	slabRows := 8
+	if covSpec != nil && covSpec.stopLimit > 0 {
+		if covSpec.stopLimit <= 32 {
+			slabRows = covSpec.stopLimit
+		} else {
+			slabRows = 32
+		}
+	}
+	var valSlab []Value
+	slabPos := 0
+	allocRowVals := func() []Value {
+		if nCols == 0 {
+			return nil
+		}
+		if slabPos+nCols > len(valSlab) {
+			valSlab = make([]Value, slabRows*nCols)
+			slabPos = 0
+			if slabRows < 32 {
+				slabRows *= 2
+				if slabRows > 32 {
+					slabRows = 32
+				}
+			}
+		}
+		dst := valSlab[slabPos : slabPos : slabPos+nCols]
+		slabPos += nCols
+		return dst
+	}
+	rewindRowVals := func() {
+		if slabPos >= nCols {
+			slabPos -= nCols
+		}
 	}
 
 	// Attempt O(log N) rowid or B-Tree index seek using equality & range predicates.
@@ -1550,11 +1588,11 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 
 		if preds.hasRowIDEq {
 			targetID := preds.rowIDVal
-			payload, exists, err := e.pager.tableGet(ts.RootPage, targetID)
+			payload, exists, err := e.pager.tableGetBorrowed(ts.RootPage, targetID)
 			if err != nil || !exists {
 				return nil, err
 			}
-			vals, err := decodeTableRow(ts, targetID, payload)
+			vals, err := decodeTableRowProjectedInto(nil, ts, targetID, payload, neededMask)
 			if err != nil {
 				return nil, err
 			}
@@ -1580,13 +1618,56 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 
 		if bestIdx != nil {
 			useCovering := isCoveringRowIDOrExprIndex(ts, bestIdx, covSpec)
+			stopLim := -1
+			if covSpec != nil && covSpec.stopLimit >= 0 {
+				if len(covSpec.orderBy) == 0 || isOrderByCoveredByIndexSchema(ts, alias, covSpec.orderBy, bestIdx, len(bestPrefix)) {
+					stopLim = covSpec.stopLimit
+				}
+			}
+			if stopLim == 0 {
+				return nil, nil
+			}
+			initCap := 16
+			if stopLim > 0 && stopLim < 64 {
+				initCap = stopLim
+			}
 			if bestRange == nil && len(bestPrefix) > 0 {
-				var out []rowSlice
+				out := make([]rowSlice, 0, initCap)
+				if !useCovering {
+					err := e.pager.indexLookupEqualRowIDs(bestIdx.RootPage, bestPrefix, bestIdx.Desc, func(rowid int64) (bool, error) {
+						if err := ctx.Err(); err != nil {
+							return false, err
+						}
+						payload, exists, err := e.pager.tableGetBorrowed(ts.RootPage, rowid)
+						if err != nil || !exists {
+							return true, err
+						}
+						vals, err := decodeTableRowProjectedInto(allocRowVals(), ts, rowid, payload, neededMask)
+						if err != nil {
+							return false, err
+						}
+						rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
+						ok, err := matchesFilter(rs)
+						if err != nil {
+							return false, err
+						}
+						if ok {
+							out = append(out, rs)
+							if stopLim > 0 && len(out) >= stopLim {
+								return false, nil
+							}
+						} else {
+							rewindRowVals()
+						}
+						return true, nil
+					})
+					return out, err
+				}
 				err := e.pager.indexLookupEqual(bestIdx.RootPage, bestPrefix, bestIdx.Desc, func(entryKeys []Value, rowid int64) (bool, error) {
 					if err := ctx.Err(); err != nil {
 						return false, err
 					}
-					rs, exists, err := e.fetchRowSliceFromRowIDIndexEntry(ts, bestIdx, entryKeys, rowid, useCovering)
+					rs, exists, err := e.fetchRowSliceFromRowIDIndexEntry(ts, bestIdx, entryKeys, rowid, true)
 					if err != nil || !exists {
 						return true, err
 					}
@@ -1596,6 +1677,9 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 					}
 					if ok {
 						out = append(out, rs)
+						if stopLim > 0 && len(out) >= stopLim {
+							return false, nil
+						}
 					}
 					return true, nil
 				})
@@ -1603,7 +1687,45 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 			}
 			isDescNext := len(bestPrefix) < len(bestIdx.Desc) && bestIdx.Desc[len(bestPrefix)]
 			hasStart, startV, startInc, hasEnd, endV, endInc, skipNull := sqlBoundToBTreeBound(bestRange, isDescNext)
-			var out []rowSlice
+			out := make([]rowSlice, 0, initCap)
+			if !useCovering {
+				err := e.pager.indexBTreeRangeScanRowIDs(
+					bestIdx.RootPage,
+					bestPrefix,
+					hasStart, startV, startInc,
+					hasEnd, endV, endInc,
+					skipNull,
+					bestIdx.Desc,
+					func(rowid int64) (bool, error) {
+						if err := ctx.Err(); err != nil {
+							return false, err
+						}
+						payload, exists, err := e.pager.tableGetBorrowed(ts.RootPage, rowid)
+						if err != nil || !exists {
+							return true, err
+						}
+						vals, err := decodeTableRowProjectedInto(allocRowVals(), ts, rowid, payload, neededMask)
+						if err != nil {
+							return false, err
+						}
+						rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
+						ok, err := matchesFilter(rs)
+						if err != nil {
+							return false, err
+						}
+						if ok {
+							out = append(out, rs)
+							if stopLim > 0 && len(out) >= stopLim {
+								return false, nil
+							}
+						} else {
+							rewindRowVals()
+						}
+						return true, nil
+					},
+				)
+				return out, err
+			}
 			err := e.pager.indexBTreeRangeScan(
 				bestIdx.RootPage,
 				bestPrefix,
@@ -1619,7 +1741,7 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 						return true, nil
 					}
 					rowid := entryKeys[len(entryKeys)-1].Int64()
-					rs, exists, err := e.fetchRowSliceFromRowIDIndexEntry(ts, bestIdx, entryKeys, rowid, useCovering)
+					rs, exists, err := e.fetchRowSliceFromRowIDIndexEntry(ts, bestIdx, entryKeys, rowid, true)
 					if err != nil || !exists {
 						return true, err
 					}
@@ -1629,6 +1751,9 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 					}
 					if ok {
 						out = append(out, rs)
+						if stopLim > 0 && len(out) >= stopLim {
+							return false, nil
+						}
 					}
 					return true, nil
 				},
@@ -1676,11 +1801,11 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 
 	// Full B-Tree table scan
 	var out []rowSlice
-	err := e.pager.tableScan(ts.RootPage, func(rowid int64, payload []byte) (bool, error) {
+	err := e.pager.tableScanBorrowed(ts.RootPage, func(rowid int64, payload []byte) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		vals, err := decodeTableRow(ts, rowid, payload)
+		vals, err := decodeTableRowProjectedInto(allocRowVals(), ts, rowid, payload, neededMask)
 		if err != nil {
 			return false, err
 		}
@@ -1691,6 +1816,8 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 		}
 		if ok {
 			out = append(out, rs)
+		} else {
+			rewindRowVals()
 		}
 		return true, nil
 	})
@@ -2104,6 +2231,72 @@ func (e *Engine) execSelectCore(
 	return e.execSingleSelectQuery(ctx, stmt, params, cteScope)
 }
 
+func exprMayContainSubquery(e Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch n := e.(type) {
+	case *LiteralExpr, *PlaceholderExpr, *IdentExpr:
+		return false
+	case *UnaryExpr:
+		return exprMayContainSubquery(n.Expr)
+	case *BinaryExpr:
+		return exprMayContainSubquery(n.Left) || exprMayContainSubquery(n.Right)
+	case *IsNullExpr:
+		return exprMayContainSubquery(n.Expr)
+	case *BetweenExpr:
+		return exprMayContainSubquery(n.Expr) || exprMayContainSubquery(n.Low) || exprMayContainSubquery(n.High)
+	case *InExpr:
+		if n.Subquery != nil {
+			return true
+		}
+		if exprMayContainSubquery(n.Expr) {
+			return true
+		}
+		for _, it := range n.List {
+			if exprMayContainSubquery(it) {
+				return true
+			}
+		}
+		return false
+	case *LikeExpr:
+		return exprMayContainSubquery(n.Expr) || exprMayContainSubquery(n.Pattern) || exprMayContainSubquery(n.Escape)
+	case *CastExpr:
+		return exprMayContainSubquery(n.Expr)
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			if exprMayContainSubquery(el) {
+				return true
+			}
+		}
+		return false
+	case *FuncCallExpr:
+		for _, a := range n.Args {
+			if exprMayContainSubquery(a) {
+				return true
+			}
+		}
+		for _, wg := range n.WithinGroup {
+			if exprMayContainSubquery(wg.Expr) {
+				return true
+			}
+		}
+		return exprMayContainSubquery(n.Filter)
+	case *CaseExpr:
+		if exprMayContainSubquery(n.Operand) || exprMayContainSubquery(n.Else) {
+			return true
+		}
+		for _, w := range n.Whens {
+			if exprMayContainSubquery(w.Cond) || exprMayContainSubquery(w.Then) {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
 func (e *Engine) execSingleSelectQuery(
 	ctx context.Context,
 	stmt *SelectStmt,
@@ -2122,13 +2315,15 @@ func (e *Engine) execSingleSelectQuery(
 
 	var bindings []tableBinding
 	var workingRows []*evalRow
+	var singleSlices []rowSlice
+	hasSingleSlices := false
 
 	if stmt.From == nil {
 		workingRows = []*evalRow{{}}
 	} else if len(stmt.Joins) == 0 {
 		effectiveWhere := stmt.Where
 		var semiPlans []*bloomSemiAntiPlan
-		if stmt.Where != nil && e.bloomJoinEnabled() {
+		if stmt.Where != nil && e.bloomJoinEnabled() && exprMayContainSubquery(stmt.Where) {
 			var cteCols map[string][]string
 			if len(cteScope) > 0 {
 				cteCols = make(map[string][]string, len(cteScope))
@@ -2144,16 +2339,23 @@ func (e *Engine) execSingleSelectQuery(
 		if err != nil {
 			return nil, err
 		}
-		bindings = append(bindings, firstBind)
-		workingRows = make([]*evalRow, len(firstSlices))
-		for i, s := range firstSlices {
-			workingRows[i] = &evalRow{slices: []rowSlice{s}}
-		}
-		if len(semiPlans) > 0 && len(workingRows) > 0 {
-			workingRows, err = e.applyBloomSemiAntiPlans(ctx, bindings, workingRows, semiPlans, params, cteScope)
-			if err != nil {
-				return nil, err
+		bindings = []tableBinding{firstBind}
+		if len(semiPlans) > 0 {
+			workingRows = make([]*evalRow, len(firstSlices))
+			if len(firstSlices) > 0 {
+				rowArena := make([]evalRow, len(firstSlices))
+				for i := range firstSlices {
+					rowArena[i].slices = firstSlices[i : i+1 : i+1]
+					workingRows[i] = &rowArena[i]
+				}
+				workingRows, err = e.applyBloomSemiAntiPlans(ctx, bindings, workingRows, semiPlans, params, cteScope)
+				if err != nil {
+					return nil, err
+				}
 			}
+		} else {
+			singleSlices = firstSlices
+			hasSingleSlices = true
 		}
 	} else {
 		var err error
@@ -2164,8 +2366,15 @@ func (e *Engine) execSingleSelectQuery(
 	}
 
 	// Expand SELECT * and tbl.* into concrete output columns
+	var expBuf [8]expandedItem
 	var expItems []expandedItem
+	if len(stmt.Items) <= len(expBuf) {
+		expItems = expBuf[:0]
+	} else {
+		expItems = make([]expandedItem, 0, len(stmt.Items))
+	}
 	var allWindowExprs []*WindowExpr
+	canDirectSingleBind := len(bindings) == 1 && triggerScopeFromContext(ctx) == nil
 
 	for _, it := range stmt.Items {
 		if it.Star {
@@ -2224,10 +2433,31 @@ func (e *Engine) execSingleSelectQuery(
 			}
 			prevWinLen := len(allWindowExprs)
 			collectWindowExprs(it.Expr, &allWindowExprs)
+			hasWin := len(allWindowExprs) > prevWinLen
+			if !hasWin && canDirectSingleBind {
+				if id, ok := it.Expr.(*IdentExpr); ok && id.Schema == "" && id.Table == "" {
+					if ci, exists := bindings[0].colIndex[strings.ToLower(id.Name)]; exists {
+						cType := ""
+						if bindings[0].schema != nil && ci < len(bindings[0].schema.Columns) {
+							cType = bindings[0].schema.Columns[ci].TypeName
+						}
+						expItems = append(expItems, expandedItem{
+							label:    lbl,
+							alias:    it.Alias,
+							colType:  cType,
+							bindIdx:  0,
+							colIdx:   ci,
+							isDirect: true,
+							expr:     it.Expr,
+						})
+						continue
+					}
+				}
+			}
 			expItems = append(expItems, expandedItem{
 				label:     lbl,
 				alias:     it.Alias,
-				hasWindow: len(allWindowExprs) > prevWinLen,
+				hasWindow: hasWin,
 				expr:      it.Expr,
 			})
 		}
@@ -2246,7 +2476,8 @@ func (e *Engine) execSingleSelectQuery(
 		outTypes[i] = ei.colType
 	}
 
-	if len(bindings) > 0 && len(workingRows) == 0 {
+	isEmptyInput := (hasSingleSlices && len(singleSlices) == 0) || (!hasSingleSlices && len(workingRows) == 0)
+	if len(bindings) > 0 && isEmptyInput {
 		checkAliases := make(map[string]Value, len(expItems)*2)
 		for _, ei := range expItems {
 			if ei.alias != "" {
@@ -2299,6 +2530,203 @@ func (e *Engine) execSingleSelectQuery(
 			if exprContainsAggregate(ob.Expr) {
 				isAggQuery = true
 				break
+			}
+		}
+	}
+
+	// Fast OLTP path for single-table, non-aggregate, non-window queries whose ORDER BY
+	// references projected columns or base table columns directly.
+	if hasSingleSlices && !isAggQuery && len(allWindowExprs) == 0 && stmt.Qualify == nil && len(stmt.OrderBy) <= 8 {
+		type fastOBSlot struct {
+			projIdx int
+			colIdx  int
+		}
+		var obSlots [8]fastOBSlot
+		canFastOrder := true
+		for oi, ob := range stmt.OrderBy {
+			slot := fastOBSlot{projIdx: -1, colIdx: -1}
+			if lit, ok := ob.Expr.(*LiteralExpr); ok && lit.Val.Kind() == KindInt64 {
+				ord := int(lit.Val.Int64())
+				if ord < 1 || ord > len(expItems) {
+					canFastOrder = false
+					break
+				}
+				slot.projIdx = ord - 1
+			} else if id, ok := ob.Expr.(*IdentExpr); ok && id.Schema == "" {
+				if id.Table == "" {
+					for colIdx, ei := range expItems {
+						if (ei.alias != "" && strings.EqualFold(ei.alias, id.Name)) || strings.EqualFold(ei.label, id.Name) {
+							slot.projIdx = colIdx
+						}
+					}
+				}
+				if slot.projIdx < 0 && canDirectSingleBind &&
+					(id.Table == "" || strings.EqualFold(id.Table, bindings[0].alias) || (bindings[0].alias == "" && strings.EqualFold(id.Table, bindings[0].tableName))) {
+					if ci, exists := bindings[0].colIndex[strings.ToLower(id.Name)]; exists {
+						slot.colIdx = ci
+					}
+				}
+				if slot.projIdx < 0 && slot.colIdx < 0 {
+					canFastOrder = false
+					break
+				}
+			} else {
+				canFastOrder = false
+				break
+			}
+			obSlots[oi] = slot
+		}
+		if canFastOrder {
+			nRows := len(singleSlices)
+			nExp := len(expItems)
+			var outRows [][]Value
+			if nRows > 0 {
+				outRows = make([][]Value, nRows)
+				var projArena []Value
+				if nExp > 0 {
+					projArena = make([]Value, nRows*nExp)
+				}
+				var singleRowBuf [1]rowSlice
+				singleRow := evalRow{slices: singleRowBuf[:]}
+				projEC := evalContext{
+					ctx:      ctx,
+					engine:   e,
+					params:   params,
+					bindings: bindings,
+					row:      &singleRow,
+					cteScope: cteScope,
+				}
+				for i := 0; i < nRows; i++ {
+					rs := singleSlices[i]
+					var proj []Value
+					if nExp > 0 {
+						base := i * nExp
+						proj = projArena[base : base+nExp : base+nExp]
+					}
+					singleRowBuf[0] = rs
+					for colIdx, ei := range expItems {
+						if ei.isDirect {
+							if rs.isNullRow {
+								proj[colIdx] = NullValue()
+							} else {
+								proj[colIdx] = rs.values[ei.colIdx]
+							}
+						} else {
+							v, err := evalExpr(&projEC, ei.expr)
+							if err != nil {
+								return nil, err
+							}
+							proj[colIdx] = v
+						}
+					}
+					outRows[i] = proj
+				}
+
+				if len(stmt.OrderBy) > 0 && nRows > 1 {
+					nOB := len(stmt.OrderBy)
+					fillKeys := func(rowIdx int, dst []Value) {
+						proj := outRows[rowIdx]
+						rs := singleSlices[rowIdx]
+						for oi := 0; oi < nOB; oi++ {
+							sl := obSlots[oi]
+							if sl.projIdx >= 0 {
+								dst[oi] = proj[sl.projIdx]
+							} else if rs.isNullRow {
+								dst[oi] = NullValue()
+							} else {
+								dst[oi] = rs.values[sl.colIdx]
+							}
+						}
+					}
+					var prevKeys, curKeys [8]Value
+					fillKeys(0, prevKeys[:nOB])
+					alreadySorted := true
+					for i := 1; i < nRows; i++ {
+						fillKeys(i, curKeys[:nOB])
+						if compareOrderKeysLess(curKeys[:nOB], prevKeys[:nOB], stmt.OrderBy) {
+							alreadySorted = false
+							break
+						}
+						prevKeys = curKeys
+					}
+					if !alreadySorted {
+						sortKeyFlat := make([]Value, nRows*nOB)
+						indices := make([]int, nRows)
+						for i := 0; i < nRows; i++ {
+							indices[i] = i
+							fillKeys(i, sortKeyFlat[i*nOB:(i+1)*nOB])
+						}
+						sort.SliceStable(indices, func(a, b int) bool {
+							ia, ib := indices[a], indices[b]
+							return compareOrderKeysLess(sortKeyFlat[ia*nOB:(ia+1)*nOB], sortKeyFlat[ib*nOB:(ib+1)*nOB], stmt.OrderBy)
+						})
+						sortedRows := make([][]Value, nRows)
+						for i, origIdx := range indices {
+							sortedRows[i] = outRows[origIdx]
+						}
+						outRows = sortedRows
+					}
+				}
+
+				if stmt.Distinct {
+					seen := make(map[string]bool, len(outRows))
+					dedup := outRows[:0]
+					for _, row := range outRows {
+						key := canonicalRowKey(row)
+						if seen[key] {
+							continue
+						}
+						seen[key] = true
+						dedup = append(dedup, row)
+					}
+					outRows = dedup
+				}
+			}
+
+			if stmt.Offset != nil || stmt.Limit != nil {
+				constEC := evalContext{ctx: ctx, engine: e, params: params, cteScope: cteScope}
+				if stmt.Offset != nil {
+					ov, err := evalExpr(&constEC, stmt.Offset)
+					if err != nil {
+						return nil, err
+					}
+					off := int(toNumericValue(ov).Int64())
+					if off < 0 {
+						off = 0
+					}
+					if off >= len(outRows) {
+						outRows = nil
+					} else {
+						outRows = outRows[off:]
+					}
+				}
+				if stmt.Limit != nil {
+					lv, err := evalExpr(&constEC, stmt.Limit)
+					if err != nil {
+						return nil, err
+					}
+					lim := int(toNumericValue(lv).Int64())
+					if lim >= 0 && lim < len(outRows) {
+						outRows = outRows[:lim]
+					}
+				}
+			}
+
+			return &QueryResult{
+				Columns:  outCols,
+				ColTypes: outTypes,
+				Rows:     outRows,
+			}, nil
+		}
+	}
+
+	if hasSingleSlices {
+		workingRows = make([]*evalRow, len(singleSlices))
+		if len(singleSlices) > 0 {
+			rowArena := make([]evalRow, len(singleSlices))
+			for i := range singleSlices {
+				rowArena[i].slices = singleSlices[i : i+1 : i+1]
+				workingRows[i] = &rowArena[i]
 			}
 		}
 	}
@@ -2475,6 +2903,49 @@ func (e *Engine) execSingleSelectQuery(
 		}
 	}
 
+	type orderByFastSlot struct {
+		projIdx      int
+		directBind   int
+		directColIdx int
+	}
+	var fastOrderBuf [8]orderByFastSlot
+	var fastOrder []orderByFastSlot
+	needRowAliases := false
+	if len(stmt.OrderBy) > 0 && len(preWindowRows) > 1 {
+		if len(stmt.OrderBy) <= len(fastOrderBuf) {
+			fastOrder = fastOrderBuf[:len(stmt.OrderBy)]
+		} else {
+			fastOrder = make([]orderByFastSlot, len(stmt.OrderBy))
+		}
+		for oi, ob := range stmt.OrderBy {
+			slot := orderByFastSlot{projIdx: -1, directBind: -1, directColIdx: -1}
+			if lit, ok := ob.Expr.(*LiteralExpr); ok && lit.Val.Kind() == KindInt64 {
+				ord := int(lit.Val.Int64())
+				if ord >= 1 && ord <= len(expItems) {
+					slot.projIdx = ord - 1
+				}
+			} else if id, ok := ob.Expr.(*IdentExpr); ok {
+				if id.Table == "" && id.Schema == "" {
+					for colIdx, ei := range expItems {
+						if (ei.alias != "" && strings.EqualFold(ei.alias, id.Name)) || strings.EqualFold(ei.label, id.Name) {
+							slot.projIdx = colIdx
+						}
+					}
+				}
+				if slot.projIdx < 0 && canDirectSingleBind && id.Schema == "" &&
+					(id.Table == "" || strings.EqualFold(id.Table, bindings[0].alias) || (bindings[0].alias == "" && strings.EqualFold(id.Table, bindings[0].tableName))) {
+					if ci, exists := bindings[0].colIndex[strings.ToLower(id.Name)]; exists {
+						slot.directBind = 0
+						slot.directColIdx = ci
+					}
+				}
+			} else {
+				needRowAliases = true
+			}
+			fastOrder[oi] = slot
+		}
+	}
+
 	type resultCandidate struct {
 		proj       []Value
 		repRow     *evalRow
@@ -2483,32 +2954,45 @@ func (e *Engine) execSingleSelectQuery(
 		windowVals map[*WindowExpr]Value
 		grouping   *groupingEvalState
 	}
-	candidates := make([]resultCandidate, 0, len(preWindowRows))
+	candidates := make([]resultCandidate, len(preWindowRows))
+	nExp := len(expItems)
+	var projArena []Value
+	if len(preWindowRows) > 0 && nExp > 0 {
+		projArena = make([]Value, len(preWindowRows)*nExp)
+	}
+	projEC := evalContext{
+		ctx:      ctx,
+		engine:   e,
+		params:   params,
+		bindings: bindings,
+		cteScope: cteScope,
+	}
 
 	for i, wr := range preWindowRows {
 		var wMap map[*WindowExpr]Value
 		if i < len(winValsPerRow) {
 			wMap = winValsPerRow[i]
 		}
-		ec := &evalContext{
-			ctx:        ctx,
-			engine:     e,
-			params:     params,
-			bindings:   bindings,
-			row:        wr.repRow,
-			groupRows:  wr.groupRows,
-			cteScope:   cteScope,
-			windowVals: wMap,
-			grouping:   wr.grouping,
+		projEC.row = wr.repRow
+		projEC.groupRows = wr.groupRows
+		projEC.windowVals = wMap
+		projEC.grouping = wr.grouping
+
+		var proj []Value
+		if nExp > 0 {
+			base := i * nExp
+			proj = projArena[base : base+nExp : base+nExp]
 		}
-		proj := make([]Value, len(expItems))
-		aliases := make(map[string]Value, len(expItems))
+		var aliases map[string]Value
+		if needRowAliases {
+			aliases = make(map[string]Value, nExp)
+		}
 		for colIdx, ei := range expItems {
 			var v Value
 			if ei.isDirect {
-				r := ec.row
-				if r == nil && len(ec.groupRows) > 0 {
-					r = ec.groupRows[0]
+				r := projEC.row
+				if r == nil && len(projEC.groupRows) > 0 {
+					r = projEC.groupRows[0]
 				}
 				if r == nil || ei.bindIdx >= len(r.slices) || r.slices[ei.bindIdx].isNullRow {
 					v = NullValue()
@@ -2517,45 +3001,63 @@ func (e *Engine) execSingleSelectQuery(
 				}
 			} else {
 				var err error
-				v, err = evalExpr(ec, ei.expr)
+				v, err = evalExpr(&projEC, ei.expr)
 				if err != nil {
 					return nil, err
 				}
 			}
 			proj[colIdx] = v
-			if ei.alias != "" {
-				aliases[strings.ToLower(ei.alias)] = v
+			if needRowAliases {
+				if ei.alias != "" {
+					aliases[strings.ToLower(ei.alias)] = v
+				}
+				aliases[strings.ToLower(ei.label)] = v
 			}
-			aliases[strings.ToLower(ei.label)] = v
 		}
-		candidates = append(candidates, resultCandidate{
+		candidates[i] = resultCandidate{
 			proj:       proj,
 			repRow:     wr.repRow,
 			groupRows:  wr.groupRows,
 			aliases:    aliases,
 			windowVals: wMap,
 			grouping:   wr.grouping,
-		})
+		}
 	}
 
 	// ORDER BY evaluation & stable sort
 	if len(stmt.OrderBy) > 0 && len(candidates) > 1 {
+		nOB := len(stmt.OrderBy)
+		sortKeyFlat := make([]Value, len(candidates)*nOB)
 		sortKeys := make([][]Value, len(candidates))
-		for ci, cand := range candidates {
-			ec := &evalContext{
-				ctx:        ctx,
-				engine:     e,
-				params:     params,
-				bindings:   bindings,
-				row:        cand.repRow,
-				groupRows:  cand.groupRows,
-				aliases:    cand.aliases,
-				cteScope:   cteScope,
-				windowVals: cand.windowVals,
-				grouping:   cand.grouping,
-			}
-			keys := make([]Value, len(stmt.OrderBy))
+		sortEC := evalContext{
+			ctx:      ctx,
+			engine:   e,
+			params:   params,
+			bindings: bindings,
+			cteScope: cteScope,
+		}
+		for ci := range candidates {
+			cand := &candidates[ci]
+			kBase := ci * nOB
+			keys := sortKeyFlat[kBase : kBase+nOB : kBase+nOB]
 			for oi, ob := range stmt.OrderBy {
+				fs := fastOrder[oi]
+				if fs.projIdx >= 0 {
+					keys[oi] = cand.proj[fs.projIdx]
+					continue
+				}
+				if fs.directBind >= 0 {
+					r := cand.repRow
+					if r == nil && len(cand.groupRows) > 0 {
+						r = cand.groupRows[0]
+					}
+					if r == nil || fs.directBind >= len(r.slices) || r.slices[fs.directBind].isNullRow {
+						keys[oi] = NullValue()
+					} else {
+						keys[oi] = r.slices[fs.directBind].values[fs.directColIdx]
+					}
+					continue
+				}
 				if lit, ok := ob.Expr.(*LiteralExpr); ok && lit.Val.Kind() == KindInt64 {
 					ord := int(lit.Val.Int64())
 					if ord < 1 || ord > len(cand.proj) {
@@ -2564,13 +3066,12 @@ func (e *Engine) execSingleSelectQuery(
 					keys[oi] = cand.proj[ord-1]
 					continue
 				}
-				if id, ok := ob.Expr.(*IdentExpr); ok && id.Table == "" {
-					if v, exists := cand.aliases[strings.ToLower(id.Name)]; exists {
-						keys[oi] = v
-						continue
-					}
-				}
-				kv, err := evalExpr(ec, ob.Expr)
+				sortEC.row = cand.repRow
+				sortEC.groupRows = cand.groupRows
+				sortEC.aliases = cand.aliases
+				sortEC.windowVals = cand.windowVals
+				sortEC.grouping = cand.grouping
+				kv, err := evalExpr(&sortEC, ob.Expr)
 				if err != nil {
 					return nil, err
 				}
@@ -2579,19 +3080,28 @@ func (e *Engine) execSingleSelectQuery(
 			sortKeys[ci] = keys
 		}
 
-		indices := make([]int, len(candidates))
-		for i := range indices {
-			indices[i] = i
+		alreadySorted := true
+		for i := 1; i < len(candidates); i++ {
+			if compareOrderKeysLess(sortKeys[i], sortKeys[i-1], stmt.OrderBy) {
+				alreadySorted = false
+				break
+			}
 		}
-		sort.SliceStable(indices, func(a, b int) bool {
-			return compareOrderKeysLess(sortKeys[indices[a]], sortKeys[indices[b]], stmt.OrderBy)
-		})
+		if !alreadySorted {
+			indices := make([]int, len(candidates))
+			for i := range indices {
+				indices[i] = i
+			}
+			sort.SliceStable(indices, func(a, b int) bool {
+				return compareOrderKeysLess(sortKeys[indices[a]], sortKeys[indices[b]], stmt.OrderBy)
+			})
 
-		sorted := make([]resultCandidate, len(candidates))
-		for i, origIdx := range indices {
-			sorted[i] = candidates[origIdx]
+			sorted := make([]resultCandidate, len(candidates))
+			for i, origIdx := range indices {
+				sorted[i] = candidates[origIdx]
+			}
+			candidates = sorted
 		}
-		candidates = sorted
 	}
 
 	// DISTINCT deduplication

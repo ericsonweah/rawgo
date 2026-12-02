@@ -1,7 +1,9 @@
 package mvc_test
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -427,6 +429,168 @@ func BenchmarkMVCAuthenticatedEditWorkflow(b *testing.B) {
 			b.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 		}
 	}
+	b.StopTimer()
+}
+
+type mvcBenchDeployInput struct {
+	Name string
+	Env  string
+}
+
+type mvcBenchDiscardWriter struct {
+	hdr    http.Header
+	status int
+}
+
+func (w *mvcBenchDiscardWriter) Header() http.Header  { return w.hdr }
+func (w *mvcBenchDiscardWriter) WriteHeader(code int) { w.status = code }
+func (w *mvcBenchDiscardWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return len(b), nil
+}
+func (w *mvcBenchDiscardWriter) reset() {
+	clear(w.hdr)
+	w.status = 0
+}
+
+// BenchmarkMVCTypedOperationExecution measures zero-boxing generic typed operation
+// execution through mvc.ExecuteTypedOperation.
+func BenchmarkMVCTypedOperationExecution(b *testing.B) {
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "BenchMVCTypedApp",
+		"APP_SECRET": "benchmark-mvc-secret-key-2026",
+		"DATA_DIR":   b.TempDir(),
+	}))
+	if err != nil {
+		b.Fatalf("config.Load: %v", err)
+	}
+	app, err := mvc.New(mvc.Options{Config: cfg})
+	if err != nil {
+		b.Fatalf("mvc.New: %v", err)
+	}
+	defer app.Shutdown(context.Background())
+	app.Events.SetHistoryLimit(0)
+
+	mvc.RegisterTypedOperation(app, "deploy.validate.typed", func(_ context.Context, _ *mvc.App, in mvcBenchDeployInput) (string, error) {
+		if in.Name == "" || in.Env == "" {
+			return "", nil
+		}
+		return in.Name, nil
+	})
+
+	ctx := context.Background()
+	in := mvcBenchDeployInput{Name: "deploy-api", Env: "production"}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		out, err := mvc.ExecuteTypedOperation[mvcBenchDeployInput, string](ctx, app, "deploy.validate.typed", in)
+		if err != nil || out != "deploy-api" {
+			b.Fatalf("out=%q err=%v", out, err)
+		}
+	}
+	b.StopTimer()
+}
+
+// BenchmarkMVCHTTPEndToEndPrebuilt isolates mvc.App HTTP middleware + routing + Bearer auth +
+// typed operation execution cost without per-iteration httptest.NewRequest / NewRecorder allocations.
+func BenchmarkMVCHTTPEndToEndPrebuilt(b *testing.B) {
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "BenchMVCHTTPPrebuiltApp",
+		"APP_SECRET": "benchmark-mvc-http-secret-key-2026",
+		"DATA_DIR":   b.TempDir(),
+	}))
+	if err != nil {
+		b.Fatalf("config.Load: %v", err)
+	}
+	app, err := mvc.New(mvc.Options{Config: cfg})
+	if err != nil {
+		b.Fatalf("mvc.New: %v", err)
+	}
+	defer app.Shutdown(context.Background())
+	app.Events.SetHistoryLimit(0)
+
+	mvc.RegisterTypedOperation(app, "deploy.validate.typed", func(_ context.Context, _ *mvc.App, in mvcBenchDeployInput) (string, error) {
+		return in.Name, nil
+	})
+	app.Router.Handle(http.MethodPost, "/api/deploy", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = mvc.ExecuteTypedOperation[mvcBenchDeployInput, string](r.Context(), app, "deploy.validate.typed", mvcBenchDeployInput{
+			Name: "deploy-api",
+			Env:  "production",
+		})
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	tok, _ := app.TokenSigner.Sign("bench-user", 3600*1e9, nil)
+	baseReq := httptest.NewRequest(http.MethodPost, "/api/deploy", nil)
+	baseReq.Header.Set("Authorization", "Bearer "+tok)
+	bodyBytes := []byte(`{}`)
+	var bodyReader bytes.Reader
+	rw := &mvcBenchDiscardWriter{hdr: make(http.Header, 12)}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		bodyReader.Reset(bodyBytes)
+		req := *baseReq
+		req.Body = io.NopCloser(&bodyReader)
+		rw.reset()
+		app.ServeHTTP(rw, &req)
+		if rw.status != http.StatusOK {
+			b.Fatalf("status=%d", rw.status)
+		}
+	}
+	b.StopTimer()
+}
+
+// BenchmarkTierB_Parallel_MVCHTTPEndToEnd measures multi-core parallel HTTP API throughput
+// through mvc.App across GOMAXPROCS workers.
+func BenchmarkTierB_Parallel_MVCHTTPEndToEnd(b *testing.B) {
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "BenchMVCParallelApp",
+		"APP_SECRET": "benchmark-mvc-http-secret-key-2026",
+		"DATA_DIR":   b.TempDir(),
+	}))
+	if err != nil {
+		b.Fatalf("config.Load: %v", err)
+	}
+	app, err := mvc.New(mvc.Options{Config: cfg})
+	if err != nil {
+		b.Fatalf("mvc.New: %v", err)
+	}
+	defer app.Shutdown(context.Background())
+	app.Events.SetHistoryLimit(0)
+
+	mvc.RegisterTypedOperation(app, "deploy.validate.typed", func(_ context.Context, _ *mvc.App, in mvcBenchDeployInput) (string, error) {
+		return in.Name, nil
+	})
+	app.Router.Handle(http.MethodPost, "/api/deploy", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = mvc.ExecuteTypedOperation[mvcBenchDeployInput, string](r.Context(), app, "deploy.validate.typed", mvcBenchDeployInput{
+			Name: "deploy-api",
+			Env:  "production",
+		})
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	tok, _ := app.TokenSigner.Sign("bench-user", 3600*1e9, nil)
+	baseReq := httptest.NewRequest(http.MethodPost, "/api/deploy", nil)
+	baseReq.Header.Set("Authorization", "Bearer "+tok)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		rw := &mvcBenchDiscardWriter{hdr: make(http.Header, 12)}
+		for pb.Next() {
+			req := *baseReq
+			rw.reset()
+			app.ServeHTTP(rw, &req)
+			if rw.status != http.StatusOK {
+				b.Fatalf("status=%d", rw.status)
+			}
+		}
+	})
 	b.StopTimer()
 }
 

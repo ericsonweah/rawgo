@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -38,6 +39,27 @@ type RenderOptions struct {
 
 type renderOptionsCtxKey struct{}
 
+// RenderOptionsResolver computes per-request RenderOptions on demand when
+// RenderOptionsFromContext is called (for example during Engine.Render), avoiding
+// eager template FuncMap and theme snapshot allocations on non-HTML routes.
+type RenderOptionsResolver interface {
+	ResolveRenderOptions(ctx context.Context) (RenderOptions, bool)
+}
+
+type lazyRenderOptionsFunc struct {
+	once sync.Once
+	fn   func(context.Context) (RenderOptions, bool)
+	opts RenderOptions
+	ok   bool
+}
+
+func (l *lazyRenderOptionsFunc) ResolveRenderOptions(ctx context.Context) (RenderOptions, bool) {
+	l.once.Do(func() {
+		l.opts, l.ok = l.fn(ctx)
+	})
+	return l.opts, l.ok
+}
+
 // WithRenderOptions attaches per-request RenderOptions to ctx so existing calls to
 // Engine.Render(w, r, status, pageName, data) automatically inherit tenant/draft
 // ViewSources, @extends('layouts.theme') aliases, CSP nonces, and SDSPA layout IDs.
@@ -48,13 +70,45 @@ func WithRenderOptions(ctx context.Context, opts RenderOptions) context.Context 
 	return context.WithValue(ctx, renderOptionsCtxKey{}, opts)
 }
 
-// RenderOptionsFromContext retrieves per-request RenderOptions previously attached via WithRenderOptions.
+// WithRenderOptionsResolver attaches a lazy RenderOptionsResolver to ctx.
+// If an inner handler subsequently calls WithRenderOptions, the explicit RenderOptions
+// cleanly overrides the outer resolver.
+func WithRenderOptionsResolver(ctx context.Context, resolver RenderOptionsResolver) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if resolver == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, renderOptionsCtxKey{}, resolver)
+}
+
+// WithLazyRenderOptions attaches a memoized lazy RenderOptions callback to ctx.
+// fn is invoked at most once and only when RenderOptionsFromContext is called.
+func WithLazyRenderOptions(ctx context.Context, fn func(context.Context) (RenderOptions, bool)) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, renderOptionsCtxKey{}, &lazyRenderOptionsFunc{fn: fn})
+}
+
+// RenderOptionsFromContext retrieves per-request RenderOptions previously attached via
+// WithRenderOptions, WithRenderOptionsResolver, or WithLazyRenderOptions.
 func RenderOptionsFromContext(ctx context.Context) (RenderOptions, bool) {
 	if ctx == nil {
 		return RenderOptions{}, false
 	}
-	opts, ok := ctx.Value(renderOptionsCtxKey{}).(RenderOptions)
-	return opts, ok
+	switch v := ctx.Value(renderOptionsCtxKey{}).(type) {
+	case RenderOptions:
+		return v, true
+	case RenderOptionsResolver:
+		return v.ResolveRenderOptions(ctx)
+	default:
+		return RenderOptions{}, false
+	}
 }
 
 // PrepareViewSources validates and resolves Subdir slices for an ordered slice of ViewSource
