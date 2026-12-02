@@ -2,7 +2,9 @@
 // production-grade HTTP server, routing, typed HTTP contracts, AOT-compiled
 // OpenAPI 3.1.0 + JSON Schema 2020-12 synthesis, semantic breaking-change API
 // diffing, strict-CSP interactive API explorer, Vanilla ESM / MCP 2025-03-26
-// projections, middleware, security, CORS, file/upload/streaming, and
+// projections, IETF Idempotency-Key deduplication (with crash-safe CRC32 WAL),
+// Standard Webhooks (v1 HMAC-SHA256 & v1a Ed25519 + SSRF-safe dispatcher/DLQ),
+// TUS 1.0.0 streaming resumable uploads, middleware, security, CORS, and
 // observability primitive.
 //
 // Architectural Principles:

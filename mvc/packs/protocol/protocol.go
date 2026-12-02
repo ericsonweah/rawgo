@@ -22,24 +22,33 @@ import (
 
 // Options configures the Multiprotocol & Network Edge Extension pack.
 type Options struct {
-	HTTP3Addr          string
-	TLSConfig          *tls.Config
-	EnableDatagrams    bool
-	MicrocachePolicies map[string]proxy.EdgeCachePolicy // Optional host -> EdgeCachePolicy map installed at Attach.
-	EdgeShieldDefault  *proxy.EdgeShieldPolicy          // Optional default EdgeShield admission policy.
-	ContractConfig     *rawhttp.ContractConfig          // Optional OpenAPI 3.1 ContractRegistry configuration.
+	HTTP3Addr            string
+	TLSConfig            *tls.Config
+	EnableDatagrams      bool
+	MicrocachePolicies   map[string]proxy.EdgeCachePolicy // Optional host -> EdgeCachePolicy map installed at Attach.
+	EdgeShieldDefault    *proxy.EdgeShieldPolicy          // Optional default EdgeShield admission policy.
+	ContractConfig       *rawhttp.ContractConfig          // Optional OpenAPI 3.1 ContractRegistry configuration.
+	WebhookSecrets       []string                         // Optional Standard Webhooks signing secrets ("whsec_<base64>" or raw).
+	WebhookAllowLoopback bool                             // Permit 127.0.0.1 / ::1 outbound webhook targets (for local testing).
+	UploadsDir           string                           // Optional directory for TUS 1.0.0 resumable uploads.
+	OnUploadComplete     func(ctx context.Context, upload rawhttp.CompletedUpload) error
 }
 
-// Pack attaches rawgo-quic, rawgo-ws, rawgo-rpc, rawgo-proxy, rawgo-http contracts, and rawgo-unified onto core.App.
+// Pack attaches rawgo-quic, rawgo-ws, rawgo-rpc, rawgo-proxy, rawgo-http contracts/webhooks/uploads, and rawgo-unified onto core.App.
 type Pack struct {
-	opts       Options
-	app        *core.App
-	RPCServer  *rpc.Server
-	WSUpgrader *rawws.Upgrader
-	Unified    *unified.Server
-	Microcache *proxy.EdgeMicrocache
-	EdgeShield *proxy.EdgeShield
-	Contracts  *rawhttp.ContractRegistry
+	opts              Options
+	app               *core.App
+	RPCServer         *rpc.Server
+	WSUpgrader        *rawws.Upgrader
+	Unified           *unified.Server
+	Microcache        *proxy.EdgeMicrocache
+	EdgeShield        *proxy.EdgeShield
+	Contracts         *rawhttp.ContractRegistry
+	IdempotencyStore  rawhttp.IdempotencyStore
+	walIdemStore      *rawhttp.WALIdempotencyStore
+	WebhookSigner     *rawhttp.WebhookSigner
+	WebhookDispatcher *rawhttp.WebhookDispatcher
+	Uploads           *rawhttp.ResumableUploadServer
 
 	mu    sync.Mutex
 	h3Srv *quic.HTTP3Server
@@ -221,15 +230,22 @@ func (p *Pack) Attach(app *core.App) error {
 			"qc_ldpc_layered_supported":       true,
 			"cascl_polar_supported":            true,
 			"graphql_apq_defer_supported":      true,
-			"openapi_3_1_contracts_supported":  true,
-			"http3_addr":                       p.HTTP3Addr(),
-			"rpc_mount":                        "/_rpc",
-			"openapi_spec_mount":               "/_packs/protocol/openapi.json",
-			"openapi_explorer_mount":           "/_packs/protocol/docs",
+			"openapi_3_1_contracts_supported":   true,
+			"idempotency_wal_supported":         true,
+			"standard_webhooks_supported":       true,
+			"tus_resumable_uploads_supported":   true,
+			"http3_addr":                        p.HTTP3Addr(),
+			"rpc_mount":                         "/_rpc",
+			"openapi_spec_mount":                "/_packs/protocol/openapi.json",
+			"openapi_explorer_mount":            "/_packs/protocol/docs",
+			"tus_uploads_mount":                 "/_packs/protocol/uploads",
 		})
 	}))
 
 	p.attachOpenAPIContracts(app)
+	if err := p.attachReliableHTTP(app); err != nil {
+		return err
+	}
 
 	app.RegisterOperation("protocol.wave8.raptor_disruptor_stm", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
 		return ProbeRaptorDisruptorAndSTMSuite(opCtx)
@@ -323,6 +339,13 @@ func (p *Pack) EdgeMiddleware(next http.Handler) http.Handler {
 func (p *Pack) Shutdown(ctx context.Context) error {
 	if p.Microcache != nil {
 		p.Microcache.WaitBackgroundRevalidations()
+	}
+	if p.WebhookDispatcher != nil {
+		_ = p.WebhookDispatcher.Shutdown(ctx)
+	}
+	if p.walIdemStore != nil {
+		_ = p.walIdemStore.Close()
+		p.walIdemStore = nil
 	}
 	p.mu.Lock()
 	srv := p.h3Srv
