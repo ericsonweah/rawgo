@@ -2353,6 +2353,8 @@ func (p *Panel) PublicSiteHandler(opts PublicSiteOptions) http.Handler {
 			hdrMediaHTML, bgMediaHTML := p.RenderPublicCustomizerMediaBannerHTML(r.Context(), tid, activeTheme.ID, includeDraft, pathHref)
 			hdrWidgets := hdrMediaHTML + p.RenderPublicWidgetAreaHTML(tid, "header-banner", pathHref)
 			filteredMain := p.ApplyBlockHooksToHTML(tid, "core/post-content", "core/post-content", p.applyActivePluginsPublicBodyFilter(tid, mainHTML))
+			// V40: server-side Interactivity API directives + hydration payload (no-op without directives/state).
+			filteredMain = p.RenderInteractivityHTML(filteredMain)
 			primarySidebar := p.RenderPublicWidgetAreaHTML(tid, "primary-sidebar", pathHref)
 			f1 := p.RenderPublicWidgetAreaHTML(tid, "footer-1", pathHref)
 			f2 := p.RenderPublicWidgetAreaHTML(tid, "footer-2", pathHref)

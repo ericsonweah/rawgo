@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -31,9 +32,31 @@ func (p *Pack) attachDistributedQueueAndEvents(app *core.App) error {
 		return err
 	}
 	p.JobBroker = broker
-	p.EventStore = eventsource.NewSnapshotEventStore(eventsource.SnapshotEventStoreConfig{
-		SnapshotInterval: 16,
-	})
+
+	dataDir := strings.TrimSpace(app.DataDir)
+	if dataDir != "" {
+		esDir := filepath.Join(dataDir, "eventsource")
+		vault, vErr := eventsource.NewCryptoShreddingVault(filepath.Join(esDir, "keys.json"))
+		if vErr != nil {
+			return vErr
+		}
+		p.EventCryptoVault = vault
+		durableStore, esErr := eventsource.OpenDurableEventStore(esDir, eventsource.DurableEventStoreConfig{
+			SnapshotInterval: 16,
+			CryptoVault:      vault,
+		})
+		if esErr != nil {
+			return esErr
+		}
+		p.EventStore = durableStore
+	} else {
+		vault, _ := eventsource.NewCryptoShreddingVault("")
+		p.EventCryptoVault = vault
+		p.EventStore = eventsource.NewSnapshotEventStore(eventsource.SnapshotEventStoreConfig{
+			SnapshotInterval: 16,
+			CryptoVault:      vault,
+		})
+	}
 
 	// 1. Relational SQLite Queue Broker operations & HTTP endpoints
 	app.RegisterOperation("data.queue.enqueue", func(ctx context.Context, _ *core.App, input map[string]any) (any, error) {
@@ -99,22 +122,45 @@ func (p *Pack) attachDistributedQueueAndEvents(app *core.App) error {
 		_ = rawhttp.JSON(w, http.StatusOK, st)
 	}))
 
-	// 2. Optimistic-Concurrency EventSource CQRS operations & HTTP endpoints
+	// 2. Durable Hash-Chained EventSource, GDPR Crypto-Shredding & SSE operations
 	type appendEventReq struct {
 		StreamID        string                  `json:"stream_id"`
 		ExpectedVersion int                     `json:"expected_version"`
+		SensitiveFields []string                `json:"sensitive_fields,omitempty"`
 		Event           eventsource.DomainEvent `json:"event"`
 	}
+	appendWithOptionalEncryption := func(req appendEventReq) ([]eventsource.DomainEvent, error) {
+		ev := req.Event
+		if len(req.SensitiveFields) > 0 && strings.TrimSpace(ev.SubjectID) != "" && p.EventCryptoVault != nil {
+			sealed, err := p.EventCryptoVault.SealPayload(ev.SubjectID, req.SensitiveFields, ev.Payload)
+			if err != nil {
+				return nil, err
+			}
+			ev.Payload = sealed
+		}
+		return p.EventStore.Append(strings.TrimSpace(req.StreamID), req.ExpectedVersion, ev)
+	}
+
 	app.RegisterOperation("data.events.append", func(_ context.Context, _ *core.App, input map[string]any) (any, error) {
 		var req appendEventReq
 		if err := decodeDataMapInput(input, &req); err != nil {
 			return nil, err
 		}
-		return p.EventStore.Append(strings.TrimSpace(req.StreamID), req.ExpectedVersion, req.Event)
+		return appendWithOptionalEncryption(req)
 	})
 	app.RegisterOperation("data.events.load", func(_ context.Context, _ *core.App, input map[string]any) (any, error) {
 		streamID, _ := input["stream_id"].(string)
 		return p.EventStore.LoadAggregateFromSnapshot(strings.TrimSpace(streamID))
+	})
+	app.RegisterOperation("data.events.verify_chain", func(_ context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return p.EventStore.VerifyHashChain()
+	})
+	app.RegisterOperation("data.events.shred_subject", func(_ context.Context, _ *core.App, input map[string]any) (any, error) {
+		subjectID, _ := input["subject_id"].(string)
+		if err := p.EventStore.ShredSubjectData(subjectID); err != nil {
+			return nil, err
+		}
+		return map[string]any{"shredded": true, "subject_id": subjectID}, nil
 	})
 
 	app.Router.Handle(http.MethodPost, "/_packs/data/events/append", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +169,7 @@ func (p *Pack) attachDistributedQueueAndEvents(app *core.App) error {
 			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		stored, err := p.EventStore.Append(strings.TrimSpace(req.StreamID), req.ExpectedVersion, req.Event)
+		stored, err := appendWithOptionalEncryption(req)
 		if err != nil {
 			_ = rawhttp.JSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 			return
@@ -140,6 +186,32 @@ func (p *Pack) attachDistributedQueueAndEvents(app *core.App) error {
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, agg)
 	}))
+
+	app.Router.Handle(http.MethodGet, "/_packs/data/events/verify-chain", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rep, err := p.EventStore.VerifyHashChain()
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "report": rep})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	}))
+
+	app.Router.Handle(http.MethodPost, "/_packs/data/events/shred-subject", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			SubjectID string `json:"subject_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if err := p.EventStore.ShredSubjectData(req.SubjectID); err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"shredded": true, "subject_id": req.SubjectID})
+	}))
+
+	app.Router.Handle(http.MethodGet, "/_packs/data/events/sse", p.EventStore.SSEHandler())
 
 	return nil
 }

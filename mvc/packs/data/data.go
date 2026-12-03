@@ -40,6 +40,7 @@ type Pack struct {
 	SQLiteDB         *sql.DB
 	RawSQL           *rawsql.DB
 	JobBroker        *queue.SQLBroker
+	EventCryptoVault *eventsource.CryptoShreddingVault
 	EventStore       *eventsource.SnapshotEventStore
 	Search           *search.Engine
 	TSDB             *tsdb.Engine
@@ -173,6 +174,9 @@ func (p *Pack) Attach(app *core.App) error {
 			"qualify_window_supported":          true,
 			"lateral_joins_supported":               true,
 			"zonemap_column_pruning_supported":      true,
+			"eventsource_durable_wal_supported":     true,
+			"eventsource_crypto_shred_supported":    true,
+			"eventsource_sse_live_tail_supported":   true,
 			"tsdb_gorilla_rollups_supported":        true,
 			"transactional_outbox_relay_supported":  true,
 			"cache_surrogate_key_purge_supported":   true,
@@ -350,6 +354,9 @@ func (p *Pack) Shutdown(_ context.Context) error {
 	p.stopOutboxRelayLoop()
 	if p.TSDB != nil {
 		_ = p.TSDB.Close()
+	}
+	if p.EventStore != nil {
+		_ = p.EventStore.Close()
 	}
 	if p.Search != nil {
 		_ = p.Search.Close()

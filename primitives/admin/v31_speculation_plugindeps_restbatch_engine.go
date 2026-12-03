@@ -710,6 +710,13 @@ func (p *Panel) serveWPRESTBatchV1HTTP(w http.ResponseWriter, r *http.Request, s
 	}
 	batchPolicy := p.GetWPRESTBatchPolicy()
 	batchAllowed := p.wpBatchAllowedRouteSet(batchPolicy)
+	// V40: a batch costs one rate-limit token per sub-request (the envelope request already paid one).
+	if extra := float64(len(payload.Requests) - 1); extra > 0 {
+		chargePr, _, _ := p.resolveWPRESTCaller(r)
+		if p.enforceRESTRateLimits(w, r, nil, "/batch/v1", "ip", extra) || p.enforceRESTRateLimits(w, r, chargePr, "/batch/v1", "principal", extra) {
+			return
+		}
+	}
 	if batchPolicy.Strict {
 		for i, sub := range payload.Requests {
 			m := strings.ToUpper(firstNonEmpty(strings.TrimSpace(sub.Method), http.MethodPost))
@@ -785,7 +792,7 @@ func (p *Panel) serveWPRESTBatchV1HTTP(w http.ResponseWriter, r *http.Request, s
 			}
 		}
 
-		subReq, reqErr := http.NewRequestWithContext(r.Context(), method, "http://127.0.0.1/wp-json"+subPath, bytes.NewReader(bodyBytes))
+		subReq, reqErr := http.NewRequestWithContext(context.WithValue(r.Context(), restBatchSubRequestKey{}, true), method, "http://127.0.0.1/wp-json"+subPath, bytes.NewReader(bodyBytes))
 		if reqErr != nil {
 			failed = true
 			responses[i] = map[string]any{

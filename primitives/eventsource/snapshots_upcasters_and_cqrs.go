@@ -199,6 +199,8 @@ type SnapshotEventStoreConfig struct {
 	Reducer ReducerFunc
 	// Upcasters upgrades historical event payloads on read/replay without mutating raw logs.
 	Upcasters *UpcasterChain
+	// CryptoVault optionally decrypts per-subject AES-256-GCM envelopes on read/replay (returning [CRYPTO_SHREDDED] after erasure).
+	CryptoVault *CryptoShreddingVault
 }
 
 // AggregateStateResult describes a reconstructed aggregate state together with snapshot
@@ -217,12 +219,16 @@ type AggregateStateResult struct {
 type SnapshotEventStore struct {
 	mu               sync.RWMutex
 	globalSeq        int64
+	lastEventHash    string
 	snapshotInterval int
 	reducer          ReducerFunc
 	upcasters        *UpcasterChain
+	cryptoVault      *CryptoShreddingVault
+	wal              *durableWALHandle
 	rawStreams       map[string][]DomainEvent
-	globalLog        []DomainEvent       // immutable append-only global log ordered by GlobalSeq
-	snapshots        map[string][]Snapshot // sorted ascending by Version
+	globalLog        []DomainEvent          // immutable append-only global log ordered by GlobalSeq
+	snapshots        map[string][]Snapshot  // sorted ascending by Version
+	subjectStreams   map[string]map[string]bool // subjectID -> set of streamIDs for snapshot invalidation on shred
 
 	subMu       sync.Mutex
 	nextSubID   uint64
@@ -239,8 +245,10 @@ func NewSnapshotEventStore(cfg SnapshotEventStoreConfig) *SnapshotEventStore {
 		snapshotInterval: cfg.SnapshotInterval,
 		reducer:          red,
 		upcasters:        cfg.Upcasters,
+		cryptoVault:      cfg.CryptoVault,
 		rawStreams:       make(map[string][]DomainEvent),
 		snapshots:        make(map[string][]Snapshot),
+		subjectStreams:   make(map[string]map[string]bool),
 		subscribers:      make(map[uint64]chan struct{}),
 	}
 }
@@ -295,8 +303,12 @@ func (s *SnapshotEventStore) Append(streamID string, expectedVersion int, events
 	}
 
 	var autoSnapVersions []int
+	rawBatch := make([]DomainEvent, 0, len(events))
 	outUpcasted := make([]DomainEvent, 0, len(events))
 	now := time.Now().UTC()
+	prevSeq := s.globalSeq
+	prevHash := s.lastEventHash
+	runningHash := prevHash
 
 	for _, ev := range events {
 		s.globalSeq++
@@ -315,24 +327,47 @@ func (s *SnapshotEventStore) Append(streamID string, expectedVersion int, events
 			Version:       curVer,
 			EventType:     ev.EventType,
 			SchemaVersion: ev.SchemaVersion,
+			SubjectID:     strings.TrimSpace(ev.SubjectID),
 			Payload:       deepCloneMap(ev.Payload),
 			Timestamp:     ev.Timestamp,
+			PrevHash:      runningHash,
 		}
+		rawEv.EventHash = computeDomainEventHash(rawEv)
+		runningHash = rawEv.EventHash
+
 		upcasted, err := s.upcastLocked(rawEv)
 		if err != nil {
-			// Rollback globalSeq if upcaster failed before commit
-			s.globalSeq -= int64(len(outUpcasted) + 1)
+			s.globalSeq = prevSeq
 			s.mu.Unlock()
 			return nil, err
 		}
-		curStream = append(curStream, rawEv)
-		s.globalLog = append(s.globalLog, rawEv)
+		rawBatch = append(rawBatch, rawEv)
 		outUpcasted = append(outUpcasted, upcasted)
 
 		if s.snapshotInterval > 0 && curVer%s.snapshotInterval == 0 {
 			autoSnapVersions = append(autoSnapVersions, curVer)
 		}
 	}
+
+	if s.wal != nil {
+		if err := s.wal.appendBatch(rawBatch); err != nil {
+			s.globalSeq = prevSeq
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
+
+	for _, rawEv := range rawBatch {
+		curStream = append(curStream, rawEv)
+		s.globalLog = append(s.globalLog, rawEv)
+		if rawEv.SubjectID != "" {
+			if s.subjectStreams[rawEv.SubjectID] == nil {
+				s.subjectStreams[rawEv.SubjectID] = make(map[string]bool)
+			}
+			s.subjectStreams[rawEv.SubjectID][streamID] = true
+		}
+	}
+	s.lastEventHash = runningHash
 	s.rawStreams[streamID] = curStream
 
 	for _, sv := range autoSnapVersions {
@@ -345,6 +380,9 @@ func (s *SnapshotEventStore) Append(streamID string, expectedVersion int, events
 			})
 		}
 	}
+	if s.wal != nil && len(autoSnapVersions) > 0 {
+		_ = s.persistSnapshotsLocked()
+	}
 	s.mu.Unlock()
 
 	s.notifySubscribers()
@@ -352,10 +390,14 @@ func (s *SnapshotEventStore) Append(streamID string, expectedVersion int, events
 }
 
 func (s *SnapshotEventStore) upcastLocked(rawEv DomainEvent) (DomainEvent, error) {
-	if s.upcasters == nil {
-		return deepCloneEvent(rawEv), nil
+	ev := deepCloneEvent(rawEv)
+	if s.cryptoVault != nil {
+		ev.Payload = s.cryptoVault.UnsealPayload(ev.Payload)
 	}
-	return s.upcasters.Upcast(rawEv)
+	if s.upcasters == nil {
+		return ev, nil
+	}
+	return s.upcasters.Upcast(ev)
 }
 
 func (s *SnapshotEventStore) insertSnapshotLocked(snap Snapshot) {

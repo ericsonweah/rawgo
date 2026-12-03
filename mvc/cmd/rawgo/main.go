@@ -123,6 +123,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdRaftInspect(args[1:], stdout, stderr)
 	case "stream-inspect":
 		return cmdStreamInspect(args[1:], stdout, stderr)
+	case "eventsource":
+		return cmdEventSource(args[1:], stdout, stderr)
 	case "observe-inspect":
 		return cmdObserveInspect(args[1:], stdout, stderr)
 	case "flight-recorder":
@@ -305,6 +307,7 @@ Commands:
   h3-inspect      Run RFC 9001 TLS 1.3 QUIC + RFC 9114 HTTP/3 + RFC 9297 WebTransport UDP self-test (--self-test)
   raft-inspect    Inspect a durable primitives/raft WAL directory or run TCP+HMAC cluster self-test (--dir <path> | --self-test)
   stream-inspect  Inspect a durable primitives/stream directory or run WAL/compaction self-test (--dir <path> | --self-test)
+  eventsource     Verify SHA-256 hash-chained durable EventSource WAL or run GDPR crypto-shredding (verify | shred | --self-test)
   observe-inspect Run O(1) log ring, bounded cardinality metrics, P50/P95/P99 & drain probe self-test (--self-test)
   flight-recorder Inspect .rfrec.gz crash bundles or run W3C Baggage + FlightRecorder + OpenMetrics exemplar self-test (--inspect <file> | --self-test)
   logger-inspect  Verify structural PII/secret redaction & tail-sampling slog handler (--self-test | --redact <text>)

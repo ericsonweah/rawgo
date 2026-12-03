@@ -186,6 +186,16 @@ type Panel struct {
 	v39HooksCacheMu      sync.Mutex
 	v39HooksCache        map[string]v39HooksCacheEntry
 	v39BatchPolicy       WPRESTBatchPolicy
+
+	// V40 Interactivity API server state, REST rate limiting (atomic policy snapshot + sharded token buckets)
+	// and the WordPress Abilities API registry.
+	v40IAState           map[string]map[string]any
+	v40IAConfig          map[string]map[string]any
+	v40RateLimit         atomic.Pointer[restRateLimitRuntime]
+	v40Limiter           restRateLimiter
+	v40Abilities         map[string]AbilitySpec
+	v40AbilityCats       map[string]AbilityCategorySpec
+	v40CoreAbilitiesOnce sync.Once
 }
 
 // New constructs an explicit *Panel without starting background goroutines or opening sockets.
@@ -4015,6 +4025,13 @@ func (p *Panel) serveHTML(w http.ResponseWriter, r *http.Request, pr *Principal,
 		return
 	}
 	if p.serveWPNetworkSearchReplaceScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	// V40 HTML Routes: Tools -> REST Rate Limits (`/rest-rate-limits`) & Tools -> Abilities (`/abilities`)
+	if p.serveWPRESTRateLimitsScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
+		return
+	}
+	if p.serveWPAbilitiesScreenHTTP(w, r, pr, segs, csrfToken, flash, flashErr) {
 		return
 	}
 

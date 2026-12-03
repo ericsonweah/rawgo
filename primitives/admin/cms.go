@@ -295,7 +295,11 @@ func RenderBlocksHTMLWithCustom(ctx context.Context, blocks []ContentBlock, cust
 				if err != nil {
 					return "", fmt.Errorf("custom block %q (%s) failed: %w", blk.Type, blk.ID, err)
 				}
-				blkBuf.WriteString(SanitizeCustomBlockHTML(rawCustom))
+				if spec.Interactive {
+					blkBuf.WriteString(SanitizeInteractiveBlockHTML(rawCustom))
+				} else {
+					blkBuf.WriteString(SanitizeCustomBlockHTML(rawCustom))
+				}
 				outFrag := blkBuf.String()
 				if secStyle != "" {
 					outFrag = WrapSectionStyleHTML(secStyle, outFrag)

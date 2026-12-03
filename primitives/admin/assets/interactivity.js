@@ -5,22 +5,87 @@
 
   const stores = new Map();
 
+  const configs = new Map();
+
+  // V40 reactivity: one Proxy per object; any write schedules a single microtask re-render of all directives.
+  const proxies = new WeakMap();
+  let renderQueued = false;
+  function scheduleRender() {
+    if (renderQueued || typeof queueMicrotask !== 'function') return;
+    renderQueued = true;
+    queueMicrotask(() => {
+      renderQueued = false;
+      renderDirectives(typeof document !== 'undefined' ? document : null);
+    });
+  }
+  function reactive(obj) {
+    if (obj === null || typeof obj !== 'object') return obj;
+    const existing = proxies.get(obj);
+    if (existing) return existing;
+    const proxy = new Proxy(obj, {
+      get(target, key, receiver) {
+        return reactive(Reflect.get(target, key, receiver));
+      },
+      set(target, key, value, receiver) {
+        const ok = Reflect.set(target, key, value, receiver);
+        scheduleRender();
+        return ok;
+      },
+      deleteProperty(target, key) {
+        const ok = Reflect.deleteProperty(target, key);
+        scheduleRender();
+        return ok;
+      },
+    });
+    proxies.set(obj, proxy);
+    return proxy;
+  }
+
   function registerStore(namespace, def) {
-    const existing = stores.get(namespace) || { state: {}, actions: {} };
-    if (def?.state) Object.assign(existing.state, def.state);
+    const existing = stores.get(namespace) || { state: {}, actions: {}, callbacks: {} };
+    if (def?.state) {
+      for (const [k, desc] of Object.entries(Object.getOwnPropertyDescriptors(def.state))) {
+        Object.defineProperty(existing.state, k, desc);
+      }
+    }
     if (def?.actions) Object.assign(existing.actions, def.actions);
+    if (def?.callbacks) Object.assign(existing.callbacks, def.callbacks);
     stores.set(namespace, existing);
+    scheduleRender();
     return existing;
   }
 
-  function readContext(el) {
-    const host = el?.closest?.('[data-wp-context]');
-    if (!host) return {};
+  // Contexts: each `data-wp-context` host owns a reactive object whose prototype is its ancestor's context,
+  // so reads inherit and writes stay local (WordPress context-inheritance semantics).
+  const contexts = new WeakMap();
+  function contextFor(host) {
+    if (!host) return reactive({});
+    const cached = contexts.get(host);
+    if (cached) return cached;
+    let own = {};
     try {
-      return JSON.parse(host.getAttribute('data-wp-context') || '{}') || {};
+      const raw = host.getAttribute('data-wp-context') || '{}';
+      const json = raw.includes('::') && raw.indexOf('::') < raw.indexOf('{') ? raw.slice(raw.indexOf('::') + 2) : raw;
+      own = JSON.parse(json) || {};
     } catch {
-      return {};
+      own = {};
     }
+    const parentHost = host.parentElement?.closest?.('[data-wp-context]');
+    const parentCtx = parentHost ? contextFor(parentHost) : null;
+    const base = Object.assign(Object.create(parentCtx), own);
+    const ctx = reactive(base);
+    contexts.set(host, ctx);
+    return ctx;
+  }
+
+  function readContext(el) {
+    let node = el;
+    while (node && node.nodeType === 1) {
+      if (contexts.has(node) && !node.hasAttribute('data-wp-context')) return contexts.get(node);
+      if (node.hasAttribute('data-wp-context')) return contextFor(node);
+      node = node.parentElement;
+    }
+    return reactive({});
   }
 
   // 1. `core/image` — Native `<dialog closedby="any">` Lightbox
@@ -134,7 +199,155 @@
     },
   });
 
+  // V40: Directive evaluation (`state.*`, `context.*`, `!negation`, `ns::state.*`) and rendering.
+  function namespaceOf(el) {
+    const host = el?.closest?.('[data-wp-interactive]');
+    const raw = host?.getAttribute('data-wp-interactive') || '';
+    if (raw.trim().startsWith('{')) {
+      try {
+        return JSON.parse(raw).namespace || '';
+      } catch {
+        return '';
+      }
+    }
+    return raw.trim();
+  }
+
+  function evaluate(el, expr) {
+    let e = String(expr || '').trim();
+    let negate = false;
+    while (e.startsWith('!')) {
+      negate = !negate;
+      e = e.slice(1).trim();
+    }
+    let ns = namespaceOf(el);
+    const sep = e.indexOf('::');
+    if (sep >= 0) {
+      ns = e.slice(0, sep);
+      e = e.slice(sep + 2);
+    }
+    const [root, ...path] = e.split('.');
+    let cur;
+    if (root === 'state') cur = reactive(stores.get(ns)?.state);
+    else if (root === 'context') cur = readContext(el);
+    else return undefined;
+    for (const key of path) {
+      if (cur === null || cur === undefined) break;
+      cur = cur[key];
+    }
+    if (typeof cur === 'function') cur = cur({ element: el, context: readContext(el), state: reactive(stores.get(ns)?.state) });
+    return negate ? !cur : cur;
+  }
+
+  const unsafeURL = /^\s*(javascript|data|vbscript):/i;
+  function applyBind(el, attr, value) {
+    if (!attr || attr === 'style' || attr.startsWith('on')) return;
+    if (value === null || value === undefined || (value === false && !attr.startsWith('aria-') && !attr.startsWith('data-'))) {
+      el.removeAttribute(attr);
+      return;
+    }
+    if (typeof value === 'boolean') {
+      el.setAttribute(attr, attr.startsWith('aria-') || attr.startsWith('data-') ? String(value) : '');
+      return;
+    }
+    if (typeof value === 'object') return;
+    const str = String(value);
+    if (['href', 'src', 'action', 'formaction', 'poster'].includes(attr) && unsafeURL.test(str)) {
+      el.removeAttribute(attr);
+      return;
+    }
+    el.setAttribute(attr, str);
+  }
+
+  function renderEach(tpl) {
+    const ns = namespaceOf(tpl);
+    let itemName = 'item';
+    for (const { name } of tpl.attributes) {
+      if (name.startsWith('data-wp-each--')) {
+        itemName = name.slice(14).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+      }
+    }
+    const eachAttr = Array.from(tpl.attributes).find(({ name }) => name === 'data-wp-each' || name.startsWith('data-wp-each--'));
+    if (!eachAttr) return;
+    const items = evaluate(tpl, eachAttr.value);
+    let next = tpl.nextElementSibling;
+    while (next && next.hasAttribute('data-wp-each-child')) {
+      const victim = next;
+      next = next.nextElementSibling;
+      victim.remove();
+    }
+    if (!items || typeof items[Symbol.iterator] !== 'function') return;
+    const parentCtx = readContext(tpl);
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      const clone = tpl.content.cloneNode(true);
+      const ctx = reactive(Object.assign(Object.create(parentCtx), { [itemName]: item }));
+      for (const child of clone.children) {
+        child.setAttribute('data-wp-each-child', '');
+        contexts.set(child, ctx);
+      }
+      frag.append(clone);
+    }
+    tpl.after(frag);
+    void ns;
+  }
+
+  function renderElement(el) {
+    for (const { name, value } of Array.from(el.attributes)) {
+      if (name.startsWith('data-wp-bind--')) applyBind(el, name.slice(14), evaluate(el, value));
+      else if (name.startsWith('data-wp-class--')) el.classList.toggle(name.slice(15), Boolean(evaluate(el, value)));
+      else if (name === 'data-wp-text') {
+        const v = evaluate(el, value);
+        if (v === null || v === undefined || typeof v !== 'object') el.textContent = v ?? '';
+      } else if (name === 'data-wp-watch') runCallback(el, value);
+    }
+  }
+
+  function runCallback(el, expr) {
+    const ns = namespaceOf(el);
+    const key = String(expr || '').replace(/^callbacks\./, '');
+    const fn = stores.get(ns)?.callbacks?.[key];
+    if (typeof fn === 'function') fn({ element: el, context: readContext(el), state: reactive(stores.get(ns)?.state) });
+  }
+
+  function renderDirectives(root) {
+    if (!root?.querySelectorAll) return;
+    for (const tpl of root.querySelectorAll('[data-wp-interactive] template')) renderEach(tpl);
+    for (const region of root.querySelectorAll('[data-wp-interactive]')) {
+      for (const el of [region, ...region.querySelectorAll('*')]) {
+        if (el.attributes.length) renderElement(el);
+      }
+    }
+  }
+
   if (typeof document === 'undefined') return;
+
+  // V40: hydrate server state/config (`wp_interactivity_state` / `wp_interactivity_config`) from the JSON data block.
+  const hydration = document.getElementById('wp-script-module-data-@wordpress/interactivity');
+  if (hydration) {
+    try {
+      const data = JSON.parse(hydration.textContent || '{}');
+      for (const [ns, state] of Object.entries(data.state || {})) registerStore(ns, { state });
+      for (const [ns, cfg] of Object.entries(data.config || {})) configs.set(ns, Object.freeze(cfg));
+    } catch {
+      // Malformed payload: keep server-rendered markup as-is.
+    }
+  }
+  for (const el of document.querySelectorAll('[data-wp-init]')) runCallback(el, el.getAttribute('data-wp-init'));
+  scheduleRender();
+
+  // V40: generic `data-wp-on--{event}` delegation (click keeps its dedicated listener below).
+  for (const type of ['input', 'change', 'submit', 'keydown', 'keyup', 'focusin', 'focusout']) {
+    document.addEventListener(type, (ev) => {
+      const target = ev.target?.closest?.(`[data-wp-on--${type}]`);
+      if (!target) return;
+      const ns = namespaceOf(target);
+      const storeObj = stores.get(ns);
+      const expr = target.getAttribute(`data-wp-on--${type}`) || '';
+      const fn = storeObj?.actions?.[expr.replace(/^actions\./, '')];
+      if (typeof fn === 'function') fn({ event: ev, element: target, context: readContext(target), state: reactive(storeObj.state) });
+    });
+  }
 
   // Declarative `data-wp-on--click` event delegation
   document.addEventListener('click', (ev) => {
@@ -147,7 +360,7 @@
     const actionName = expr.startsWith('actions.') ? expr.slice(8) : expr;
     const fn = storeObj?.actions?.[actionName];
     if (typeof fn === 'function') {
-      fn({ event: ev, element: target, context: readContext(target), state: storeObj.state });
+      fn({ event: ev, element: target, context: readContext(target), state: reactive(storeObj.state) });
     }
   });
 
@@ -291,6 +504,9 @@
     window.RawGoWPInteractivity = Object.freeze({
       store: registerStore,
       getStore: (ns) => stores.get(ns),
+      getContext: (el) => readContext(el),
+      getConfig: (ns) => configs.get(ns) || Object.freeze({}),
+      render: () => renderDirectives(document),
     });
   }
 })();

@@ -1233,6 +1233,9 @@ func (p *Panel) RunCLI(ctx context.Context, pr *Principal, args []string, stdout
 	if code, handled := p.runV39CLICommand(ctx, pr, tid, format, pos, flags, stdout, stderr); handled {
 		return code
 	}
+	if code, handled := p.runV40CLICommand(ctx, pr, format, pos, flags, stdout, stderr); handled {
+		return code
+	}
 
 	switch pos[0] {
 	case "core":

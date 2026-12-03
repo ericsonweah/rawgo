@@ -22,8 +22,11 @@ type DomainEvent struct {
 	Version       int            `json:"version"`
 	EventType     string         `json:"event_type"`
 	SchemaVersion int            `json:"schema_version"`
+	SubjectID     string         `json:"subject_id,omitempty"`
 	Payload       map[string]any `json:"payload"`
 	Timestamp     time.Time      `json:"timestamp"`
+	PrevHash      string         `json:"prev_hash,omitempty"`
+	EventHash     string         `json:"event_hash,omitempty"`
 }
 
 // Snapshot stores a materialized aggregate state at a specific stream Version.

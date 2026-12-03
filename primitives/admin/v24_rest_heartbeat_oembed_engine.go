@@ -277,7 +277,14 @@ func (p *Panel) serveWPRESTSubpathCoreHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// V40: per-route rate limits — IP-keyed rules before authentication, principal-keyed rules after.
+	if p.enforceRESTRateLimits(w, r, nil, subPath, "ip", 1) {
+		return
+	}
 	pr, viaAppPW, mutAllowed := p.resolveWPRESTCaller(r)
+	if p.enforceRESTRateLimits(w, r, pr, subPath, "principal", 1) {
+		return
+	}
 	tid := fixedTenantID
 	if tid == "" && pr != nil && strings.TrimSpace(pr.TenantID) != "" {
 		tid = strings.TrimSpace(pr.TenantID)
@@ -329,6 +336,16 @@ func (p *Panel) serveWPRESTSubpathCoreHTTP(w http.ResponseWriter, r *http.Reques
 	// Namespace 1d (V36): `/wp-json/webmention/1.0/endpoint` (W3C Webmention Receiver)
 	if len(segs) == 3 && segs[0] == "webmention" && segs[1] == "1.0" && segs[2] == "endpoint" {
 		p.ServeWebmentionEndpointHTTP(w, r, siteURL, tid)
+		return
+	}
+
+	// Namespace 1e (V40): `/wp-json/wp-abilities/v1/...` (WordPress 6.9 Abilities API)
+	if len(segs) >= 2 && segs[0] == "wp-abilities" && segs[1] == "v1" {
+		if isMutating && pr != nil && !mutAllowed && !viaAppPW {
+			writeWPRESTError(w, http.StatusForbidden, "rest_cookie_invalid_nonce", "Cookie check failed (missing or invalid X-WP-Nonce).")
+			return
+		}
+		p.serveWPAbilitiesRESTHTTP(w, r, pr, restBaseURL, segs[2:])
 		return
 	}
 
@@ -393,7 +410,7 @@ func (p *Panel) serveWPRESTRootIndex(w http.ResponseWriter, siteURL, restBaseURL
 		"home":            firstNonEmpty(gen.HomeURL, siteURL),
 		"gmt_offset":      0,
 		"timezone_string": firstNonEmpty(gen.Timezone, "UTC"),
-		"namespaces":      []string{"wp/v2", "oembed/1.0", "batch/v1", "wp-site-health/v1", "webmention/1.0"},
+		"namespaces":      []string{"wp/v2", "oembed/1.0", "batch/v1", "wp-site-health/v1", "webmention/1.0", "wp-abilities/v1"},
 		"authentication": map[string]any{
 			"application-passwords": map[string]any{
 				"endpoints": map[string]any{

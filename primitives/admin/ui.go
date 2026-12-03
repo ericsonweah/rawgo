@@ -576,6 +576,8 @@ func buildWPMenuItems(ctx uiLayoutContext) (desktopHTML string, mobileHTML strin
 			{Label: "Revisions Studio", URL: ctx.Prefix + "/revisions-studio", Current: ctx.ActiveNav == "revisions-studio"},
 			{Label: "Redirects & 404 Monitor", URL: ctx.Prefix + "/redirects", Current: ctx.ActiveNav == "tools:redirects"},
 			{Label: "Object Cache & Transients", URL: ctx.Prefix + "/object-cache", Current: ctx.ActiveNav == "tools:object-cache"},
+			{Label: "REST Rate Limits", URL: ctx.Prefix + "/rest-rate-limits", Current: ctx.ActiveNav == "tools:rest-rate-limits"},
+			{Label: "Abilities", URL: ctx.Prefix + "/abilities", Current: ctx.ActiveNav == "tools:abilities"},
 		}
 		if canOpts && ctx.EnableCMS {
 			tSubs = append(tSubs,

@@ -1348,6 +1348,7 @@ if (fs.existsSync(embeddedAdminJSPath)) {
     'primitives/admin/v37_resttypes_blocklock_multisite_ui.go',
     'primitives/admin/v38_mediasizes_metaschema_cronlock_ui.go',
     'primitives/admin/v39_blockhooks_restbatch_netsearch_ui.go',
+    'primitives/admin/v40_interactivity_ratelimit_abilities_ui.go',
   ]) {
     const fullGoPath = path.join(repoRoot, goFile);
     if (fs.existsSync(fullGoPath)) {

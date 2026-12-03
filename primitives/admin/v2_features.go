@@ -66,6 +66,9 @@ type CustomBlockSpec struct {
 	Label       string              `json:"label"`
 	Description string              `json:"description,omitempty"`
 	Render      CustomBlockRenderer `json:"-"`
+	// Interactive (V40) renders through SanitizeInteractiveBlockHTML, which additionally permits Interactivity API
+	// directives (`data-wp-*`), `aria-*`, `<button type="button">` and `<template>` for server-processed blocks.
+	Interactive bool `json:"interactive,omitempty"`
 }
 
 var (

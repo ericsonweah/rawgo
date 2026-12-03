@@ -11719,6 +11719,35 @@ input[type="range"][data-v35-slider]:focus-visible {
   background: var(--wp-delete, #b32d2e);
   border-color: var(--wp-delete, #b32d2e);
 }
+
+/* ============================================================================
+ * V40: REST rate-limit live buckets (<meter>) & Abilities results
+ * ============================================================================ */
+.rg-v40-usage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.rg-v40-usage-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  padding-block: 0.4rem;
+  border-block-end: 1px solid #f0f0f1;
+}
+.rg-v40-usage-list meter {
+  inline-size: min(14rem, 100%);
+}
+.rg-v40-ability-error {
+  padding: 0.6rem 0.75rem;
+  border-inline-start: 4px solid var(--wp-danger, #d63638);
+  background: #fcf0f1;
+}
+.rg-v40-abilities textarea[name="input"] {
+  inline-size: 100%;
+  font-family: var(--wp-mono, Consolas, Monaco, monospace);
+}
 }
 
 @property --rg-v38-truncated {
